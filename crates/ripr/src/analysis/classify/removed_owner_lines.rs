@@ -57,14 +57,24 @@ pub(in crate::analysis) fn one_line_tail_change(
     let texts: Vec<&str> = removed.iter().map(|line| line.text.as_str()).collect();
     let old_tail = one_line_text(&old_tail_after_inert_lines(&texts, &owner.body)?)?;
     let indent_end = new_line.text.len() - new_line.text.trim_start().len();
+    // The other removed lines leave the old file, so the old tail and every
+    // removed line below it move up. Readers rebuild the old file from these
+    // numbers.
+    let dropped = removed.len() - 1;
+    let old_end = last.line;
     let old_line = ChangedLine {
-        line: last.line,
+        line: old_end.checked_sub(dropped)?,
         text: format!("{}{old_tail}", new_line.text.get(..indent_end)?),
         new_side_line: new_line.new_side_line,
     };
     let mut one_line = changed.clone();
     let at = one_line.removed_lines.iter().position(&inside)?;
     one_line.removed_lines.retain(|line| !inside(line));
+    for line in &mut one_line.removed_lines {
+        if line.line > old_end {
+            line.line -= dropped;
+        }
+    }
     one_line.removed_lines.insert(at, old_line);
     let mut probe = probe.clone();
     probe.before = Some(old_tail);

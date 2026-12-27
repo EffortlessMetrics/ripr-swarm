@@ -1286,14 +1286,25 @@ comments, strings, and docstrings:
   (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
   `client.get(...)`; #17644). A plain class is defined once at module level
   with no decorators, keywords or base other than `object`, and the module
-  does not also import, assign or redefine its name. A class that may
-  delegate to the owner is not such an instance's class: any method body that
-  makes a call other than an inert builtin or the construction of a module
-  class that defines no method (`self._call(path)`,
-  `StatusView(False).get(None)`), or names an import, a module-level function
-  or a module-level assigned name, keeps the call; a star import keeps every
-  call. Any other receiver,
-  including an unresolved fixture or parameter, keeps the call;
+  does not also import, assign or redefine its name, including through
+  unpacking. A local must hold the construction as its entire assigned
+  value. A parameter that shadows the class name or a fixture defined in
+  another file cannot establish that receiver. A method decorator other
+  than an unshadowed builtin `staticmethod` or `classmethod`, a replacement
+  binding in the class body, or an instance assignment such
+  as `self.get = impl` or `self.__class__ = kind`, or a write into
+  `self.__dict__`, keeps the call (#18755, #19233). The same applies
+  when a method body, including a match guard, names an import, a
+  module-level function or a module-level assigned name, or calls anything
+  beyond an inert builtin or a module class that defines no method. A
+  parameter default is read as the body is, and a parameter or local that
+  takes a builtin's name is not that builtin. The call is also kept when the
+  class body assigns `__new__`, `__init__` or `__getattribute__`, when other
+  code in the test module writes the method on any object
+  (`client.get = ...`, `monkeypatch.setattr(FakeClient, "get", ...)`,
+  `@patch.object(FakeClient, "get")`) or through a name it does not spell,
+  and when the test body binds the class name or the local again in any form.
+  A star import or any unresolved receiver also keeps the call.
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -1585,6 +1596,38 @@ source assertion, independently of the boolean oracle's normalized gate text.
 A workspace assignment to a function's `__code__`, `__defaults__`, `__kwdefaults__` or
 `__closure__` can replace a reader without rebinding its name, so it withholds the module
 constant's credit for scalar and table constants alike (#10626).
+
+A method written under an `if` or `try` in a class body is its own owner, named
+like any other method of the class (#21803). A test of another method does not
+credit it. When another branch, or the class body itself, also defines the name,
+a test that calls it may run the other version. A related test then leaves the
+finding `static_unknown` with a limit that names the method. One case stays
+decided: when every other version only raises, the working version keeps the
+credit a test of its result earns. `x = None`, an `@x.setter` pair and an
+`if TYPE_CHECKING:` block are not second versions.
+
+A `def` inside a `with`, `match`, `for` or `while` of the class body is its own
+method too, except in a loop that also reads the function by name. These
+bindings count as another version: a `def`, a plain, annotated or tuple
+assignment, an import, a loop or `with` target and a nested class. One that
+always runs later in the class body (`dump = alt`, a second `def dump`, `del
+dump`) replaces the method: a finding an assertion would credit reads
+`static_unknown` instead. One that a later `def` always overwrites does not
+count, nor does a wrapper that receives the method (`dump = decorator(dump)`).
+A stand-in may assign its message before it raises. The `else` of `if not
+TYPE_CHECKING:` never runs. When the class body or a line of the file gives
+`TYPE_CHECKING` a value other than `False`, it is an ordinary condition. When a
+branch may leave the method out, an assertion credits it only if a failed call
+would fail the test: not after a `try`, `suppress(...)` or `hasattr(...)`, nor
+inside a `raises(...)` block. The same limit applies when something else may
+supply the name: a base class, `__getattr__`, a class decorator, a metaclass,
+`Box.dump = ...` or `setattr(Box, ...)`. A base in the same file with no bases
+of its own is ruled out when the file defines the method only once; so are
+`object`, `ABC`, and `dict` or `list` for a name they lack. A base class and
+`__getattr__` do not count when the other arm of the same `if` defines the
+method too. For a method the class body always defines, a walrus target, a
+write through `vars()` and a write from outside the class body are not read
+here.
 
 A method owner's boundary input comes only from a call that runs the owner
 (#11044). A `.method(...)` call whose receiver is bound to another class
@@ -1996,7 +2039,8 @@ values defined in RIPR-SPEC-0026:
   module stem is not this limit for that owner (#9098), when the owner is an
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
-  function or of a value builtin, and it reads no attribute or imported name.
+  function, of a value builtin or of a method the builtin values have
+  (`text.strip()`, #20401), and it reads no other attribute and no imported name.
   The values it works on are literals too: the test calls the owner by name
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can
@@ -2222,13 +2266,16 @@ A `pytest.param` row permits `id=` and recognized `marks=`. The reader omits
 unconditional skips and condition-free expected failures without a `raises=`
 constraint. If no rows remain, the table is unread (#17845).
 
-Pytest can ignore expected failures with `--runxfail`. When a table omitted
-such a row, the reader withholds the table if project options could enable
-that flag or a `conftest.py` above the test mentions `runxfail` (#19032).
-Even a comment can trigger that conservative check. The reader cannot see
-the invocation's command line, `PYTEST_ADDOPTS` or an external plugin's
-settings. If those enable the flag, a row that can fail the run may be
-absent from the reported inputs.
+Pytest can ignore expected failures with `--runxfail`, and then runs an omitted
+row like any other. The rows that run are read either way: one that reaches the
+edit earns its credit, and without one the finding stays weak (#21977). When
+project options could enable the flag, or a `conftest.py` above the test may set
+it (`config.option.runxfail = True`, `args.append("--runxfail")`), a table that
+omitted such a row may have more inputs, so a boundary finding says so and names
+no missing input (#19032). A comment, a docstring or a read of the option does
+not count. The reader cannot see the invocation's command line,
+`PYTEST_ADDOPTS` or an external plugin's settings. If those enable the flag, a
+row that can fail the run may be absent from the reported inputs.
 
 A test whose first statement after
 a docstring unpacks one argname (`quantity, rate = case`, alone on its lines)

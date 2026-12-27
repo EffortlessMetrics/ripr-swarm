@@ -183,6 +183,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
@@ -22895,6 +22896,7 @@ mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
+mod module_value_import_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
@@ -22931,6 +22933,7 @@ mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
+mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
 mod spec0243_owner_tests;
@@ -22940,6 +22943,7 @@ mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
+mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod typed_loose_equality_tests;

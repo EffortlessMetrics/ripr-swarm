@@ -15,7 +15,12 @@ import {
   validatedAgentLoopCommand
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
-import { configurationChangeRequiresRestart, startServerOnActivationIfAnalyzable } from '../../src/extension';
+import {
+  applyConfigurationChange,
+  configurationChangeRequiresRestart,
+  resetLifecycleCoordinatorForTests,
+  startServerOnActivationIfAnalyzable
+} from '../../src/extension';
 import {
   SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
@@ -461,6 +466,50 @@ suite('Extension Smoke', () => {
       unset.seamDiagnostics = undefined;
       assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
     });
+  });
+
+  test('a restart setting sends the stopping client no configuration notification', async () => {
+    resetLifecycleCoordinatorForTests();
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      // The library's own `ripr` listener races the restart and reports the
+      // failed send as an error popup; the controller sends it instead.
+      const options = context.clientOptions() as { synchronize?: { configurationSection?: unknown } };
+      assert.strictEqual(options.synchronize?.configurationSection, undefined);
+
+      const change = async (changed: string) => {
+        context.client.lifecycle.length = 0;
+        await applyConfigurationChange(
+          (section) => changed === section || changed.startsWith(`${section}.`),
+          context.controller,
+          { appendLine: (line) => context.outputLines.push(line) }
+        );
+        return context.client.lifecycle;
+      };
+      for (const setting of [
+        'ripr.enabled',
+        'ripr.server.path',
+        'ripr.server.args',
+        'ripr.check.mode',
+        'ripr.baseRef'
+      ]) {
+        // One restart, and the notification only to the session it started.
+        assert.deepStrictEqual(
+          await change(setting),
+          ['stop', 'start', 'workspace/didChangeConfiguration'],
+          setting
+        );
+      }
+      // Live settings reach the running server without a restart.
+      for (const setting of ['ripr.diagnosticProfile', 'ripr.trace']) {
+        assert.deepStrictEqual(await change(setting), ['workspace/didChangeConfiguration'], setting);
+      }
+      assert.deepStrictEqual(await change('editor.fontSize'), []);
+    } finally {
+      await context.dispose();
+      resetLifecycleCoordinatorForTests();
+    }
   });
 
   test('restarts for a removed session setting but not for a changed one', () => {
@@ -3589,7 +3638,7 @@ suite('Extension Smoke', () => {
       // Interactive saves always defer the spot inventory, so this is the
       // steady state after a save: disclosed by its own icon and text, but
       // not in warning colours (#17414 finding 7).
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -3626,7 +3675,7 @@ suite('Extension Smoke', () => {
         withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
       });
 
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -4052,9 +4101,10 @@ suite('Extension Smoke', () => {
       'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
       'npm test -- tests/math.test.ts',
-      // The one option a producer emits (#17346).
+      // The two options a producer emits (#17346, #20657).
       'npx --no-install jest --coverage=false tests/discount.test.ts',
-      'pnpm exec jest --coverage=false tests/token.test.ts'
+      'pnpm exec jest --coverage=false tests/token.test.ts',
+      "npx --no-install jest --coverage=false --runTestsByPath 'pages/[id]/x.test.ts'"
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -4068,6 +4118,8 @@ suite('Extension Smoke', () => {
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
       'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
       'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install jest --coverage=false --runTestsByPath --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --runTestsByPath ../outside/discount.test.ts',
       'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',
@@ -5641,6 +5693,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+      analysisNothingToCheck: true,
       analysisFiltered: true,
       analysisLimited: true,
       analysisDeferred: true,
@@ -5929,6 +5982,47 @@ suite('Extension Smoke', () => {
       assert.ok(!String(context.status.tooltip).includes('Unsaved routed files'));
       await context.controller.showStatus();
       assert.ok(context.outputLines.join('\n').includes('ripr analysis completed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('undoing an edit restores the completed status without a save', async () => {
+    const context = createControllerTestContext({});
+    const succeeded = (attempt: string): void => context.client.emitNotification('ripr/analysisStatus', {
+      schema_version: '0.1', tool: 'ripr', kind: 'analysis_status', state: 'succeeded',
+      run_status: 'seams_deferred', attempt_id: attempt, snapshot_id: `snapshot:${attempt}`
+    });
+    try {
+      await context.controller.start();
+      const document = await vscode.workspace.openTextDocument(workspaceFileUri('src/lib.rs'));
+      const other = await vscode.workspace.openTextDocument(workspaceFileUri('tests/pricing.rs'));
+      succeeded('undo-1');
+      const completed = context.status.text;
+
+      context.controller.markWorkspaceStale(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+      context.controller.markWorkspaceClean(document);
+      assert.strictEqual(context.status.text, completed);
+      // The document no longer counts as unsaved for later analyses either.
+      succeeded('undo-2');
+      assert.strictEqual(context.status.text, completed);
+
+      // Another unsaved file keeps the unsaved state.
+      context.controller.markWorkspaceStale(document);
+      context.controller.markWorkspaceStale(other);
+      context.controller.markWorkspaceClean(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+
+      // A save reports the buffer clean first; it still ends queued.
+      context.controller.markWorkspaceClean(other);
+      context.controller.markWorkspaceSaved(other);
+      assert.ok(context.status.text.includes('ripr: queued'), context.status.text);
+      // A save of a file that was never dirty queues nothing.
+      succeeded('undo-3');
+      context.controller.markWorkspaceClean(document);
+      context.controller.markWorkspaceSaved(document);
+      assert.strictEqual(context.status.text, completed);
     } finally {
       await context.dispose();
     }
@@ -8088,6 +8182,8 @@ class FakeLanguageClient {
   readonly requests: Array<{ method: string; params: unknown }> = [];
   receivedInitializationOptions?: Record<string, unknown>;
   startCalls = 0;
+  /** Stop, start and outbound notification calls, in order. */
+  readonly lifecycle: string[] = [];
   private readonly notificationHandlers = new Map<string, Array<(params: unknown) => void>>();
 
   constructor(private readonly options: ControllerTestOptions) {}
@@ -8116,9 +8212,14 @@ class FakeLanguageClient {
     }
   }
 
+  async sendNotification(method: string): Promise<void> {
+    this.lifecycle.push(method);
+  }
+
   setTrace(): void {}
 
   async start(): Promise<void> {
+    this.lifecycle.push('start');
     this.startCalls += 1;
     if (this.options.startupError) {
       throw this.options.startupError;
@@ -8126,6 +8227,7 @@ class FakeLanguageClient {
   }
 
   async stop(): Promise<void> {
+    this.lifecycle.push('stop');
     if (this.options.beforeClientStop) {
       await this.options.beforeClientStop();
     }

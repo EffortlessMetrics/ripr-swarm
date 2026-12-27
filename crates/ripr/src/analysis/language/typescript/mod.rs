@@ -104,6 +104,23 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
+/// Test seam for the committed-source tests: the strength of each assertion
+/// in `source` after committed-snapshot promotion under the current overlay.
+#[cfg(test)]
+pub(crate) fn committed_snapshot_strengths(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+    source: &str,
+) -> Vec<crate::domain::OracleStrength> {
+    let mut tests = extract_tests(relative, source);
+    promote_committed_snapshots(root, relative, source, &mut tests);
+    tests
+        .iter()
+        .flat_map(|test| &test.assertions)
+        .map(|assertion| assertion.oracle_strength.clone())
+        .collect()
+}
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
@@ -141,6 +158,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod react_hook_edit;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
@@ -235,6 +253,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
+mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -306,6 +325,7 @@ mod row_miss_tests;
 mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
+mod runtime_skip;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
@@ -329,6 +349,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -369,6 +390,7 @@ mod throw_boundary_tests;
 pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
+mod vitest_context;
 mod workspace_packages;
 
 // Re-export all submodule items unconditionally so that every sibling

@@ -21,12 +21,11 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
     parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
-    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
-    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    pushed_collection_compared_whole, pushed_literal_path, removed_exit_guard,
+    returned_array_construction_plain, returned_comparison_view, returned_tuple_holding_predicate,
+    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -430,10 +429,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence_with_diff(
+        // A literal built-in (`cfg!`) or listed test macro in a proximity
+        // test is transparent only where the workspace does not rebind it
+        // (#20861).
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let reach = crate::analysis::classify::reach_evidence_reading_macros(
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
+            crate::analysis::classify::ProximityMacros(&rebound),
             || {
                 context
                     .owner_fn
@@ -754,6 +759,13 @@ impl ClassifiedProbeEvidence {
             context.index,
             context.workspace_complete,
             context.test_value_facts,
+        );
+        crate::analysis::classify::drop_receivers_built_by_changed_code(
+            context.boundary_probe(),
+            context.owner_fn,
+            context.owner_file_diff.zip(context.changed_files),
+            context.index,
+            &mut gathered.activation,
         );
         crate::analysis::classify::refine_slice_boundary(
             context,
@@ -1604,6 +1616,18 @@ impl ClassifiedProbeEvidence {
                     context.owner_old_body.as_deref(),
                     context.owner_suffix_unchanged,
                 )
+            })
+            // A bare-call closed reading takes the owner's other lines from
+            // the old owner, not the new one.
+            .map(|pin| match context.owner_fn {
+                Some(owner) => pin.reading_closed_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_whole_body.as_deref(),
+                    context.probe.before.is_some(),
+                    owner,
+                    context.index,
+                ),
+                None => pin,
             })
             // #18826: a Display rendering reads the same swapped-back owner.
             .map(|pin| {
