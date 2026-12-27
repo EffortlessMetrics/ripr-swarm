@@ -2,15 +2,16 @@
 //! #21909: module parametrize `CASES` and class constants as boundary inputs.
 
 use super::super::classify::classify_change_with_source;
+use super::super::module_constants::module_stable_names;
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::parametrize::{ParametrizeScope, parametrize_cases};
-use super::super::module_constants::module_stable_names;
 use super::super::source_utils::SourceText;
 use crate::domain::ExposureClass;
 use rustpython_parser::ast::Stmt;
 use std::path::Path;
 
-const OK_OWNER: &str = "def ok(amount, limit):\n    return \"yes\" if amount >= limit else \"no\"\n";
+const OK_OWNER: &str =
+    "def ok(amount, limit):\n    return \"yes\" if amount >= limit else \"no\"\n";
 const OLD_CMP: &str = "    return \"yes\" if amount > limit else \"no\"";
 const NEW_CMP: &str = "    return \"yes\" if amount >= limit else \"no\"";
 
@@ -18,8 +19,16 @@ fn classify_ok(tests: &str) -> Result<crate::domain::Finding, String> {
     let file = Path::new("src/subject.py");
     let owners = extract_owners(file, OK_OWNER);
     let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
-    classify_change_with_source(file, 2, NEW_CMP, Some(OLD_CMP), &owners, &tests, Some(OK_OWNER))
-        .ok_or_else(|| "behavioral fixture must produce a finding".to_string())
+    classify_change_with_source(
+        file,
+        2,
+        NEW_CMP,
+        Some(OLD_CMP),
+        &owners,
+        &tests,
+        Some(OK_OWNER),
+    )
+    .ok_or_else(|| "behavioral fixture must produce a finding".to_string())
 }
 
 #[test]

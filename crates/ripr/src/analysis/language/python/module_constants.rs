@@ -2772,14 +2772,7 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
 const CLASS_SETUP_HOOKS: [&str; 4] = ["setUp", "setUpClass", "setup_method", "setup_class"];
 
 const IN_PLACE_LIST_OPS: [&str; 8] = [
-    "append",
-    "extend",
-    "insert",
-    "clear",
-    "pop",
-    "remove",
-    "reverse",
-    "sort",
+    "append", "extend", "insert", "clear", "pop", "remove", "reverse", "sort",
 ];
 
 /// Whether import-time module code may mutate a list or tuple bound to `name`.
@@ -2833,25 +2826,22 @@ fn import_time_list_sequence_unsafe(
             unsafe_use = true;
         }
     });
-    unsafe_use
-        || test_decorators_unsafe_list_use(source, statements, name)
+    unsafe_use || test_decorators_unsafe_list_use(source, statements, name)
 }
 
 fn visit_import_time_statements(statements: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
-    visit_statements_while(statements, &mut |statement| {
-        match statement {
-            Stmt::FunctionDef(function) if function.name.starts_with("test") => {
-                visit(statement);
-                false
-            }
-            Stmt::AsyncFunctionDef(function) if function.name.starts_with("test") => {
-                visit(statement);
-                false
-            }
-            _ => {
-                visit(statement);
-                true
-            }
+    visit_statements_while(statements, &mut |statement| match statement {
+        Stmt::FunctionDef(function) if function.name.starts_with("test") => {
+            visit(statement);
+            false
+        }
+        Stmt::AsyncFunctionDef(function) if function.name.starts_with("test") => {
+            visit(statement);
+            false
+        }
+        _ => {
+            visit(statement);
+            true
         }
     });
 }
@@ -2912,7 +2902,11 @@ fn decorator_parametrize_argvalues_names(
 fn statement_unsafe_list_use(statement: &Stmt, name: &str) -> bool {
     match statement {
         Stmt::Assign(assign) => {
-            if assign.targets.iter().any(|target| subscript_store_on_name(target, name)) {
+            if assign
+                .targets
+                .iter()
+                .any(|target| subscript_store_on_name(target, name))
+            {
                 return true;
             }
             assign.targets.iter().any(|target| {
@@ -3045,79 +3039,77 @@ fn class_body_scalar_literals(
 ) -> std::collections::BTreeMap<String, String> {
     let mut literals = std::collections::BTreeMap::new();
     let mut rejected = std::collections::BTreeSet::new();
-    visit_class_body_scope(body, &mut |statement| {
-        match statement {
-            Stmt::Assign(assign) => {
-                if assign.targets.len() != 1 {
-                    for target in &assign.targets {
-                        invalidate_class_body_name(target, &mut literals, &mut rejected);
-                    }
-                    return;
+    visit_class_body_scope(body, &mut |statement| match statement {
+        Stmt::Assign(assign) => {
+            if assign.targets.len() != 1 {
+                for target in &assign.targets {
+                    invalidate_class_body_name(target, &mut literals, &mut rejected);
                 }
-                let target = &assign.targets[0];
-                let Expr::Name(name) = target else {
-                    return;
-                };
-                let key = name.id.to_string();
-                if rejected.contains(&key) {
-                    return;
-                }
-                let value_text = text_for_range(source, assign.value.range());
-                let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
-                    reject_class_body_name(key, &mut literals, &mut rejected);
-                    return;
-                };
-                accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+                return;
             }
-            Stmt::AnnAssign(assign) if assign.simple => {
-                let Expr::Name(name) = assign.target.as_ref() else {
-                    return;
-                };
-                let key = name.id.to_string();
-                if rejected.contains(&key) {
-                    return;
-                }
-                let Some(value) = assign.value.as_deref() else {
-                    reject_class_body_name(key, &mut literals, &mut rejected);
-                    return;
-                };
-                let value_text = text_for_range(source, value.range());
-                let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
-                    reject_class_body_name(key, &mut literals, &mut rejected);
-                    return;
-                };
-                accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+            let target = &assign.targets[0];
+            let Expr::Name(name) = target else {
+                return;
+            };
+            let key = name.id.to_string();
+            if rejected.contains(&key) {
+                return;
             }
-            Stmt::AugAssign(assign) => {
-                invalidate_class_body_name(&assign.target, &mut literals, &mut rejected);
+            let value_text = text_for_range(source, assign.value.range());
+            let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
+                reject_class_body_name(key, &mut literals, &mut rejected);
+                return;
+            };
+            accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+        }
+        Stmt::AnnAssign(assign) if assign.simple => {
+            let Expr::Name(name) = assign.target.as_ref() else {
+                return;
+            };
+            let key = name.id.to_string();
+            if rejected.contains(&key) {
+                return;
             }
-            Stmt::Delete(delete) => {
-                for target in &delete.targets {
+            let Some(value) = assign.value.as_deref() else {
+                reject_class_body_name(key, &mut literals, &mut rejected);
+                return;
+            };
+            let value_text = text_for_range(source, value.range());
+            let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
+                reject_class_body_name(key, &mut literals, &mut rejected);
+                return;
+            };
+            accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+        }
+        Stmt::AugAssign(assign) => {
+            invalidate_class_body_name(&assign.target, &mut literals, &mut rejected);
+        }
+        Stmt::Delete(delete) => {
+            for target in &delete.targets {
+                invalidate_class_body_name(target, &mut literals, &mut rejected);
+            }
+        }
+        Stmt::For(looped) => {
+            invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
+        }
+        Stmt::AsyncFor(looped) => {
+            invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
+        }
+        Stmt::With(with) => {
+            for item in &with.items {
+                if let Some(target) = &item.optional_vars {
                     invalidate_class_body_name(target, &mut literals, &mut rejected);
                 }
             }
-            Stmt::For(looped) => {
-                invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
-            }
-            Stmt::AsyncFor(looped) => {
-                invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
-            }
-            Stmt::With(with) => {
-                for item in &with.items {
-                    if let Some(target) = &item.optional_vars {
-                        invalidate_class_body_name(target, &mut literals, &mut rejected);
-                    }
-                }
-            }
-            Stmt::AsyncWith(with) => {
-                for item in &with.items {
-                    if let Some(target) = &item.optional_vars {
-                        invalidate_class_body_name(target, &mut literals, &mut rejected);
-                    }
-                }
-            }
-            _ => {}
         }
+        Stmt::AsyncWith(with) => {
+            for item in &with.items {
+                if let Some(target) = &item.optional_vars {
+                    invalidate_class_body_name(target, &mut literals, &mut rejected);
+                }
+            }
+        }
+        _ => {}
     });
     literals
 }
@@ -3223,10 +3215,7 @@ fn visit_class_body_scope(body: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
 }
 
 /// `(class_name, attribute)` stores through `self`, `cls`, or `ClassName`.
-pub(super) fn class_attribute_stores(
-    body: &[Stmt],
-    class_name: &str,
-) -> Vec<(String, String)> {
+pub(super) fn class_attribute_stores(body: &[Stmt], class_name: &str) -> Vec<(String, String)> {
     let mut bindings = ScopeBindings::default();
     collect_scope_bindings(body, &mut bindings);
     if bindings.opaque {

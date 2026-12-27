@@ -19,12 +19,10 @@
 //! caller keeps today's unresolved behavior. A case value is kept as source
 //! text; the caller decides whether it is a literal.
 
-use super::module_constants::{
-    PythonModuleNames, body_bound_names, module_sequence_mutated,
-};
+use super::module_constants::{PythonModuleNames, body_bound_names, module_sequence_mutated};
 use super::source_utils::{SourceText, text_for_range};
-use rustpython_parser::ast::Stmt;
 use super::{PythonImport, expr_full_name};
+use rustpython_parser::ast::Stmt;
 use rustpython_parser::ast::{self, Expr, Ranged};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -513,8 +511,7 @@ fn decorator_cases(
     let offset = usize::from(argvalues.range().start());
     let argvalues = match argvalues {
         Expr::Name(name) => {
-            if let (Some(source), Some(statements)) =
-                (scope.module_source, scope.module_statements)
+            if let (Some(source), Some(statements)) = (scope.module_source, scope.module_statements)
                 && module_sequence_mutated(source, statements, name.id.as_str())
             {
                 return None;
