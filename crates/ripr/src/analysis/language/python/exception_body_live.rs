@@ -102,28 +102,41 @@ pub(super) fn statement_is_compound(stmt: &Stmt) -> bool {
 
 /// Statements of `body` that can run before the first statement that may raise.
 pub(super) fn live_body_prefix(body: &[Stmt]) -> &[Stmt] {
-    let end = body
-        .iter()
-        .position(|stmt| !statement_cannot_raise(stmt))
-        .map_or(body.len(), |at| {
-            if truncates_at_first_compound(&body[at]) {
-                at
-            } else {
-                at + 1
+    for (at, stmt) in body.iter().enumerate() {
+        if statement_cannot_raise(stmt) {
+            continue;
+        }
+        if let Some(if_body) = literal_true_if_body(stmt) {
+            // The suite under `if True:` always runs. Scan past it only when
+            // nothing inside can raise; otherwise the prefix stops after it.
+            if body_cannot_raise(if_body) {
+                continue;
             }
-        });
-    &body[..end]
+            return &body[..=at];
+        }
+        if statement_is_compound(stmt) {
+            return &body[..at];
+        }
+        return &body[..=at];
+    }
+    body
 }
 
-/// Whether the first statement that can raise ends the live prefix before the
-/// statement itself, rather than including it (e.g. an `if True:` body runs).
-fn truncates_at_first_compound(stmt: &Stmt) -> bool {
+fn literal_true_if_body(stmt: &Stmt) -> Option<&[Stmt]> {
     if let Stmt::If(if_stmt) = stmt
         && constant_truth(&if_stmt.test) == Some(true)
     {
-        return false;
+        return Some(&if_stmt.body);
     }
-    statement_is_compound(stmt)
+    None
+}
+
+/// Whether every statement in `body` is known not to raise, including through
+/// literal-true `if` suites that always execute.
+fn body_cannot_raise(body: &[Stmt]) -> bool {
+    body.iter().all(|stmt| {
+        statement_cannot_raise(stmt) || literal_true_if_body(stmt).is_some_and(body_cannot_raise)
+    })
 }
 
 /// Whether a call to `callee` appears in the live prefix of an exception

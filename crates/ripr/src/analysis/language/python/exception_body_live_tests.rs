@@ -159,6 +159,15 @@ fn owner_call_under_literal_true_if_in_raises_stays_exposed() -> Check {
 }
 
 #[test]
+fn owner_call_after_literal_true_if_with_only_pass_stays_exposed() -> Check {
+    expect_class(
+        "if True pass then call",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        if True:\n            pass\n        total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
 fn owner_call_first_in_body_stays_exposed_when_later_call_would_not_run() -> Check {
     expect_class(
         "reversed order",

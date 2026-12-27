@@ -85,6 +85,12 @@ fn given_a_raises_body_then_lines_after_the_first_raising_call_are_dead() {
         ),
         vec!["total(2)".to_string()]
     );
+    assert_eq!(
+        dead_text(
+            "def test_a():\n    with pytest.raises(ValueError):\n        if True:\n            pass\n        total(2)\n"
+        ),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
