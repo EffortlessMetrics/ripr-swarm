@@ -83,3 +83,47 @@ fn integer_zero_only() {
     assert!(!is_zero("0.0"));
     assert!(!is_zero("499"));
 }
+
+/// A call beside the strong assertion on a `;`-joined line is read as on its
+/// own line: its result is dropped, so its input shows nothing (#21506).
+#[test]
+fn a_call_joined_to_a_strong_assertion_is_not_observed_by_it() -> Result<(), String> {
+    use super::super::classify::classify_change_with_source;
+    use super::super::owners_tests::{extract_owners, extract_tests};
+    use crate::domain::ExposureClass;
+    use std::path::Path;
+
+    let source = "FREE = 5000\nFLAT = 700\n\n\ndef fee(subtotal):\n    if subtotal >= FREE:\n        return 0\n    return FLAT\n\n\ndef order(subtotal):\n    return subtotal\n";
+    let file = Path::new("shop.py");
+    let owners = extract_owners(file, source);
+    for (body, class) in [
+        (
+            "order(100); assert order(6000) == 6000",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert order(6000) == 6000; assert order(100) == 800",
+            ExposureClass::Exposed,
+        ),
+        (
+            "out = order(100); assert out == 800; assert order(6000) == 6000",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        for body in [body.to_string(), body.replace("; ", "\n    ")] {
+            let test = format!("from shop import order\n\n\ndef test_order():\n    {body}\n");
+            let finding = classify_change_with_source(
+                file,
+                12,
+                "    return subtotal",
+                Some("    return subtotal + fee(subtotal)"),
+                &owners,
+                &extract_tests(Path::new("tests/test_shop.py"), &test),
+                Some(source),
+            )
+            .ok_or("the removed term must produce a finding")?;
+            assert_eq!(finding.class, class, "{body}: {finding:?}");
+        }
+    }
+    Ok(())
+}

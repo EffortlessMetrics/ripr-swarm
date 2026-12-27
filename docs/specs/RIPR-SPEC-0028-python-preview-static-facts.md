@@ -3135,7 +3135,9 @@ before:
 - the file does not use `globals(`, `exec(`, `eval(`, a star import or
   `__getattr__`, or a `setattr` whose target name is not a string;
 - the call is a whole statement of a `test*` function or method, nested blocks
-  included. A call of several lines is alone on them but for a comment. The test
+  included. A call of several lines is alone on them but for a comment. Several
+  statements are not written after `if ready:` or on the first line of a longer
+  statement. The test
   holds no `match` and binds no name that the helper reads from the module;
 - each argument stands where it means the same. A literal can stand anywhere.
   Any other argument can raise, so the helper must read its parameter, and not
@@ -3165,8 +3167,9 @@ is left as written. A rewrite that does not parse is discarded and the original
 source is read.
 
 Statements that `;` joins on one line, by this rewrite or by hand, are read one
-by one when a boundary call's result is looked for: a strong assertion beside a
-bare `total(0)` or `assertIsNotNone(total(0))` observes its own call only.
+by one when the boundary and removed-term rules look for what observes a call: a
+strong assertion beside a bare `total(0)` or `assertIsNotNone(total(0))` observes
+its own call only.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.

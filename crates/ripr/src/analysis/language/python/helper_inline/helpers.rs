@@ -843,6 +843,12 @@ impl Argument {
     }
 }
 
+impl Helper {
+    pub(super) fn writes_several(&self) -> bool {
+        self.statements.len() > 1
+    }
+}
+
 impl Helpers {
     pub(super) fn is_empty(&self) -> bool {
         self.by_scope.is_empty()

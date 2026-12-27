@@ -86,6 +86,8 @@ pub(super) struct PythonOwnerCallValues {
     /// The scalar key literals of each parameter bound to a dict display, as
     /// [`CallRow::dict_keys`] reads them.
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// As [`CallRow::start`].
+    pub(super) start: Option<usize>,
 }
 
 /// The owner calls the boundary rule reads, for another activation rule
@@ -117,6 +119,7 @@ pub(super) fn strong_owner_call_values(
                 .collect(),
             elements: row.elements,
             dict_keys: row.dict_keys,
+            start: row.start,
         })
         .collect();
     Some(rows)

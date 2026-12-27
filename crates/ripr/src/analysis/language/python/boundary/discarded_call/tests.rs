@@ -74,6 +74,10 @@ fn statements_joined_on_one_line_read_as_on_their_own_lines() -> Result<(), Stri
             ExposureClass::Exposed,
         ),
         (
+            "        x = 1; (self.assertEqual([], cache.expire(3, 3)))\n",
+            ExposureClass::Exposed,
+        ),
+        (
             "        x = cache.expire(3, 3); self.assertEqual([], x)\n",
             ExposureClass::Exposed,
         ),

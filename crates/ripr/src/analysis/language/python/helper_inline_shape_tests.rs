@@ -637,3 +637,29 @@ fn helpers_that_multiply_stop_at_the_line_limit() -> Result<(), String> {
     assert!(written.contains("one(); "), "{written}");
     Ok(())
 }
+
+#[test]
+fn several_statements_need_a_line_of_plain_statements() -> Result<(), String> {
+    check(&[
+        (
+            TWICE,
+            "def test_total():\n    if READY: verify(5)\n",
+            "if READY: verify(5)",
+        ),
+        (
+            PLAIN,
+            "def test_total():\n    if READY: verify(5, 1)\n",
+            "if READY: assert total(5) == 1",
+        ),
+        (
+            TWICE,
+            "def test_total():\n    verify(5); run()\n",
+            "out = total(5); assert out; assert out == 1; run()",
+        ),
+        (
+            TWICE,
+            "def test_total():\n    verify(5); run(\n        1)\n",
+            "verify(5); run(|1)",
+        ),
+    ])
+}

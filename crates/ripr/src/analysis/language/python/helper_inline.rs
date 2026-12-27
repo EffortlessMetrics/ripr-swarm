@@ -296,6 +296,13 @@ fn inline_test(
         let line_len = source[line_start..]
             .find('\n')
             .unwrap_or(source.len() - line_start);
+        // Several statements are told apart on a line of plain statements only,
+        // not after `if ready:` or before the first line of a longer one.
+        if helper.writes_several()
+            && !is_plain_line(&source[line_start..(line_start + line_len).max(end)])
+        {
+            return;
+        }
         let grown: usize = edits
             .iter()
             .rev()
@@ -488,6 +495,17 @@ fn handler_names(handlers: &[ast::ExceptHandler]) -> impl Iterator<Item = String
         let ast::ExceptHandler::ExceptHandler(handler) = handler;
         handler.name.as_ref().map(ToString::to_string)
     })
+}
+
+/// Whether `line` parses alone, as statements without a block.
+fn is_plain_line(line: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-line>"), line.trim()) else {
+        return false;
+    };
+    module
+        .body
+        .iter()
+        .all(|stmt| blocks_of(stmt).is_empty() && !matches!(stmt, Stmt::FunctionDef(_)))
 }
 
 fn statement_owns_its_lines(source: &str, start: usize, end: usize) -> bool {

@@ -28,6 +28,7 @@
 //! the verdict to the other rules.
 
 use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
     PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
@@ -714,11 +715,51 @@ fn call_observation(
         return CallObservation::Unclear;
     };
     let strong = strong_admitted_assertions(candidate.test, focus);
+    if let Some(statement) = joined_statement(candidate.test, row.line, row.start) {
+        return joined_call_observation(
+            owner,
+            candidate.test,
+            &strong,
+            (row.line, statement),
+            no_store,
+        );
+    }
     if strong.iter().any(|assertion| assertion.line == row.line) {
         return CallObservation::Observed;
     }
     classify_body_call(owner, candidate.test, &strong, row, no_store)
         .unwrap_or(CallObservation::Unclear)
+}
+
+/// The same for a call whose `statement` shares its line with others: each is
+/// read as if it had a line of its own (#21506).
+fn joined_call_observation(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    (line, statement): (usize, &str),
+    no_store: bool,
+) -> CallObservation {
+    if strong
+        .iter()
+        .any(|assertion| assertion.line == line && makes_assertion(statement, assertion))
+    {
+        return CallObservation::Observed;
+    }
+    let Ok(Mod::Module(module)) = parse(statement, Mode::Module, "<python-joined-call>") else {
+        return CallObservation::Unclear;
+    };
+    if owner_call_count_on_line(statement, owner, test) > 1 {
+        return CallObservation::Unclear;
+    }
+    match module.body.as_slice() {
+        [Stmt::Expr(expr)] if no_store && is_owner_call_expr(&expr.value, owner, test) => {
+            CallObservation::Discarded
+        }
+        // An assertion on the same line stands after the binding it reads.
+        [Stmt::Assign(assign)] => bound_owner_result(assign, owner, test, strong, line - 1),
+        _ => CallObservation::Unclear,
+    }
 }
 
 fn candidate_for_row<'a>(

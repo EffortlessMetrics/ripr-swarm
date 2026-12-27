@@ -76,22 +76,45 @@ fn discards(
             if nested_in_a_block(test, row.line) {
                 return false;
             }
-            let joined = line_start(test, row.line)
-                .map(|(start, text)| (start, joined_statements(text)))
-                .filter(|(_, statements)| statements.len() > 1);
             // The row shows the whole line, or a window of a long one, so the
             // call's own place says which of the statements makes it.
-            let statement = match (&joined, row.start) {
-                (Some((start, statements)), Some(call)) => statements
-                    .iter()
-                    .find(|(range, _)| (start + range.start..start + range.end).contains(&call))
-                    .map(|(_, text)| *text),
-                _ => Some(shown),
-            };
-            statement.is_some_and(|statement| {
-                statement_discards_result(test, row.line, statement, joined.is_some(), returns)
-            })
+            let own = joined_statement(test, row.line, row.start);
+            // The call of `assertRaises(E, owner, 20)` has no place in the body.
+            let joined = own.is_some()
+                || (row.start.is_none()
+                    && line_start(test, row.line)
+                        .is_some_and(|(_, text)| joined_statements(text).len() > 1));
+            statement_discards_result(test, row.line, own.unwrap_or(shown), joined, returns)
         })
+}
+
+/// The statement that makes the call at `start`, when `;` joins it to others
+/// on a line of the test body's own statements.
+pub(in crate::analysis::language::python) fn joined_statement(
+    test: &PythonTest,
+    line: usize,
+    start: Option<usize>,
+) -> Option<&str> {
+    let call = start?;
+    let (line_start, text) = line_start(test, line)?;
+    let statements = joined_statements(text);
+    if statements.len() < 2 || nested_in_a_block(test, line) {
+        return None;
+    }
+    statements
+        .into_iter()
+        .find(|(range, _)| (line_start + range.start..line_start + range.end).contains(&call))
+        .map(|(_, text)| text)
+}
+
+/// Whether `assertion` is the one that `statement` makes, in parentheses or not.
+pub(in crate::analysis::language::python) fn makes_assertion(
+    statement: &str,
+    assertion: &PythonAssertion,
+) -> bool {
+    let bare = |text: &str| text.trim_matches(['(', ')', ' ']).to_string();
+    let text = bare(&assertion.text);
+    !text.is_empty() && bare(statement).contains(&text)
 }
 
 /// Where the line starts in the test's body, and its text.
@@ -190,7 +213,9 @@ fn statement_discards_result(
     // A strong assertion recorded on the line observes the call, whatever
     // the line's text looks like beside it, unless `;` keeps the two apart.
     if test.assertions.iter().any(|assertion| {
-        assertion.line == line && is_strong(assertion) && (!joined || is_the_statement(assertion))
+        assertion.line == line
+            && is_strong(assertion)
+            && (!joined || is_the_statement(assertion) || makes_assertion(statement, assertion))
     }) {
         return false;
     }
