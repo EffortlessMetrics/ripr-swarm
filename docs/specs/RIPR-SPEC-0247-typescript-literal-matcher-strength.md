@@ -640,16 +640,17 @@ changed call's when all of these hold:
   nearest or root `package.json` declares with a version is not read, because
   it cannot import workspace code. It can import the class when the class is a
   package's own; then only React, Preact, Solid, Vue, Testing Library and the
-  runners may be loaded beside it, and files such as styles. A `vi.mock` without a factory beside a
-  `__mocks__` directory, a module the rule cannot find or parse, a
-  specifier or member name computed at run time, `eval`, or more than 192
-  modules refuses the credit.
+  runners may be loaded beside it, and files such as styles. A `vi.mock`
+  without a factory beside a `__mocks__` directory, a module the rule cannot
+  find or parse, a specifier computed at run time, or more than 192 modules
+  refuses the credit. So does `eval` or a member name computed at run time in
+  the test file, the owner's module or the spied class's module.
 
 Rejected: crediting a spy on any object with a method of that name, and
 reading any later `.mockClear()` as a clear of this mock. Both credited tests
 that pass before and after the change.
 
-Not read: runner setup files, a runner config of another name or place and what
+Not read: `eval` in any other module, runner setup files, a runner config of another name or place and what
 a config imports, a wrapper that itself writes the literal,
 another JSX runtime or a mocked one, an element copied into a new object, a
 package name that a bundler config points at workspace code, what a module that an earlier test loads while it
