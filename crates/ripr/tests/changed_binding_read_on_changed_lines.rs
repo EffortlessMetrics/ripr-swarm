@@ -197,9 +197,10 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
         );
         let found = findings_with_patch(&new, &diff)?;
         assert_eq!(
-            found.iter().any(|(_, family, expression)| {
-                *family == ProbeFamily::StaticUnknown && expression.starts_with("let got")
-            }),
+            // `v.replace(3)` has a side-effect finding, on main too.
+            found
+                .iter()
+                .any(|(_, _, expression)| expression.starts_with("let got")),
             kept,
             "{parameters}: {initializer}\n{found:?}"
         );
