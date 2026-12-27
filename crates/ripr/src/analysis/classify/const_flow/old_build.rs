@@ -427,7 +427,7 @@ fn with_tests_of(before: &str, after: &str) -> Option<String> {
                         .is_some_and(|name| name.text() == *module_name)
                         && enclosing(module.syntax()) == around
                 })
-                .filter_map(|module| module.item_list()?.r_curly_token());
+                .filter_map(|module| module.item_list()?.syntax().last_token());
             match (modules.next(), modules.next()) {
                 (Some(brace), None) => brace.text_range().start().into(),
                 _ => continue,
