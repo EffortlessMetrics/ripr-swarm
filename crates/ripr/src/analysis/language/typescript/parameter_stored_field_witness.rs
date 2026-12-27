@@ -116,16 +116,10 @@ pub(crate) fn witnesses(
     {
         return false;
     }
-    let Some(observed) = assertion.observed_expression.as_deref() else {
-        return false;
-    };
-    if !assertion_reads_stored_field(observed, sink, &field.key) {
+    if assertion.observed_expression.is_none() {
         return false;
     }
-    if !test_passes_parameter(test, names, receivers, &sink.parameter) {
-        return false;
-    }
-    call_literals_separate_stored_values(test, assertion, field, owner, names, receivers)
+    owner_call_witnesses_sink(test, assertion, sink, field, owner, names, receivers)
 }
 
 fn property_value_text(line: &str) -> Option<String> {
@@ -262,7 +256,7 @@ fn find_member_stores<'a>(body: &'a str, parameter: &str) -> Vec<MemberStore<'a>
             continue;
         };
         let after_member = after_dot[member.len()..].trim_start();
-        if after_member.starts_with('=') || after_member.starts_with(".push(") {
+        if after_member.starts_with(".push(") || starts_simple_assignment(after_member) {
             let end = body[at..]
                 .find(';')
                 .map_or(body.len() - at, |offset| offset + 1);
@@ -286,41 +280,143 @@ fn member_name(text: &str) -> Option<String> {
     Some(member.to_string())
 }
 
+fn starts_simple_assignment(after_member: &str) -> bool {
+    let mut chars = after_member.chars();
+    match (chars.next(), chars.next()) {
+        (Some('='), Some('=')) => false,
+        (Some('='), _) => true,
+        _ => false,
+    }
+}
+
+/// Call-site argument at the sink parameter index (may differ from the formal name).
+fn call_argument_root(argument: &str) -> Option<String> {
+    let trimmed = argument.trim();
+    let end = trimmed
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
+        .unwrap_or(trimmed.len());
+    let root = trimmed.get(..end)?;
+    if root.is_empty() || !is_plain_identifier(root) {
+        return None;
+    }
+    Some(root.to_string())
+}
+
 fn assertion_reads_stored_field(
     observed: &str,
+    call_root: &str,
     sink: &ParameterStoredFieldSink,
     field_key: &str,
 ) -> bool {
-    let normalized = super::classifier::ts_normalize_bracket_field_reads(observed.trim());
-    let masked = ts_mask_literals_and_comments(&normalized);
-    if !masked.ends_with(&format!(".{field_key}")) {
-        return false;
-    }
-    if !masked.contains("[0]") {
-        return false;
-    }
-    if !ts_references_identifier(&masked, &sink.collection_member) {
-        return false;
-    }
-    let Some(root) = masked.split('.').next() else {
-        return false;
-    };
-    root.trim() == sink.parameter
+    parsed_stored_field_observation(observed, field_key)
+        .is_some_and(|(root, member)| root == call_root && member == sink.collection_member)
 }
 
-fn test_passes_parameter(
+fn parsed_stored_field_observation(observed: &str, field_key: &str) -> Option<(String, String)> {
+    let normalized = super::classifier::ts_normalize_bracket_field_reads(observed.trim());
+    let masked = ts_mask_literals_and_comments(&normalized);
+    let field_suffix = format!(".{field_key}");
+    if !masked.ends_with(&field_suffix) {
+        return None;
+    }
+    let mut rest = masked[..masked.len().saturating_sub(field_suffix.len())].trim_end();
+    if !rest.ends_with("[0]") {
+        return None;
+    }
+    rest = rest[..rest.len().saturating_sub(3)].trim_end();
+    if rest.ends_with("?.") {
+        rest = &rest[..rest.len().saturating_sub(2)];
+    } else if rest.ends_with('.') {
+        rest = &rest[..rest.len().saturating_sub(1)];
+    }
+    let (root, member) = split_root_and_member(rest)?;
+    Some((root, member))
+}
+
+fn split_root_and_member(path: &str) -> Option<(String, String)> {
+    let member = path
+        .rfind("?.")
+        .map(|index| &path[index + 2..])
+        .or_else(|| path.rfind('.').map(|index| &path[index + 1..]))?;
+    if member.is_empty() || !is_plain_identifier(member) {
+        return None;
+    }
+    let root_end = path.len().saturating_sub(member.len());
+    let root = path[..root_end]
+        .trim_end_matches("?.")
+        .trim_end_matches('.')
+        .trim_end_matches('?')
+        .trim();
+    if root.is_empty() || !is_plain_identifier(root) {
+        return None;
+    }
+    Some((root.to_string(), member.to_string()))
+}
+
+fn owner_call_witnesses_sink(
     test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+    sink: &ParameterStoredFieldSink,
+    field: &TypeScriptChangedField,
+    owner: &TypeScriptOwner,
     names: &[&str],
     receivers: &[String],
-    parameter: &str,
 ) -> bool {
+    let Some(sink_param_index) = owner
+        .params
+        .iter()
+        .position(|param| param == &sink.parameter)
+    else {
+        return false;
+    };
+    let (config_param, old_prop, new_prop) = match (
+        value_source_parts(&field.old_value),
+        value_source_parts(&field.value),
+    ) {
+        (Some(left), Some(right)) if left.0 == right.0 => (left.0, left.1, right.1),
+        _ => return false,
+    };
+    let Some(config_index) = owner
+        .params
+        .iter()
+        .position(|param| param == &config_param)
+    else {
+        return false;
+    };
+    let Some(expected) = assertion
+        .expected_value_or_variant
+        .as_deref()
+        .and_then(boolean_literal)
+    else {
+        return false;
+    };
+    let Some(observed) = assertion.observed_expression.as_deref() else {
+        return false;
+    };
     let body = ts_mask_literals_and_comments(&test.body_text);
     names.iter().any(|name| {
         owner_call_arguments(&body, name, receivers)
             .into_iter()
             .any(|args| {
-                args.first()
-                    .is_some_and(|argument| argument.trim() == parameter)
+                let Some(argument) = args.get(sink_param_index) else {
+                    return false;
+                };
+                let Some(call_root) = call_argument_root(argument) else {
+                    return false;
+                };
+                if !assertion_reads_stored_field(observed, &call_root, sink, &field.key) {
+                    return false;
+                }
+                let Some(config_object) = args.get(config_index) else {
+                    return false;
+                };
+                let Some(old_value) = object_bool_property(config_object, &old_prop) else {
+                    return false;
+                };
+                let Some(new_value) = object_bool_property(config_object, &new_prop) else {
+                    return false;
+                };
+                old_value != new_value && (expected == old_value || expected == new_value)
             })
     })
 }
@@ -332,48 +428,6 @@ fn value_source_parts(text: &str) -> Option<(String, String)> {
         return None;
     }
     Some((parameter.to_string(), property.to_string()))
-}
-
-fn call_literals_separate_stored_values(
-    test: &TypeScriptTest,
-    assertion: &TypeScriptAssertion,
-    field: &TypeScriptChangedField,
-    owner: &TypeScriptOwner,
-    names: &[&str],
-    receivers: &[String],
-) -> bool {
-    let (config_param, old_prop, new_prop) = match (
-        value_source_parts(&field.old_value),
-        value_source_parts(&field.value),
-    ) {
-        (Some(left), Some(right)) if left.0 == right.0 => (left.0, left.1, right.1),
-        _ => return false,
-    };
-    let Some(config_index) = owner.params.iter().position(|param| param == &config_param) else {
-        return false;
-    };
-    let Some(expected) = assertion
-        .expected_value_or_variant
-        .as_deref()
-        .and_then(boolean_literal)
-    else {
-        return false;
-    };
-    let body = ts_mask_literals_and_comments(&test.body_text);
-    names.iter().any(|name| {
-        owner_call_arguments(&body, name, receivers)
-            .into_iter()
-            .filter_map(|args| args.get(config_index).map(|argument| argument.to_string()))
-            .any(|config_object| {
-                let Some(old_value) = object_bool_property(&config_object, &old_prop) else {
-                    return false;
-                };
-                let Some(new_value) = object_bool_property(&config_object, &new_prop) else {
-                    return false;
-                };
-                old_value != new_value && (expected == old_value || expected == new_value)
-            })
-    })
 }
 
 fn boolean_literal(text: &str) -> Option<bool> {

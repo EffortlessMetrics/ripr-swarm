@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_parameter_stored_field_20488.rs|Command::new|1|typescript-preview|#20488: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces for valibot-style parameter-stored field witness positives and negative controls; no shell, network, or user-repository mutation.

@@ -127,6 +127,26 @@ fn assign_store_optional_chain_reads_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn renamed_parameter_argument_reads_exposed() -> Result<(), String> {
+    let body = "  const out: any = {};\n  addIssue(out, { abortEarly: false, abortPipeEarly: true });\n  expect(out.issues?.[0].abortPipeEarly).toBe(true);";
+    assert_eq!(
+        class_for("rename-arg", "  dataset.issues = [issue];", body)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_root_on_argument_reads_exposed() -> Result<(), String> {
+    let body = "  const dataset: any = {};\n  addIssue(dataset, { abortEarly: false, abortPipeEarly: true });\n  expect(dataset?.issues?.[0].abortPipeEarly).toBe(true);";
+    assert_eq!(
+        class_for("optional-root", "  dataset.issues = [issue];", body)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
 fn push_store_plain_index_reads_exposed() -> Result<(), String> {
     let body = "  const dataset: any = {};\n  addIssue(dataset, { abortEarly: false, abortPipeEarly: true });\n  expect(dataset.issues[0].abortPipeEarly).toBe(true);";
     assert_eq!(
@@ -155,6 +175,10 @@ fn negative_controls_stay_weakly_exposed() -> Result<(), String> {
         (
             "non-discriminating-matcher",
             "  const dataset: any = {};\n  addIssue(dataset, { abortEarly: false, abortPipeEarly: true });\n  expect(dataset.issues?.[0].abortPipeEarly).toBeDefined();",
+        ),
+        (
+            "split-calls-cross-credit",
+            "  const dataset: any = {};\n  const other: any = {};\n  addIssue(other, { abortEarly: false, abortPipeEarly: true });\n  addIssue(dataset, { abortEarly: true, abortPipeEarly: true });\n  expect(dataset.issues?.[0].abortPipeEarly).toBe(true);",
         ),
     ];
     for (label, body) in rows {
