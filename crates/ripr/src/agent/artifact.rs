@@ -74,9 +74,27 @@ pub(crate) struct RepoExposureArtifactContext {
     /// (`ConfigIdentityRole::Excluded`), and the repair start re-reads the
     /// configuration it runs under.
     pub(crate) repair_start_config: Option<crate::config::RiprConfig>,
+    /// Ids of the seams whose repair start `ripr check` refuses (#22136), read
+    /// at render time only, like `repair_start_config`.
+    pub(crate) refused_repair_starts: std::collections::BTreeSet<String>,
 }
 
 impl RepoExposureArtifactContext {
+    pub(crate) fn with_refused_repair_starts(
+        mut self,
+        refused: &std::collections::BTreeSet<String>,
+    ) -> Self {
+        self.refused_repair_starts = refused.clone();
+        self
+    }
+
+    pub(crate) fn repair_start_gate(&self) -> crate::output::evidence_record::RepairStartVeto<'_> {
+        crate::output::evidence_record::RepairStartVeto::new(
+            self.repair_start_config.as_ref(),
+            Some(&self.refused_repair_starts),
+        )
+    }
+
     pub(crate) fn with_rust_inventory(
         mut self,
         key: Option<&crate::analysis::seam_cache::RepoSeamCacheKey>,
@@ -218,6 +236,7 @@ impl RepoExposureArtifactContext {
             portable_workspace_identity: None,
             analyzed_production_files: None,
             repair_start_config: None,
+            refused_repair_starts: std::collections::BTreeSet::new(),
         })
     }
 }

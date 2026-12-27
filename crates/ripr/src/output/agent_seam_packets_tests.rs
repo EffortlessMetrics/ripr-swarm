@@ -4050,7 +4050,7 @@ fn pilot_packets_withhold_repairs_beside_an_unreadable_skipped_path() -> Result<
         &[],
         None,
         &[limitation],
-        None,
+        None.into(),
     );
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(doc["run_status"], "limited_seam_evidence", "{text}");

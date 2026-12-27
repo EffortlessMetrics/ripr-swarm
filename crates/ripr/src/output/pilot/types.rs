@@ -67,6 +67,8 @@ pub(crate) struct PilotSummaryContext<'a> {
     /// a rerun or a follow-up check carry it, so they read the same range.
     /// `None` when pilot chose the base itself.
     pub(crate) requested_base: Option<&'a str>,
+    /// Ids of the seams whose repair start `ripr check` refuses (#22136).
+    pub(crate) refused_starts: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

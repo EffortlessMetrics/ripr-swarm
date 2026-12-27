@@ -3080,7 +3080,7 @@ fn configured_off_class_or_file_withholds_the_record_repair_start() -> Result<()
     let entry = sample_classified(StageState::Yes, SeamGripClass::WeaklyGripped);
     let command = |config: Option<&crate::config::RiprConfig>| {
         evidence_record_for(&entry, None)
-            .with_repair_start_config(&entry, config)
+            .with_repair_start_gate(&entry, config)
             .canonical_item
             .repair_command
     };
@@ -3115,8 +3115,7 @@ fn configured_off_class_or_file_withholds_the_record_repair_start() -> Result<()
         ),
     ];
     for (label, config) in &withholds {
-        let record =
-            evidence_record_for(&entry, None).with_repair_start_config(&entry, Some(config));
+        let record = evidence_record_for(&entry, None).with_repair_start_gate(&entry, Some(config));
         if record.canonical_item.repair_command.is_some() {
             return Err(format!(
                 "{label}: the record must withhold the repair start"
