@@ -61,7 +61,7 @@ pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
     diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
-pub(crate) use pipeline::{capture_disclosures, emit_disclosure};
+pub(crate) use pipeline::{capture_disclosures, emit_disclosure, with_git_range_input};
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 mod diff_intake_disclosure;
 pub(crate) mod evidence_only;
@@ -270,6 +270,7 @@ pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::seeds_diff_probes;
+pub(crate) use workspace::seeds_repo_seams;
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
@@ -525,7 +526,7 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, file_has_node_test_registration, is_test_file,
+        TsPackageConfidence, file_has_node_test_registration, file_names_node_test, is_test_file,
         resolve_package_discovery, verify_command_for_test_file,
     };
 
@@ -570,13 +571,19 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             package_roots.insert(display_readiness_path(package_root));
         }
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
-        if file_is_test
-            && verify_command_for_test_file(discovery, file, || {
+        if file_is_test {
+            // The same per-file reading as diff verification: `@types/node`
+            // alone names no runner for a file without `node:test` (#20823).
+            let names_node_test = !discovery.node_test_from_typings_only
+                || file_names_node_test(root, &root.join(file));
+            let discovery = discovery.clone().for_test_file(names_node_test);
+            if verify_command_for_test_file(&discovery, file, || {
                 file_has_node_test_registration(root, &root.join(file))
             })
             .is_some()
-        {
-            verify_command_count += 1;
+            {
+                verify_command_count += 1;
+            }
         }
         for limitation in &discovery.limitations {
             match limitation.as_str() {
@@ -1179,6 +1186,17 @@ impl PreviewLanguageAdvisory {
         }
     }
 
+    /// The `why` line machine reports carry for this advisory, analyzed or not:
+    /// one owner for the check JSON and the MCP answers (#20438).
+    pub(crate) fn report_why(&self, language_runs: &[LanguageRun]) -> String {
+        if self.analyzed(language_runs) {
+            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+                .to_string()
+        } else {
+            self.unaudited_why(language_runs)
+        }
+    }
+
     /// Recovery text for a not-enabled advisory whose adapter is not compiled
     /// into this ripr binary, or `None` when the adapter is compiled in (the
     /// `ripr.toml` enablement hint then applies). Text is owned by
@@ -1431,6 +1449,8 @@ pub(crate) struct ChangedLineOwner {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) owner: String,
+    /// First and last line of the owner function's span.
+    pub(crate) owner_lines: (usize, usize),
 }
 
 pub(crate) fn owner_symbols_for_lines(
@@ -1478,6 +1498,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                 file: file.clone(),
                 line: *line,
                 owner: function.id.to_string(),
+                owner_lines: (function.start_line, function.end_line),
             })
         })
         .collect::<Vec<_>>();
@@ -1489,6 +1510,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                     file: file.clone(),
                     line: *line,
                     owner: function.id.to_string(),
+                    owner_lines: (function.start_line, function.end_line),
                 }
             })
         })

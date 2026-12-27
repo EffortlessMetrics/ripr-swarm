@@ -1,0 +1,8 @@
+# #20775: the before commitment is written ahead of attempt.json, so an
+# interrupted repair never leaves a manifest without its commitment.
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/src/app/repair_attempt/tests.rs::a_failed_commitment_write_leaves_no_manifest",
+  "crates/ripr/src/app/repair_attempt/tests.rs::a_written_awaiting_attempt_carries_its_commitment",
+]
