@@ -1670,6 +1670,10 @@ def _self_test_token_spans() -> None:
     tokens = lex(sample)
     assert [(t.kind, sample[t.start : t.end]) for t in tokens] == parts
     assert raw_tokens(sample) == ["/// docs", *(word for _, word in parts[3:])]
+    loads, missed = indirect_loads(
+        "crates/ripr/src/lib.rs", '#[r#path = "first.rs"] mod first; r#include!("second.rs");', "crates/ripr"
+    )
+    assert not missed and loads == {"crates/ripr/src/first.rs", "crates/ripr/src/second.rs"}
     for text, reason in [
         ("/* /* */", "block comment"), ('br##"x"#', "raw string"),
         ('c"unclosed', "string"), ("x\u00a0y", "non-ASCII"),
