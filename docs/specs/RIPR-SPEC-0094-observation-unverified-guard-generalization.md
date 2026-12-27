@@ -822,11 +822,11 @@ spells only in the receiver, the arguments or the path of an owner call does
 not confirm: `V::new` in `assert_eq!(V::new(1, u64::MAX).next(), None)` is
 the test's own input beside a changed `Some(V::new(self.a, b))`. The same
 holds for a number or constant that is the whole changed value (`Some(100)`);
-one operand of a larger value (`subtotal * RATE`) still confirms as an input. Outside
-those inputs, such as on the expected side, the name confirms as before. When the
-changed text compares (`x > LIMIT`), what the test passes the owner still
-confirms, because it names the boundary. The owner's parameter and local names keep the
-rule above. Proof:
+one operand of a larger value (`subtotal * RATE`) still confirms as an input.
+Outside those inputs, such as on the expected side, the name confirms as
+before. When the changed text compares (`x > LIMIT`), what the test passes the
+owner still confirms, because it names the boundary. The owner's parameter and
+local names keep the rule above. Proof:
 `a_constructor_in_the_owner_call_input_does_not_observe_the_tail` and
 `a_test_that_reaches_the_tail_and_pins_it_stays_exposed`.
 
