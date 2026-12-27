@@ -882,11 +882,14 @@ fn declarations_using(
         if uses(&declared.uses) {
             users.push(place(None, thrown(declared, &declared.uses)));
         }
-        if member.is_some()
-            && let Some(parent) = &declared.extends
-            && locals.contains(parent)
+        // A private member is not inherited. One that this class declares again
+        // is, where its own code says `super.a()`.
+        let own = |name: &str| declared.members.iter().find(|(key, _)| key == name);
+        if let Some(name) = member.filter(|name| !name.starts_with('#'))
+            && (declared.extends.as_ref()).is_some_and(|parent| locals.contains(parent))
+            && own(name).is_none_or(|(_, value)| value.properties.contains_key(name))
         {
-            users.push(place(member.map(str::to_string), used.thrown));
+            users.push(place(Some(name.to_string()), used.thrown));
         }
         users.extend(
             declared
@@ -1791,8 +1794,10 @@ fn test_body_kind(names: &[&str], body: &Argument<'_>) -> Option<bool> {
         return None;
     }
     let (params, _) = function_of(body)?;
-    // `each` hands over a row of its table, nothing to assert with.
-    Some(!how.contains(&"each") && (!params.items.is_empty() || params.rest.is_some()))
+    // `each` hands over a row of its table, nothing to assert with, and `for`
+    // a row and then the context.
+    let rows = usize::from(how.contains(&"for"));
+    Some(!how.contains(&"each") && (params.items.len() > rows || params.rest.is_some()))
 }
 
 fn function_of<'e, 'a>(

@@ -39,8 +39,8 @@ not count either, in the spellings listed here:
   the like, the option `{ skip: true }`, or a body that starts with `t.skip()`;
 - one that asserts nothing. A name with `expect`, `assert`, `should`, `check` or
   `verify` in it, a `throw` or a word for an error, a parameter of the test (a
-  row of an `each` table is none), something bound around the test that it
-  calls, and a helper of its file, of a package, of a module that throws or
+  row of an `each` or `for` table is none), something bound around the test that
+  it calls, and a helper of its file, of a package, of a module that throws or
   asserts itself or of an unknown global all count as an assertion;
 - one that only looks at a function on the way: `expect(persist).toBeDefined()`,
   `expect(s.save).toHaveBeenCalled()`, `s.save.mockReturnValue(1)`,
@@ -57,20 +57,21 @@ Code around the tests, such as a hook or a suite, counts. A test that a sibling
 `it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,
 although they do not run. So does a caller that never reaches the function,
 because the walk reads no conditions. So does a function that returns an object,
-whichever member the test calls, and a class whose member under a computed name,
-as `[Symbol.iterator]`, leads to it.
+whichever member the test calls, a class whose member under a computed name, as
+`[Symbol.iterator]`, uses the function, and a subclass that overrides what an
+inherited method calls, or that a test body declares.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), an object used whole (`{ ...base
 }`), what a module assigns to `module.exports` or `exports`, a method that React
-calls on a component class, a method that only a constructor or a field calls, a
-dynamic `import()`, a statement of a source module that declares nothing
-(`app.get("/", ..)`), a `require` inside a hook, a namespace, an object that a
-source module makes from the class (`export const s = new S()`), one from a
-helper file of the tests, a function of the test file that wraps `s.save(n)`,
-and a second way to the function beside one that the test mocks. The walk
-ignores conditions and argument values, so it says only that the code leads
-there. The rule relates no test, credits no oracle and offers no repair. A
-method, a function no tested declaration leads to, and a walk past 4,000
-declarations, 1,500 modules or 200,000 declarations for all changed functions of
-a run keep `no_static_path`.
+calls on a component class, a method that only a constructor, a field, a static
+block or `super.save()` in another method calls, a dynamic `import()`, a
+statement of a source module that declares nothing (`app.get("/", ..)`), a
+`require` inside a hook, a namespace, an object that a source module makes from
+the class (`export const s = new S()`), one from a helper file of the tests, a
+function of the test file that wraps `s.save(n)`, and a second way to the
+function beside one that the test mocks. The walk ignores conditions and
+argument values, so it says only that the code leads there. The rule relates no
+test, credits no oracle and offers no repair. A method, a function no tested
+declaration leads to, and a walk past 4,000 declarations, 1,500 modules or
+200,000 declarations for all changed functions of a run keep `no_static_path`.

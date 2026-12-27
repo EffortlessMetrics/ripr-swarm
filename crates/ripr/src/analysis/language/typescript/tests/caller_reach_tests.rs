@@ -141,6 +141,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "it(\"a\", () => { const at = { s: new Service() }; expect(at.s.calledCount(1)).toBe(2); });",
         "it(\"a\", () => { expect(new Service().checked(1)).toBe(1); });",
         "it(\"a\", () => { expect(new Service().big(1)).toBe(2); });",
+        "class Own extends Service { persist(n: number) { return super.persist(n); } }\nit(\"a\", () => { expect(new Own().persist(1)).toBe(2); });",
         "it(\"a\", () => { expect(new Service().other(new Service())).toBe(2); });",
         "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
         "beforeEach(function () { this.s = new Service(); });\nit(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
@@ -155,6 +156,8 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.plain(1).persist(1)).toBe(1); });",
         "const setup = () => { const repo = { persist: vi.fn() }; return { repo, s: new Service(repo) }; };\nit(\"a\", () => { const at = setup(); at.repo.persist.mockReturnValue(1); expect(at.s.plain(1)).toBe(1); expect(at.repo.persist).toHaveBeenCalledWith(1); expect(at.repo.persist).to.have.been.calledWith(1); expect(at.repo.persist).to.have.been.calledOnce; sinon.assert.notCalled(at.repo.persist); });",
         // A stand-in runs, or nothing does.
+        "class Fake extends Service { persist(n: number) { return n; } }\nit(\"a\", () => { expect(new Fake().persist(1)).toBe(1); });",
+        "class Own extends Service { #own(n: number) { return n; } small(n: number) { return this.#own(n); } }\nit(\"a\", () => { expect(new Own().small(1)).toBe(1); });",
         "let s: any;\nbeforeEach(() => { s = m.get(Service); });\nit(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit.skip(\"a\", () => { expect(s.persist(1)).toBe(2); });it(\"b\", () => { expect(s.plain(1)).toBe(1); });",
@@ -354,7 +357,7 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
 #[test]
 #[rustfmt::skip] // one row per line
 fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
-    let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\nexport const api = { persist: (n: number) => [n].map(width)[0], plain };\nexport const named = { persist };\nexport const value = { persist: persist(1) };\n";
+    let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\nexport const api = { persist: (n: number) => [n].map(width)[0], plain };\nexport const named = { persist };\nexport const value = { persist: persist(1) };\nexport const table = [1].map(width);\n";
     let other = "it(\"is plain\", () => {\n  expect(plain(1)).toBe(1);\n});\n";
     let unknown = ExposureClass::StaticUnknown;
     let gap = ExposureClass::NoStaticPath;
@@ -404,10 +407,13 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
         ("looks-member-by-name", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist).toBeDefined(); });", &gap),
         ("looks-member-value", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(value.persist).toBe(2); });", &unknown),
         ("looks-member-called", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist(1)).toBe(2); });", &unknown),
+        ("looks-value", "import { table } from \"../src/persist\";\nit(\"a\", () => { expect(table).toEqual([2]); });", &unknown),
         ("looks-template", "it.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &unknown),
         ("looks-template-asserts-nothing", "it.each`n\n${1}`(\"a\", ({ n }) => { persist(n); });", &gap),
         ("looks-template-skip", "it.skip.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &gap),
         ("looks-template-skip-suite", "describe.skip.each`n\n${1}`(\"s\", ({ n }) => { it(\"a\", () => { expect(persist(n)).toBe(2); }); });", &gap),
+        ("looks-for-asserts-nothing", "it.for([1])(\"a\", (n) => { persist(n); });", &gap),
+        ("looks-for-context", "it.for([1])(\"a\", (n, t) => { t.is(persist(n), 2); });", &unknown),
         ("looks-each-asserts-nothing", "it.each([1])(\"a\", (n) => { persist(n); });", &gap),
         ("looks-static-type", "it(\"a\", () => { expectTypeOf(persist(1)).toBeNumber(); });", &gap),
     ] {
@@ -425,23 +431,7 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
         )?;
         assert_eq!(&finding.class, expected, "{label}");
     }
-    // A value is computed by the function, so a look at it says something.
-    reached(
-        "looks-value",
-        "src/width.ts",
-        &[
-            ("src/width.ts", CHANGED),
-            (
-                "src/table.ts",
-                "import { width } from \"./width\";\nexport const table = [1].map(width);\n",
-            ),
-            (
-                "test/table.test.ts",
-                "import { expect, it } from \"vitest\";\nimport { table } from \"../src/table\";\nit(\"a\", () => {\n  expect(table).toEqual([2]);\n});\n",
-            ),
-        ],
-        "`test/table.test.ts` uses `table`",
-    )
+    Ok(())
 }
 
 const CAUGHT: &str = "import { width } from \"./width\";\nconst refuse = (n: number) => { throw new RangeError(String([n].map(width)[0])); };\nexport const persist = (n: number) => {\n  try {\n    return refuse(n);\n  } catch (e: any) {\n    return e.message;\n  }\n};\n";
