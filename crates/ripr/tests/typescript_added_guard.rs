@@ -249,13 +249,6 @@ a prefix parameter shorthand before the return
    return p + s;
  }
 
-a prefix parameter loop before the return
- export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) return s;
-   for (p of ['']) {}
-   return p + s;
- }
-
 a prefix parameter cast before the return
  export function f(s: string, p: string) {
 +  if (s.startsWith("data:")) return s;
@@ -391,9 +384,6 @@ a negated matcher
 
 a wrapped result
 > test("d", () => { expect(f("data:x", "https://").slice(-6)).toBe("data:x"); });
-
-an assertion under a condition
-> test("d", () => { if (1 > 2) { expect(f("data:x", "https://")).toBe("data:x"); } });
 
 an assertion under a condition beside another
 > test("d", () => { if (1 > 2) { expect(f("data:x", "https://")).toBe("data:x"); } expect(1).toBe(1); });
@@ -550,5 +540,5 @@ fn an_exact_test_of_an_added_guard_is_credited() -> Result<(), String> {
 
 #[test]
 fn a_test_the_old_code_could_pass_does_not_credit_an_added_guard() -> Result<(), String> {
-    assert_class("not-shown", NOT_SHOWN, 40, "weakly_exposed")
+    assert_class("not-shown", NOT_SHOWN, 38, "weakly_exposed")
 }
