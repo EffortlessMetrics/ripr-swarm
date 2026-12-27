@@ -4910,10 +4910,18 @@ fn repair_callable_evidence(
     // if it returned its value. A test that waits for a promise says it may
     // not, so an index import does not complete that repair. Nor does it after
     // a returned check, where nothing runs.
-    let waits = assertion.error_payload.is_none()
-        && ["await", ".resolves", ".rejects", ".then(", "return expect"]
+    let waits_or_returns = || {
+        let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+        ["await", ".resolves", ".rejects", ".then("]
             .iter()
-            .any(|wait| test.body_text.contains(wait));
+            .any(|wait| body.contains(wait))
+            || body.split("return").skip(1).any(|value| {
+                ["expect", "assert", "t."]
+                    .iter()
+                    .any(|check| value.trim_start().starts_with(check))
+            })
+    };
+    let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test
         .imports_in_file
         .iter()
@@ -4934,7 +4942,7 @@ fn repair_callable_evidence(
                 && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                     // The package's index file hands on the owner's own name.
                     || import.imported.as_deref() == Some(owner.name.as_str())
-                        && !waits
+                        && index_import_completes
                         && reexport_index.resolve_to_owner(
                             test,
                             &import.source,

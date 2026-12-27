@@ -679,7 +679,7 @@ fn no_start_through_the_index_file_where_the_repair_cannot_hold() -> Result<(), 
     };
     let tests = |body: &str| {
         format!(
-            "import {{ expect, test }} from \"vitest\";\nimport {{ area }} from \"../src\";\n\ntest(\"small\", {body}\n}});\n"
+            "import {{ assert, expect, test }} from \"vitest\";\nimport {{ area }} from \"../src\";\n\ntest(\"small\", {body}\n}});\n"
         )
     };
     let small = ["w < 10", "w <= 10"];
@@ -705,6 +705,11 @@ fn no_start_through_the_index_file_where_the_repair_cannot_hold() -> Result<(), 
             false,
             text,
             "async () => {\n  const r = await area(true, 3);\n  expect(r).toBe(3);",
+        ),
+        (
+            false,
+            small,
+            "() => {\n  return /* one */ assert.equal(area(2, 3), 1);",
         ),
     ] {
         let promise = body.starts_with("async");
