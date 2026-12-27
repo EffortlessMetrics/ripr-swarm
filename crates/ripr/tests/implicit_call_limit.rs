@@ -792,6 +792,8 @@ fn a_returned_iterator_not_used_that_way_stays_a_gap() -> Result<(), String> {
         "assert_eq!(std::clock::Clock::day().rev().next(), Some(24));",
         "assert_eq!(std::clock::Clock::new(2).ticks().rev().next(), Some(2));",
         "let mut iter = once(2).rev().take(2);\n        iter = once(2).rev().take(0);\n        assert_eq!(iter.next(), None);",
+        "let mut iter = once(2);\n        iter.from += 2;\n        assert_eq!(iter.rev().next(), None);",
+        "use std::clock as other;\n        assert_eq!(other::Clock::day().rev().next(), Some(24));",
         // `once` is the standard one.
         "assert_eq!(std::iter::once(7).rev().next(), Some(7));",
         // A closure nobody calls.
@@ -1116,8 +1118,8 @@ fn an_own_method_that_runs_instead_keeps_the_gap() -> Result<(), String> {
             "{uses}: {findings:?}"
         );
     }
-    // `Take` folds the iterator inside from the back, and a new `StepBy` asks
-    // for its first item with `next`.
+    // `Take` folds the iterator inside from the back, and a `StepBy` asks
+    // for its first item with `nth(0)`. `Map` has no `nth` of its own.
     let folded = "assert_eq!(steps().take(3).rev().count(), 2);";
     let stepped = "assert_eq!(steps().rev().step_by(2).next(), Some(2));";
     let jump = "fn nth_back(&mut self, _n: usize) -> Option<u32> { Some(9) }";
@@ -1125,7 +1127,13 @@ fn an_own_method_that_runs_instead_keeps_the_gap() -> Result<(), String> {
         ("", folded, true),
         (own, folded, false),
         ("", stepped, true),
-        (jump, stepped, true),
+        (jump, stepped, false),
+        (
+            jump,
+            "assert_eq!(steps().map(|left| left).rev().skip(1).next(), Some(1));",
+            true,
+        ),
+        (own, "assert_eq!(steps().skip(1).rev().count(), 1);", true),
         (
             jump,
             "assert_eq!(steps().step_by(2).rev().next(), Some(9));",

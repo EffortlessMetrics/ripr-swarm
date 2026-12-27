@@ -278,6 +278,20 @@ const ENDS_EARLY: &[&str] = &["map_while", "scan", "take", "take_while", "zip"];
 /// `String` or a set does.
 const MAY_FOLD: &[&str] = &["collect", "extend", "partition", "unzip"];
 
+/// Folds that ask for their first item on its own.
+const ASKS_THEN_FOLDS: &[&str] = &[
+    "max",
+    "max_by",
+    "max_by_key",
+    "min",
+    "min_by",
+    "min_by_key",
+    "reduce",
+];
+
+/// Adapters that pass `nth` and `nth_back` on as they are.
+const PASSES_JUMPS: &[&str] = &["by_ref", "copied", "enumerate", "fuse", "into_iter", "rev"];
+
 /// How deep a `let` of a `let`, or a helper of a helper, is followed.
 const MAX_STEPS: usize = 4;
 
@@ -311,8 +325,9 @@ struct Path {
     jumps: [bool; 2],
     /// So is every item after it.
     jumps_always: [bool; 2],
-    /// The first item is asked for with `next`, and those after it with `nth`.
-    jumps_later: [bool; 2],
+    /// An adapter in between has no `nth` of its own, so a jump outside it asks
+    /// the value for `next`.
+    walks: [bool; 2],
     /// A fold outside asks for one item at a time.
     singly: [bool; 2],
     /// Another iterator of a `chain` is drawn first from this end, as seen
@@ -321,6 +336,17 @@ struct Path {
     back_waits: bool,
     /// An adapter outside a `chain` may end before its far end is reached.
     cut: bool,
+}
+
+impl Path {
+    /// Notes that an adapter asks the iterator inside for `nth` at `end`, only
+    /// for its first item or `always`.
+    fn jump(&mut self, end: usize, always: bool) {
+        if !self.walks[end] {
+            self.jumps[end] = true;
+            self.jumps_always[end] |= always;
+        }
+    }
 }
 
 impl Uses {
@@ -335,20 +361,23 @@ impl Uses {
             return;
         }
         let end = usize::from(back != path.reversed);
-        let to_the_end = EXHAUSTS.contains(&method);
-        self.jumps[end] |= path.jumps[end] || (path.jumps_later[end] && to_the_end);
+        self.jumps[end] |= path.jumps[end];
+        // A `max` asks for one item before it folds the others.
+        let folds = method == "rfold"
+            || (FOLDS.contains(&method)
+                && !(path.jumps_always[end] && ASKS_THEN_FOLDS.contains(&method)));
         // `skip(1).next()` asks the value for `nth` and nothing else. Drawn to
         // the end it goes on with `next`, and so does a fold through `take`.
-        let method = if path.jumps[end]
-            && !FOLDS.contains(&method)
-            && (path.jumps_always[end] || !to_the_end)
-        {
-            if back { "nth_back" } else { "nth" }
-        } else if path.singly[end] && FOLDS.contains(&method) {
-            "next"
-        } else {
-            method
-        };
+        let single = if back { "next_back" } else { "next" };
+        let method =
+            if path.jumps[end] && !folds && (path.jumps_always[end] || !EXHAUSTS.contains(&method))
+            {
+                if back { "nth_back" } else { "nth" }
+            } else if path.singly[end] && folds {
+                single
+            } else {
+                method
+            };
         let method = if path.reversed {
             reversed_method(method)
         } else {
@@ -860,19 +889,30 @@ impl Reader<'_> {
                         // `nth_back`, and a fold from its back then runs the
                         // `rfold` of the iterator inside.
                         "take" => {
-                            path.jumps[far] = true;
-                            path.jumps_always[far] = true;
+                            path.jump(far, true);
                             path.singly[near] = true;
                         }
+                        // Its first item is `nth(0)`.
                         "step_by" => {
-                            path.jumps[far] = true;
-                            path.jumps_always[far] = true;
-                            path.jumps_later[near] = true;
+                            path.jump(near, true);
+                            path.jump(far, true);
                             path.singly = [true; 2];
                         }
-                        "skip" => path.jumps[near] |= !zero,
-                        single if DRAWS_SINGLY.contains(&single) => path.singly = [true; 2],
-                        _ => {}
+                        "skip" => {
+                            if !zero {
+                                path.jump(near, false);
+                            }
+                            path.singly[far] = true;
+                        }
+                        "peekable" => path.walks[far] = true,
+                        other => {
+                            if DRAWS_SINGLY.contains(&other) {
+                                path.singly = [true; 2];
+                            }
+                            if !PASSES_JUMPS.contains(&other) {
+                                path.walks = [true; 2];
+                            }
+                        }
                     }
                     path.back_waits |= name == "chain";
                     node = parent;
@@ -1055,23 +1095,24 @@ impl Reader<'_> {
             .and_then(|pattern| ast::LetStmt::cast(pattern.syntax().parent()?))
     }
 
-    /// Whether the text gives the local `name` another value.
+    /// Whether the text gives the local `name`, or a part of it, another value.
     fn assigns(&self, name: &str) -> bool {
         self.root
             .descendants()
             .filter_map(ast::BinExpr::cast)
             .filter(|both| matches!(both.op_kind(), Some(ast::BinaryOp::Assignment { .. })))
             .filter_map(|both| both.lhs())
-            .any(|target| target.syntax().text() == name)
+            .any(|target| mentions_any(&target.syntax().text().to_string(), &[name]))
     }
 
     /// Whether `path` names an item of another crate, by its first segment or
     /// because the file imports `holder` from one.
     fn is_foreign(&self, path: Option<ast::Path>, holder: &str) -> bool {
         name_is_foreign(holder, self.file, self.index)
-            || path
-                .and_then(first_segment)
-                .is_some_and(|root| crate_is_foreign(&root, self.file, self.index))
+            || path.and_then(first_segment).is_some_and(|root| {
+                crate_is_foreign(&root, self.file, self.index)
+                    || name_is_foreign(&root, self.file, self.index)
+            })
     }
 
     /// Whether the text binds `name` itself, as a local or a nested function.

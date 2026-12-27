@@ -932,13 +932,19 @@ stops before it; a function a macro generates under the same name; a feature
 set on the `mod name;` line of a file, on a module around the method, or by a
 `cfg_attr` in its body; an `async` function whose future is never awaited; a
 test that ends early through a macro of its own or `process::exit`; an
-assertion that stands below the call but above the use; a second impl for `&T`;
-and a collection of the workspace that ignores the items it is given.
+assertion that stands below the call but above the use; a type with its own
+`nth`, `nth_back` or `fold` under adapters that choose between them and `next`
+(`step_by(2).find(..)`, `skip(2).take(5).count()`); a second impl for `&T`; a
+type that a `use other::*` or a `path` dependency brings from outside the
+repository; a value replaced through `std::mem::replace` or whose receiver was
+given another value; and a collection of the workspace that ignores the items
+it is given.
 
 It may also keep a gap for a line that a test does run: when a `take` or `zip`
-after a `chain` does reach its far end, when a `Vec` is collected from the back
-of a type with its own `rfold`, and under a `cfg` such as `unix` that this host
-meets.
+after a `chain` does reach its far end, when a `Vec` is collected from a type
+with its own `fold` or `rfold`, when the type has its own `nth` and an adapter
+that draws items one by one asks for it, and under a `cfg` such as `unix` that
+this host meets.
 
 Measured by editing changed lines of published crates and running their own
 tests. On 12 crates used while writing the rule, it moves 39 lines with a known
