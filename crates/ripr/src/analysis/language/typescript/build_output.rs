@@ -538,9 +538,9 @@ fn build_step(words: &[&str], scripts: &Scripts) -> BuildStep {
     // A development server writes no output.
     let serves = match tool {
         "vite" => !words.contains(&"build"),
-        "webpack" | "rspack" => words[at + 1..]
-            .iter()
-            .any(|word| matches!(*word, "serve" | "server" | "dev" | "s")),
+        "webpack" | "rspack" => words
+            .get(at + 1)
+            .is_some_and(|word| matches!(*word, "serve" | "server" | "dev" | "s")),
         _ => false,
     };
     if serves {

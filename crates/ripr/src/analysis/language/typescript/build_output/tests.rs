@@ -248,6 +248,7 @@ fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<
     let elsewhere = scripts(r#""build":"cd packages/a && tsc""#);
     let by_name = scripts(r#""build":"npm run tsc","tsc":"tsc -p tsconfig.esm.json""#);
     let start = scripts(r#""start":"babel lib -d dist && node dist","test":"node --test""#);
+    let bundle = scripts(r#""bundle":"webpack --env server","test":"tsc && node --test""#);
     let one_dash = scripts(r#""build":"babel lib -d dist && tsc -noEmit""#);
     let references = scripts(r#""build":"tsc -b --verbose packages/a""#);
     let lint = scripts(r#""build":"node build.mjs","tsc":"tsc","test":"tsc && node --test""#);
@@ -338,6 +339,16 @@ fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<
             "start-script",
             vec![("tsconfig.json", INFERRED), ("package.json", &start), index],
             other("start", "babel"),
+        ),
+        // `server` is an option value here, not the command.
+        (
+            "webpack-build",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &bundle),
+                index,
+            ],
+            other("bundle", "webpack"),
         ),
         (
             "one-dash",
