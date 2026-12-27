@@ -274,3 +274,45 @@ fn an_edit_that_may_do_more_than_the_cast_keeps_its_finding() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+fn a_cast_in_a_class_body_runs_before_the_names_below_it() -> Result<(), String> {
+    let head = "from typing import cast\n\n\nclass Rates:\n";
+    let method = "    def rate(self, x):\n";
+    let body = "        return x\n";
+    let tail = "\n\nclass Late:\n    pass\n\n\ndef f(a, b):\n    return a + b\n";
+    for (before, old, new, after, quiet) in [
+        (
+            "",
+            "    rate = 1\n",
+            "    rate = cast(Late, 1)\n",
+            "",
+            false,
+        ),
+        ("", "    rate = 1\n", "    rate = cast(int, 1)\n", "", true),
+        // A default runs with the class body, the body of a method does not.
+        (
+            "",
+            "    def rate(self, x=1):\n",
+            "    def rate(self, x=cast(Late, 1)):\n",
+            body,
+            false,
+        ),
+        (
+            "",
+            "    def rate(self, x=1):\n",
+            "    def rate(self, x=cast(int, 1)):\n",
+            body,
+            true,
+        ),
+        (method, body, "        return cast(Late, x)\n", "", true),
+    ] {
+        let same = [head, before, after, tail].map(|text| (text, text));
+        let [head, before, after, tail] = same;
+        let found = findings_between(&[head, before, (old, new), after, tail])?;
+        if (found == 0) != quiet {
+            return Err(format!("{old:?} -> {new:?}: {found} findings"));
+        }
+    }
+    Ok(())
+}

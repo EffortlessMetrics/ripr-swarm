@@ -176,6 +176,8 @@ struct Statement<'s> {
     first: usize,
     last: usize,
     indent: &'s str,
+    /// Outside every function: at the top level or in a class body.
+    runs_at_import: bool,
     tokens: Vec<Token<'s>>,
 }
 
@@ -196,6 +198,8 @@ fn statements(source: &str) -> Option<Vec<Statement<'_>>> {
     let mut found = Vec::new();
     let mut tokens: Vec<Token<'_>> = Vec::new();
     let mut span: Option<(usize, usize)> = None;
+    // The indents of the functions around the statement.
+    let mut functions: Vec<usize> = Vec::new();
     for result in lex(source, Mode::Module) {
         let (tok, range) = result.ok()?;
         match tok {
@@ -204,10 +208,21 @@ fn statements(source: &str) -> Option<Vec<Statement<'_>>> {
                 if let Some((start, end)) = span.take() {
                     let first = line_of(start);
                     let line_start = line_starts.get(first - 1).copied().unwrap_or_default();
+                    let indent = source.get(line_start..start)?;
+                    functions.retain(|function| *function < indent.len());
+                    let runs_at_import = functions.is_empty();
+                    if tokens
+                        .iter()
+                        .take(2)
+                        .any(|token| matches!(token.tok, Tok::Def))
+                    {
+                        functions.push(indent.len());
+                    }
                     found.push(Statement {
                         first,
                         last: line_of(end.saturating_sub(1)),
-                        indent: source.get(line_start..start)?,
+                        indent,
+                        runs_at_import,
                         tokens: std::mem::take(&mut tokens),
                     });
                 }
@@ -303,7 +318,7 @@ impl CastNames {
     fn reading(&self, statement: &Statement<'_>) -> Reading<'_> {
         Reading {
             names: self,
-            at_top_level: statement.indent.is_empty(),
+            runs_at_import: statement.runs_at_import,
         }
     }
 }
@@ -311,7 +326,7 @@ impl CastNames {
 /// Reads the casts of one statement.
 struct Reading<'n> {
     names: &'n CastNames,
-    at_top_level: bool,
+    runs_at_import: bool,
 }
 
 impl Reading<'_> {
@@ -458,9 +473,9 @@ impl Reading<'_> {
         if GENERIC_TYPES.contains(&name) {
             return bindings == 0;
         }
-        // Top-level code may run before a name below it is bound, and a name
-        // bound only under `if TYPE_CHECKING:` is not there at run time.
-        !self.at_top_level
+        // Code that runs at import may run before a name below it is bound,
+        // and a name bound only under `if TYPE_CHECKING:` is never there.
+        !self.runs_at_import
             && bindings == 1
             && self.names.body.iter().any(|stmt| {
                 count_bindings(std::slice::from_ref(stmt), name) == 1
