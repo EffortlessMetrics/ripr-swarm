@@ -4906,9 +4906,10 @@ fn repair_callable_evidence(
     let Some(observed) = assertion.observed_expression.as_deref() else {
         return Vec::new();
     };
-    // Only a rejection check that names what is thrown gets a repair with the
-    // `await` it needs; the others are spelled as if the call were synchronous
-    // (#20219), so an index import does not complete them.
+    // The repair beside a `.resolves` check is spelled as if the call were
+    // synchronous, and the one beside a bare `.rejects.toThrow()` holds an
+    // `await` that a returned check has no room for. An index import does not
+    // complete either.
     let waits_unnamed = assertion.error_payload.is_none()
         && sources
             .and_then(|files| files.get(&test.file))
