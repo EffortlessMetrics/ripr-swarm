@@ -50,6 +50,13 @@ const NUMBER: &str = "pub fn own(x: i64, s: &str) -> i64 {
 }
 ";
 
+const LEAST_REMAINDER: &str = "pub fn own(x: i8) -> String {
+    if x < 0 {
+        return format!(\"{}[[-|_]]\", x % -1);
+    }
+    String::new()
+}
+";
 const NEGATED: &str = "pub fn own(x: i64, flag: bool) -> bool {
     !(x [[>|>=]] 100) && flag
 }
@@ -123,6 +130,19 @@ const ROWS: &[Row<'_>] = &[
         GUARDED,
         "let n = std::process::id() as i64;\n    assert_eq!(own(n, \"ab\"), \"ab-101\");",
         false,
+    ),
+    // `i8::MIN % -1` panics on both versions; one above it does not.
+    row(
+        "least_remainder",
+        LEAST_REMAINDER,
+        "assert_eq!(own(-128), \"0-\");",
+        false,
+    ),
+    row(
+        "remainder",
+        LEAST_REMAINDER,
+        "assert_eq!(own(-127), \"0-\");",
+        true,
     ),
     // Both versions return one text for this call.
     row(
@@ -577,18 +597,42 @@ fn a_workspace_to_string_method_leaves_the_exit_unread() -> Result<(), String> {
     Ok(())
 }
 
-/// `format!` is another macro where the owner is declared.
+/// `format!` is another macro where the owner is declared, also when only the
+/// old line calls it.
 #[test]
 fn a_rebound_format_macro_leaves_the_exit_unread() -> Result<(), String> {
-    let rows = [row(
-        "guarded",
-        GUARDED,
-        "assert_eq!(own(101, \"ab\"), \"ab-101\");",
-        true,
-    )];
-    let beside = "macro_rules! format {\n    ($($t:tt)*) => { String::new() };\n}\n";
-    let classes = classes("own_format", &rows, beside)?;
-    let found = classes.get("guarded").ok_or("no finding")?;
-    assert!(!found.contains(&ExposureClass::Exposed), "{found:?}");
+    let removed = "pub fn own(x: i64, s: &str) -> String {
+    if x > 100 {
+        return [[format!(\"{s}-old\")|String::from(s)]];
+    }
+    String::new()
+}
+";
+    let rows = [
+        row(
+            "guarded",
+            GUARDED,
+            "assert_eq!(own(101, \"ab\"), \"ab-101\");",
+            true,
+        ),
+        row(
+            "removed",
+            removed,
+            "assert_eq!(own(101, \"ab\"), \"ab\");",
+            true,
+        ),
+    ];
+    let rebound = "macro_rules! format {\n    ($($t:tt)*) => { String::from(\"ab\") };\n}\n";
+    for (name, beside, credited) in [("std_format", "", true), ("own_format", rebound, false)] {
+        let classes = classes(name, &rows, beside)?;
+        for row in ["guarded", "removed"] {
+            let found = classes.get(row).ok_or("no finding")?;
+            assert_eq!(
+                found.contains(&ExposureClass::Exposed),
+                credited,
+                "{name} {row}: {found:?}"
+            );
+        }
+    }
     Ok(())
 }

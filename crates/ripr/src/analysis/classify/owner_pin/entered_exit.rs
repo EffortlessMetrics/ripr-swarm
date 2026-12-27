@@ -129,7 +129,9 @@ impl EnteredExit {
         change.after.standard_conversions = standard;
         (change.after.leaves_on(expression)
             && super::plain_guard_owner(owner, index)
-            && !super::owner_trusted_macro_may_be_rebound(owner, index)
+            && [owner.body.as_str(), &change.old_line]
+                .iter()
+                .all(|code| !super::trusted_macro_may_be_rebound_in(code, owner, index))
             && standard_names::keep_their_meaning(owner, index))
         .then_some(change)
     }
@@ -466,7 +468,11 @@ impl Run<'_> {
                     ArithOp::Sub => left.checked_sub(right)?,
                     ArithOp::Mul => left.checked_mul(right)?,
                     ArithOp::Div => left.checked_div(right)?,
-                    ArithOp::Rem => left.checked_rem(right)?,
+                    // `MIN % -1` panics where `MIN / -1` does.
+                    ArithOp::Rem => {
+                        self.integer(left.checked_div(right)?)?;
+                        left.checked_rem(right)?
+                    }
                     _ => return None,
                 })
             }

@@ -48,6 +48,7 @@ fn what_the_reader_cannot_run_has_no_answer() {
     for (body, why) in [
         ("{ x + 100 }", "overflow of the parameter's type"),
         ("{ x / 0 }", "division by zero"),
+        ("{ (x - 114 - 114) % -1 }", "the least value modulo -1"),
         ("{ let x = 1; x }", "a local"),
         ("{ if x > 100 { return 2; } }", "no tail"),
         ("{ other(x) }", "a call"),
@@ -60,6 +61,11 @@ fn what_the_reader_cannot_run_has_no_answer() {
         let own = format!("fn own(x: i8) -> i8 {body}");
         assert_eq!(returned(&own, "own(100)"), None, "{why}");
     }
+    assert_eq!(
+        returned("fn own(x: i8) -> i8 { (x - 114 - 113) % -1 }", "own(100)"),
+        Some(Value::Int(0)),
+        "one above the least value"
+    );
     assert_eq!(
         returned("fn own(x: i8) -> i8 { x }", "own(200)"),
         None,

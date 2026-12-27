@@ -14541,7 +14541,13 @@ fn is_bounded_macro(name: &str) -> bool {
 /// shares a crate root with the owner's file; a file with no established
 /// module context shares every crate (fails closed).
 fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    let masked = mask_comments_and_strings(&owner.body);
+    trusted_macro_may_be_rebound_in(&owner.body, owner, index)
+}
+
+/// [`owner_trusted_macro_may_be_rebound`] for the macros `code` invokes where
+/// `owner` stands: a line the diff removes from it, for one.
+fn trusted_macro_may_be_rebound_in(code: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let masked = mask_comments_and_strings(code);
     let names: BTreeSet<&str> = macro_invocations(&masked)
         .into_iter()
         .map(|(name, _)| name)
