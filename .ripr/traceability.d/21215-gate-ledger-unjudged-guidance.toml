@@ -1,0 +1,6 @@
+# Guidance findings the supplied gap ledger has no record for never read pass (#21215).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/check_guidance_parity.rs::guidance_findings_missing_from_the_gap_ledger_never_read_pass",
+]

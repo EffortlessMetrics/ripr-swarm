@@ -58,6 +58,7 @@ mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
 mod source_traceability;
+mod spec_addenda;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -117,6 +118,7 @@ mod ripr_agent_disposition;
 mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
+mod staged_clippy;
 mod termination_qualification;
 #[cfg(test)]
 mod test_binary;
@@ -6924,6 +6926,7 @@ fn check_spec_format() -> Result<(), String> {
             ));
         }
     }
+    violations.extend(spec_addenda::spec_addenda_violations(Path::new("."))?);
 
     finish_policy_report(
         PolicyReportSpec {
@@ -6935,6 +6938,7 @@ fn check_spec_format() -> Result<(), String> {
                 "Update the spec to match docs/SPEC_FORMAT.md.",
                 "Use docs/templates/SPEC_TEMPLATE.md for new behavior specs.",
                 "Keep planned specs explicit when implementation mapping is not available yet.",
+                "Name an addendum docs/specs/RIPR-SPEC-NNNN.d/<pr-or-issue>-<slug>.md and start it with `# RIPR-SPEC-NNNN addendum: <change>`.",
             ],
             rerun_command: "cargo xtask check-spec-format",
             exception_template: None,
@@ -15637,6 +15641,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
     ];
 
+    /// #20854: an expected value moves only when the diff changes a production
+    /// declaration, and a test file of its own may shadow that declaration's
+    /// name. The layout authority stays `is_test_file`; the modules decide no
+    /// role of their own.
+    const MOVED_EXPECTATION_CONSUMERS: [&str; 2] = [
+        "crates/ripr/src/analysis/classify/reveal/moved_expectation.rs",
+        "crates/ripr/src/analysis/diff/moved_declarations.rs",
+    ];
+
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
     // Such a file is test code as a whole, exactly like the interior of the
@@ -15693,7 +15706,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
                 "{file} re-derives source role with `{pattern}` outside the producer modules\n  owner: {owner}\n  reason: #3534 - consumers receive typed role facts; path, attribute, and string heuristics may not become role authorities"
             ));
         }
-        if scanned.contains("is_test_file(") && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str()) {
+        if scanned.contains("is_test_file(")
+            && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
+            && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
+        {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"
             ));
@@ -16504,6 +16520,10 @@ fn check_doc_artifacts_with_unregistered_baseline(
     let mut unregistered: Vec<(String, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        // `RIPR-SPEC-NNNN.d` is a spec's addenda directory, not another spec.
+        if path.is_dir() {
+            continue;
+        }
         if let Some(spec_id) = spec_id_from_path(&path)
             && !registered.contains(&spec_id)
         {
@@ -18509,6 +18529,10 @@ fn require_index_mentions_files_in(
             continue;
         };
         if excluded_names.contains(&name) {
+            continue;
+        }
+        // A spec addendum takes its spec's index row (docs/SPEC_FORMAT.md).
+        if spec_addenda::is_addendum_path(&path) {
             continue;
         }
         if !index.contains(name) {

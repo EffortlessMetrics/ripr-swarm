@@ -79,6 +79,23 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "static model does not yet trace; if\n  none does, add co-located tests that observe the changed behavior.",
         new: "static model does not yet trace;\n  tests through the public API cannot close ripr's tracing limitation, so add a test only if an\n  independent check (for example running the real tests) confirms none does.",
     },
+    // #21410: the `mocked_module` text no longer claims that the changed code
+    // itself is mocked. The step is pinned plain and with its line wrap.
+    WordingMigration {
+        issue: 21410,
+        old: "A mocked module replaces the real implementation, so a passing test may not observe the actual changed behavior.",
+        new: "A related test replaces a module with a mock, so a passing test may not observe the actual changed behavior.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.",
+        new: "Assert the exact result that the mocked data should give, or, if the mock replaces the changed code itself, add a test that runs the real code.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the\n    real implementation, with no mock replacing the changed module, and assert on its result; no\n    actionable repair packet is emitted",
+        new: "Assert the exact result\n    that the mocked data should give, or, if the mock replaces the changed code itself, add a test\n    that runs the real code; no actionable repair packet is emitted",
+    },
     // #17363: a startable preview finding read from a bare `--diff` names the
     // missing base instead of the incomplete-packet reason.
     WordingMigration {
