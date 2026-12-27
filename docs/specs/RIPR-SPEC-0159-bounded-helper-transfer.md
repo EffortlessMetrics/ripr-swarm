@@ -68,6 +68,14 @@ can only hint that a caller "may lead here" without changing anything.
   multi-site caller higher up keeps the chain stopped below it, so the
   single-site wrapper hops there still bind, and a test caller keeps relating
   directly.
+- Several reached callers (#21668): when tests enter the owner through more
+  than one production function, the first in source order stands with its hop
+  marked `multi_site`, so it carries reach and binds no value. Tests through
+  the other callers stay unrelated. This too holds only directly above the
+  owner, and not where a test or test helper calls the owner itself.
+- A call that names its types (`add::<u8>(x)`) is read as the plain call
+  (#21668). Type arguments with a block, an arrow or a line break keep the
+  "not statically splittable" stop.
 - On resolution, a test that calls any resolved hop's caller relates
   to the helper-owned probe (`RelationReason::HelperOwnerCall`): the
   reach, observation, and oracle stages see the same related tests a
@@ -817,7 +825,7 @@ close that gap, both reach-only and both fail-closed:
   "not statically splittable" stop. The hop is reach only: it carries the
   module-qualified provenance, so it forwards no result and a finding cannot
   become `exposed` through it. A callee that a second reached caller also
-  enters keeps the multi-caller stop.
+  enters keeps the multi-caller stop when either caller is test code.
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
