@@ -79,6 +79,24 @@ The plan answers:
 Use `comment-publish-plan.md` for review. Use the JSON only when debugging the
 workflow or feeding another controlled publisher.
 
+## What A Comment Says
+
+The visible part of a comment names the missing check, then, as far as RIPR
+knows them, the function, the test file to edit, a related test to follow and
+the assertion shape, then the command that starts the repair. The full card is
+folded below:
+
+```text
+**ripr: missing boundary assertion** — Add one focused boundary assertion for `200 (equality boundary)`.
+
+- Function: `discount`
+- Test file: `tests/t.rs`
+- Related test to follow: `discount_big` at `tests/t.rs:3`
+- Assertion shape: `assert_eq!(discount(/* boundary input where total >= 200 */), /* expected */)`
+
+Start the repair: `ripr agent repair --root . --seam-id 2377220e7659a12e --phase before`
+```
+
 ## What Can Publish
 
 The publisher can post only from `comments[]` in `comments.json`.
@@ -95,6 +113,10 @@ It must never post:
 The default cap is three publishable comments. If more recommendations exist,
 the overflow remains visible in the plan and PR summary instead of becoming
 review-thread noise.
+
+The review report itself lists at most ten recommendations. When RIPR found
+more, the review text and the summary comment say how many more were left out
+of every report. Fix the listed ones and push again to see more.
 
 ## Dedupe And Upsert
 
@@ -126,8 +148,12 @@ in place to one line:
 The comment keeps its place in the review thread, so the history stays
 readable. If the gap is reported again, the comment gets its repair card back.
 RIPR rewrites a comment this way only when the analysis completed, it left no
-changed seam unjudged or out of the report, and the gap is absent from the
-whole review report. A gap that is still listed but not
+finding out of the report (over an item limit or time budget), it could judge
+every seam in the function the comment sits in, and the gap is absent from the
+whole review report. Code RIPR cannot judge in another function, changed or
+not, does not hold the comment open. A comment outside any function the pull
+request changes stays open while the report holds any seam RIPR could not
+judge, because RIPR cannot tell whether that seam is the comment's own. A gap that is still listed but not
 posted inline this run (over the cap, summary-only, suppressed) keeps its
 comment as it is, and so does a comment GitHub marked outdated.
 

@@ -154,7 +154,7 @@ runs:
         # first-parent commit strictly between this head and main as one group
         # ahead. Missing or non-linear evidence stays unknown rather than
         # weakening the exact-ref result already established above.
-        chain=$(git rev-list --first-parent -n 66 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        chain=$(git rev-list --first-parent -n 258 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
         [ "$(printf '%s\n' "$chain" | sed -n 2p)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
         api_reads=$((api_reads + 1))
         timeout --kill-after=1s 5s gh api --hostname github.com --method GET \
@@ -177,7 +177,7 @@ runs:
         [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
         ahead=$(printf '%s\n' "$chain" | awk -v main="$main" '
           NR == 1 || found { next }
-          $0 == main { found = 1; next }
+          $0 "" == main "" { found = 1; next }
           { print }
           END { exit !found }
         ') || unknown main_not_in_chain
@@ -234,7 +234,7 @@ runs:
         # The native base is this group's parent: the head of the group directly
         # ahead, or main for the first group. Every first-parent commit between
         # this head and main is the head of one group ahead.
-        chain=$(git rev-list --first-parent -n 66 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        chain=$(git rev-list --first-parent -n 258 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
         [ "$(printf '%s\n' "$chain" | sed -n 2p)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
         frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-queue-ahead.XXXXXX") || unknown capture_unavailable
         trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
@@ -244,42 +244,114 @@ runs:
           [ "$(wc -c < "$frame")" -le 4194304 ] || return 1
           jq -e 'type == "object"' "$frame" >/dev/null 2>&1
         }
+        # Decode a single UTF-8 frame before selecting rows. A hidden newer
+        # run or repeated key must never make an old failure authoritative.
+        observe() {
+          python3 -I - "$frame" "$@" 2>/dev/null <<'PY'
+        import json, re, sys
+
+        def require(ok):
+            if not ok:
+                raise ValueError("ambiguous queue response")
+
+        def unique(pairs):
+            row = dict(pairs)
+            require(len(row) == len(pairs))
+            return row
+
+        def number(n):
+            return type(n) is int and 0 < n < 2**53
+
+        def rows(field):
+            page, count = data[field], data["total_count"]
+            require(type(count) is int and 0 <= count < 2**53)
+            expected = min(count, 100) if field == "workflow_runs" else count
+            require(type(page) is list and len(page) == expected <= 100)
+            return page
+
+        def candidates(ahead):
+            latest, seen = {}, set()
+            for run in rows("workflow_runs"):
+                key, head = run["id"], run["head_sha"]
+                require(number(key) and key not in seen and re.fullmatch("[a-f0-9]{40}", head))
+                seen.add(key)
+                branch, event = run["head_branch"], run["event"]
+                require(isinstance(branch, str) and branch and isinstance(event, str) and event)
+                if branch.startswith("gh-readonly-queue/main/"):
+                    require(re.fullmatch("gh-readonly-queue/main/pr-[1-9][0-9]*-[a-f0-9]{40}", branch))
+                state, result = run["status"], run["conclusion"]
+                if state == "completed":
+                    require(isinstance(result, str) and result)
+                else:
+                    require(state in ("queued", "in_progress", "waiting", "requested", "pending") and result is None)
+                # Consider the newest record before testing its route or result.
+                if head in ahead and (head not in latest or key > latest[head]["id"]):
+                    latest[head] = run
+            failed = sorted((r["conclusion"] != "failure", head, r["id"])
+                            for head, r in latest.items() if r["event"] == "merge_group"
+                            and r["head_branch"].startswith("gh-readonly-queue/main/pr-")
+                            and r["conclusion"] in ("failure", "cancelled"))
+            for _, head, key in failed[:2]:
+                # A rerun shares the run URL. The latest check need not belong
+                # to the failed attempt, so keep ordinary proof in that case.
+                run = latest[head]
+                require(number(run["run_attempt"]) and run["run_attempt"] == 1)
+                require(number(run["check_suite_id"]))
+                print(head, key, run["check_suite_id"])
+
+        def failed_result(head, run, suite, name, repo):
+            page = rows("check_runs")
+            require(all(isinstance(c["name"], str) and c["name"].strip() for c in page))
+            matched = [c for c in page if c["name"] == name]
+            if len(matched) != 1:
+                return False
+            check = matched[0]
+            if (check["head_sha"] != head or check["app"]["slug"] != "github-actions"
+                    or check["status"] != "completed" or check["conclusion"] != "failure"):
+                return False
+            require(number(check["app"]["id"]) and check["app"]["id"] == 15368)
+            prefix = re.escape("https://github.com/" + repo + "/actions/runs/")
+            job = re.fullmatch(prefix + "([1-9][0-9]*)/job/([1-9][0-9]*)", check["details_url"])
+            require(job and number(int(job[1])) and number(int(job[2])))
+            if job[1] != run:
+                return False
+            observed = check["check_suite"]["id"]
+            require(number(observed) and str(observed) == suite)
+            return True
+
+        with open(sys.argv[1], encoding="utf-8") as stream:
+            data = json.load(stream, object_pairs_hook=unique, parse_constant=lambda _: require(False))
+        mode = sys.argv[2]
+        if mode == "main":
+            require(data["ref"] == "refs/heads/main" and data["object"]["type"] == "commit")
+            head = data["object"]["sha"]
+            require(re.fullmatch("[a-f0-9]{40}", head))
+            print(head)
+        elif mode == "runs":
+            candidates(set(sys.argv[3].splitlines()))
+        elif mode == "result":
+            print("failed" if failed_result(*sys.argv[3:]) else "open")
+        PY
+        }
         read_api "repos/$QUEUE_REPOSITORY/git/ref/heads/main" || unknown main_read_failed
-        main=$(jq -r 'if .ref == "refs/heads/main" and .object.type == "commit" then .object.sha else error("ref") end' "$frame" 2>/dev/null) || unknown invalid_main_ref
+        main=$(observe main) || unknown invalid_main_ref
         [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
-        # Main further back than 64 groups, or not on this chain, is not judged.
+        # Inspect at most 256 groups ahead plus this head and main.
         ahead=$(printf '%s\n' "$chain" | awk -v main="$main" 'NR == 1 || found { next } $0 "" == main "" { found = 1; next } { print } END { exit !found }') || unknown main_not_in_chain
         [ -n "$ahead" ] || { report clear no_group_ahead; exit 0; }
-        ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
         # One page of the newest queue runs covers the live window; an older
         # failed run is simply not seen and the existing proof continues.
         read_api "repos/$QUEUE_REPOSITORY/actions/workflows/routed-rust.yml/runs?event=merge_group&per_page=100" || unknown runs_read_failed
-        candidates=$(jq -r --argjson ahead "$ahead_json" '
-          if (.workflow_runs | type) != "array" then error("not a run collection") else .workflow_runs end |
-          map(select(type == "object" and .event == "merge_group" and
-            (.id | type == "number") and (.head_sha as $sha | $ahead | index($sha) != null) and
-            (.head_branch | type == "string" and startswith("gh-readonly-queue/main/pr-")))) |
-          group_by(.head_sha) | map(max_by(.id)) |
-          map(select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))) |
-          sort_by(if .conclusion == "failure" then 0 else 1 end) | .[:2][] | "\(.head_sha) \(.id)"
-        ' "$frame" 2>/dev/null) || unknown invalid_run_collection
+        candidates=$(observe runs "$ahead") || unknown invalid_run_collection
         [ -n "$candidates" ] || { report clear no_finished_failure_ahead; exit 0; }
         # Only the newest run of a group counts: a newer run still in progress
         # has no required result yet, and the older failed one would be read.
         # A run can fail or be cancelled while its required result is absent,
         # cancelled or green. Only that result, failed in that run, is conclusive.
-        while read -r sha run; do
-          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$run" =~ ^[1-9][0-9]*$ ]] || unknown invalid_run_collection
+        while read -r sha run suite; do
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$run" =~ ^[1-9][0-9]*$ && "$suite" =~ ^[1-9][0-9]*$ ]] || unknown invalid_run_collection
           read_api "repos/$QUEUE_REPOSITORY/commits/$sha/check-runs?filter=latest&per_page=100" || unknown result_read_failed
-          verdict=$(jq -r --arg sha "$sha" --arg run "$run" --arg name "$QUEUE_RESULT_NAME" --arg repo "$QUEUE_REPOSITORY" '
-            if (.check_runs | type) != "array" or .total_count != (.check_runs | length) then error("partial") else .check_runs end |
-            map(select(.name == $name)) |
-            if length == 1 and .[0].head_sha == $sha and .[0].app.slug == "github-actions" and
-              .[0].status == "completed" and .[0].conclusion == "failure" and
-              (.[0].details_url | type == "string" and
-                startswith("https://github.com/" + $repo + "/actions/runs/" + $run + "/job/"))
-            then "failed" else "open" end
-          ' "$frame" 2>/dev/null) || unknown invalid_result_collection
+          verdict=$(observe result "$sha" "$run" "$suite" "$QUEUE_RESULT_NAME" "$QUEUE_REPOSITORY") || unknown invalid_result_collection
           if [ "$verdict" = failed ]; then
             report failed "required_result_failed_ahead:$sha:run_$run"
             echo "::error::Group $sha ahead of this composition failed its required result (run $run); this composition cannot land and the next proof phase is withheld." || true

@@ -118,8 +118,8 @@ questions, not new wording, heading, or badge-count gates.
 - [ ] Server archive checksums match the manifest.
 - [ ] Trigger dependent marketplace and crates.io publication only after verifying
       the GitHub Release assets. Dependent workflows must consume the right set.
-- [ ] `publish-extension.yml` uses the rebuilt VSIX, not an older artifact attached
-      to the same release.
+- [ ] `publish-extension.yml` is dispatched with the authorized `vsix_sha256`, so it
+      publishes the VSIX on this release and no other build.
 
 ## When something slips
 

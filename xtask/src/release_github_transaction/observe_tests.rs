@@ -7,7 +7,7 @@ use super::model::{
     WithheldChannels, subject_inventory_sha256,
 };
 use super::observe::{
-    GitHubRead, ProvenanceCheck, Response, names_subject, observe, parse_included,
+    GitHubRead, ProvenanceCheck, Response, names_subject, observe, parse_included, release_exists,
 };
 use super::plan::{AuthorizedSubject, Decision, Step, StopKind, VerifiedAuthorization, decide};
 use crate::blind_journey::sha256_hex;
@@ -739,4 +739,29 @@ fn the_request_names_one_workflow_in_its_repository_and_one_full_ref() -> Result
         "EffortlessMetrics/ripr/.github/workflows/publish-server.yaml".to_string();
     assert_eq!(tagged.violations(), Vec::<String>::new());
     Ok(())
+}
+
+#[test]
+fn a_missing_release_counts_only_in_a_readable_repository() {
+    let release = format!("repos/{REPO}/releases/tags/{TAG}");
+    let repository = format!("repos/{REPO}");
+    let ask = |repo: (u16, Value), answer: u16| {
+        let mut api = Scripted::default();
+        api.json(&repository, repo.0, repo.1);
+        api.json(&release, answer, json!({}));
+        release_exists(&mut api, REPO, TAG)
+    };
+    let readable = || (200, json!({"full_name": REPO}));
+    assert_eq!(ask(readable(), 404), Ok(false));
+    assert_eq!(ask(readable(), 200), Ok(true));
+    assert_eq!(
+        ask(readable(), 503),
+        Err(format!("GET {release} answered HTTP 503"))
+    );
+    let unreadable = Err(format!("GET {repository} did not answer that repository"));
+    assert_eq!(ask((404, json!({})), 404), unreadable);
+    assert_eq!(
+        ask((200, json!({"full_name": "Other/repo"})), 404),
+        unreadable
+    );
 }

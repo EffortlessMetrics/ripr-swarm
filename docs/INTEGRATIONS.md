@@ -255,13 +255,14 @@ command. `instant` indexes the changed files plus the parent module files that
 declare them, so it can miss tests that live elsewhere, such as integration
 tests under `tests/`. In a crate whose boundary test sits in `tests/`,
 the default mode reported that edit as `exposed` and `instant` reported
-`no_static_path`. Keep the push hook (`ripr check --committed`) on the default
+`static_unknown` (`rust_transitive_reach_unresolved`). Keep the push hook (`ripr check --committed`) on the default
 mode so the branch gets the fuller check before it leaves your machine.
 
 ## GitLab CI and other hosted CI
 
 `ripr init --ci gitlab` generates an advisory `.gitlab-ci.yml` job for merge
-requests. The hand-written alternative below also keeps a SARIF file.
+requests. A development build of ripr pins a release that cannot run that job;
+read the [guide](ADOPTING_IN_CI.md#gitlab-merge-requests) first. The hand-written alternative below also keeps a SARIF file.
 Install the prebuilt archive, verify its checksum, run, keep the report.
 Replace `0.11.0` with the release you pin. The archive name is the one the
 release workflow publishes; 0.11.0 assets must exist first (see
