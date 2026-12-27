@@ -2,6 +2,11 @@
 //! `RIPR_GIT_TIMEOUT`. A FIFO `.gitattributes` makes `git status` block; the
 //! probe used a fixed one-minute deadline, so `RIPR_GIT_TIMEOUT=2 ripr doctor`
 //! still waited 60 s.
+//!
+//! #22208: when the index entry is newer than a tracked file's mtime, `git
+//! status` trusts `stat` and may skip opening `.gitattributes`, so the FIFO
+//! never blocks. The test backdates tracked files before commit and rewrites
+//! one after commit so content comparison is required.
 
 // `mkfifo` is POSIX-only.
 #![cfg(unix)]
@@ -52,6 +57,14 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
         .map_err(|error| error.to_string())?;
+    // Racily-clean index timestamps (#22208): without a post-commit change,
+    // `git status` may never open `.gitattributes` when these mtimes predate
+    // the index.
+    run(
+        &root,
+        "touch",
+        &["-d", "10 seconds ago", "Cargo.toml", "src/lib.rs"],
+    )?;
     run(&root, "git", &["init", "-q", "-b", "main"])?;
     run(&root, "git", &["add", "-A"])?;
     run(
@@ -68,6 +81,8 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
         ],
     )?;
     run(&root, "mkfifo", &[".gitattributes"])?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn g() {}\n")
+        .map_err(|error| error.to_string())?;
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&root)
