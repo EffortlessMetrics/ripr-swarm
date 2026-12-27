@@ -668,6 +668,50 @@ pub enum StaticLimitKind {
     /// selection, not a coverage claim, and no repair packet is offered.
     /// See RIPR-SPEC-0229 / #15320.
     RustComputedArmInput,
+    /// A constrained Go file has no configured build context, so ripr cannot determine
+    /// whether the file participates.
+    GoBuildContextUnresolved,
+    /// The Go module or workspace graph is incomplete, so ripr cannot establish the
+    /// package identity or dependency edge.
+    GoModuleGraphUnresolved,
+    /// The call uses a Go interface method, and ripr cannot establish which concrete
+    /// implementation it invokes.
+    GoInterfaceDispatch,
+    /// The call uses a Go function or method value, and ripr cannot establish which
+    /// function body it invokes.
+    GoFunctionValue,
+    /// The Go source refers to C through cgo, and ripr cannot trace behavior across
+    /// that boundary.
+    GoCgoBoundary,
+    /// The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked
+    /// implementation.
+    GoAssemblyOrLinkname,
+    /// The observation depends on a goroutine or channel, and ripr cannot trace the
+    /// changed value to the observer.
+    GoConcurrencyObserver,
+    /// The Go table row or subtest cannot be identified statically, so ripr cannot
+    /// establish which case is selected.
+    GoDynamicTableOrSubtest,
+    /// The package has a non-transparent or unresolved `TestMain` that may skip,
+    /// filter or repeat `m.Run`.
+    GoTestmainGate,
+    /// The configured build context excludes the changed Go file, so ripr cannot
+    /// analyze its behavior in that context.
+    GoExcludedByContext,
+    /// The Go helper or public-API chain exceeds the two-call-edge bound, or traversal
+    /// stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches
+    /// the changed owner.
+    GoTransitiveHelperUnresolved,
+    /// Custom or unresolved go-cmp options, a reachable `Equal` method on a compared
+    /// or nested type, or an unresolved compared type prevent ordinary equality
+    /// semantics.
+    GoCustomCmpOptions,
+    /// Internal and external Go tests in one package directory share the selected
+    /// runtime name, so `-json` events cannot be attributed to either variant.
+    GoTestVariantAmbiguous,
+    /// The selected Go analysis target has no established compatible test runner or
+    /// execution wrapper.
+    GoTestRunnerUnavailable,
 }
 
 impl StaticLimitKind {
@@ -757,6 +801,20 @@ impl StaticLimitKind {
             }
             StaticLimitKind::TestActivationUnresolved => "test_activation_unresolved",
             StaticLimitKind::RustComputedArmInput => "rust_computed_arm_input",
+            StaticLimitKind::GoBuildContextUnresolved => "go_build_context_unresolved",
+            StaticLimitKind::GoModuleGraphUnresolved => "go_module_graph_unresolved",
+            StaticLimitKind::GoInterfaceDispatch => "go_interface_dispatch",
+            StaticLimitKind::GoFunctionValue => "go_function_value",
+            StaticLimitKind::GoCgoBoundary => "go_cgo_boundary",
+            StaticLimitKind::GoAssemblyOrLinkname => "go_assembly_or_linkname",
+            StaticLimitKind::GoConcurrencyObserver => "go_concurrency_observer",
+            StaticLimitKind::GoDynamicTableOrSubtest => "go_dynamic_table_or_subtest",
+            StaticLimitKind::GoTestmainGate => "go_testmain_gate",
+            StaticLimitKind::GoExcludedByContext => "go_excluded_by_context",
+            StaticLimitKind::GoTransitiveHelperUnresolved => "go_transitive_helper_unresolved",
+            StaticLimitKind::GoCustomCmpOptions => "go_custom_cmp_options",
+            StaticLimitKind::GoTestVariantAmbiguous => "go_test_variant_ambiguous",
+            StaticLimitKind::GoTestRunnerUnavailable => "go_test_runner_unavailable",
         }
     }
 
@@ -1001,6 +1059,64 @@ impl StaticLimitKind {
                  test already asserts an exact value on the owner's result, so the missing piece \
                  is the arm selection, not an assertion. This is a named limitation, not a \
                  coverage claim."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "A constrained Go file has no configured build context, so ripr cannot determine \
+                 whether the file participates."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "The Go module or workspace graph is incomplete, so ripr cannot establish the package \
+                 identity or dependency edge."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "The call uses a Go interface method, and ripr cannot establish which concrete \
+                 implementation it invokes."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "The call uses a Go function or method value, and ripr cannot establish which \
+                 function body it invokes."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "The Go source refers to C through cgo, and ripr cannot trace behavior across that \
+                 boundary."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked \
+                 implementation."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "The observation depends on a goroutine or channel, and ripr cannot trace the changed \
+                 value to the observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "The Go table row or subtest cannot be identified statically, so ripr cannot \
+                 establish which case is selected."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "The package has a non-transparent or unresolved `TestMain` that may skip, filter \
+                 or repeat `m.Run`, so ripr cannot establish how its tests run."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "The configured build context excludes the changed Go file, so ripr cannot analyze \
+                 its behavior in that context."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "The Go helper or public-API chain exceeds the two-call-edge bound, or traversal \
+                 stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches \
+                 the changed owner."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or \
+                 nested type, or an unresolved compared type prevent ordinary equality semantics."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Internal (`package foo`) and external (`package foo_test`) tests in one package \
+                 directory share the selected runtime name, so `-json` events cannot be attributed \
+                 to either variant."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "The selected analysis target has no established compatible test runner or \
+                 execution wrapper, so ripr cannot establish that its tests can run."
             }
         }
     }
