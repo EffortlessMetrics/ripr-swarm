@@ -4330,7 +4330,9 @@ body. All of this must be read:
 
 1. the changed line is in the first argument of `new Response(body, init)` or
    `Response.json(body, init)`, returned by the owner itself, and nothing else
-   in the owner differs;
+   in the owner differs. Other owners in the file may change too, as long as
+   every edit in the file replaces a line in place; a file with an added or a
+   removed line of code keeps its reading;
 2. `init` is absent or an object literal without a spread or a computed key,
    and its `status` is absent or a number from 200 to 599 other than 204, 205
    and 304, which refuse a body;
@@ -4342,9 +4344,11 @@ body. All of this must be read:
    be left out are literals;
 4. `Response` is the global in the owner's file and in the related test files,
    and other sources use it only as a type, a constructor or for its static
-   methods. No source takes every export of the owner's module at once in a
-   form the scan recognises (`import * as`, `export *`, `require`, `import(..)`,
-   `importActual`, `import.meta.glob`). A file the scan does not read (a setup
+   methods. No source takes every export of the owner's module, or of a module
+   that re-exports the owner by name (`export { load } from "./m"`), at once in
+   a form the scan recognises (`import * as`, `export *`, `require`,
+   `import(..)`, `importActual`, `import.meta.glob`), whether by its path or by
+   the name of its package. A file the scan does not read (a setup
    file inside a package, a test under `build/`) and a module path computed at
    run time are not covered;
 5. every use of the owner in the workspace is an assertion that compares
@@ -4356,7 +4360,9 @@ body. All of this must be read:
    helper, a local, another test or another source, keeps the reading, and so
    does a status compared inside a `.then((r) => { .. })` block.
 
-Any other shape keeps its reading. Not covered: a status held in a local before
+Any other shape keeps its reading. Not covered: a test file that mocks a module
+(`vi.mock`), an `export default` owner, an owner whose name another file also
+spells (a second route's `GET`, a comment), a status held in a local before
 it is compared, methods, subclasses such as `NextResponse`, and a `Response`
 held in a local before it is returned. Owner:
 `typescript/response_body_guard.rs`, applied after the ladder in

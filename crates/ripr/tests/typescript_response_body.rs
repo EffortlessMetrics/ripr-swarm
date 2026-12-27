@@ -40,6 +40,25 @@ fn reading_beside(
     assertion: &str,
     files: &[(&str, &str)],
 ) -> Result<(String, String), String> {
+    // An arrow that ends in `=>` has its body, and nothing else, on line 2.
+    let close = if open.ends_with("=>") { "" } else { "}" };
+    let module = |line: &str| format!("{open}\n  {line}\n{close}\n");
+    let found = findings(&module(old), &module(new), "load", assertion, files)?;
+    found
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no finding for {new}"))
+}
+
+/// The class and the missing-evidence text of every finding, in line order,
+/// for a module that only has lines replaced in place.
+fn findings(
+    old: &str,
+    new: &str,
+    imported: &str,
+    assertion: &str,
+    files: &[(&str, &str)],
+) -> Result<Vec<(String, String)>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let workspace = Workspace(std::env::temp_dir().join(format!(
         "ripr-response-body-{}-{}",
@@ -47,32 +66,36 @@ fn reading_beside(
         NEXT.fetch_add(1, Ordering::Relaxed)
     )));
     let root = &workspace.0;
-    // An arrow that ends in `=>` has its body, and nothing else, on line 2.
-    let close = if open.ends_with("=>") { "" } else { "}" };
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(
         root,
         "package.json",
         "{\"name\":\"demo\",\"scripts\":{\"test\":\"vitest run\"},\"devDependencies\":{\"vitest\":\"*\"}}\n",
     )?;
-    write_file(root, "src/m.ts", &format!("{open}\n  {new}\n{close}\n"))?;
+    write_file(root, "src/m.ts", new)?;
     write_file(
         root,
         "test/m.test.ts",
         &format!(
-            "import {{ expect, it }} from 'vitest';\nimport {{ load }} from '../src/m';\n\nit('answers', async () => {{\n  {assertion}\n}});\n"
+            "import {{ expect, it }} from 'vitest';\nimport {{ {imported} }} from '../src/m';\n\nit('answers', async () => {{\n  {assertion}\n}});\n"
         ),
     )?;
     for (path, text) in files {
         write_file(root, path, text)?;
     }
-    write_file(
-        root,
-        "change.diff",
-        &format!(
-            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n {open}\n-  {old}\n+  {new}\n {close}\n"
-        ),
-    )?;
+    let count = new.lines().count();
+    assert_eq!(old.lines().count(), count, "lines are only replaced");
+    let mut diff = format!(
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{count} +1,{count} @@\n"
+    );
+    for (old, new) in old.lines().zip(new.lines()) {
+        diff.push_str(&if old == new {
+            format!(" {new}\n")
+        } else {
+            format!("-{old}\n+{new}\n")
+        });
+    }
+    write_file(root, "change.diff", &diff)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -90,11 +113,21 @@ fn reading_beside(
     }
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let finding = &report["findings"][0];
-    let class = finding["classification"]
-        .as_str()
-        .ok_or_else(|| format!("no finding in {report}"))?;
-    Ok((class.to_string(), finding["missing"].to_string()))
+    let mut found = Vec::new();
+    for finding in report["findings"].as_array().into_iter().flatten() {
+        let class = finding["classification"]
+            .as_str()
+            .ok_or_else(|| format!("no class in {finding}"))?;
+        let line = finding["probe"]["line"]
+            .as_u64()
+            .ok_or_else(|| format!("no line in {finding}"))?;
+        found.push((line, class.to_string(), finding["missing"].to_string()));
+    }
+    found.sort();
+    Ok(found
+        .into_iter()
+        .map(|(_, class, missing)| (class, missing))
+        .collect())
 }
 
 const LOAD: &str = "export async function load(n: number): Promise<Response> {";
@@ -248,6 +281,113 @@ fn a_body_read_in_any_form_keeps_the_reading() -> Result<(), String> {
         let (class, missing) = reading_beside(LOAD, OLD, NEW, status, &[(path, text)])?;
         assert_eq!(class, "exposed", "{path}: {missing}");
     }
+    Ok(())
+}
+
+/// A module that re-exports the owner by name hands it to whoever takes that
+/// module whole, who can then read the body without naming the owner.
+#[test]
+fn a_body_read_through_an_index_file_keeps_the_reading() -> Result<(), String> {
+    let status = "expect((await load(2)).status).toBe(200);";
+    let index = ("src/index.ts", "export { load } from './m';\n");
+    let (class, missing) = reading_beside(LOAD, OLD, NEW, status, &[index])?;
+    assert_eq!(class, "weakly_exposed", "the index file alone: {missing}");
+    let all = |taking: &str| {
+        format!(
+            "import {{ expect, it }} from 'vitest';\n{taking}\nit('all', async () => {{ for (const f of Object.values(api)) expect(await (await f(2)).text()).toContain('6'); }});\n"
+        )
+    };
+    for taking in [
+        "import * as api from '../src/index';",
+        "import * as api from '../src';",
+        "const api = await import('../src/index.js');",
+        "import * as api from 'demo';",
+    ] {
+        let (class, missing) = reading_beside(
+            LOAD,
+            OLD,
+            NEW,
+            status,
+            &[index, ("test/all.test.ts", &all(taking))],
+        )?;
+        assert_eq!(class, "exposed", "{taking}: {missing}");
+    }
+    let outer = ("src/api/public.ts", "export { load } from '../index';\n");
+    let taking = all("import * as api from '../src/api/public';");
+    let files = [index, outer, ("test/all.test.ts", taking.as_str())];
+    let (class, missing) = reading_beside(LOAD, OLD, NEW, status, &files)?;
+    assert_eq!(class, "exposed", "two steps: {missing}");
+    // Another package's namespace says nothing about this one.
+    let other = all("import * as api from 'other';");
+    let files = [index, ("test/all.test.ts", other.as_str())];
+    let (class, missing) = reading_beside(LOAD, OLD, NEW, status, &files)?;
+    assert_eq!(class, "weakly_exposed", "another package: {missing}");
+    Ok(())
+}
+
+/// Each owner is judged by its own edit, so a second changed handler or a
+/// changed constant in the file does not restore the credit.
+#[test]
+fn another_replaced_line_in_the_file_does_not_restore_the_credit() -> Result<(), String> {
+    let status = "expect((await load(2)).status).toBe(200);";
+    let other = "export async function other(n: number): Promise<Response> {";
+    let handlers = |by: &str| {
+        format!(
+            "{LOAD}\n  return new Response(\"total \" + n * {by});\n}}\n{other}\n  return new Response(\"sum \" + n * {by});\n}}\n"
+        )
+    };
+    for (second, expected) in [
+        (
+            "expect((await other(2)).status).toBe(200);",
+            "weakly_exposed",
+        ),
+        (
+            "expect(await (await other(2)).text()).toBe('sum 6');",
+            "exposed",
+        ),
+    ] {
+        let assertions = format!("{status}\n  {second}");
+        let found = findings(
+            &handlers("2"),
+            &handlers("3"),
+            "load, other",
+            &assertions,
+            &[],
+        )?;
+        let classes: Vec<&str> = found.iter().map(|(class, _)| class.as_str()).collect();
+        assert_eq!(classes, ["weakly_exposed", expected], "{second}: {found:?}");
+    }
+    let beside_constant = |version: &str, line: &str| {
+        format!("export const VERSION = {version};\n{LOAD}\n  {line}\n}}\n")
+    };
+    let found = findings(
+        &beside_constant("1", OLD),
+        &beside_constant("2", NEW),
+        "load",
+        status,
+        &[],
+    )?;
+    assert!(
+        found
+            .iter()
+            .any(|(class, missing)| class == "weakly_exposed"
+                && missing.contains("only changes the body of the `Response`")),
+        "{found:?}"
+    );
+    // Two edits of one owner are not judged one at a time.
+    let twice = |by: &str| {
+        format!(
+            "{LOAD}\n  const k = n * {by};\n  return new Response(\"total \" + k * {by});\n}}\n"
+        )
+    };
+    let found = findings(&twice("2"), &twice("3"), "load", status, &[])?;
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|(_, missing)| !missing.contains("only changes the body of the `Response`")),
+        "{found:?}"
+    );
     Ok(())
 }
 

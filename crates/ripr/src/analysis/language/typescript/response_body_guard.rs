@@ -368,14 +368,10 @@ pub(super) fn only_body_free_members_read(
     root: &Path,
 ) -> Option<String> {
     let text_of = |file: &Path| sources.get(file).map(String::as_str);
-    let own_module = owner.file.with_extension("");
     if !names_the_global_response(text_of(&owner.file)?)
         || !candidates
             .iter()
             .all(|candidate| text_of(&candidate.test.file).is_some_and(names_the_global_response))
-        || sources.values().any(|source| {
-            may_replace_the_global_response(source) || takes_the_whole_module(source, &own_module)
-        })
     {
         return None;
     }
@@ -398,7 +394,7 @@ pub(super) fn only_body_free_members_read(
         }
         body_free_member(&candidate.test.file, observed, &callees)
     };
-    super::returned_literal_pin_guard::owner_result_reaches_only(
+    let confined = super::returned_literal_pin_guard::owner_result_reaches_only(
         owner,
         candidates,
         |candidate, assertion| member(candidate, assertion).is_some(),
@@ -406,8 +402,18 @@ pub(super) fn only_body_free_members_read(
         sources,
         alias_map,
         root,
-    )
-    .then(|| {
+    ) && {
+        // Last, because these read every source: only an owner whose tests
+        // already satisfy the rest pays for them.
+        let modules = modules_that_export(owner, sources, root);
+        !sources.values().any(|source| {
+            may_replace_the_global_response(source)
+                || modules
+                    .iter()
+                    .any(|module| takes_the_whole_module(source, module))
+        })
+    };
+    confined.then(|| {
         let members: std::collections::BTreeSet<String> = candidates
             .iter()
             .flat_map(|candidate| {
@@ -444,17 +450,56 @@ fn own_response(source: &str) -> bool {
     })
 }
 
-/// Whether this source takes every export of `module` (its path without the
-/// extension) at once: `import * as api`, `export *`, `require(..)`,
-/// `import(..)`, `importActual(..)` or a glob of modules. It can then call the
-/// owner without naming it.
-fn takes_the_whole_module(source: &str, module: &Path) -> bool {
+/// A module that hands the owner out.
+struct ExportingModule {
+    /// Its path without the extension.
+    path: PathBuf,
+    /// The `name` of the package it belongs to.
+    package: Option<String>,
+}
+
+/// The owner's module and every module that re-exports the owner by name, as
+/// `export { load } from "./m"` does. A module that passes one of these on with
+/// `export *` takes it whole, which [`takes_the_whole_module`] refuses itself.
+fn modules_that_export(
+    owner: &TypeScriptOwner,
+    sources: &std::collections::HashMap<PathBuf, String>,
+    root: &Path,
+) -> Vec<ExportingModule> {
+    sources
+        .iter()
+        .filter(|(_, source)| {
+            super::returned_literal_pin_guard::plain_reexport_mentions(source, &owner.name) > 0
+        })
+        .map(|(file, _)| file)
+        .chain([&owner.file])
+        .map(|file| ExportingModule {
+            path: file.with_extension(""),
+            package: package_name(root, file),
+        })
+        .collect()
+}
+
+/// The `name` in the nearest `package.json` above `file`, up to `root`.
+fn package_name(root: &Path, file: &Path) -> Option<String> {
+    let relative = file.strip_prefix(root).unwrap_or(file);
+    let manifest = relative.ancestors().skip(1).find_map(|directory| {
+        std::fs::read_to_string(root.join(directory).join("package.json")).ok()
+    })?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+    manifest["name"].as_str().map(str::to_string)
+}
+
+/// Whether this source takes every export of `module` at once: `import * as
+/// api`, `export *`, `require(..)`, `import(..)`, `importActual(..)` or a glob
+/// of modules. It can then call the owner without naming it.
+fn takes_the_whole_module(source: &str, module: &ExportingModule) -> bool {
     let name_of = |path: &Path| {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
     };
-    let name = name_of(module);
-    let directory = module.parent().and_then(name_of);
+    let name = name_of(&module.path);
+    let directory = module.path.parent().and_then(name_of);
     let index = name.as_deref() == Some("index");
     // Each quoted text is the odd part between two quotes of one kind.
     let names_module = |rest: &str| {
@@ -463,6 +508,15 @@ fn takes_the_whole_module(source: &str, module: &Path) -> bool {
         };
         let quote = &rest[open..=open];
         let specifier = rest[open + 1..].split(quote).next().unwrap_or_default();
+        // `@acme/api` or one of its subpaths, whose files only the package's
+        // own `exports` name.
+        if module.package.as_deref().is_some_and(|package| {
+            specifier
+                .strip_prefix(package)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) {
+            return true;
+        }
         let last = specifier
             .trim_end_matches('/')
             .rsplit('/')
@@ -479,7 +533,9 @@ fn takes_the_whole_module(source: &str, module: &Path) -> bool {
             })
             .map_or(last, |(stem, _)| stem);
         name.as_deref() == Some(stem)
-            || index && (directory.as_deref() == Some(stem) || matches!(last, "" | "." | ".."))
+            || index
+                && (directory.as_deref() == Some(stem)
+                    || matches!(last, "" | "." | ".." | "@" | "~"))
     };
     source.contains("import.meta.glob")
         || [

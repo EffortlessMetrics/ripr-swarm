@@ -12849,8 +12849,10 @@ fn classify_resolved_owner_once(
         .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
         .flatten()
         .filter(already_expected);
+    // Aligned edits of other owners in the file do not change what this one
+    // returns, so one replacement in the owner is enough.
     let body_free_members = (strong_oracle_present
-        && context.single_line_replacement
+        && (context.single_line_replacement || context.single_owner_replacement)
         && !context.cross_module_fan_in_limited
         && context.collection_member_scan.workspace_read_complete
         && matches!(

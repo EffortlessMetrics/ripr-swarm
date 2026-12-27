@@ -480,7 +480,7 @@ fn loads_an_undiscovered_path(text: &str) -> bool {
 /// Mentions of `name` in plain re-exports: a member of an `export { .. }
 /// from ..` list that keeps the name, and the path of that list or of an
 /// `export * from ..` (`./isPromise.js` for a file named after its export).
-fn plain_reexport_mentions(text: &str, name: &str) -> usize {
+pub(super) fn plain_reexport_mentions(text: &str, name: &str) -> usize {
     let in_path = |after: &str| {
         let Some(rest) = after.trim_start().strip_prefix("from") else {
             return 0;
