@@ -98,6 +98,54 @@ fn a_call_that_raises_at_an_exit_or_chain_does_not_run_the_line_below() -> Resul
     Ok(())
 }
 
+/// Beside a raising call, every other call must be shown to leave at a loop,
+/// `match` or `while` exit (#20142): a call only not shown to get past one
+/// keeps the credit it had.
+#[test]
+fn a_raising_call_beside_a_loop_or_match_exit() -> Result<(), String> {
+    let below = |exit: &str| {
+        format!("def size_of(size, top):\n{exit}    if top > 3:\n        return 2\n    return 7\n")
+    };
+    let for_exit = below("    for item in size:\n        return item\n");
+    let match_exit = below("    match size:\n        case 'a':\n            return 1\n");
+    let while_exit =
+        "def size_of(size, top):\n    while size > top:\n        return 1\n    return 7\n";
+    let raises = |call: &str| format!("    with pytest.raises(TypeError):\n        {call}\n");
+    for (owner, raising, leaving, passing) in [
+        (
+            for_exit.as_str(),
+            "size_of([], 'x')",
+            "size_of([1], 1) == 1",
+            "size_of(list(''), 1) == 7",
+        ),
+        (
+            match_exit.as_str(),
+            "size_of('b', 'x')",
+            "size_of('a', 1) == 1",
+            "size_of('b', 1) == 7",
+        ),
+        (
+            while_exit,
+            "size_of('a', 5)",
+            "size_of(9, 5) == 1",
+            "size_of(4, 5) == 7",
+        ),
+    ] {
+        let raising = raises(raising);
+        assert_class(
+            owner,
+            &format!("{raising}    assert {leaving}\n"),
+            ExposureClass::WeaklyExposed,
+        )?;
+        assert_class(
+            owner,
+            &format!("{raising}    assert {passing}\n"),
+            ExposureClass::Exposed,
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn an_exit_whose_first_operand_is_false_raises_nothing() -> Result<(), String> {
     let owner =

@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_whose_guard_comparison_raises_does_not_run_the_arm",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_changed_line_that_can_raise_is_still_behind_a_raising_guard",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_that_raises_at_an_exit_or_chain_does_not_run_the_line_below",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raising_call_beside_a_loop_or_match_exit",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_exit_whose_first_operand_is_false_raises_nothing",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raise_no_comparison_shows_keeps_credit",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raising_call_beside_an_unread_path_keeps_credit",
