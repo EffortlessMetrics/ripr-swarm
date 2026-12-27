@@ -29,6 +29,7 @@ tests = [
   "crates/ripr/tests/python_inserted_guard.rs::a_changed_part_of_the_result_shows",
   "crates/ripr/tests/python_inserted_guard.rs::an_operand_rebound_above_the_guard_is_not_the_argument",
   "crates/ripr/tests/python_inserted_guard.rs::a_length_guard_nothing_shows_names_no_length",
+  "crates/ripr/tests/python_inserted_guard.rs::a_default_a_failed_try_leaves_in_place_shows",
 ]
 fixtures = [
   "fixtures/python_inserted_guard_boundary_input",

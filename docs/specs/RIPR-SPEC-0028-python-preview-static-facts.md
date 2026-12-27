@@ -2039,10 +2039,22 @@ single-name list/tuple argnames takes tuple rows, as pytest unpacks them.
 Another decorator named `parametrize` (a plugin or project helper) records
 no cases; the mark is read through imports and module names as
 RIPR-SPEC-0238 L8 describes, and a mark whose root that read cannot pin to
-pytest records none for the whole test (#10867). Argvalues named by a variable, `indirect=`, starred rows, a `pytest.param`
-with any keyword but `id=` (a `marks=` skip or xfail case may never run), a
-unittest method (pytest does not parametrize it), and an argname the test
-body may rebind leave the call unresolved. A test whose first statement after
+pytest records none for the whole test (#10867). Argvalues named by a variable,
+`indirect=`, starred rows, a unittest method (pytest does not parametrize it)
+and an argname the test body may rebind leave the call unresolved.
+A `pytest.param` row permits `id=` and recognized `marks=`. The reader omits
+unconditional skips and condition-free expected failures without a `raises=`
+constraint. If no rows remain, the table is unread (#17845).
+
+Pytest can ignore expected failures with `--runxfail`. When a table omitted
+such a row, the reader withholds the table if project options could enable
+that flag or a `conftest.py` above the test mentions `runxfail` (#19032).
+Even a comment can trigger that conservative check. The reader cannot see
+the invocation's command line, `PYTEST_ADDOPTS` or an external plugin's
+settings. If those enable the flag, a row that can fail the run may be
+absent from the reported inputs.
+
+A test whose first statement after
 a docstring unpacks one argname (`quantity, rate = case`, alone on its lines)
 reads as parametrized by the target names, each case's row split by arity,
 and the unpack is not a rebinding (#10832). Every row must be a tuple of
@@ -2128,7 +2140,8 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   condition or loop reads, directly or through what is computed from it. A value
   that is only printed or logged, or bound again before it is read, does not
   show. A branch or handler that reads it counts whether or not the call takes
-  it. A body that leaves an attribute changed (`self.total = 0`) shows in a
+  it. After a handler, what the `try` body bound may still hold the older value;
+  a `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
   test that asserts on the call's result and, from the call on, on that
   attribute (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed
