@@ -197,8 +197,10 @@ fn offline_metadata_diagnosis_is_scoped_and_recovers_without_purging_diff_cache(
     Ok(())
 }
 
-/// The fault applies to exactly one registry metadata process. Every later
-/// request, including a verifier's independent confirmation, runs real Cargo.
+/// The fault applies to exactly one registry metadata request: the full query
+/// and the host-only query that follows its refusal. Refusing only the first
+/// would be a recovery, not a failure. Every later request, including a
+/// verifier's independent confirmation, runs real Cargo.
 #[cfg(unix)]
 #[test]
 fn classified_key_and_evidence_share_the_first_provider_outcome()
@@ -214,10 +216,18 @@ fn classified_key_and_evidence_share_the_first_provider_outcome()
 if [ "$*" = "metadata --offline --locked --format-version 1 --manifest-path Cargo.toml" ]; then
     printf 'metadata\n' >> target/provider-control/calls
     if [ -f target/provider-control/fail-once ]; then
-        rm target/provider-control/fail-once
+        mv target/provider-control/fail-once target/provider-control/fail-host
         exit 101
     fi
 fi
+case "$*" in
+    *--filter-platform*)
+        if [ -f target/provider-control/fail-host ]; then
+            rm target/provider-control/fail-host
+            exit 101
+        fi
+        ;;
+esac
 PATH=$RIPR_PROVIDER_REAL_PATH
 export PATH
 exec cargo "$@"
