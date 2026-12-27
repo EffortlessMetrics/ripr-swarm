@@ -267,29 +267,16 @@ impl<'a> Session<'a> {
     }
 
     /// Makes the tree as it stands the state to return to: the head version,
-    /// the lock file, a repair, and whatever the first build wrote.
+    /// the lock file, a repair, and whatever the first build wrote. It goes
+    /// into git's index and not into a commit, because a program may hold the
+    /// name of the commit it was built from.
     fn keep(&self) -> Result<(), String> {
-        self.git(&["add", "--all", "--force"])?;
-        self.git(&[
-            "-c",
-            "user.name=rust-truth",
-            "-c",
-            "user.email=rust-truth@localhost",
-            "-c",
-            "commit.gpgSign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "--message=state",
-        ])
-        .map(|_| ())
+        self.git(&["add", "--all", "--force"]).map(|_| ())
     }
 
     /// Back to the kept state, whatever a test or a variant left behind.
     fn reset(&self) -> Result<(), String> {
-        self.git(&["reset", "--quiet", "--hard"])?;
+        self.git(&["checkout", "--quiet", "--force", "--", "."])?;
         self.git(&["clean", "-ffdxq"]).map(|_| ())
     }
 
@@ -841,6 +828,13 @@ impl<'a> Session<'a> {
             outside,
             sha256: diff_sha,
         } = self.variants()?;
+        if !self.root.join("Cargo.lock").exists() {
+            // The first build would write it, after the state was kept.
+            let mut lock = Command::new("cargo");
+            lock.arg("generate-lockfile").current_dir(&self.root);
+            self.must(&mut lock, Duration::from_secs(300))?;
+        }
+        self.keep()?;
         let (built, products) = self.build(&[])?;
         if !built.success() {
             return Err(format!(

@@ -658,6 +658,36 @@ fn compiler_flags_from_variables_are_seen() -> Outcome<()> {
     Ok(())
 }
 
+/// This project's program holds its commit and whether the tree is dirty.
+/// Neither may change while the tree goes back and forth.
+#[test]
+fn a_program_that_holds_its_commit_comes_back() -> Outcome<()> {
+    let build = "fn main() {\n    let git = |args: &[&str]| std::process::Command::new(\"git\")\n        \
+                 .args(args).output().unwrap().stdout;\n    let text = [git(&[\"rev-parse\", \"HEAD\"]), \
+                 git(&[\"status\", \"--porcelain\", \"--untracked-files=no\"])].concat();\n    \
+                 let text = String::from_utf8(text).unwrap().replace('\\n', \"_\");\n    \
+                 println!(\"cargo:rustc-env=BUILT={text}\");\n}\n";
+    let case = Case {
+        name: "commit",
+        manifest: NO_DOCTESTS,
+        same: &[
+            ("build.rs", build),
+            (
+                "tests/t.rs",
+                "#[test]\nfn t() { assert!(!shop::built().is_empty()); assert_eq!(shop::f(), 2); }\n",
+            ),
+        ],
+        file: "src/lib.rs",
+        old: "pub fn built() -> &'static str { env!(\"BUILT\") }\npub fn f() -> u32 {\n    1\n}\n",
+        new: "pub fn built() -> &'static str { env!(\"BUILT\") }\npub fn f() -> u32 {\n    2\n}\n",
+        mutants: &[],
+    };
+    let (receipt, _) = case.shop()?.measure("first", &[])?;
+    assert_eq!(receipt["restored"], true);
+    assert_eq!(verdict(&receipt, "put the old")?, "caught", "{receipt:#}");
+    Ok(())
+}
+
 /// Every build of this project holds the time, so the head version never comes
 /// back. No command reads an answer from such a receipt.
 #[test]
