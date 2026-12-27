@@ -70,9 +70,15 @@ impl Repo {
 
     /// Whether `ripr check` reads the changed constant as `exposed`.
     fn exposed(&self) -> Result<bool, String> {
+        self.exposed_with(&[])
+    }
+
+    /// The same with more arguments, such as `--path src/rates.rs`.
+    fn exposed_with(&self, more: &[&str]) -> Result<bool, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .args(["check", "--root", ".", "--json"])
+            .args(more)
             .output()
             .map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&output.stdout).to_string();
@@ -772,6 +778,34 @@ fn reading_after_move(
     repo.write(to, &format!("{text}{extra}"))?;
     repo.git(&["add", "-A"])?;
     repo.exposed()
+}
+
+#[test]
+fn an_edited_file_outside_the_checked_paths_stays_undecided() -> Result<(), String> {
+    // The edit that turns the name is in `src/lib.rs`, which the check leaves
+    // out. In the control only the constant's own file is edited.
+    let mods = "mod rates;\nmod tw;\n";
+    let turned = format!("{mods}pub use tw::scale;\n");
+    let kept = format!("{mods}pub use rates::scale;\n");
+    let test = test_file("", "fx::scale(2)");
+    for (case, before, wanted) in [("turned", turned, false), ("unedited", kept.clone(), true)] {
+        let repo = Repo::create(&[
+            ("src/lib.rs", &before),
+            ("src/tw.rs", TWIN),
+            ("tests/t.rs", &test),
+        ])?;
+        repo.write("src/lib.rs", &kept)?;
+        let scopes = [["--path", "src/rates.rs"], ["--exclude", "src/lib.rs"]];
+        for scope in &scopes {
+            let read = repo.exposed_with(scope)?;
+            confirm(&format!("{case}, {scope:?}"), wanted, read)?;
+        }
+        for mark in ["linguist-generated", "linguist-vendored"] {
+            repo.write(".gitattributes", &format!("src/lib.rs {mark}\n"))?;
+            confirm(&format!("{case}, {mark}"), wanted, repo.exposed()?)?;
+        }
+    }
+    Ok(())
 }
 
 #[test]

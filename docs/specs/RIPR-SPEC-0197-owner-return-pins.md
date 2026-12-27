@@ -971,7 +971,8 @@ wrong credits.
      that product code shares counts that module as on the way. A file on
      the way that the diff moved there gives no answer, unless it moved
      between `rates.rs` and `rates/mod.rs` and spells no `path`. When part of the diff was
-     not read, or when it sets or drops a `path`, `package`, `name` or
+     not read (`--path`, `--exclude` or a `linguist-generated` mark left an
+     edited file out, for example), or when it sets or drops a `path`, `package`, `name` or
      `edition` key, removes a table header or edits a `[lib]` header in an
      existing `Cargo.toml`, the reading is not taken; a dependency added on
      one line (`h = { path = "h" }`) is no such edit, unless it has a
