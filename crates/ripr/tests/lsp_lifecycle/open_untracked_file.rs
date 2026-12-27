@@ -7,6 +7,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const CODE: &str = "ripr-diagnostic-untracked-file";
 const BASE: &str = "pub fn over(amount: u64) -> bool {\n    amount > 100\n}\n";
@@ -42,6 +43,10 @@ fn workspace(label: &str) -> Result<CompatFixtureRoot, String> {
 }
 
 fn start(fixture: &CompatFixtureRoot) -> Result<LspSession, String> {
+    start_with(fixture, json!({"textDocument": {"diagnostic": {}}}))
+}
+
+fn start_with(fixture: &CompatFixtureRoot, capabilities: Value) -> Result<LspSession, String> {
     let mut session = LspSession::spawn()?;
     let root = editor_file_uri(&fixture.path)?;
     let response = session.request(
@@ -50,7 +55,7 @@ fn start(fixture: &CompatFixtureRoot) -> Result<LspSession, String> {
             "processId": null,
             "rootUri": root,
             "workspaceFolders": [{"uri": root, "name": "open-untracked"}],
-            "capabilities": {"textDocument": {"diagnostic": {}}},
+            "capabilities": capabilities,
         }),
     )?;
     expect_result(&response, "initialize")?;
@@ -87,6 +92,16 @@ fn pull(session: &mut LspSession, uri: &str) -> Result<Vec<Value>, String> {
         .and_then(Value::as_array)
         .cloned()
         .ok_or_else(|| format!("no items: {response}"))
+}
+
+/// Keep the last list a push client was sent for `uri`.
+fn record(message: &Value, uri: &str, shown: &mut Vec<Value>) {
+    if message["method"] == "textDocument/publishDiagnostics"
+        && message["params"]["uri"] == uri
+        && let Some(items) = message["params"]["diagnostics"].as_array()
+    {
+        shown.clone_from(items);
+    }
 }
 
 fn is_marked(items: &[Value]) -> bool {
@@ -177,10 +192,10 @@ fn untracked_file_opened_after_the_analysis_is_marked() -> Result<(), String> {
 
     open(&mut session, &fresh, FRESH)?;
     open(&mut session, &clean, "")?;
-    let deadline = std::time::Instant::now() + ANALYSIS_TIMEOUT;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
     let mut items = pull(&mut session, &fresh)?;
-    while !is_marked(&items) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    while !is_marked(&items) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
         items = pull(&mut session, &fresh)?;
     }
     expect_only_marker(&items, "`git add -N -- src/fresh.rs`")?;
@@ -188,5 +203,50 @@ fn untracked_file_opened_after_the_analysis_is_marked() -> Result<(), String> {
     if is_marked(&rows) {
         return Err(format!("a tracked file must not be marked: {rows:?}"));
     }
+    shutdown_exit_and_wait(&mut session)
+}
+
+/// A push client keeps the marker over a refresh that changes nothing. The
+/// file is opened after the analysis, so the refresh clears it first.
+#[test]
+fn untracked_marker_stays_for_a_push_client_after_an_unchanged_refresh() -> Result<(), String> {
+    let fixture = workspace("untracked-push-refresh")?;
+    let lib = editor_file_uri(&write(&fixture, "src/lib.rs", EDITED)?)?;
+    let fresh = editor_file_uri(&write(&fixture, "src/fresh.rs", FRESH)?)?;
+    let mut session = start_with(&fixture, json!({}))?;
+    open(&mut session, &lib, EDITED)?;
+    refresh(&mut session)?;
+    open(&mut session, &fresh, FRESH)?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    let mut shown = Vec::new();
+    while !is_marked(&shown) {
+        record(
+            &session.await_message(deadline, "the marker")?,
+            &fresh,
+            &mut shown,
+        );
+    }
+    let id = session.next_id;
+    session.next_id += 1;
+    session.send_frame(
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "workspace/executeCommand",
+            "params": {"command": "ripr.refresh", "arguments": []}
+        })
+        .to_string()
+        .as_bytes(),
+    )?;
+    let mut answered = false;
+    while !answered {
+        let message = session.await_message(deadline, "the refresh")?;
+        record(&message, &fresh, &mut shown);
+        answered = message["id"] == id && message.get("result").is_some();
+    }
+    // The answer can overtake the publishes of the same refresh.
+    let settled = Instant::now() + Duration::from_secs(3);
+    while let Ok(message) = session.await_message(settled, "publishes") {
+        record(&message, &fresh, &mut shown);
+    }
+    expect_only_marker(&shown, "`git add -N -- src/fresh.rs`")?;
     shutdown_exit_and_wait(&mut session)
 }

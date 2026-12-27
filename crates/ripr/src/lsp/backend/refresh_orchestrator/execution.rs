@@ -474,7 +474,9 @@ impl RefreshExecution<'_> {
         // (different base or empty-scope cause) is a marker-state change too.
         let previous = backend.latest_pull_snapshot().map(|(previous, _)| previous);
         let previous_marker = previous.as_deref().and_then(empty_scope_marker_payload);
-        // #20388: documents whose untracked marker appears or goes away.
+        // #20388: documents whose untracked marker appears or goes away, and
+        // the ones that keep it: the plan below can clear such a document.
+        let marked_untracked = snapshot.open_untracked_paths.clone();
         let untracked_changes = previous
             .as_deref()
             .map(|previous| &previous.open_untracked_paths)
@@ -635,11 +637,21 @@ impl RefreshExecution<'_> {
             }
         }
         // #20388: the untracked marker is served, not stored, like the scope
-        // marker, so a push client is told when a document gained or lost it.
-        if !untracked_changes.is_empty() && !backend.pull_diagnostics_enabled() {
+        // marker, so a push client is told when a document gained or lost it,
+        // or when the plan above cleared a document that still has it.
+        if !(untracked_changes.is_empty() && marked_untracked.is_empty())
+            && !backend.pull_diagnostics_enabled()
+        {
             for uri in backend.open_document_uris() {
-                let changed = crate::lsp::diagnostics::git_path_for_uri(&root, &uri)
-                    .is_some_and(|path| untracked_changes.contains(&path));
+                let cleared = plan
+                    .clear_uris
+                    .iter()
+                    .any(|cleared| file_uris_match(cleared, &uri));
+                let changed =
+                    crate::lsp::diagnostics::git_path_for_uri(&root, &uri).is_some_and(|path| {
+                        untracked_changes.contains(&path)
+                            || (cleared && marked_untracked.contains(&path))
+                    });
                 // The scope-marker pass above re-served every unpaused document.
                 let already_served = marker_state_changed
                     && !backend
