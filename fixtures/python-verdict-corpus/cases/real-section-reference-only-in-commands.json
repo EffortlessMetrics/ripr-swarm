@@ -18,7 +18,7 @@
     "mutants": [
       {
         "replacement": "`and self.command` is removed",
-        "mutated_line": "",
+        "mutated_line": "if isinstance(section, Section) and key == \"command\" and chain and chain[-1].endswith(\".command\") or False and (",
         "outcome": "tests_passed",
         "failing_test": null,
         "equivalence_review": "not equivalent: with command=False, \"{[b]command}\" gives \"a  b\" instead of \"a b\"; a scratch test of that call fails on the mutant"

@@ -13,7 +13,7 @@
 
 use ripr::app::check_workspace_with_config;
 use ripr::config::RiprConfig;
-use ripr::domain::LanguageId;
+use ripr::domain::{LanguageId, SourceCurrentness};
 use ripr::{CheckInput, ExposureClass};
 use std::path::{Path, PathBuf};
 
@@ -103,6 +103,7 @@ const CASES: [Case; 12] = [
         ORDERED_SET,
         ".select_nth_by(index, |v1, _, v2, _| compare(v1, v2));",
     ),
+    // Both comparators start on a `(` line, so each of these two checks both.
     rust("real-ordered-set-comparator-parts", ORDERED_SET, "("),
     rust("real-ordered-set-sort-key-parts", ORDERED_SET, "("),
     python(
@@ -244,12 +245,16 @@ fn classes(case: &Case) -> Result<Vec<Vec<ExposureClass>>, String> {
                 .iter()
                 .filter(|finding| {
                     // A Python condition over several lines is one finding on
-                    // its first line, with every part in the expression.
+                    // its first line, with every part in the expression. So
+                    // the three Python cases stand on one finding, and this
+                    // fails when it is lost or leaves out a part.
                     let joined = case.corpus == "python-verdict-corpus"
                         && finding.probe.location.line < line
                         && finding.probe.expression.contains(case.line);
                     (finding.probe.location.line == line || joined)
                         && finding.probe.location.file.ends_with(case.file)
+                        // A removed line can share the number of an added one.
+                        && finding.source_currentness != SourceCurrentness::BaseDeleted
                 })
                 .map(|finding| finding.class.clone())
                 .collect()

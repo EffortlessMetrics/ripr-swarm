@@ -18,7 +18,7 @@
     "mutants": [
       {
         "replacement": "`and chain` is removed",
-        "mutated_line": "",
+        "mutated_line": "if isinstance(section, Section) and key == \"command\" and self.command and chain[-1].endswith(\".command\") or False and (",
         "outcome": "tests_passed",
         "failing_test": null,
         "equivalence_review": "not equivalent: with an empty chain the lookup raises IndexError instead of returning the value; a scratch test of that call fails on the mutant"
