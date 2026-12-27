@@ -118,6 +118,29 @@ fn deep_nested_packages_without_competitors_stay_unshadowed() -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_directory_entry_shadows_conservatively() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-non-utf8");
+    let _ = std::fs::remove_dir_all(&root);
+    write_file(&root.join("pkg/m.py"), "VALUE = 1\n")?;
+    let non_utf8 = OsStr::from_bytes(b"\xFF\xfe.dat");
+    std::fs::write(root.join("pkg").join(non_utf8), b"x").map_err(|error| error.to_string())?;
+
+    let sources = [Path::new("pkg/m.py")];
+    let (shadowed, _) = shadow(&root, &sources, Path::new("pkg/m.py"))?;
+    assert!(
+        shadowed,
+        "a non-UTF-8 directory entry makes compiled_entry unreadable (#9226)"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), String> {
     let root = std::env::temp_dir().join("ripr-cpp-shadow-deep-80");

@@ -1315,7 +1315,7 @@ pub(super) fn shadowed_by_extension(
 /// Per-run memoization for [`compiled_package_shadow`] filesystem probes
 /// (#20760). One instance is reused for every module checked in a workspace
 /// pass so each directory is listed at most once.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(super) struct CompiledPackageShadowProbe {
     file_exactly: HashMap<PathBuf, bool>,
     dir_exactly: HashMap<PathBuf, bool>,
@@ -1325,7 +1325,7 @@ pub(super) struct CompiledPackageShadowProbe {
     io_probe_count: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum DirectoryListing {
     Unreadable,
     Readable(Vec<String>),
@@ -1345,69 +1345,70 @@ impl CompiledPackageShadowProbe {
     }
 
     fn cached_file_exactly(&mut self, path: &Path) -> bool {
-        let key = path.to_path_buf();
-        if let Some(present) = self.file_exactly.get(&key) {
+        if let Some(present) = self.file_exactly.get(path) {
             return *present;
         }
         self.record_io_probe();
         let present = is_file_exactly(path);
-        self.file_exactly.insert(key, present);
+        self.file_exactly.insert(path.to_path_buf(), present);
         present
     }
 
     fn cached_dir_exactly(&mut self, path: &Path) -> bool {
-        let key = path.to_path_buf();
-        if let Some(present) = self.dir_exactly.get(&key) {
+        if let Some(present) = self.dir_exactly.get(path) {
             return *present;
         }
         self.record_io_probe();
         let present = is_dir_exactly(path);
-        self.dir_exactly.insert(key, present);
+        self.dir_exactly.insert(path.to_path_buf(), present);
         present
     }
 
     fn cached_plain_dir(&mut self, path: &Path) -> bool {
-        let key = path.to_path_buf();
-        if let Some(present) = self.plain_dir.get(&key) {
+        if let Some(present) = self.plain_dir.get(path) {
             return *present;
         }
         self.record_io_probe();
         let present = path.is_dir();
-        self.plain_dir.insert(key, present);
+        self.plain_dir.insert(path.to_path_buf(), present);
         present
     }
 
-    fn directory_listing(&mut self, directory: &Path) -> DirectoryListing {
-        let key = directory.to_path_buf();
-        if let Some(listing) = self.directory_listings.get(&key) {
-            return listing.clone();
+    fn ensure_directory_listing(&mut self, directory: &Path) {
+        if self.directory_listings.contains_key(directory) {
+            return;
         }
         self.record_io_probe();
         let listing = match std::fs::read_dir(directory) {
             Ok(entries) => {
                 let mut names = Vec::new();
                 for entry in entries {
-                    match entry {
-                        Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
-                        Err(_) => {
-                            let unreadable = DirectoryListing::Unreadable;
-                            self.directory_listings.insert(key, unreadable.clone());
-                            return unreadable;
-                        }
-                    }
+                    let Ok(entry) = entry else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    let file_name = entry.file_name();
+                    let Some(file_name) = file_name.to_str() else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    names.push(file_name.to_string());
                 }
                 DirectoryListing::Readable(names)
             }
             Err(_) => DirectoryListing::Unreadable,
         };
-        self.directory_listings.insert(key, listing.clone());
-        listing
+        self.directory_listings
+            .insert(directory.to_path_buf(), listing);
     }
 
     fn initializer_in(&mut self, directory: &Path) -> bool {
-        match self.directory_listing(directory) {
-            DirectoryListing::Unreadable => true,
-            DirectoryListing::Readable(names) => names.iter().any(|file_name| {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
                 file_name.split('.').next() == Some("__init__")
                     && [".py", ".pyc", ".so", ".pyd"]
                         .iter()
@@ -1417,9 +1418,10 @@ impl CompiledPackageShadowProbe {
     }
 
     fn compiled_entry(&mut self, directory: &Path, name: &str) -> bool {
-        match self.directory_listing(directory) {
-            DirectoryListing::Unreadable => true,
-            DirectoryListing::Readable(names) => names.iter().any(|file_name| {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
                 let module = file_name.split('.').next().unwrap_or_default();
                 (module == name || module == "__init__")
                     && (file_name.ends_with(".so")
