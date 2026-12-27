@@ -1057,32 +1057,26 @@ pub(crate) fn render_human_triage(
                         line,
                         kind,
                         preview,
-                        was,
                     }) => {
-                        let command = navigation.stub_command(file, *line, kind, was.as_deref());
+                        let command = navigation.stub_command(file, *line, kind);
                         out.push_str("Write a test for it:\n");
                         push_stub_preview(out, preview);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
-                        let command = navigation.stub_seam_command(seam_id, was.as_deref());
+                    Some(StubRouteDecision::SeamStub { seam_id }) => {
+                        let command = navigation.stub_seam_command(seam_id);
                         out.push_str("Write a test for it:\n");
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
-                    Some(StubRouteDecision::Ambiguous {
-                        reason,
-                        seam_ids,
-                        was,
-                    }) => {
+                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
                         push_ambiguous_stub_choices(
                             out,
                             navigation,
                             &finding.id,
                             reason,
                             seam_ids,
-                            was,
                             "",
                         );
                     }
@@ -1222,31 +1216,21 @@ pub(crate) fn render_human_triage(
                 && let Some(FindingDrillIn::Commands(navigation)) = drill_in
             {
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Ambiguous {
-                        reason,
-                        seam_ids,
-                        was,
-                    }) => {
+                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
                         push_ambiguous_stub_choices(
                             &mut row,
                             navigation,
                             &finding.id,
                             reason,
                             seam_ids,
-                            was,
                             "      ",
                         );
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
+                    Some(StubRouteDecision::SeamStub { seam_id }) => {
                         // One command template below serves every listed row;
-                        // only the row's id repeats here, with the old
-                        // condition when this row's test depends on it.
-                        let was = crate::app::stub_was_args(was.as_deref());
-                        row.push_str(&format!(
-                            "      Test id: {seam_id}{}\n",
-                            crate::terminal_text::single_line(&was)
-                        ));
-                        stub_template = Some(navigation.stub_seam_command("TEST_ID", None));
+                        // only the row's id repeats here.
+                        row.push_str(&format!("      Test id: {seam_id}\n"));
+                        stub_template = Some(navigation.stub_seam_command("TEST_ID"));
                     }
                     _ => {}
                 }
@@ -1600,10 +1584,7 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    if TestStubRefusal::INDISTINGUISHABLE
-        .iter()
-        .any(|refusal| refusal.reason() == stub_refusal)
-    {
+    if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
         return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
     }
     let formatter_step: String;
@@ -1866,7 +1847,6 @@ fn push_ambiguous_stub_choices(
     finding_id: &str,
     reason: &str,
     seam_ids: &[String],
-    was: &std::collections::BTreeMap<String, String>,
     indent: &str,
 ) {
     out.push_str(&format!(
@@ -1879,7 +1859,7 @@ fn push_ambiguous_stub_choices(
         "{child}They do not establish a repair binding or close a static limitation.\n"
     ));
     for seam_id in seam_ids {
-        let command = navigation.stub_seam_command(seam_id, was.get(seam_id).map(String::as_str));
+        let command = navigation.stub_seam_command(seam_id);
         out.push_str(&format!("{child}{command}\n"));
         super::push_powershell_variant(out, &child, &command);
     }
@@ -3220,23 +3200,17 @@ pub(crate) fn finding_routes_json(
     if offers_test_stub(finding) {
         match navigation.stub_route_for(&finding.id) {
             Some(StubRouteDecision::Stub {
-                file,
-                line,
-                kind,
-                was,
-                ..
+                file, line, kind, ..
             }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation
-                        .stub_command(file, *line, kind, was.as_deref())
-                        .into(),
+                    navigation.stub_command(file, *line, kind).into(),
                 );
             }
-            Some(StubRouteDecision::SeamStub { seam_id, was }) => {
+            Some(StubRouteDecision::SeamStub { seam_id }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_seam_command(seam_id, was.as_deref()).into(),
+                    navigation.stub_seam_command(seam_id).into(),
                 );
             }
             _ => {}

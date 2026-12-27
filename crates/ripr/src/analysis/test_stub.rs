@@ -3137,8 +3137,6 @@ use expected_value::{Replaced, Siblings, expected_value, siblings};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;
-mod old_condition;
-pub(crate) use old_condition::{ConditionChange, OldSide, old_side};
 mod receiver;
 mod reused_inputs;
 mod separating;
@@ -3146,7 +3144,7 @@ pub(crate) use separating::is_condition;
 use separating::{Condition, Separation};
 
 #[cfg(test)]
-mod old_condition_tests;
+mod separating_tests;
 #[cfg(test)]
 mod tests;
 

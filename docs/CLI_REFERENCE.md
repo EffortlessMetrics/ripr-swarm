@@ -724,9 +724,9 @@ Options:
   --was CONDITION  The old condition a changed comparison replaced, such as
                    'value >= 10', so the inputs tell the two apart. Pass
                    `false` when the change added the condition, and `true`
-                   when it added an `&&` operand. `ripr check` prints it when
-                   the inputs depend on it. Without it they sit on the new
-                   condition's boundary, which can pass on both versions.
+                   when it added an `&&` operand. Without it the inputs sit on
+                   the new condition's boundary, which can pass on both
+                   versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed

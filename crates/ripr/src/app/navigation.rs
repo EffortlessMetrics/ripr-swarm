@@ -949,30 +949,16 @@ impl FindingNavigation {
     /// runnable test (#5355). It reads the working tree at the same root.
     /// `kind` is the finding's probe family, so the stub targets the seam
     /// the finding reported when its line holds several (#5471).
-    /// `was` is the old condition the stub's inputs depend on (#21814).
-    pub(crate) fn stub_command(
-        &self,
-        file: &str,
-        line: usize,
-        kind: &str,
-        was: Option<&str>,
-    ) -> String {
-        format!(
-            "{} --at {} --kind {}{}",
-            self.stub_prefix,
-            shell_arg(&format!("{file}:{line}")),
-            shell_arg(kind),
-            stub_was_args(was)
-        )
+    pub(crate) fn stub_seam_command(&self, seam_id: &str) -> String {
+        format!("{} --seam-id {}", self.stub_prefix, shell_arg(seam_id))
     }
 
-    /// [`Self::stub_command`] for a seam `--at` cannot pick out of its line.
-    pub(crate) fn stub_seam_command(&self, seam_id: &str, was: Option<&str>) -> String {
+    pub(crate) fn stub_command(&self, file: &str, line: usize, kind: &str) -> String {
         format!(
-            "{} --seam-id {}{}",
+            "{} --at {} --kind {}",
             self.stub_prefix,
-            shell_arg(seam_id),
-            stub_was_args(was)
+            shell_arg(&format!("{file}:{line}")),
+            shell_arg(kind)
         )
     }
 
