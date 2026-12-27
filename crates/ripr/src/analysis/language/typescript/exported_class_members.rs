@@ -183,6 +183,7 @@ pub(super) fn exported_class_members<'s>(
                 entry: TypeScriptModuleEntry {
                     name: name.to_string(),
                     exported_as_default: false,
+                    object_property: None,
                     class_member: None,
                     decorated: None,
                     instance_factory: false,

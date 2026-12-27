@@ -54,6 +54,7 @@ use std::process::{Command, Stdio};
 
 use super::non_empty_string_arg;
 use crate::output::json::CHECK_FINDINGS_BYTES_ENV;
+use crate::output::sarif::{SARIF_RESULTS_BYTES_ENV, sarif_results_cut};
 
 #[path = "ci_packet/sarif_upload.rs"]
 mod sarif_upload;
@@ -546,6 +547,15 @@ impl PacketRun {
             println!(
                 "Left {} finding(s) that tests appear to notice out of the uploaded SARIF, so code scanning comments only where there is a gap; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
                 omitted.exposed
+            );
+        }
+        let cut = serde_json::from_str::<Value>(&judged)
+            .ok()
+            .and_then(|document| sarif_results_cut(&document));
+        if let Some(cut) = cut {
+            println!(
+                "The uploaded SARIF was cut: {} of {} results did not fit the {}-byte results budget, so code scanning does not show all of them. Set {SARIF_RESULTS_BYTES_ENV} in the workflow `env:` to a larger byte count, or 0 to remove the cap.",
+                cut.omitted, cut.total, cut.budget
             );
         }
         Ok(())

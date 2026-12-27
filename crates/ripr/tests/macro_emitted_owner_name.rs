@@ -152,13 +152,13 @@ fn std_and_unrelated_macros_keep_the_credit() -> Result<(), String> {
 /// Over-refusal controls: each macro below cannot bind the owner's name, so
 /// the call keeps its credit and the finding stays `exposed`.
 #[test]
-fn a_file_level_include_keeps_the_class_it_had_before() -> Result<(), String> {
-    // A file-level `include!` already makes the whole file's tests
-    // `static_unknown` through the existing include handling, with or
-    // without this guard. The owner is declared in the same scope as the
-    // `include!`, so the guard adds nothing (a macro cannot also emit it).
+fn a_file_level_include_keeps_the_credit() -> Result<(), String> {
+    // The owner is declared in the same scope as the `include!`, so a macro
+    // cannot also emit it. Nor can the included file rebind the test's
+    // `assert_eq!`: rustc refuses that call as ambiguous (E0659, #16197), so
+    // in a crate that compiles these calls tell the versions apart.
     let extra = "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n";
-    assert_eq!(class_of(extra, "", CALLS)?, ExposureClass::StaticUnknown);
+    assert_eq!(class_of(extra, "", CALLS)?, ExposureClass::Exposed);
     Ok(())
 }
 

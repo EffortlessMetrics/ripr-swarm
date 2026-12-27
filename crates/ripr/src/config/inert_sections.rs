@@ -6,8 +6,10 @@
 //! `[typescript]` section and forgot the language list believes TypeScript is
 //! configured, so the loader names the section and both repairs. Without an
 //! explicit list, detection picks languages per root and the settings may
-//! apply, so nothing is said. `[perl]` is left out because `--perl-facts` can
-//! enable Perl from the command line. Text is built from fixed names only.
+//! apply, so nothing is said. Of `[perl]` only `producer` is named (#20507):
+//! the list switches the managed exporter off, while `--perl-facts` can still
+//! enable Perl from the command line and use the other keys. Text is built
+//! from fixed names only.
 
 use super::RawConfig;
 use crate::domain::LanguageId;
@@ -18,6 +20,7 @@ pub(super) struct LanguageSections {
     rust: bool,
     python: bool,
     typescript: &'static [&'static str],
+    perl_producer: bool,
 }
 
 impl LanguageSections {
@@ -36,6 +39,10 @@ impl LanguageSections {
             rust: languages.is_some_and(|languages| languages.rust.is_some()),
             python: languages.is_some_and(|languages| languages.python.is_some()),
             typescript,
+            perl_producer: raw
+                .perl
+                .as_ref()
+                .is_some_and(|perl| perl.producer.is_some()),
         }
     }
 
@@ -53,6 +60,9 @@ impl LanguageSections {
             for section in self.typescript {
                 warnings.push(inert(section, "typescript"));
             }
+        }
+        if self.perl_producer && !listed.contains(&LanguageId::Perl) {
+            warnings.push(inert("[perl] producer", "perl"));
         }
         warnings
     }

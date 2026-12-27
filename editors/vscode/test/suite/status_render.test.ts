@@ -158,6 +158,7 @@ suite('Passive stale status presentation (#5319)', () => {
 const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   disabled: false,
   noWorkspace: true,
+  noProject: true,
   workspaceUntrusted: true,
   workspaceAmbiguous: true,
   resolvingServer: true,
@@ -257,7 +258,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,
@@ -341,7 +342,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,

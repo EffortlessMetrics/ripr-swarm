@@ -124,6 +124,10 @@ language on the shared analysis outcome (#4372):
 - `recovery`: `retry`, naming up to three skipped paths ("Not analyzed by the
   <Language> preview adapter: <paths>. ...")
 
+Long paths shorten the listing, ending in `…`, so that the whole recovery stays
+within the 512-character limit. They never remove the instruction or fail the
+run (#20741).
+
 This is the same shape the Rust adapter uses for skipped generated Rust files.
 The outcome therefore becomes `partial_with_limitations` (analysis incomplete),
 so an excluded-only diff is never a silently complete result. When the
@@ -221,8 +225,8 @@ outcome, advisory exit status and gate ineligibility are unchanged.
 
 1. **Adapter ENABLED + completed + preview files in scope** (`enabled == true`,
    no matching non-success `language_runs` entry) — the adapter ran to
-   completion; an empty result is advisory and may be incomplete, not a
-   Rust-grade clean result.
+   completion; an empty result is advisory and may be incomplete, not an
+   all-clear.
 2. **Adapter ENABLED + non-success + preview files in scope** (`enabled ==
    true`, matching non-success `language_runs` entry) — the adapter was
    configured and available but did not complete; the files are explicitly
@@ -248,13 +252,13 @@ When any advisory is present, a `Note:` line is appended after the findings
 Enabled case:
 
 ```
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.
 ```
 
 Not-enabled (default) case:
 
 ```
-Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
 
 The note names the language by its display name (`TypeScript`,

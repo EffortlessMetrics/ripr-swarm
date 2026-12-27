@@ -845,10 +845,10 @@ outputs without mutating checked-in files. It also writes
 `target/ripr/reports/golden-drift.json` so reviewers can inspect semantic drift
 before any blessing. `goldens bless <fixture> --reason "RIPR-SPEC-NNNN: <reviewed change>"` requires both placeholders filled with the fixture name, a governing spec id from `docs/specs/`, and a short reviewed change description; the reason must cite an existing `RIPR-SPEC-NNNN`, then records
 the explicit blessing reason, updates expected JSON and human outputs, and
-appends the fixture expected-output changelog only for surfaces that differ
+writes one `expected/bless-log/` entry naming only the surfaces that differ
 under the gate comparison. Gate-equivalent output preserves the original
-expected bytes and leaves the changelog untouched. On Windows, any genuine
-change is refused before writing expected files or the changelog: the Windows
+expected bytes and writes no entry. On Windows, any genuine
+change is refused before writing expected files or an entry: the Windows
 projection cannot establish canonical Linux golden bytes. Apply changes from
 the Linux arbiter platform; the sanctioned route is documented in
 [Validation commands](agent-context/validation.md#golden-fixtures-and-the-blessing-platform).
@@ -1409,6 +1409,7 @@ cargo xtask check-workflows
 cargo xtask check-droid-review-config
 cargo xtask check-spec-format
 cargo xtask check-spec-numbering
+cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
 cargo xtask check-rust-judged-panel
 cargo xtask check-release-challenge-selection
@@ -1424,6 +1425,7 @@ cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
+cargo xtask check-doc-roles
 cargo xtask check-changelog-fragments
 cargo xtask check-readme-state
 cargo xtask markdown-links
@@ -1432,12 +1434,15 @@ cargo xtask check-command-catalog
 cargo xtask check-generated
 cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
 cargo xtask check-proof-packs
 cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 cargo xtask check-lint-policy
+cargo xtask check-user-text
 ```
 
 Install local git hooks with:

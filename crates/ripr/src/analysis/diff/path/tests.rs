@@ -1039,3 +1039,66 @@ fn lexical_normalize_keeps_a_leading_parent_chain() {
     assert_eq!(lexical_normalize(Path::new("a/../..")), Path::new(".."));
     assert_eq!(lexical_normalize(Path::new("a/b/..")), Path::new("a"));
 }
+
+#[test]
+fn a_rename_header_must_name_exactly_the_metadata_pair() {
+    let matches = |header: &str, old: &str, new: &str| {
+        super::git_header_matches_rename(header, Path::new(old), Path::new(new))
+    };
+    for (header, old, new) in [
+        (
+            "diff --git a/src/old.rs b/src/new.rs",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            r#"diff --git "a/src/q\"x.rs" "b/src/n\"w.rs""#,
+            "src/q\"x.rs",
+            "src/n\"w.rs",
+        ),
+    ] {
+        assert!(matches(header, old, new), "{header}");
+    }
+    for (header, old, new) in [
+        // Another old file, quoted or not.
+        (
+            r#"diff --git "a/src/q\"x.rs" b/src/new.rs"#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            "diff --git a/src/other.rs b/src/new.rs",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        // A side without its prefix.
+        (
+            r#"diff --git "src/old.rs" b/src/new.rs"#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            "diff --git a/src/old.rs src/new.rs",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            r#"diff --git a/src/old.rs "src/new.rs""#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        // Text after the destination.
+        (
+            r#"diff --git a/src/old.rs "b/src/new.rs" more"#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            "diff --git a/src/old.rs b/src/new.rs\tmore",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+    ] {
+        assert!(!matches(header, old, new), "{header}");
+    }
+}

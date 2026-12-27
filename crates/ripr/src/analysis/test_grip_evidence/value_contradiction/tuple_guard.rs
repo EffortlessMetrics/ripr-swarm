@@ -6,8 +6,8 @@ use super::{
     owner_call_arguments, whole_integer_literal,
 };
 use crate::analysis::classify::{
-    callee_is_unique, derived_fields_compare_by_value, drop_is_plain, macro_names_rebound,
-    single_tuple_field_type,
+    UnreadItems, callee_is_unique, derived_fields_compare_by_value, drop_is_plain,
+    macro_names_rebound_for, single_tuple_field_type,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -23,6 +23,7 @@ pub(in crate::analysis) fn tuple_branch_reached(
     test: &TestSummary,
     index: &RustIndex,
     direct_operator: bool,
+    unread: UnreadItems,
 ) -> Option<bool> {
     if owner.file != test.file || !owner.body.contains(".0") || !owner.body.contains("if") {
         return None;
@@ -67,8 +68,8 @@ pub(in crate::analysis) fn tuple_branch_reached(
     let at = signature.iter().position(|(name, _)| name == &parameter)?;
     let constructor = &signature.get(at)?.1;
     let field_type = single_tuple_field_type(index, constructor)?;
-    if !constructor_is_clear(index, owner, constructor, &field_type)
-        || macro_names_rebound(index, &["assert_eq"])
+    if !constructor_is_clear(index, owner, constructor, &field_type, unread)
+        || macro_names_rebound_for(index, &["assert_eq"], [test])
     {
         return None;
     }
@@ -169,7 +170,13 @@ fn signature(
     Some(signature)
 }
 
-fn constructor_is_clear(index: &RustIndex, owner: &FunctionSummary, name: &str, ty: &str) -> bool {
+fn constructor_is_clear(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    name: &str,
+    ty: &str,
+    unread: UnreadItems,
+) -> bool {
     let Some(source) = index.files().get(&owner.file) else {
         return false;
     };
@@ -209,9 +216,10 @@ fn constructor_is_clear(index: &RustIndex, owner: &FunctionSummary, name: &str, 
             ast::MacroRules::can_cast(node.kind())
                 || ast::MacroDef::can_cast(node.kind())
                 || ast::MacroCall::cast(node.clone()).is_some_and(|m| {
-                    m.syntax().parent().is_some_and(|p| {
-                        ast::SourceFile::can_cast(p.kind()) || ast::ItemList::can_cast(p.kind())
-                    })
+                    unread == UnreadItems::Refuse
+                        && m.syntax().parent().is_some_and(|p| {
+                            ast::SourceFile::can_cast(p.kind()) || ast::ItemList::can_cast(p.kind())
+                        })
                 })
                 || ast::TypeAlias::cast(node)
                     .and_then(|alias| alias.name())
