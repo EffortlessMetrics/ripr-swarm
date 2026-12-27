@@ -1593,8 +1593,8 @@ fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
     ] {
         assert_silent(&holder_finding(holder)?);
     }
-    // The call reader relates `a(...)` through the local alias before this one
-    // is asked, so these hold a test. The value reader adds no limitation.
+    // A `lambda` parameter or comprehension target of the alias's name takes
+    // the call, so neither the call reader nor the value reader sees a reach.
     for holder in [
         "def holder(v):\n    a = target\n    return (lambda a: a(v))(len)\n",
         "def holder(v):\n    a = target\n    return [a(v) for a in v]\n",
@@ -1612,15 +1612,8 @@ fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
             "{holder}: {:?}",
             read.value_refs
         );
-        let finding = holder_finding(holder)?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{holder}");
-        assert_eq!(finding.static_limit_kind, None, "{holder}");
-        assert!(
-            !finding
-                .stop_reasons
-                .contains(&StopReason::TransitiveReachUnresolved),
-            "{holder}"
-        );
+        assert!(read.alias_callees.is_empty(), "{holder}");
+        assert_silent(&holder_finding(holder)?);
     }
     Ok(())
 }
