@@ -15,6 +15,7 @@ fn a_long_list_names_ten_files_and_counts_the_rest() {
     let mut scope = json!({});
     ReviewConfigScope {
         excluded_files: (0..12).map(|n| format!("src/gen/{n}.rs")).collect(),
+        gitattributes_excluded_files: Vec::new(),
         changed_config_files: Vec::new(),
     }
     .insert_into(&mut scope);

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr gate check` and `ripr review-comments` now leave out changed files marked `linguist-generated` or `linguist-vendored` in `.gitattributes`, matching `ripr check` (#21941).
