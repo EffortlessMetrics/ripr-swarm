@@ -722,16 +722,18 @@ These tests do not count either, in the spellings listed here:
 - one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
   the like, the option `{ skip: true }`, or a body that starts with `t.skip()`;
 - one that asserts nothing. A name with `expect`, `assert`, `should`, `check`
-  or `verify` in it, a `throw`, a parameter of the test, a value other than a
-  literal bound around the test, and a helper of its file, of a package or of
-  a module that throws or asserts itself all count as an assertion;
+  or `verify` in it, a `throw` or a word for an error, a parameter of the test,
+  something bound around the test that it calls, and a helper of its file, of a
+  package, of a module that throws or asserts itself or of an unknown global
+  all count as an assertion;
 - one that only looks at a function on the way: `expect(persist).toBeDefined()`,
   `expect(api.persist).toBeTypeOf("function")`, `expect(persist).to.exist`,
   `assert.ok(persist)`, `persist.length` or `expectTypeOf(persist(1))`.
   `expect(persist).toThrow()` calls it and counts;
 - one that checks no error, when a step on the way stands only in a `throw` or
   is a function that does nothing but throw, and no later step catches it.
-  `toThrow`, `rejects`, a `catch` and the helpers above look for an error.
+  `toThrow`, `rejects`, a `catch` and the helpers above look for an error,
+  except a module that merely throws.
 
 Code around the tests, such as a hook or a suite, counts. A test that a sibling
 `it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,

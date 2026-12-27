@@ -344,6 +344,9 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
             &unknown,
         ),
         ("looks-own-helper-asserts-nothing", "const run = (n: number) => { persist(n); };\nit(\"a\", () => { run(1); });", &gap),
+        ("looks-global-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });", &unknown),
+        ("looks-hoisted-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });\nfunction mustBeTwo(n: number) { if (n !== 2) throw 1; }", &unknown),
+        ("looks-literal-object", "const opts = { n: 1 };\nit(\"a\", () => { persist(opts.n); });", &gap),
         (
             "looks-suite-helper",
             "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });",
@@ -448,6 +451,13 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
             inline,
             "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
             &unknown,
+        ),
+        // As in ufo's table of addresses: the rows look for no error.
+        (
+            "throw-rows",
+            inline,
+            "expect(1).toBe(1); });\n[[1]].forEach((row) => { it(\"b\", () => { expect(persist(row[0])).toBe(1); }); });\nit(\"c\", () => { expect(2).toBe(2);",
+            &gap,
         ),
         // The caller hands the error on as a value.
         (

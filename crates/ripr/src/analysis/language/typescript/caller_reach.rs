@@ -117,8 +117,8 @@ struct Uses {
     /// check that never calls a function.
     properties: BTreeMap<String, bool>,
     /// Names the function or block being read binds, which hide the ones
-    /// around it, and whether each holds a mere literal.
-    bound: BTreeMap<String, bool>,
+    /// around it.
+    bound: BTreeSet<String>,
     /// Members read on `this`.
     this: BTreeSet<String>,
     /// Reading a `throw` statement.
@@ -136,6 +136,8 @@ struct Use {
     run: bool,
     /// Other than in a `throw` statement.
     live: bool,
+    /// As the function of a call, or the object of its method.
+    called: bool,
 }
 
 /// What one test uses.
@@ -146,8 +148,9 @@ struct TestUses {
     asserts: bool,
     /// It looks for an error, or may.
     errors: bool,
-    /// Those of its names that may be helpers which do either.
-    helpers: BTreeSet<String>,
+    /// Those of its names that may be helpers which assert, and whether they
+    /// may look for an error too.
+    helpers: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +180,44 @@ struct Place {
 
 /// Packages whose exports are the test runner's own.
 const RUNNERS: [&str; 5] = ["vitest", "@jest/globals", "node:test", "bun:test", "mocha"];
+
+/// Globals that assert nothing, with those of the runner.
+const GLOBALS: [&str; 34] = [
+    "Array",
+    "BigInt",
+    "Boolean",
+    "Buffer",
+    "Date",
+    "Error",
+    "Infinity",
+    "JSON",
+    "Map",
+    "Math",
+    "NaN",
+    "Number",
+    "Object",
+    "Promise",
+    "RegExp",
+    "Set",
+    "String",
+    "Symbol",
+    "URL",
+    "WeakMap",
+    "console",
+    "document",
+    "expect",
+    "globalThis",
+    "jest",
+    "parseFloat",
+    "parseInt",
+    "process",
+    "require",
+    "setTimeout",
+    "structuredClone",
+    "undefined",
+    "vi",
+    "window",
+];
 
 /// The default export of a module, as `import x from` names it.
 const DEFAULT: &str = "default";
@@ -287,8 +328,7 @@ impl<'a> CallerReachIndex<'a> {
         for test in &mut tests {
             let used = test.uses.names.keys();
             test.helpers = used
-                .filter(|name| self.may_assert(file, &names, name))
-                .cloned()
+                .filter_map(|name| Some((name.clone(), self.may_assert(file, &names, name)?)))
                 .collect();
         }
         names.loose.tests = tests;
@@ -297,45 +337,50 @@ impl<'a> CallerReachIndex<'a> {
         Some(names)
     }
 
-    /// Whether `name` in a test file may be a helper that asserts or looks for
-    /// an error: code of the file, of a package or of a module that throws or
-    /// asserts itself.
-    fn may_assert(&self, file: &Path, module: &ModuleNames, name: &str) -> bool {
-        let declared = module.declarations.iter().any(|it| {
+    /// Whether `name` in a test file may be a helper that asserts, and then
+    /// whether it may look for an error: code of the file, of a package, of
+    /// other test code, or a global ripr does not know. A module that only
+    /// throws may assert, but looks for no error.
+    fn may_assert(&self, file: &Path, module: &ModuleNames, name: &str) -> Option<bool> {
+        let mut declared = module.declarations.iter().filter(|it| it.name == name);
+        if let Some(first) = declared.next() {
             // A mere literal does neither.
-            it.name == name && (!it.uses.names.is_empty() || !it.members.is_empty())
-        });
-        let asserts = |helper: &PathBuf| {
-            is_test_file(helper)
-                || helper.components().any(|part| {
-                    matches!(
-                        part.as_os_str().to_string_lossy().as_ref(),
-                        "test" | "tests" | "__tests__" | "testing" | "spec"
-                    )
-                })
-                || self
-                    .graph
-                    .sources
-                    .get(&normalized_path(helper))
-                    .is_none_or(|source| {
-                        ["expect(", "assert", "throw "]
-                            .iter()
-                            .any(|word| source.contains(word))
-                    })
+            let does = |it: &Declared| {
+                let any = |uses: &Uses| !uses.names.is_empty() || !uses.properties.is_empty();
+                any(&it.uses) || it.members.iter().any(|(_, uses)| any(uses))
+            };
+            return (does(first) || declared.any(does)).then_some(true);
+        }
+        let mut imports = module.imports.iter().filter(|it| it.local == name);
+        let Some(import) = imports.next() else {
+            return (!GLOBALS.contains(&name)).then_some(true);
         };
-        declared
-            || module
-                .imports
-                .iter()
-                .filter(|import| import.local == name)
-                .filter(|import| !RUNNERS.contains(&import.source.as_str()))
-                .any(|import| match self.graph.resolve(file, &import.source) {
-                    Edge::Module(helper) => {
-                        let helper = self.graph.files.get(&helper);
-                        helper.is_none_or(|helper| asserts(helper))
-                    }
-                    _ => true,
-                })
+        if RUNNERS.contains(&import.source.as_str()) {
+            return None;
+        }
+        let Edge::Module(helper) = self.graph.resolve(file, &import.source) else {
+            return Some(true);
+        };
+        let Some(helper) = self.graph.files.get(&helper) else {
+            return Some(true);
+        };
+        let in_tests = helper.components().any(|part| {
+            matches!(
+                part.as_os_str().to_string_lossy().as_ref(),
+                "test" | "tests" | "__tests__" | "testing" | "spec"
+            )
+        });
+        let Some(source) = self.graph.sources.get(&normalized_path(helper)) else {
+            return Some(true);
+        };
+        if in_tests
+            || is_test_file(helper)
+            || source.contains("expect(")
+            || source.contains("assert")
+        {
+            return Some(true);
+        }
+        source.contains("throw ").then_some(false)
     }
 
     /// Every link to `module`, read once.
@@ -859,7 +904,10 @@ impl ModuleNames {
         let has = |uses: &Uses| uses.has(locals, member, place.function);
         has(&self.loose)
             || self.loose.tests.iter().any(|test| {
-                let helped = test.helpers.iter().any(|name| {
+                let helped = test.helpers.iter().any(|(name, errors)| {
+                    if place.thrown && !errors {
+                        return false;
+                    }
                     !locals.contains(name)
                         || self.declarations.iter().any(|it| {
                             let says = |uses: &Uses| uses.says(&ASSERTS) || uses.says(&ERRORS);
@@ -1268,6 +1316,7 @@ impl Uses {
         used.whole |= more.whole;
         used.run |= more.run;
         used.live |= more.live;
+        used.called |= more.called;
     }
 
     fn property(&mut self, name: &str, run: bool) {
@@ -1277,7 +1326,15 @@ impl Uses {
     /// A use of `name` that is `whole` and `run` or not.
     fn name(&mut self, name: &str, whole: bool, run: bool) {
         let live = !self.in_throw;
-        self.note(name, Use { whole, run, live });
+        self.note(
+            name,
+            Use {
+                whole,
+                run,
+                live,
+                called: false,
+            },
+        );
     }
 
     /// Reads a function or block with names of its own.
@@ -1287,11 +1344,16 @@ impl Uses {
             ..Self::default()
         };
         read(&mut inner);
-        for (name, literal) in std::mem::take(&mut inner.bound) {
+        for name in std::mem::take(&mut inner.bound) {
             inner.names.remove(&name);
             for test in &mut inner.tests {
-                // Any other value bound around a test may be a helper.
-                if test.uses.names.remove(&name).is_some() && !literal {
+                // One that the test calls may be a helper.
+                if test
+                    .uses
+                    .names
+                    .remove(&name)
+                    .is_some_and(|name| name.called)
+                {
                     test.asserts = true;
                     test.errors = true;
                 }
@@ -1316,7 +1378,7 @@ impl Uses {
         self.tests.push(TestUses {
             asserts: handed || errors || uses.says(&ASSERTS),
             errors,
-            helpers: BTreeSet::new(),
+            helpers: BTreeMap::new(),
             uses,
         });
     }
@@ -1531,21 +1593,6 @@ fn never_runs(names: &[&str], call: &CallExpression<'_>) -> bool {
     })
 }
 
-/// A value that no helper hides in.
-fn is_literal(value: &Expression<'_>) -> bool {
-    match value.get_inner_expression() {
-        Expression::ArrayExpression(array) => array
-            .elements
-            .iter()
-            .all(|element| element.as_expression().is_some_and(is_literal)),
-        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
-            matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                if !property.method && is_literal(&property.value))
-        }),
-        value => value.is_literal(),
-    }
-}
-
 /// Types are no use of a value.
 impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
@@ -1574,6 +1621,15 @@ impl<'a> Visit<'a> for Uses {
         }
         if self.looks(&names, call, arguments) {
             return;
+        }
+        if let Some(root) = names.last() {
+            self.note(
+                root,
+                Use {
+                    called: true,
+                    ..Use::default()
+                },
+            );
         }
         // The keys of an object, not what stands behind them.
         if let (["keys" | "getOwnPropertyNames", "Object"], [Argument::Identifier(name)]) =
@@ -1606,7 +1662,7 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if let Some(name) = function.id.as_ref().filter(|_| function.is_declaration()) {
-            self.bound.insert(name.name.to_string(), false);
+            self.bound.insert(name.name.to_string());
         }
         self.inside(|uses| walk::walk_function(uses, function, flags));
     }
@@ -1619,17 +1675,8 @@ impl<'a> Visit<'a> for Uses {
         self.inside(|uses| walk::walk_block_statement(uses, block));
     }
 
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        walk::walk_variable_declarator(self, declarator);
-        if let Some(name) = declarator.id.get_binding_identifier()
-            && declarator.init.as_ref().is_some_and(is_literal)
-        {
-            self.bound.insert(name.name.to_string(), true);
-        }
-    }
-
     fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
-        self.bound.insert(name.name.to_string(), false);
+        self.bound.insert(name.name.to_string());
     }
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
