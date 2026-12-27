@@ -454,7 +454,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
             drop_never_analyzed_untracked_paths(&mut result, language_config);
         }
         result.analyzed_revisions = analyzed_revisions;
-        diff::merge_head_commit_naming_limitation(&mut result, &options.root, options.git_timeout)?;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })
@@ -672,7 +672,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
         result.ignored_source_paths = ignored;
         drop_never_analyzed_untracked_paths(&mut result, language_config);
         result.analyzed_revisions = analyzed;
-        diff::merge_head_commit_naming_limitation(&mut result, &options.root, options.git_timeout)?;
+        diff::merge_head_commit_naming_limitation(&mut result)?;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
     })

@@ -3411,6 +3411,18 @@ fn porcelain_z_has_uncommitted_source_work(stdout: &[u8]) -> bool {
         .any(|record| !record.starts_with(b"?? "))
 }
 
+/// Whether absent `head.commit` is an honest disclosure or an unanswered probe
+/// (#20783).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HeadCommitNaming {
+    /// `head.commit` is present, or git confirmed a legitimately absent `HEAD`.
+    #[default]
+    Disclosed,
+    /// The `HEAD^{commit}` naming probe never answered; consumers must not
+    /// treat the run as complete while `head.commit` is absent.
+    ProbeUnanswered,
+}
+
 /// The revisions a live-repository diff analyzed, resolved to commits for
 /// the check header (base ref and commit, and the head the diff ended at).
 ///
@@ -3433,6 +3445,37 @@ pub(crate) struct AnalyzedRevisions {
     /// `true` when the diff ended at the working tree (staged and unstaged
     /// tracked edits on top of `HEAD`), `false` when it ended at `HEAD`.
     pub(crate) working_tree: bool,
+    /// How the `head_commit` field was established for limitation disclosure.
+    pub(crate) head_commit_naming: HeadCommitNaming,
+}
+
+fn resolve_head_commit(
+    root: &Path,
+    git_timeout: Option<Duration>,
+    loaded_head_commit: Option<&str>,
+) -> (Option<String>, HeadCommitNaming) {
+    if let Some(commit) = loaded_head_commit.filter(|commit| !commit.is_empty()) {
+        return (Some(commit.to_string()), HeadCommitNaming::Disclosed);
+    }
+    match git_ref_output(root, "HEAD^{commit}", git_timeout) {
+        None => (None, HeadCommitNaming::ProbeUnanswered),
+        Some(output) if output.status.success() => {
+            let commit = String::from_utf8(output.stdout)
+                .ok()
+                .map(|commit| commit.trim().to_string())
+                .filter(|commit| !commit.is_empty());
+            (commit, HeadCommitNaming::Disclosed)
+        }
+        Some(_output) => {
+            let naming = match probe_head_ref_state(root, git_timeout) {
+                HeadRefState::Unborn => HeadCommitNaming::Disclosed,
+                HeadRefState::Resolved | HeadRefState::Unreadable(_) | HeadRefState::Unknown => {
+                    HeadCommitNaming::ProbeUnanswered
+                }
+            };
+            (None, naming)
+        }
+    }
 }
 
 /// Resolve the commits behind a live-repository diff of `base` (already
@@ -3461,10 +3504,8 @@ pub(crate) fn resolve_analyzed_revisions(
         .map(str::to_string)
         .filter(|commit| !commit.is_empty())
         .or_else(|| resolve_base_commit(root, Some(base), git_timeout));
-    let head_commit = loaded_head_commit
-        .map(str::to_string)
-        .filter(|commit| !commit.is_empty())
-        .or_else(|| resolve_base_commit(root, Some("HEAD"), git_timeout));
+    let (head_commit, head_commit_naming) =
+        resolve_head_commit(root, git_timeout, loaded_head_commit);
     let merge_base_commit = match loaded_merge_base {
         Some(commit) if !commit.is_empty() => Some(commit.to_string()),
         // No loaded origin (or an unusable one): fall back to the original
@@ -3489,26 +3530,22 @@ pub(crate) fn resolve_analyzed_revisions(
             .map(str::to_string),
         head_commit,
         working_tree,
+        head_commit_naming,
     }
 }
 
 /// Typed limitation for a live-repository run whose post-analysis `HEAD`
 /// naming probe could not run while `head.commit` stayed absent (#20783).
 pub(crate) fn head_commit_naming_limitation(
-    root: &Path,
     revisions: &AnalyzedRevisions,
-    git_timeout: Option<Duration>,
 ) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
     use crate::analysis_outcome::{
         AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
         AnalysisStage,
     };
-    if revisions.head_commit.is_some() {
-        return Ok(None);
-    }
-    // Git ran and reported `HEAD` absent — an unborn branch or legitimately
-    // unresolved head, not a silent infrastructure failure.
-    if git_ref_output(root, "HEAD^{commit}", git_timeout).is_some() {
+    if revisions.head_commit.is_some()
+        || revisions.head_commit_naming == HeadCommitNaming::Disclosed
+    {
         return Ok(None);
     }
     Ok(Some(
@@ -3521,7 +3558,7 @@ pub(crate) fn head_commit_naming_limitation(
             )?,
         )
         .with_detail(
-            "ripr could not resolve the HEAD commit id for this result (git rev-parse did not run), so head.commit is absent even though the diff ran against the repository.",
+            "ripr could not resolve the HEAD commit id for this result (the HEAD^{commit} naming probe did not answer), so head.commit is absent even though the diff ran against the repository.",
         )?,
     ))
 }
@@ -3530,15 +3567,13 @@ pub(crate) fn head_commit_naming_limitation(
 /// and downgrade a previously complete outcome when needed (#20783).
 pub(crate) fn merge_head_commit_naming_limitation(
     result: &mut crate::analysis::AnalysisResult,
-    root: &Path,
-    git_timeout: Option<Duration>,
 ) -> Result<(), String> {
     use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeKind};
 
     let Some(revisions) = result.analyzed_revisions.as_ref() else {
         return Ok(());
     };
-    let Some(limitation) = head_commit_naming_limitation(root, revisions, git_timeout)? else {
+    let Some(limitation) = head_commit_naming_limitation(revisions)? else {
         return Ok(());
     };
     let Some(outcome) = result.analysis_outcome.as_mut() else {
