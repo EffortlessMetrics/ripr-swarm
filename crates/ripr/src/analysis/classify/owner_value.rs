@@ -951,18 +951,23 @@ impl ClosedOwner {
     ) -> Option<Self> {
         #[cfg(test)]
         CLOSED_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
-        let masked = crate::analysis::extract::mask_comments_and_strings(definition);
+        let (masked_full, spans) =
+            crate::analysis::extract::mask::mask_with_string_spans(definition);
         // Attributes and visibility before `fn` are not part of the subset's
         // concern: the reading starts at the `fn <name>` item itself.
-        let item = masked.find(&format!("fn {name}"))?;
-        let masked = &masked[item..];
+        let item = masked_full.find(&format!("fn {name}"))?;
+        let masked = &masked_full[item..];
         let open = masked.find('{')?;
         let close = masked.rfind('}')?;
         // Mismatched braces (a `}` before the first `{`) leave no body to slice.
         if close <= open {
             return None;
         }
-        let signature = lex(&masked[..open])?;
+        let source = StringSource {
+            original: definition,
+            spans: &spans,
+        };
+        let signature = lex_range(&masked_full, Some(&source), item..item + open)?;
         let fn_at = 0;
         if signature.get(fn_at + 1) != Some(&Token::Ident(name.to_string()))
             || signature.get(fn_at + 2) != Some(&Token::Sym("("))
@@ -996,16 +1001,20 @@ impl ClosedOwner {
         }
         let range = range_of(parameter_type.as_deref()?)?;
         let pointer_sized = matches!(parameter_type.as_deref(), Some("isize" | "usize"));
-        // Only `-> <type>` may follow the parameter list: no generics, no
-        // `where`, no lifetimes.
+        // `-> <type>` ends the signature: plain or generic (`Result<..>`,
+        // `Option<..>`). The subset reads only `Ok`/`Err`/`Plain` bodies.
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
             return None;
         }
-        let returns = match (signature.get(at + 2), signature.len() == at + 3) {
-            (Some(Token::Ident(returned)), true) => Some(returned.clone()),
-            _ => None,
-        };
-        let body = lex(&masked[open + 1..close])?;
+        let return_start = at + 2;
+        let returns = signature
+            .get(return_start)
+            .and_then(|token| match token {
+                Token::Ident(returned) => Some(returned.clone()),
+                _ => None,
+            })
+            .filter(|_| return_start < signature.len());
+        let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,
             at: 0,
@@ -1844,6 +1853,20 @@ impl ClosedChange {
             return None;
         }
         Some(Self { after, before })
+    }
+
+    /// Before/after owners when `before_definition` already restores every
+    /// diff-touched line in the probe prefix (for example
+    /// [`crate::analysis::classifier::owner_old_body`]). Fail closed on opaque
+    /// owners the closed evaluator does not read.
+    pub(super) fn from_owner_versions(
+        before_definition: &str,
+        after_definition: &str,
+        name: &str,
+    ) -> Option<Self> {
+        let before = ClosedOwner::read(before_definition, name)?;
+        let after = ClosedOwner::read_current(after_definition, name)?;
+        (!before.opaque() && !after.opaque()).then_some(Self { before, after })
     }
 
     /// Whether this is the `&str` reading (RIPR-SPEC-0197 early-return literal

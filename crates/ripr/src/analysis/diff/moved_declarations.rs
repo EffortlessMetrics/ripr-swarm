@@ -133,9 +133,26 @@ impl MovedDeclarations {
 /// Traits whose edited `impl` may change compared text for an exact error check.
 fn equality_affecting_trait(trait_path: &str) -> bool {
     let compact: String = trait_path.chars().filter(|c| !c.is_whitespace()).collect();
-    ["PartialEq", "Eq", "Debug", "Display"]
-        .iter()
-        .any(|name| compact.contains(name))
+    let without_generics = strip_generic_angle_brackets(&compact);
+    let name = without_generics
+        .rsplit("::")
+        .next()
+        .unwrap_or(without_generics.as_str());
+    matches!(name, "PartialEq" | "Eq" | "Debug" | "Display")
+}
+
+fn strip_generic_angle_brackets(path: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for ch in path.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn clean_root(source: &str) -> Option<ast::SourceFile> {

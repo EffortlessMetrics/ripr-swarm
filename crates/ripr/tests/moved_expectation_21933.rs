@@ -76,7 +76,7 @@ fn guard_line(source: &str) -> Option<usize> {
     source
         .lines()
         .enumerate()
-        .find_map(|(at, line)| line.contains("if n ").then_some(at + 1))
+        .find_map(|(at, line)| line.trim().starts_with("if ").then_some(at + 1))
 }
 
 fn predicate_class(old: &str, new: &str, test: &str) -> Result<ExposureClass, String> {
@@ -190,6 +190,52 @@ fn message_const_without_ok_err_flip_stays_below_exposed() -> Result<(), String>
         ("src/lib.rs", new.to_string()),
         ("tests/t.rs", test_body("assert_eq!(chk(10), Err(MSG));")),
         ("diff.patch", line_diff(old, new)),
+    ])?
+    .findings()?;
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.class == ExposureClass::Exposed),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+const COUNT_MSG_OLD: &str = "pub const MSG: &str = \"small\";\n\
+pub fn limit(count: i32) -> Result<i32, &'static str> {\n    if count < 5 {\n        return Err(MSG);\n    }\n    Ok(count)\n}\n";
+
+const COUNT_MSG_NEW: &str = "pub const MSG: &str = \"large\";\n\
+pub fn limit(count: i32) -> Result<i32, &'static str> {\n    if count <= 5 {\n        return Err(MSG);\n    }\n    Ok(count)\n}\n";
+
+#[test]
+fn message_const_with_count_boundary_and_less_operator_stays_exposed() -> Result<(), String> {
+    assert_eq!(
+        predicate_class(
+            COUNT_MSG_OLD,
+            COUNT_MSG_NEW,
+            &test_body("assert_eq!(limit(5), Err(MSG));")
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+const STR_SLUG_OLD: &str = "pub const MSG: &str = \"err\";\n\
+pub fn slug(s: &str) -> Result<(), &'static str> {\n    if s.len() > 10 {\n        return Err(MSG);\n    }\n    Ok(())\n}\n";
+
+const STR_SLUG_NEW: &str = "pub const MSG: &str = \"bad\";\n\
+pub fn slug(s: &str) -> Result<(), &'static str> {\n    if s.len() >= 10 {\n        return Err(MSG);\n    }\n    Ok(())\n}\n";
+
+/// `ClosedChange` cannot prove an `Ok`/`Err` flip on a `&str` guard, so the MSG
+/// move must not be exempted.
+#[test]
+fn message_const_without_closed_change_proof_stays_below_exposed() -> Result<(), String> {
+    let test = test_body("assert_eq!(slug(\"0123456789\"), Err(MSG));");
+    let findings = TempRepo::create(&[
+        ("Cargo.toml", HEADER.to_string()),
+        ("src/lib.rs", STR_SLUG_NEW.to_string()),
+        ("tests/t.rs", test),
+        ("diff.patch", line_diff(STR_SLUG_OLD, STR_SLUG_NEW)),
     ])?
     .findings()?;
     assert!(

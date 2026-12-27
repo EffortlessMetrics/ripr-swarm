@@ -21,6 +21,15 @@ use std::sync::{Arc, Mutex};
 
 const DEPTH: usize = 4;
 
+/// The owner's guard-line change used to test whether an `Err(CONST)` expected
+/// side still discriminates an `Ok`/`Err` flip at the probe.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OwnerGuardChange<'a> {
+    pub sole_line: Option<&'a str>,
+    pub line: usize,
+    pub old_body: Option<&'a str>,
+}
+
 /// Same-named functions followed for one call; past it the name is unread.
 const CANDIDATES: usize = 4;
 
@@ -38,8 +47,7 @@ struct Reader<'a> {
     index: &'a RustIndex,
     test: &'a TestSummary,
     owner: &'a FunctionSummary,
-    sole_change: Option<&'a str>,
-    changed_line: usize,
+    guard_change: OwnerGuardChange<'a>,
     /// The names already read, each with its `in_test` and steps left. Steps
     /// only go down, so a repeat has its answer and the answer was no.
     seen: BTreeSet<(Mention, bool, usize)>,
@@ -76,8 +84,7 @@ impl MovedExpectations {
         test: &TestSummary,
         text: &str,
         owner: &FunctionSummary,
-        sole_change: Option<&str>,
-        changed_line: usize,
+        guard_change: OwnerGuardChange<'_>,
     ) -> bool {
         if self.moved.is_empty() {
             return false;
@@ -100,8 +107,7 @@ impl MovedExpectations {
             index,
             test,
             owner,
-            sole_change,
-            changed_line,
+            guard_change,
             seen: BTreeSet::new(),
         };
         let moves =
@@ -198,20 +204,47 @@ fn result_wrapper(name: &str) -> bool {
 /// A call of `owner` inside `operand`, when it is the call ripr reads.
 fn owner_call_expression(operand: &str, owner: &str) -> Option<String> {
     let masked = mask_comments_and_strings(operand);
-    if !masked.contains(&format!("{owner}(")) {
+    let place = strip_outer_parens(masked.trim());
+    let rest = place.strip_prefix(owner)?;
+    if !rest.starts_with('(') {
         return None;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    masked.match_indices(owner).find_map(|(at, _)| {
-        let before = masked.get(..at).and_then(|prefix| prefix.chars().last());
-        let after_start = at + owner.len();
-        let after = masked.get(after_start..)?;
-        if before.is_some_and(is_word) || !after.starts_with('(') {
-            return None;
+    let close = parenthesis_span(rest)?;
+    if close + 1 != rest.len() || owner.len() + rest.len() != place.len() {
+        return None;
+    }
+    Some(place.to_string())
+}
+
+fn strip_outer_parens(text: &str) -> &str {
+    let mut current = text.trim();
+    while let Some(inner) = peel_one_paren_pair(current) {
+        current = inner.trim();
+    }
+    current
+}
+
+/// The inside of `text` when it is a single `(...)` group, else `None`.
+fn peel_one_paren_pair(text: &str) -> Option<&str> {
+    if !text.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let ends = at + ch.len_utf8() == text.len();
+                    let inner: &str = text.get(1..at).unwrap_or_default();
+                    return ends.then_some(inner);
+                }
+            }
+            _ => {}
         }
-        let depth_end = parenthesis_span(after)?;
-        Some(masked[at..=after_start + depth_end].to_string())
-    })
+    }
+    None
 }
 
 fn parenthesis_span(text: &str) -> Option<usize> {
@@ -253,24 +286,19 @@ impl Reader<'_> {
         let Some(owner_call) = owner_call_expression(owner_operand, &self.owner.name) else {
             return false;
         };
-        let Some(old) = self.sole_change else {
-            return false;
-        };
-        if !self.sole_change_is_boundary_guard(old) {
-            return false;
-        }
-        let Some(line_idx) = self.changed_line.checked_sub(self.owner.start_line) else {
-            return false;
-        };
-        match ClosedChange::read(&self.owner.body, &self.owner.name, line_idx, old) {
-            Some(change) => change.ok_err_discriminant_flips(&self.owner.name, &owner_call),
-            None => true,
-        }
+        self.err_boundary_closed_change()
+            .is_some_and(|change| change.ok_err_discriminant_flips(&self.owner.name, &owner_call))
     }
 
-    fn sole_change_is_boundary_guard(&self, old: &str) -> bool {
-        let masked = mask_comments_and_strings(old);
-        masked.contains("if n ") && masked.contains('>')
+    fn err_boundary_closed_change(&self) -> Option<ClosedChange> {
+        if let Some(old_body) = self.guard_change.old_body {
+            return ClosedChange::from_owner_versions(old_body, &self.owner.body, &self.owner.name);
+        }
+        let old_line = self.guard_change.sole_line?;
+        let line_idx = self.guard_change.line.checked_sub(self.owner.start_line)?;
+        let mut lines: Vec<&str> = self.owner.body.lines().collect();
+        *lines.get_mut(line_idx)? = old_line;
+        ClosedChange::from_owner_versions(&lines.join("\n"), &self.owner.body, &self.owner.name)
     }
 
     /// Whether `text` depends on a moved name. `own_type` is what `Self`

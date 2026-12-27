@@ -7362,6 +7362,7 @@ mod use_tree;
 
 mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
+pub(in crate::analysis) use self::moved_expectation::OwnerGuardChange;
 
 mod owner_selected_expected;
 

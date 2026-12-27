@@ -1844,8 +1844,11 @@ impl ClassifiedProbeEvidence {
                             test,
                             assertion,
                             owner,
-                            context.owner_sole_change.as_deref(),
-                            context.probe.location.line,
+                            crate::analysis::classify::OwnerGuardChange {
+                                sole_line: context.owner_sole_change.as_deref(),
+                                line: context.probe.location.line,
+                                old_body: context.owner_old_body.as_deref(),
+                            },
                         )
                     })
         };

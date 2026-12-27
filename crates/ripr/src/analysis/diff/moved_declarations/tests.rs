@@ -73,6 +73,12 @@ fn associated_items_aliases_and_trait_impls_move_by_type() {
         "impl PartialEq for Quota { fn eq(&self, other: &Self) -> bool { false } }\n",
     );
     assert!(swapped_eq.associated("Quota", "ANY"));
+    let from_debug_info = moved(
+        "src/lib.rs",
+        "struct DebugInfo;\nimpl From<DebugInfo> for Quota {}\n",
+        "struct DebugInfo;\nimpl From<EqKey> for Quota {}\n",
+    );
+    assert!(!from_debug_info.associated("Quota", "ANY"));
     let gained = moved(
         "src/lib.rs",
         "impl A for Quota {}\n",
