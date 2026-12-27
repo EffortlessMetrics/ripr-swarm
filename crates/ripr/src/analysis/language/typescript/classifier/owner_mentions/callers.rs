@@ -294,15 +294,34 @@ impl HandedFile {
                 self.by_default = true;
                 continue;
             }
-            if !self.names.insert(name.clone()) {
+            let uses = identifier_offsets(code, &name);
+            let is_other = |at: &usize| self.is_other_member(code, *at, modules);
+            if self.names.contains(&name) || (!uses.is_empty() && uses.iter().all(is_other)) {
                 continue;
             }
-            for at in identifier_offsets(code, &name) {
+            self.names.insert(name.clone());
+            for at in uses {
                 self.take_use(code, at, &name, modules, &mut open);
             }
             gained.push(name);
         }
         gained
+    }
+
+    /// `other.f(1)` is not the owner; `m.f(1)` and `exports.f` are.
+    fn is_other_member(&self, code: &str, at: usize, modules: &[String]) -> bool {
+        let before = code.get(..at).unwrap_or_default().trim_end();
+        let Some(receiver) = before.strip_suffix('.') else {
+            return false;
+        };
+        let start = receiver
+            .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .map_or(0, |at| at + 1);
+        let word = receiver.get(start..).unwrap_or_default();
+        !word.is_empty()
+            && !matches!(word, "exports" | "this" | "globalThis")
+            && !modules.iter().any(|module| module == word)
+            && !self.names.contains(word)
     }
 
     fn take_use(
@@ -336,19 +355,8 @@ impl HandedFile {
         {
             return;
         }
-        if let Some(receiver) = before.strip_suffix('.') {
-            // `other.f(1)` is not the owner; `m.f(1)` and `exports.f` are.
-            let start = receiver
-                .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                .map_or(0, |at| at + 1);
-            let word = receiver.get(start..).unwrap_or_default();
-            if !word.is_empty()
-                && !matches!(word, "exports" | "this" | "globalThis")
-                && !modules.iter().any(|module| module == word)
-                && !self.names.contains(word)
-            {
-                return;
-            }
+        if self.is_other_member(code, at, modules) {
+            return;
         }
         match declaration_around(code, at) {
             Around::Nothing => {}

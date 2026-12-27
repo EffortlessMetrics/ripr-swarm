@@ -627,6 +627,20 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
             ],
         ),
         (
+            "a member of the same name on something else",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { other } from \"./m\";\nexport function h(x: any) { return x.f(1); }\n",
+                ),
+                (
+                    "src/h.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { h } from \"./g\";\nit(\"h\", () => { expect(h({ f: () => 1 })).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
             "a neighbour of the caller, in a module that prints",
             "",
             vec![
