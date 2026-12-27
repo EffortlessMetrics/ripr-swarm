@@ -62,7 +62,7 @@ fn public_packet_pairs_boundaries_and_discloses_heuristic_rows() -> Result<(), S
             );
             assert_eq!(finding["oracle_strength"], "strong");
         } else {
-            let message = "only name or file matches were retained";
+            let message = "related tests match it only by name or file";
             assert!(human.contains(message), "{fixture}: {human}");
             assert!(
                 packet["missing"].as_array().is_some_and(|xs| xs

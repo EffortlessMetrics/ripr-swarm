@@ -1452,7 +1452,7 @@ fn rendered_packet_preserves_proximity_only_disclosure() -> Result<(), String> {
     assert!(reasons.iter().any(|reason| {
         reason
             .as_str()
-            .is_some_and(|text| text.contains("no established test path"))
+            .is_some_and(|text| text.contains("no established call path"))
     }));
     Ok(())
 }

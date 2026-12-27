@@ -327,6 +327,56 @@ fn gap_finding_on_a_whole_gripped_seam_names_the_disagreement_not_no_binding() -
     Ok(())
 }
 
+/// #19534 item 1: when `ripr check` reads a gap or limit and `ripr repair`
+/// has no gap to start from (the bound seam is gripped whole), `ripr check`
+/// must not print a stub command for that finding. The repair view already
+/// counts the surrounding code as noticed, so a stub beside the
+/// conflicting-evidence advisory contradicts it.
+#[test]
+fn gripped_disagreement_prints_no_stub_command() -> Result<(), String> {
+    let repo = Repo::create(
+        GRIPPED_BOUNDARY_OLD,
+        GRIPPED_BOUNDARY_NEW,
+        GRIPPED_BOUNDARY_TEST,
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(
+        check.contains("no gap to start from"),
+        "precondition, check names the repair disagreement:\n{check}"
+    );
+    assert!(
+        !check.contains("ripr agent stub") && !check.contains("Write a test for it"),
+        "a finding repair has no gap for must get no stub command:\n{check}"
+    );
+    let json = repo.ripr(&["check", "--base", "HEAD~1", "--format", "json"])?;
+    assert!(
+        !json.contains("stub_command"),
+        "the JSON routes must not offer a stub repair refused to start:\n{json}"
+    );
+    Ok(())
+}
+
+/// Control for #19534 item 1: a weak boundary no seam grips whole keeps its
+/// stub command, so the agreement gate does not silence ordinary gaps.
+#[test]
+fn ungripped_weak_boundary_keeps_its_stub_command() -> Result<(), String> {
+    let repo = Repo::create(
+        GRIPPED_BOUNDARY_OLD,
+        GRIPPED_BOUNDARY_NEW,
+        "use ar::f;\n\n#[test]\nfn a() {\n    assert_eq!(f(20), 1);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(
+        !check.contains("Static exposure: exposed"),
+        "precondition, check reads a gap, not exposed:\n{check}"
+    );
+    assert!(
+        check.contains("ripr agent stub"),
+        "an ungripped weak gap keeps its stub command:\n{check}"
+    );
+    Ok(())
+}
+
 #[test]
 fn unrelated_gripped_seam_does_not_stand_in_for_the_findings_seam() -> Result<(), String> {
     // `g` is fully gripped but is not the changed owner; the changed `f`

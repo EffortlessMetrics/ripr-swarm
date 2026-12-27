@@ -295,7 +295,9 @@ fn crlf_preview_language_reports_match_their_lf_checkout() -> Result<(), String>
 /// CRLF line endings, with no lone `\n` left behind.
 #[test]
 fn crlf_rust_owner_gets_the_same_stub_route_and_write() -> Result<(), String> {
-    const FIXTURE: &str = "rust_returned_type_drop_exit";
+    // Its only assertion is an `assert_ne!`, so the gap is open and check
+    // still offers the stub (#19534 withholds it where no gap is left).
+    const FIXTURE: &str = "inequality_struct_assertion_not_exact";
     let lf = TempCopy::create(FIXTURE, false)?;
     let crlf = TempCopy::create(FIXTURE, true)?;
     let lf_routes = check_json(&lf)?["finding_routes"].clone();
@@ -317,7 +319,7 @@ fn crlf_rust_owner_gets_the_same_stub_route_and_write() -> Result<(), String> {
         "--root",
         "input",
         "--at",
-        "src/lib.rs:13",
+        "src/lib.rs:8",
         "--kind",
         "field_construction",
         "--write",

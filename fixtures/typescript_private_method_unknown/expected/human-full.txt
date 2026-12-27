@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/counter.ts::#limit
+  gap id (for scripts): gap:typescript:typescript_preview:1aa358b1
 
 Language
   language: typescript
@@ -79,7 +80,7 @@ TypeScript preview card (advisory)
   repair route: establish reach through a public caller before selecting an assertion shape; a private member cannot be called directly from a test
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -100,4 +101,4 @@ Note: ripr could not classify any of the 1 changed expression(s) in this diff we
   through macros, helper-call chains, or integration tests that ripr's static model does not yet
   trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

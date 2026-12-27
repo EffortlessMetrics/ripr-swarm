@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0088"
+tests = [
+  "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_gap_id_is_named_on_json_human_github_and_sarif",
+]
+code = [
+  "crates/ripr/src/output/typescript_packet_projection.rs",
+  "crates/ripr/src/output/json/report.rs",
+  "crates/ripr/src/output/human/sections.rs",
+  "crates/ripr/src/output/github.rs",
+  "crates/ripr/src/output/sarif.rs",
+]
+outputs = ["docs/specs/RIPR-SPEC-0088-typescript-repair-packet-projection.md"]
