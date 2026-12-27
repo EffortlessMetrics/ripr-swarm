@@ -49,7 +49,7 @@ Evidence
   - related test tests/test_counter.py:10 test_bump_through_dict_update uses strong exact value oracle: assert counter.bump(3) == 5; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `bump`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:4); if it still passes, check that a test runs `bump`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
@@ -59,4 +59,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/diff.patch --mode fast probe:app_counter.py:python_preview:b1a2e2d0
   ripr context --root <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/diff.patch --mode fast --at probe:app_counter.py:python_preview:b1a2e2d0
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

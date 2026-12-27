@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return len(self.blocked) > n","line":7}
       ],
       "evidence": ["owner: Manager.is_blocked", "owner_kind: method", "missing_discriminator: return value == <expected value>", "test_framework: pytest (test_is_blocked)", "test_verify_command: python -m pytest tests/test_manager.py::test_is_blocked (test_is_blocked)", "related_test_relation: syntactic_call (test_is_blocked)", "test_oracle: exact_value strong (test_is_blocked)"],
-      "missing": ["A strong Python oracle reaches `is_blocked`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `is_blocked`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_is_blocked` (tests/test_manager.py:4); if it still passes, check that a test runs `is_blocked`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

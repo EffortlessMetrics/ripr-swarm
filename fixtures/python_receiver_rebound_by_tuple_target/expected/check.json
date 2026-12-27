@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return Version(self.patch, \"2\")","line":10}
       ],
       "evidence": ["owner: Version.bump_pre", "owner_kind: method", "missing_discriminator: return value == <expected value>", "test_framework: pytest (test_bump_pre_after_swap)", "test_verify_command: python -m pytest tests/test_version.py::test_bump_pre_after_swap (test_bump_pre_after_swap)", "related_test_relation: syntactic_call (test_bump_pre_after_swap)", "test_oracle: exact_value strong (test_bump_pre_after_swap)", "test_oracle_shape: field_assertion (test_bump_pre_after_swap)"],
-      "missing": ["A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump_pre_after_swap` (tests/test_version.py:8); if it still passes, check that a test runs `bump_pre`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

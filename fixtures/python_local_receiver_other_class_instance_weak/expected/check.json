@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"pre = \"0\"","line":11}
       ],
       "evidence": ["owner: Version.bump_pre", "owner_kind: method", "test_framework: pytest (test_bump_pre_empty_token)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_empty_token (test_bump_pre_empty_token)", "related_test_relation: syntactic_call (test_bump_pre_empty_token)", "test_oracle: exact_value strong (test_bump_pre_empty_token)"],
-      "missing": ["A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump_pre_empty_token` (tests/test_ver.py:9); if it still passes, check that a test runs `bump_pre`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

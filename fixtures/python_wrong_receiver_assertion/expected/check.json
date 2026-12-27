@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return amount * 3","line":3}
       ],
       "evidence": ["owner: Cart.total", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_cart.py", "suggested_test_name: test_total_on_another_receiver", "suggested_test_node_id: tests/test_cart.py::test_total_on_another_receiver", "suggested_verify_command: python -m pytest tests/test_cart.py::test_total_on_another_receiver", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_total_on_another_receiver)", "test_verify_command: python -m pytest tests/test_cart.py::test_total_on_another_receiver (test_total_on_another_receiver)", "related_test_relation: syntactic_call (test_total_on_another_receiver)", "test_oracle: exact_value strong (test_total_on_another_receiver)"],
-      "missing": ["A strong Python oracle reaches `total`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `total`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_total_on_another_receiver` (tests/test_cart.py:4); if it still passes, check that a test runs `total`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

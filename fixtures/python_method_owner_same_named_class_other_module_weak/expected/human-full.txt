@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_manager.py:4 test_is_blocked uses strong exact value oracle: assert pm.is_blocked(0) is False; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `is_blocked`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `is_blocked`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_is_blocked` (tests/test_manager.py:4); if it still passes, check that a test runs `is_blocked`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 7 lacks a concrete repair discriminator
 
 Next step
@@ -58,4 +58,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input --diff <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/diff.patch --mode fast probe:src_pkg_manager.py:python_preview:ae1c0825
   ripr context --root <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input --diff <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/diff.patch --mode fast --at probe:src_pkg_manager.py:python_preview:ae1c0825
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

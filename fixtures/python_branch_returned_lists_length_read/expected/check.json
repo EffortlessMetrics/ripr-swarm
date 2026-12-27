@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if n >= 5:","line":2}
       ],
       "evidence": ["owner: tier", "owner_kind: function", "missing_discriminator: n == 5", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_tier", "suggested_test_node_id: tests/test_lib.py::test_tier", "suggested_verify_command: python -m pytest tests/test_lib.py::test_tier", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_tier)", "test_verify_command: python -m pytest tests/test_lib.py::test_tier (test_tier)", "related_test_relation: syntactic_call (test_tier)", "test_oracle: exact_value strong (test_tier)"],
-      "missing": ["A strong Python oracle reaches `tier`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `tier`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_tier` (tests/test_lib.py:4); if it still passes, check that a test runs `tier`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
         "5": "assert len(tier(5)) == 2"
       },

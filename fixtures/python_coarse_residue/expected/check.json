@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return x * 3","line":6}
       ],
       "evidence": ["owner: residue_fee", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_fees.py", "suggested_test_name: test_residue_fee", "suggested_test_qualified_name: TestFees.test_residue_fee", "suggested_verify_command: python -m unittest tests.test_fees.TestFees.test_residue_fee", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_residue_fee)", "test_verify_command: python -m unittest tests.test_fees.TestFees.test_residue_fee (test_residue_fee)", "related_test_relation: syntactic_call (test_residue_fee)", "test_oracle: exact_value strong (test_residue_fee)"],
-      "missing": ["A strong Python oracle reaches `residue_fee`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `residue_fee`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_residue_fee` (tests/test_fees.py:10); if it still passes, check that a test runs `residue_fee`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

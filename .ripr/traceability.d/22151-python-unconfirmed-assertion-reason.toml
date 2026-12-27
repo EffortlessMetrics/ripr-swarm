@@ -1,0 +1,7 @@
+# Registers the #22151 reason wording under RIPR-SPEC-0224.
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::an_unconfirmed_strong_assertion_is_not_called_blind",
+  "crates/ripr/src/output/human/agent_tests.rs::an_unconfirmed_python_assertion_stays_an_unconfirmed_gap",
+]

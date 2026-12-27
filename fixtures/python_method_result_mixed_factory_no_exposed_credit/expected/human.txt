@@ -24,18 +24,19 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, and add one only if none does, then rerun `ripr check`
   File: src/ver.py:24
   Language: python
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:src/ver.py:Version.bump_pre:predicate_boundary:predicate:token!=
   Changed behavior: if token != "":
-  Missing check: A strong Python oracle reaches `bump_pre`, but its assertion does not observe the
-    changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
-    Add an assertion on the changed owner's output
+  Missing check: A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it would
+    notice this change. Break the changed line and run `test_bump_pre_empty_token`
+    (tests/test_ver.py:4); if it still passes, check that a test runs `bump_pre`, and add an
+    assertion that fails when the line is wrong
   Related test: tests/test_ver.py:4 test_bump_pre_empty_token (ripr could not confirm that this assertion observes the changed behavior)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `bump_pre`
@@ -52,4 +53,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

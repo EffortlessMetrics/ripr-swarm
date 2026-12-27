@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"self._label: str = \"flags=\" - str(flags) if flags else \"\"","line":7}
       ],
       "evidence": ["owner: Regex.__init__", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rx.py", "suggested_test_name: test_regex", "suggested_test_node_id: tests/test_rx.py::test_regex", "suggested_verify_command: python -m pytest tests/test_rx.py::test_regex", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_regex)", "test_verify_command: python -m pytest tests/test_rx.py::test_regex (test_regex)", "related_test_relation: constructor_call (test_regex)", "test_oracle: exact_value strong (test_regex)"],
-      "missing": ["A strong Python oracle reaches `__init__`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `__init__`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_regex` (tests/test_rx.py:4); if it still passes, check that a test runs `__init__`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

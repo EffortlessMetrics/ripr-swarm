@@ -169,6 +169,22 @@ pub(super) fn annotate_row_misses(
     }
 }
 
+/// The first row whose own strong assertion ripr could not confirm or rule out.
+/// An assertion recovered from a helper the test calls is left out: its row
+/// shows the helper call, and the finding keeps its plain request (#22151).
+pub(super) fn unconfirmed_strong_row<'a>(
+    rows: &'a [RelatedTest],
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<&'a RelatedTest> {
+    rows.iter().zip(candidates).find_map(|(row, candidate)| {
+        (row.oracle_strength == OracleStrength::Strong
+            && row.miss == Some(RelatedTestMiss::ObservationUnconfirmed)
+            && selected_assertion(row, candidate)
+                .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
+        .then_some(row)
+    })
+}
+
 /// For a row with no oracle whose test does assert, show that assertion
 /// instead of reading "uses no oracle": the one a caller-reach row
 /// (`helper_owner_call`, `cross_module_caller_call`, `route_helper_call`) makes

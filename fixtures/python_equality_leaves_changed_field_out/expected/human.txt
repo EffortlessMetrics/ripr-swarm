@@ -30,12 +30,13 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:src/lib.py:Version.bump_pre:return_value:return_value:version_self.patch_token+.2
   Changed behavior: return Version(self.patch, token + ".2")
-  Missing check (1 of 2): A strong Python oracle reaches `bump_pre`, but its assertion does not
-    observe the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
+  Missing check (1 of 2): A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it
+    would notice this change. Break the changed line and run `test_bump` (tests/test_lib.py:4); if
+    it still passes, check that a test runs `bump_pre`, and add an assertion that fails when the
+    line is wrong
   Related test: tests/test_lib.py:4 test_bump (ripr could not confirm that this assertion observes the changed behavior)
   Suggested test file: tests/test_lib.py
   Suggested test: test_bump
@@ -58,4 +59,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
