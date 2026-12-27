@@ -45,10 +45,16 @@ const DIFF: &str = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py
 
 /// The class of the edit of `return 6` to `return 7` beside `tests`.
 fn class(tests: &str) -> Result<String, String> {
+    class_beside(DIFF, &[("size.py", SIZE), ("test_size.py", tests)])
+}
+
+/// The class of the one edit in `diff`, in a workspace of `files`.
+fn class_beside(diff: &str, files: &[(&str, &str)]) -> Result<String, String> {
     let scratch = Scratch::create()?;
-    scratch.write("size.py", SIZE)?;
-    scratch.write("test_size.py", tests)?;
-    scratch.write("change.diff", DIFF)?;
+    for (name, text) in files {
+        scratch.write(name, text)?;
+    }
+    scratch.write("change.diff", diff)?;
     let mut config = RiprConfig::default();
     config.languages.enabled = vec![LanguageId::Python];
     let report = check_workspace_with_config(
@@ -108,5 +114,26 @@ fn a_function_also_handed_to_other_code_keeps_credit() -> Result<(), String> {
     ] {
         assert_eq!(class(&tests(raising, more))?, "exposed", "{more}");
     }
+    Ok(())
+}
+
+/// A rule that does not read the raising call must not take its file as read:
+/// the second file's own exact check catches this edit through an alias.
+#[test]
+fn a_raises_call_in_a_file_no_rule_reads_keeps_credit() -> Result<(), String> {
+    let diff = "diff --git a/core.py b/core.py\n--- a/core.py\n+++ b/core.py\n@@ -2,1 +2,1 @@\n-    return n * 12 + top\n+    return n * 13 + top\n";
+    let files = [
+        ("core.py", "def total(n, top):\n    return n * 13 + top\n"),
+        ("api.py", "from core import total\n"),
+        (
+            "test_core.py",
+            "from core import total\n\n\ndef test_f():\n    assert total(0, 5) == 5\n",
+        ),
+        (
+            "test_b.py",
+            "import pytest\nfrom api import total as go\n\n\ndef test_b():\n    pytest.raises(TypeError, go, 'a', 5)\n    assert go(1, 5) == 17\n",
+        ),
+    ];
+    assert_eq!(class_beside(diff, &files)?, "exposed");
     Ok(())
 }

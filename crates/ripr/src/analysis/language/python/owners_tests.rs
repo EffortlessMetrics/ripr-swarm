@@ -866,6 +866,7 @@ fn owner_from_function(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -1043,6 +1044,7 @@ fn owner_from_class(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
@@ -1104,6 +1106,7 @@ pub(super) fn module_owner(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),

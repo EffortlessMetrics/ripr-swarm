@@ -20,7 +20,7 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Sets `used_otherwise` on each top-level function of a changed file.
+/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
 pub(super) fn mark_other_uses<'c>(
     owners: &mut [PythonOwner],
     changed: impl Iterator<Item = &'c Path>,
@@ -34,22 +34,30 @@ pub(super) fn mark_other_uses<'c>(
                 && owner.class_path.is_empty()
                 && owner.owner_kind == Some(OwnerKind::Function)
         }) {
-            owner.used_otherwise = sources.iter().any(|(path, source)| {
-                mentions_word(source, &owner.name)
-                    && used_otherwise(path, source, owner, tests, &modules)
-            });
+            let used = |raises_are_read: bool| {
+                sources.iter().any(|(path, source)| {
+                    mentions_word(source, &owner.name)
+                        && used_otherwise(path, source, owner, tests, &modules, raises_are_read)
+                })
+            };
+            let otherwise = used(false);
+            let beyond_raises = otherwise && used(true);
+            owner.used_otherwise = otherwise;
+            owner.used_beyond_raises = beyond_raises;
         }
     }
 }
 
 /// Whether the file uses the owner in a way no walk follows. A file that does
-/// not parse may.
+/// not parse may. `raises_are_read` when `raises(Error, f, ...)` in a test is
+/// no such use.
 fn used_otherwise(
     file: &Path,
     source: &str,
     owner: &PythonOwner,
     tests: &[PythonTest],
     modules: &Modules<'_>,
+    raises_are_read: bool,
 ) -> bool {
     let name = owner.name.as_str();
     let Ok(parsed) = parse_module_shared(file, source) else {
@@ -100,7 +108,7 @@ fn used_otherwise(
             let uses = names(&module.body, name);
             // Without a direct call the file may be related to no test the
             // rows read, so its `raises(Error, f, ...)` stays unread.
-            let raised = if uses.called > 0 {
+            let raised = if raises_are_read && uses.called > 0 {
                 raised_by_name(file, tests, name)
             } else {
                 0

@@ -13,6 +13,7 @@ fn otherwise_beside(
     (owner_file, files): (&str, &[(&str, &str)]),
     file: &str,
     source: &str,
+    raises_are_read: bool,
 ) -> Result<bool, String> {
     let mut sources: HashMap<PathBuf, String> = files
         .iter()
@@ -38,11 +39,16 @@ fn otherwise_beside(
         owner,
         &tests,
         &Modules::of(&sources),
+        raises_are_read,
     ))
 }
 
 /// [`otherwise_beside`] with `f` in the module the source imports.
 fn otherwise(file: &str, source: &str) -> Result<bool, String> {
+    otherwise_with(file, source, false)
+}
+
+fn otherwise_with(file: &str, source: &str, raises_are_read: bool) -> Result<bool, String> {
     let owner_file = if source.contains("pkg.core") {
         "pkg/core.py"
     } else if source.contains("core") {
@@ -50,7 +56,7 @@ fn otherwise(file: &str, source: &str) -> Result<bool, String> {
     } else {
         "lib.py"
     };
-    otherwise_beside((owner_file, &[]), file, source)
+    otherwise_beside((owner_file, &[]), file, source, raises_are_read)
 }
 
 #[test]
@@ -113,6 +119,22 @@ fn a_test_file_that_holds_the_function_may_call_it_by_another_name() -> Result<(
             true,
         ),
         ("def test_f():\n    assert f(0) == 1\n", false),
+    ] {
+        let source = format!("{import}{source}");
+        assert_eq!(otherwise("tests/test_f.py", &source)?, wanted, "{source}");
+    }
+    // Another file's own `f`.
+    let own = "def test_g():\n    f = 3\n    assert f == 3\n";
+    assert!(!otherwise("tests/test_g.py", own)?);
+    Ok(())
+}
+
+/// `raises(Error, f, ...)` hands the function only to pytest, which one rule
+/// may rely on. The others keep every such use.
+#[test]
+fn a_raises_call_is_a_use_unless_the_rule_reads_it() -> Result<(), String> {
+    let import = "import pytest\nfrom lib import f\n\n\n";
+    for (source, wanted) in [
         // The callable form of `raises` hands the function only to pytest.
         (
             "def test_f():\n    pytest.raises(TypeError, f, 'a')\n    assert f(0) == 1\n",
@@ -158,11 +180,10 @@ fn a_test_file_that_holds_the_function_may_call_it_by_another_name() -> Result<(
         ),
     ] {
         let source = format!("{import}{source}");
-        assert_eq!(otherwise("tests/test_f.py", &source)?, wanted, "{source}");
+        let file = "tests/test_f.py";
+        assert_eq!(otherwise_with(file, &source, true)?, wanted, "{source}");
+        assert!(otherwise(file, &source)?, "{source}");
     }
-    // Another file's own `f`.
-    let own = "def test_g():\n    f = 3\n    assert f == 3\n";
-    assert!(!otherwise("tests/test_g.py", own)?);
     Ok(())
 }
 
@@ -255,7 +276,7 @@ fn another_modules_function_of_the_same_name_is_no_use() -> Result<(), String> {
         for rest in [aliased, table] {
             let source = format!("from {module} {rest}");
             assert_eq!(
-                otherwise_beside(("core.py", &files), "report.py", &source)?,
+                otherwise_beside(("core.py", &files), "report.py", &source, false)?,
                 wanted,
                 "{source} beside {files:?}"
             );
