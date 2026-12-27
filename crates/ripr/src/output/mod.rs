@@ -63,6 +63,7 @@ pub(crate) mod bun_cross_language_registered_edge;
 pub(crate) mod check_findings;
 pub(crate) mod next_action;
 pub(crate) mod next_step;
+mod not_enabled_reason;
 pub(crate) mod observed_values;
 pub(crate) mod outcome;
 pub(crate) mod path;

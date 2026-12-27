@@ -1801,7 +1801,14 @@ snapshot; a strong related oracle never substitutes for a missing premise.
    A bounded read-only `cargo metadata --offline --locked --format-version 1`
    dependency receipt must resolve the owning package's nonoptional regular
    extern binding `anyhow` to that exact package ID; spelling or a manifest
-   version requirement alone is insufficient. Before this query, capture both
+   version requirement alone is insufficient. When Cargo itself refuses that
+   query with an exit code, repeat it once with `--filter-platform` and the
+   host triple `cargo -vV` reports: offline metadata for every platform needs
+   locked packages that a build on this host never downloads. The filter drops
+   only edges and packages no host build uses. A conditional declaration of the
+   dependency stays listed and stays refused, and the lockfile, checksum and
+   resolved-edge checks are the same. When no host answer exists, the first
+   refusal stands. Before the first query, capture both
    legacy `config` and `config.toml` at every `.cargo` directory from the query
    working directory through its filesystem ancestors, plus both files in the
    effective `CARGO_HOME` (or Cargo's default home). Use Cargo's canonical
@@ -5853,7 +5860,19 @@ absolute path is not read, and more than 256 distinct member directories
 leaves the root ineligible. `workspace.exclude` is not applied here. This check only decides whether
 the metadata process runs. Offline locked Cargo metadata must resolve one canonical package
 and the importing package's unique package edge with matching normal/dev contexts. Optional, renamed,
-conditional, path/git/alternate-registry and ambiguous edges refuse. This uses
+conditional, path/git/alternate-registry and ambiguous edges refuse.
+
+Offline Cargo refuses that resolved graph whenever any locked package was never
+downloaded: in a fresh clone, in a CI job that only runs ripr, and after a build,
+which skips packages for other platforms. When it exits with a code, the edge is
+established from `cargo metadata --no-deps` (the same offline, locked and bounded
+process) and the workspace lockfile instead, and only for `serde_json`. The
+lockfile must hold exactly one `serde_json`, at an audited version, source and
+checksum. Every workspace member must have exactly one sourceless lock entry
+with its name and version, that entry must name each dependency the member
+declares, and each crates.io requirement must admit a locked version; otherwise
+Cargo would have to change the lock, and the receipt is refused. The importing
+package's declaration keeps every refusal above. This uses
 rule 7a's existing bounded metadata process and strict configuration snapshot;
 ambient registry and ancestor/nested source replacements refuse. Windows environment names are canonicalized before registry/home checks. Manifest/config/
 lock identity is checked once per importing file per analysis and rechecked by
