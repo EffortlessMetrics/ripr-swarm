@@ -5,7 +5,7 @@ use super::source_facts::parse_module_result;
 use super::static_limits::is_simple_python_identifier;
 use crate::analysis::diff::ChangedLine;
 use crate::domain::{OracleStrength, OwnerKind};
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Arguments, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 /// A changed line that carries no runtime behavior, so there is no behavior delta
 /// for a test to discriminate: a blank line, a `#` comment, or a bare
@@ -842,9 +842,19 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         Stmt::AsyncFunctionDef(f) => Some((true, f.name.to_string(), &f.args)),
         _ => None,
     })?;
+    Some(signature_skeleton(&snippet, is_async, &name, args))
+}
+
+/// The skeleton of a parsed header; `source` is the text its nodes point into.
+pub(super) fn signature_skeleton(
+    source: &str,
+    is_async: bool,
+    name: &str,
+    args: &Arguments,
+) -> DefSignatureSkeleton {
     let slice = |expr: &Expr| -> String {
         let range = expr.range();
-        snippet
+        source
             .get(usize::from(range.start())..usize::from(range.end()))
             .unwrap_or_default()
             .to_string()
@@ -859,15 +869,15 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         let default = arg.default.as_ref().map(|expr| slice(expr));
         params.push((arg.def.arg.to_string(), default));
     }
-    Some((
+    (
         is_async,
-        name,
+        name.to_string(),
         args.posonlyargs.len(),
         args.kwonlyargs.len(),
         params,
         args.vararg.as_ref().map(|arg| arg.arg.to_string()),
         args.kwarg.as_ref().map(|arg| arg.arg.to_string()),
-    ))
+    )
 }
 
 /// Legacy `class` header base list: no bases (`class X:` / `class X():`) or a
@@ -1000,6 +1010,58 @@ pub(super) fn is_annotation_only_def_change(old_line: &str, new_line: &str) -> b
         (Some(old), Some(new)) => old == new,
         _ => false,
     }
+}
+
+/// Whether a paired edit of one line of a multi-line `def` header changes
+/// only a type annotation (#20545), the multi-line counterpart of
+/// [`is_annotation_only_def_change`]. The line is read as the whole parameter
+/// list of a synthetic header (`value: float | str,`), or as its closing line
+/// (`) -> str:`), and the two runtime signature skeletons must be equal: the
+/// same names in the same order with the same default sources and markers.
+/// Fails closed on a comment, on a line that does not parse that way and on
+/// any difference beyond an annotation. The caller establishes that the line
+/// sits directly in the header's parameter list
+/// ([`line_is_direct_header_parameter`]).
+pub(super) fn is_annotation_only_header_line_change(old_line: &str, new_line: &str) -> bool {
+    let (old, new) = (old_line.trim(), new_line.trim());
+    if old == new || old.contains('#') || new.contains('#') {
+        return false;
+    }
+    if old.starts_with(')') != new.starts_with(')') {
+        return false;
+    }
+    let skeleton = |text: &str| {
+        let header = if text.starts_with(')') {
+            format!("def header_probe({text}")
+        } else {
+            format!("def header_probe({text}):")
+        };
+        def_signature_skeleton(&header)
+    };
+    match (skeleton(old), skeleton(new)) {
+        (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
+
+/// Whether `line` (1-based) is a line of the parameter list of the `def`
+/// header that opens on `def_line`, at bracket depth one: a parameter of the
+/// function itself or the header's closing line, not a line nested inside a
+/// default value or an annotation subscript that spans lines. `false` when
+/// the scan meets a string left open or a triple-quoted string.
+pub(super) fn line_is_direct_header_parameter(source: &str, def_line: usize, line: usize) -> bool {
+    let (Some(first), true) = (def_line.checked_sub(1), line > def_line) else {
+        return false;
+    };
+    let mut depth: i32 = 0;
+    let mut triple: Option<char> = None;
+    for text in source.lines().skip(first).take(line - def_line) {
+        let (_, open_quote) = header_line_code_scan(text, &mut depth, &mut triple);
+        if open_quote || triple.is_some() {
+            return false;
+        }
+    }
+    depth == 1
 }
 
 /// Whether `line` (1-based) sits inside the multi-line `def` header that

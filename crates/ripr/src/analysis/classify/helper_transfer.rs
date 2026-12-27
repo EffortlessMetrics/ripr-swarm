@@ -584,17 +584,15 @@ fn local_binding_shadows(
             }
         }
         None => {
-            if lexical {
-                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+            let authority = if lexical {
                 crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
-                    .body_shadows_callee_at_line(&masked, name, body_line)
             } else {
                 crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
                     nested_fn_names: subject.nested_fn_names,
                     let_bindings: subject.let_bindings,
                 }
-                .body_shadows_callee_at_line("", name, body_line)
-            }
+            };
+            authority.body_shadows_callee_on_line_of(subject.body, name, body_line)
         }
     }
 }
@@ -3034,16 +3032,15 @@ pub(crate) fn test_body_shadows_name(
         .as_ref()
         .is_some_and(|facts| !facts.used_lexical_fallback);
     let body_line = call_line.saturating_sub(test.start_line);
-    if parser_backed {
+    let authority = if parser_backed {
         ShadowAuthority::ParserBodyFacts {
             nested_fn_names: &test.nested_fn_names,
             let_bindings: &test.let_bindings,
         }
-        .body_shadows_callee_at_line("", callee, body_line)
     } else {
-        let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-        ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(&masked, callee, body_line)
-    }
+        ShadowAuthority::LexicalMaskedBody
+    };
+    authority.body_shadows_callee_on_line_of(&test.body, callee, body_line)
 }
 
 /// Stop token named when the owner is reached only through a chain whose
@@ -5189,7 +5186,7 @@ fn callee_returns_std_result_or_option(callee_name: &str, index: &RustIndex) -> 
 /// external one in (`use dep::*;`, `use dep::prelude::*;`). `use super::*;`
 /// and `use self::*;` add nothing the parent module's own imports do not
 /// already bring, and those are checked as part of the same file.
-fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
+pub(super) fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
     let std_path = |path: &str| {
         let path = path.trim_start_matches("::");
         let module = if name == "Result" { "result" } else { "option" };

@@ -217,10 +217,9 @@ pub(in crate::analysis) fn owner_may_be_reached_unseen(
                 )
                 .sum::<usize>(),
         )
-        || index
-            .files()
-            .values()
-            .any(|file| file_includes_external_docs(file.data()))
+        || index.files().iter().any(|(path, file)| {
+            !index.external_docs_read.contains(path) && file_includes_external_docs(file.data())
+        })
 }
 
 /// Attributes that never make a function callable without a source naming
@@ -244,6 +243,13 @@ const INERT_OWNER_ATTRS: &[&str] = &[
 /// Whether the attribute spelled `path` is one of [`INERT_OWNER_ATTRS`].
 pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
+}
+
+/// Whether `file` is a build script or sits under a `bin` directory: a build
+/// or a subprocess runs such code without any source naming it.
+pub(in crate::analysis) fn file_is_a_program_entry(file: &std::path::Path) -> bool {
+    file.file_name().is_some_and(|name| name == "build.rs")
+        || file.components().any(|part| part.as_os_str() == "bin")
 }
 
 /// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
@@ -280,6 +286,8 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
         return false;
     }
+    // `fn r#name` is called as `name(..)` too (#20755).
+    let name = owner.name.strip_prefix("r#").unwrap_or(&owner.name);
     let mut own_file_seen = false;
     for file in index.files().values() {
         let own_file = file.path == owner.file;
@@ -289,7 +297,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 return false;
             }
         }
-        if !file.source.contains(owner.name.as_str()) {
+        if !file.source.contains(name) {
             continue;
         }
         let mut signature_open = true;
@@ -307,7 +315,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 }
                 continue;
             }
-            if contains_word(line, &owner.name) {
+            if contains_word(line, name) {
                 return false;
             }
         }
@@ -387,27 +395,26 @@ impl UnseenReachNames {
         // hand-built facts) is parsed here. Those parses are independent and
         // run on the rayon pool; `build` can also be reached from a
         // classification worker (through a `OnceLock` init), where the scans
-        // run in line, as `memoize_many` does.
-        let external_docs = index
-            .files()
-            .values()
-            .any(|file| file.data().external_docs == Some(true))
-            || {
-                let unanswered: Vec<(&str, bool)> = index
-                    .files()
-                    .values()
-                    .filter(|file| file.data().external_docs.is_none())
-                    .map(|file| {
-                        (
-                            file.data().source.as_ref(),
-                            file.data().macro_candidates.is_some(),
-                        )
-                    })
-                    .collect();
-                includes_external_docs_many(&unanswered)
-                    .into_iter()
-                    .any(|includes| includes)
-            };
+        // run in line, as `memoize_many` does. Docs whose included files are
+        // among `sources` are read like any other text (#21271).
+        let external_docs = index.files().iter().any(|(path, file)| {
+            file.data().external_docs == Some(true) && !index.external_docs_read.contains(path)
+        }) || {
+            let unanswered: Vec<(&str, bool)> = index
+                .files()
+                .values()
+                .filter(|file| file.data().external_docs.is_none())
+                .map(|file| {
+                    (
+                        file.data().source.as_ref(),
+                        file.data().macro_candidates.is_some(),
+                    )
+                })
+                .collect();
+            includes_external_docs_many(&unanswered)
+                .into_iter()
+                .any(|includes| includes)
+        };
         // Each source's tallies are a pure function of its text, and one diff
         // run builds this struct over several overlapping indexes (admission,
         // main, each widened reach index), so the run scope scans each
@@ -1093,13 +1100,14 @@ pub(in crate::analysis) fn names_identifier_outside_fn_definition(
 }
 
 /// How many times `source` names `name` as a whole identifier outside a `fn`
-/// definition (see [`names_identifier_outside_fn_definition`]).
+/// definition (see [`names_identifier_outside_fn_definition`]), leaving out a
+/// comment that cannot run (see [`on_line_comment_that_cannot_run`]).
 fn count_identifier_outside_fn_definition(source: &str, name: &str) -> usize {
-    if name.is_empty() {
+    if name.is_empty() || !source.contains(name) {
         return 0;
     }
-    identifiers_outside_fn_definition(source)
-        .filter(|ident| *ident == name)
+    identifier_namings(source)
+        .filter(|(ident, _)| *ident == name)
         .count()
 }
 
@@ -1350,15 +1358,20 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
     identifier_namings(source).filter_map(|(name, free)| free.then_some(name))
 }
 
-/// Classify each occurrence while its original byte offset is available.
+/// Classify each occurrence while its original byte offset is available. A
+/// mention in a comment that cannot run names no caller of any function
+/// (#19141, #21271), so it is left out.
 fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
-    identifiers_outside_fn_definition(source).map(move |ident| {
+    identifiers_outside_fn_definition(source).filter_map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
+        let in_code = masked.get(at..at + ident.len()) == Some(ident);
+        if !in_code && on_line_comment_that_cannot_run(source, at) {
+            return None;
+        }
         let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
-            && (masked.get(at..at + ident.len()) == Some(ident)
-                || reference_shaped_outside_code(source, at, ident));
-        (ident, free)
+            && (in_code || reference_shaped_outside_code(source, at, ident));
+        Some((ident, free))
     })
 }
 

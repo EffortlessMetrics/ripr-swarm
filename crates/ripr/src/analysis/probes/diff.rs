@@ -286,12 +286,41 @@ pub(crate) fn probes_for_file_with_relations(
             skip_removed[removed_index] = true;
         }
     }
+    // #21212: a line that only gains or loses the comma after an element runs
+    // as before. A project's own macro can read its commas.
+    if let Some(facts) = find_file_facts(index, &changed.path) {
+        let separators = crate::analysis::diff::separator_only_lines(
+            changed,
+            &facts.source,
+            crate::domain::LanguageId::Rust,
+        );
+        for (new_side_line, old_line) in &separators {
+            if let (Some(&added_index), Some(&removed_index)) =
+                (added_at.get(new_side_line), removed_at.get(old_line))
+                && !added_custom_macros.contains(new_side_line)
+                && !removed_custom_macros.contains(old_line)
+            {
+                skip_added[added_index] = true;
+                skip_removed[removed_index] = true;
+            }
+        }
+    }
     // #14760: a line that only applies an identifier rename this file's diff
     // proves at the declaration (`HEADER_NAME_MAP[b]` -> `TOKEN_MAP[b]`)
     // reads the same item, and the declaration line only renames it.
     if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
-        let rename_only =
-            super::identifier_rename::rename_only_lines(changed, &facts.source, old_source);
+        let spelled_elsewhere = |name: &str| {
+            index.files().values().any(|other| {
+                other.path != facts.path
+                    && super::identifier_rename::spells_identifier(&other.source, name)
+            })
+        };
+        let rename_only = super::identifier_rename::rename_only_lines(
+            changed,
+            &facts.source,
+            old_source,
+            &spelled_elsewhere,
+        );
         for &new_side_line in &rename_only.added {
             if let Some(&added_index) = added_at.get(&new_side_line) {
                 skip_added[added_index] = true;
@@ -2590,7 +2619,8 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
         }
         found
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut judged = std::collections::BTreeSet::<&str>::new();
     let bytes = masked.as_bytes();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -2612,22 +2642,24 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 Some(b'(' | b'[' | b'{')
             )
             && !KEYWORDS_BEFORE_NOT.contains(&name)
+            // The answer is the same for every invocation of one name, and
+            // asking about a familiar macro reads the whole file, so a test
+            // file with thousands of `vec!` calls asks once (#11613).
+            && judged.insert(name)
             && (!TOKEN_MACROS.contains(&name)
                 && !POSITION_MACROS.contains(&name)
                 && !SPACING_NEUTRAL_MACROS.contains(&name)
                 || defined.iter().any(|local| local == name)
                 || (SPACING_NEUTRAL_MACROS.contains(&name)
                     && may_rebind_standard_macro(&masked, name)))
-            && !names.iter().any(|seen| seen == name)
         {
-            names.push(name.to_string());
+            names.push(name);
         }
     }
     if names.is_empty() {
         return std::collections::BTreeSet::new();
     }
-    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    macro_invocation_lines(source, &name_refs)
+    macro_invocation_lines(source, &names)
 }
 
 /// 1-based lines of `source` inside a position-observing macro invocation
@@ -2690,6 +2722,12 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
     "await",
 ];
 
+// Whole-file reads `may_rebind_standard_macro` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static REBIND_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether `name` (a spacing-neutral standard macro name) may be bound to a
 /// different macro in this file, which fails closed to a custom macro:
 /// a qualified invocation whose root is not `std`/`core`/`alloc`
@@ -2698,6 +2736,8 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
 /// A name read as a variable or function also fails closed, which only keeps
 /// probes (#16960 review).
 fn may_rebind_standard_macro(masked: &str, name: &str) -> bool {
+    #[cfg(test)]
+    REBIND_SCANS.with(|scans| scans.set(scans.get() + 1));
     let bytes = masked.as_bytes();
     for (at, _) in masked.match_indices(name) {
         let before_ok = masked[..at]

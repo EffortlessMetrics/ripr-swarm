@@ -59,7 +59,9 @@
 //! assertion, its `oracle_strength` stays `unknown` ("not graded against this
 //! probe") and its miss is `observation_unconfirmed`. Without this the row
 //! read "uses no oracle" for a test that asserts the exact result of the
-//! public call.
+//! public call. A row that calls the owner but asserts only another behavior
+//! family (an exact return value beside a changed `raise`) is shown the same
+//! way (#20254).
 //!
 //! `missing_input` carries `RelatedTest::miss_support` (#5564): the finding's
 //! predicate boundary fact, attached only because this row's own omission
@@ -143,7 +145,7 @@ pub(super) fn annotate_row_misses(
     // Built once per owner by the caller; each strong row is still aligned on
     // its own.
     for (row, candidate) in rows.iter_mut().zip(candidates) {
-        if show_caller_assertion(row, candidate, change.focus) {
+        if show_ungraded_assertion(row, candidate, change.focus) {
             row.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
             row.miss_support = None;
             continue;
@@ -165,29 +167,35 @@ pub(super) fn annotate_row_misses(
     }
 }
 
-/// For a caller-reach row (`helper_owner_call`, `cross_module_caller_call`,
-/// `route_helper_call`) with no oracle, show the assertion its test
-/// makes on the caller's result (#17855). The assertion is shown, never
-/// graded: `oracle_strength` stays `unknown`, and the caller returns `true` so
-/// the row is marked `observation_unconfirmed`. Runs after the class and
-/// every stage are final, so no decision reads what it writes.
-fn show_caller_assertion(
+/// For a row with no oracle whose test does assert, show that assertion
+/// instead of reading "uses no oracle": the one a caller-reach row
+/// (`helper_owner_call`, `cross_module_caller_call`, `route_helper_call`) makes
+/// on the caller's result (#17855), or the strongest one of a row that calls
+/// the owner but asserts only another behavior family (#20254). The assertion is
+/// shown, never graded: `oracle_strength` stays `unknown`, and the caller
+/// returns `true` so the row is marked `observation_unconfirmed`. Runs after
+/// the class and every stage are final, so no decision reads what it writes.
+fn show_ungraded_assertion(
     row: &mut RelatedTest,
     candidate: &PythonRelatedCandidate<'_>,
     focus: &PythonAssertionFocus,
 ) -> bool {
-    if !matches!(
-        candidate.relation,
-        PythonRelationKind::HelperOwnerCall
-            | PythonRelationKind::CrossModuleCallerCall
-            | PythonRelationKind::RouteHelperCall
-    ) || row.oracle.is_some()
+    if !(candidate.relation.uses_oracle()
+        || matches!(
+            candidate.relation,
+            PythonRelationKind::HelperOwnerCall
+                | PythonRelationKind::CrossModuleCallerCall
+                | PythonRelationKind::RouteHelperCall
+        ))
+        || row.oracle.is_some()
         || row.oracle_strength != OracleStrength::Unknown
     {
         return false;
     }
-    let Some(assertion) =
-        select_relevant_assertion(&candidate.test.assertions, Some(focus)).assertion()
+    let assertions = &candidate.test.assertions;
+    let Some(assertion) = select_relevant_assertion(assertions, Some(focus))
+        .assertion()
+        .or_else(|| select_relevant_assertion(assertions, None).assertion())
     else {
         return false;
     };
