@@ -1528,6 +1528,7 @@ CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
 place=TEST|run=COMMAND|confidence=C
+not_credited=ASSERTION AND REASON
 advice=MISSING CHECK GUIDANCE
 limit=STATIC_LIMIT_KIND
 owner=OWNER_NAME
@@ -1558,7 +1559,14 @@ next=ripr context ... --at SELECTOR
   concrete discriminator is named, `advice=` (the producer's missing-check guidance, the text human
   output labels `Missing check`) print on an `open=` record with a Python
   repair route. `advice=` is guidance prose, which is why it stays off
-  `missing=`.
+  `missing=`. A Rust `open=` record that names no concrete discriminator
+  prints `advice=` too: the test default `check` output says to write by
+  hand. A TypeScript/JavaScript `open=` record prints its `Missing check`
+  text there beside `missing=`, whose value can restate the changed code,
+  unless ripr could not follow the related tests.
+  `not_credited=` prints on an `open=` record when ripr
+  read an assertion and refused it, with the reason; human output labels it
+  `Not credited`.
   A finding that is not a current edit target (`base_deleted`, `moved_or_renamed`,
   `unresolved_subject`) never prints `open=` or `done=`: its `stop=` names the
   currentness. An owner opt-out prints `stop=owner_mutants_skip|owner=NAME|scope=SCOPE`
@@ -3103,6 +3111,10 @@ The evidence-first fields are additive in schema `0.2`:
   derived base→candidate unified diff). A consumer compares the emitted
   `candidate_tree` with its supplied OID without parsing prose;
   ordinary runs leave the field `null`.
+- `subject.analyzer_version` (top-level, additive, no `schema_version` bump,
+  #21852) names the ripr build that wrote the artifact, in the form a gate
+  decision's `subject.analyzer_version` uses. Present only for
+  `--candidate-tree` runs. `ripr baseline create --from-check` copies it.
 - `assertion_texts` (added in schema `0.2`) is a finding-level JSON object
   mapping line-number strings to assertion source text.  Per-value objects in
   `observed_values` no longer carry a redundant `text` field; downstream
@@ -3531,10 +3543,10 @@ The evidence-first fields are additive in schema `0.2`:
     workspace. Array/object recognition includes Yarn object forms without
     member/glob/schema validation or package-manager execution. Falls back to
     `package_root`; absent when `package_root` is unresolved.
-  - `typescript_framework_hint: <jest|vitest|bun|mocha|node_test|ava>` — test
+  - `typescript_framework_hint: <jest|vitest|bun|mocha|node_test|ava|vite-plus>` — test
     framework detected from `package.json` deps/devDeps. Absent when no
     evidence-backed framework is found.
-  - `typescript_test_runner: <jest|vitest|bun|mocha|node_test|ava>` — dedicated
+  - `typescript_test_runner: <jest|vitest|bun|mocha|node_test|ava|vite-plus>` — dedicated
     evidence field for the detected test runner name. Always co-emitted with
     `typescript_framework_hint` when a framework is detected. Absent when no
     framework is found (fail-closed). Detected from `devDependencies`,
@@ -3580,7 +3592,7 @@ The evidence-first fields are additive in schema `0.2`:
     and `typescript_repair_packet.verify_cwd` name that package directory
     (#18019; not emitted on Windows).
     Command forms (RIPR-SPEC-0085 PR 3):
-    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
+    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `<launch> vp test run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
     `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
@@ -12114,6 +12126,12 @@ Field contract:
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
   #18050) counts its `strongly_gripped` part, which ripr evaluated and which
   baseline diff therefore does not count as dropped,
+  the optional `unresolved_omitted_seams_by_owner` (present when 1 to 1,000
+  functions hold the rest of `omitted_by_policy`; #21190) counts that rest per
+  function (`file::function`), and baseline diff keeps absent entries in those
+  functions and in functions of the same name; `unresolved_omitted_new_owners`
+  beside it lists the ones the diff added, renamed or moved, and while it is
+  not empty baseline diff keeps every absent entry,
   a warning says the same, and the brief-cap
   warning reads "at least N" because it counts evaluated seams only. When the
   review budget runs out while related-test and same-file seams are still being
@@ -12463,6 +12481,8 @@ Field contract:
 - `summary.cap_omitted_seams` (optional, present only when nonzero; #20325) is
   the guidance's `analysis_scope.cap_omitted_seams`: findings `review-comments`
   left out of its report at the item limit, which no other count here includes.
+  It is absent when the guidance says none of them can sit on a changed line
+  (`cap_omitted_seams_may_include_changed_lines: false`).
   `summary.unevaluated_seams` (optional, present only when nonzero) is its
   `unevaluated_seams` plus `budget_stopped_seams`. The published review text
   states both.
@@ -17273,7 +17293,7 @@ Field contract:
   the root (`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`), no
   detectable TypeScript source below `src` or `tests`, no qualifying package
   one level down, and no `package.json` with JavaScript or TypeScript source
-  at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/`. Such a root
+  at the root or under `src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/`. Such a root
   reports `blocked_artifact` with
   `selected.reason_code = "typescript_project_marker_missing"` and no next
   command, not `wrong_root`. Its message names those markers and says to add
@@ -19873,7 +19893,10 @@ Field contract:
 - `packets[].nearest_strong_test_to_imitate` — first ranked related
   test with `oracle_strength: "strong"`, or `null` when no strong
   related test is visible. This is an imitation target, not a
-  requirement to clone that test.
+  requirement to clone that test. When `relation_reason` does not say that
+  the test calls the changed function, `reason` says so and asks to check that
+  it does before copying more than the form of its assertion. `reason` in
+  `packets[].patterns_to_imitate[]` carries the same note.
 - `packets[].evidence` — per-stage `StageState` strings.
 - `packets[].observed_values` — literal scalars seen in owner-call
   arguments across related tests.
@@ -21274,7 +21297,7 @@ repair-routing records. Python preview GapRecords accept bounded
 `python -m pytest ...` (and the earlier bare `pytest ...` form) and
 `python -m unittest ...` verification commands, and TypeScript preview
 GapRecords accept the local-only launcher forms (`npx --no-install`,
-`pnpm exec`, `yarn`, `bun run` followed by `jest`, `vitest run`, `ava` or `mocha`, plus
+`pnpm exec`, `yarn`, `bun run` followed by `jest`, `vitest run`, `vp test run`, `ava` or `mocha`, plus
 `bun test`, `node --test`, `npm|pnpm test --` and `yarn test`). After the
 runner, a verify command may name only package-relative test paths and node
 ids: an option token (`--config`, `-p`), an absolute or home path (`/`, `C:`,

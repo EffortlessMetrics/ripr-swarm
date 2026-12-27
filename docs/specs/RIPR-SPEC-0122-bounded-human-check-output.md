@@ -482,6 +482,10 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A line that also holds code keeps its place (#21952): a header with
+its body on the same line (`def add(x): return x + 1`), a closing line that goes
+on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
+imports nothing (`from error` of a wrapped `raise`, SQL text).
 
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
@@ -1698,6 +1702,15 @@ producer's display limit cut any, only the headline test is listed and
   prints a suppression `stop=`. A `--from` replay combined with
   `--suppression-policy` is refused for this format because the replay cannot
   apply the policy.
+
+An `open=` record says what to write. When ripr read an assertion and refused
+it, `not_credited=TEXT` names the assertion and the reason, the text human
+output labels `Not credited`. A Rust record without a concrete discriminator
+prints `advice=TEXT`, the hand-written test default `check` output describes
+for the changed line's kind, on the same conditions. A TypeScript/JavaScript
+record prints its `Missing check` text as `advice=`, unless ripr could not
+follow the related tests: that text says what they miss. Neither line changes
+the class or the terminal.
 
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It

@@ -367,7 +367,7 @@ impl<'a> ModuleGraph<'a> {
 /// first argument that is not one plain string literal, so the module it
 /// loads cannot be read from the text. Over-matching (a comment, a local
 /// function named `require`) only keeps more mocks.
-fn has_computed_module_load(source: &str) -> bool {
+pub(super) fn has_computed_module_load(source: &str) -> bool {
     // Bundler loaders that take a directory or glob, not one module.
     if source.contains("import.meta.glob") || source.contains("require.context") {
         return true;
@@ -451,7 +451,7 @@ fn is_loaded_at(source: &str, start: usize) -> bool {
 /// quote on the same line, so the scan keeps no lexer state and cannot lose
 /// a literal to a quote in a comment or a regex; the false candidates it
 /// also yields only add edges.
-fn import_specifiers(source: &str) -> Vec<String> {
+pub(super) fn import_specifiers(source: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (start, quote) in source
         .char_indices()

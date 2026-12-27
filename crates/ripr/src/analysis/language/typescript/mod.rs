@@ -155,7 +155,9 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod one_value_check;
 mod passed_closure_guard;
+mod pending_promise_guard;
 mod push_argument_guard;
 mod react_hook_edit;
 mod returned_member_effect;
@@ -163,6 +165,7 @@ mod returned_member_effect;
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
+mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
@@ -252,6 +255,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
+mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -323,6 +327,7 @@ mod row_miss_tests;
 mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
+mod runtime_skip;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
@@ -342,10 +347,12 @@ mod table_rows;
 mod ternary_arm_guard;
 #[cfg(test)]
 mod tests;
+mod type_check_files;
 mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -368,6 +375,7 @@ mod issue7813_alias_member_tests;
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
 mod registration_tables;
+mod result_reach;
 mod rethrow_wrapper;
 mod returned_value_witness;
 #[cfg(test)]
@@ -386,7 +394,10 @@ mod throw_boundary_tests;
 pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
+mod vitest_context;
 mod workspace_packages;
+
+mod vitest_reexport;
 
 // Re-export all submodule items unconditionally so that every sibling
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
@@ -481,7 +492,7 @@ impl PendingFactStore {
     }
 }
 pub(crate) use collapsed_observation_guard::{
-    TypeScriptChangedReturnLiteral, ts_changed_return_literal,
+    TypeScriptChangedReturnLiteral, ts_changed_return_field, ts_changed_return_literal,
 };
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;
@@ -951,6 +962,8 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        let workspace_vitest = WorkspaceVitest::discover(&options.root);
+        let mut vitest_lines = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
@@ -986,6 +999,7 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
         // probed.
@@ -1476,6 +1490,12 @@ impl TypeScriptAdapter {
                 if !registrations.is_empty() {
                     node_test_lines.insert(relative.clone(), registrations);
                 }
+                if workspace_vitest.is_some() {
+                    let lines = direct_vitest_lines(source, &tests);
+                    if !lines.is_empty() {
+                        vitest_lines.insert(relative.clone(), lines);
+                    }
+                }
                 all_tests.extend(tests);
             } else {
                 // #10071/#10044: owners came out of the same single parse as
@@ -1722,6 +1742,21 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
+        // #21412: a file only a type checker reads asks for no test, and its
+        // own `test()` calls earn no credit, so it is not a test file. A
+        // workspace that was not read completely may hold an importer.
+        let type_check_only = if workspace_read_complete {
+            type_check_files::type_check_only_files(
+                changed_files.iter().map(|changed| changed.path.as_path()),
+                &workspace_files,
+                &source_cache,
+                is_test,
+                alias_map_ref,
+                &options.root,
+            )
+        } else {
+            std::collections::BTreeSet::new()
+        };
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1772,6 +1807,10 @@ impl TypeScriptAdapter {
                     any_non_evidence_file = true;
                     continue;
                 }
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
+                continue;
+            }
+            if type_check_only.contains(&normalized_path(&changed.path)) {
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -1917,6 +1956,19 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|(start, end)| (*start..=*end).contains(&line))
             };
+            let versions = source_by_normalized
+                .get(&normalized_path(&changed.path))
+                .and_then(|source| {
+                    let old = comment_whitespace_only::reconstruct_old_source(
+                        source,
+                        &changed.added_lines,
+                        &changed.removed_lines,
+                    )?;
+                    Some(result_reach::Versions::new(
+                        old.into(),
+                        source.as_str().into(),
+                    ))
+                });
             let removed_texts: Vec<&str> = changed
                 .removed_lines
                 .iter()
@@ -2178,6 +2230,7 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.versions.clone_from(&versions);
                             context.single_owner_replacement = replacements_only
                                 && owner.start_line <= owner.end_line
                                 && counterparts
@@ -2299,7 +2352,21 @@ impl TypeScriptAdapter {
                         VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
-                    let verify_discovery = verify_discovery.as_ref();
+                    // #17529: the root can collect a workspace member's own
+                    // tests. Never override a sibling refusal or nested route.
+                    let workspace_route = workspace_vitest.as_ref().and_then(|workspace| {
+                        let (file, line) = best_test.as_ref()?;
+                        let local = test_package.as_ref()?;
+                        if local.package_root != pkg_discovery.package_root {
+                            return None;
+                        }
+                        workspace.route(local, file, &options.root, || {
+                            vitest_lines
+                                .get(file)
+                                .is_some_and(|lines| lines.contains(line))
+                        })
+                    });
+                    let verify_discovery = workspace_route.or(verify_discovery.as_ref());
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's
@@ -2437,7 +2504,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |(line, old_line), text, owner| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2491,9 +2558,11 @@ impl TypeScriptAdapter {
                             changed,
                             &module_graph,
                         );
+                        context.versions.clone_from(&versions);
                         context
                     });
-                    classify_resolved_owner(
+                    context.deleted_line = Some(old_line);
+                    let finding = classify_resolved_owner(
                         &changed.path,
                         line,
                         text,
@@ -2510,7 +2579,9 @@ impl TypeScriptAdapter {
                         // Old-side text has no new-side AST fact; the
                         // classifier keeps its line-text fallback (#11250).
                         None,
-                    )
+                    );
+                    context.deleted_line = None;
+                    finding
                 },
             );
             for mut finding in deleted {
@@ -2924,7 +2995,7 @@ impl TypeScriptAdapter {
             skipped_files,
             limitations,
             rust_diagnostic_origins: Default::default(),
-            rust_consumed_sources: Default::default(),
+            rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,
             owner_opt_outs: Vec::new(),
         })

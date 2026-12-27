@@ -24,10 +24,13 @@
 //! give its length different results. An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
+//! When the diff inserts the whole arm and the comparison is strict, the length
+//! at the bound runs the old code, so only one that enters is needed (#21929).
 //!
 //! Static evidence only: this counts literals, it does not run the test.
 
 use super::guarded_rebinding::owner_function;
+use super::inserted_guard::EnteringLength;
 use super::{
     BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, discarded_call,
     predicate_condition, setup_side, strong_owner_call_rows_detail, test_body_after_header,
@@ -207,6 +210,9 @@ struct LengthGuard {
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
+    /// The diff inserts the whole arm and its comparison is strict, so the
+    /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
+    entering_is_enough: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -326,6 +332,7 @@ impl LengthGuard {
             old,
             earlier,
             may_raise_first,
+            entering_is_enough: false,
         })
     }
 
@@ -386,7 +393,10 @@ impl LengthGuard {
                 let Some(enters) = candidates.into_iter().find(entered) else {
                     return Reading::Nothing;
                 };
-                if self.reached(self.new.bound) && !seen.contains(&self.new.bound) {
+                if !self.entering_is_enough
+                    && self.reached(self.new.bound)
+                    && !seen.contains(&self.new.bound)
+                {
                     Reading::Lacks(self.new.bound)
                 } else if !seen.iter().any(entered) {
                     Reading::Lacks(enters)
@@ -402,7 +412,8 @@ impl LengthGuard {
             Some(old) => self.splits(old, length),
             None => {
                 self.reached(length)
-                    && (length == self.new.bound || self.new.holds(length) == Some(true))
+                    && ((length == self.new.bound && !self.entering_is_enough)
+                        || self.new.holds(length) == Some(true))
             }
         }
     }
@@ -525,7 +536,10 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
 
 /// Whether the test that makes the call may expect or handle an exception: it
 /// holds a `with` or `try` block, or names a `raises` check.
-fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+pub(super) fn expects_an_exception(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
     related_candidates
         .iter()
         .map(|candidate| candidate.test)
@@ -548,7 +562,7 @@ fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandid
 }
 
 /// Whether a statement at any depth can end the call.
-fn can_leave(body: &[Stmt]) -> bool {
+pub(super) fn can_leave(body: &[Stmt]) -> bool {
     let mut leaves = false;
     visit_statements(body, &mut |stmt| {
         leaves |= matches!(stmt, Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_));
@@ -704,11 +718,17 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    inserted_guard: Option<usize>,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
+    let entering = inserted_guard
+        .zip(module.as_deref())
+        .and_then(|(line, module)| EnteringLength::read(module, line, source, owner));
+    guard.entering_is_enough = entering.is_some();
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
@@ -722,6 +742,17 @@ pub(super) fn evidence(
             (row, length)
         })
         .collect();
+    // A call that enters the added arm and gets the old value, or whose test
+    // cannot see the body, tells nothing.
+    let same = |row: &CallRow, length: usize| {
+        guard.new.holds(length) == Some(true)
+            && entering
+                .as_ref()
+                .is_some_and(|entering| entering.tells_nothing(owner, row, related_candidates))
+    };
+    let any_same = rows
+        .iter()
+        .any(|(row, length)| length.is_some_and(|length| same(row, length)));
     let mut seen: Vec<usize> = rows.iter().filter_map(|(_, length)| *length).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -729,7 +760,11 @@ pub(super) fn evidence(
         return None;
     }
     let operand = format!("len({})", guard.parameter);
-    let missing = match guard.read_calls(&seen) {
+    let telling: Vec<usize> = rows
+        .iter()
+        .filter_map(|(row, length)| length.filter(|length| !same(row, *length)))
+        .collect();
+    let missing = match guard.read_calls(&telling) {
         Reading::Witnessed => None,
         Reading::Lacks(length) => Some(length),
         Reading::Nothing => return None,
@@ -753,7 +788,7 @@ pub(super) fn evidence(
             value: format!("{operand} = {length}"),
             context: ValueContext::FunctionArgument,
         });
-        if missing.is_none() && guard.is_witness(*length) {
+        if missing.is_none() && guard.is_witness(*length) && !same(row, *length) {
             let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
                 row.expansion
                     .and_then(|case| row.text.get(..case.statement_len))
@@ -768,6 +803,10 @@ pub(super) fn evidence(
         let reason = match &guard.old {
             Some(_) => format!(
                 "A strong related test call passes `{}` with a length for which the old and the new condition give different results",
+                guard.parameter
+            ),
+            None if guard.entering_is_enough => format!(
+                "A strong related test call passes `{}` with a length for which the added `{condition}` holds",
                 guard.parameter
             ),
             None => format!(
@@ -790,6 +829,10 @@ pub(super) fn evidence(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let already = (any_same && seen.contains(&needed))
+        || entering
+            .as_ref()
+            .is_some_and(EnteringLength::helps_no_length);
     let reason = if let Some(channel) = &channel {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
@@ -797,6 +840,10 @@ pub(super) fn evidence(
     } else if unread {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`; of the calls it can read, none passes {operand} equal to {needed} (observed: {list})"
+        )
+    } else if already {
+        format!(
+            "static evidence finds no length for which the added `{condition}` holds and changes what a test checks; observed {operand} values: {list}"
         )
     } else {
         format!(
@@ -806,7 +853,8 @@ pub(super) fn evidence(
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: ObservedCalls::default(),
-        discriminator: (channel.is_none() && !unread).then(|| format!("{operand} == {needed}")),
+        discriminator: (channel.is_none() && !unread && !already)
+            .then(|| format!("{operand} == {needed}")),
         observed_values,
         reason,
     })

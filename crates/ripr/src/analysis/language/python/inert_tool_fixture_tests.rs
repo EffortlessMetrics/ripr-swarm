@@ -266,7 +266,9 @@ fn indirect_class_patching_keeps_the_limit() -> Result<(), String> {
         (
             "dotted base",
             format!("{CONFTEST}\nimport click.testing\n\nclick.testing.CliRunner.invoke = None\n"),
-            StaticLimitKind::UnresolvedPytestFixture,
+            // A write through `import click.testing` is read as a patch,
+            // like `setattr` below (#21435 review).
+            StaticLimitKind::MockedModule,
         ),
         (
             "alias",

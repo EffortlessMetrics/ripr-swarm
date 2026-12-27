@@ -2092,6 +2092,20 @@ thread_local! {
     static PIN_DECISIONS_COMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Every indexed source with comments and strings masked, built once per
+/// index.
+pub(in crate::analysis) fn masked_index_sources(index: &RustIndex) -> &[String] {
+    index.call_identity_memos.masked_sources(|| {
+        #[cfg(test)]
+        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+        index
+            .files()
+            .iter()
+            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
+            .collect()
+    })
+}
+
 /// Whether the owner's signature or the changed expression may name a type
 /// with a non-plain `Drop` impl. Fails closed: `Self` is read as the impl's
 /// self type (withheld when not established); a type alias withholds; a
@@ -2111,15 +2125,7 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
         return true;
     }
     // Masked once per index, read once per type name.
-    let masked = index.call_identity_memos.masked_sources(|| {
-        #[cfg(test)]
-        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-        index
-            .files()
-            .iter()
-            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
-            .collect()
-    });
+    let masked = masked_index_sources(index);
     let uppercase_words = |text: &str| -> Vec<String> {
         text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
             // A type name outside ASCII (`Ärger`, `Δ`) is a type name too.
@@ -2229,6 +2235,38 @@ fn returns_generic_or_opaque_type(
     })
 }
 
+/// Whether `name` may be a generic parameter in scope at `owner` (#18010): a
+/// generic of the function's own signature or of any `impl`/`trait` header
+/// before it in its file (over-read). Unreadable generics count as shadowing,
+/// so a caller that types a receiver by a bare type name fails closed.
+pub(crate) fn generic_parameter_may_shadow(
+    owner: &FunctionSummary,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let masked = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+    let own_fn = format!("fn {}", owner.name);
+    if let Some(fn_at) = masked.find(&own_fn) {
+        let rest = masked[fn_at + own_fn.len()..].trim_start();
+        if rest.starts_with('<') {
+            match generic_parameter_names(rest) {
+                Some((params, _)) if params.iter().any(|param| param == name) => return true,
+                Some(_) => {}
+                None => return true,
+            }
+        }
+    } else if masked
+        .split(|ch: char| !word(ch))
+        .any(|token| token == name)
+    {
+        // The signature is not readable; any mention of the name withholds.
+        return true;
+    }
+    enclosing_header_generics(owner, index)
+        .is_none_or(|names| names.iter().any(|param| param == name))
+}
+
 /// The generic parameter names of every `impl`/`trait` header before the owner
 /// in its file, or `None` when unreadable (withhold). Over-reads: a preceding
 /// header need not enclose the owner.
@@ -2329,6 +2367,7 @@ fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String
                 return None;
             }
             let param = param.strip_prefix("const ").unwrap_or(param).trim_start();
+            let param = param.strip_prefix("r#").unwrap_or(param);
             if param.starts_with('\'') {
                 return None;
             }
@@ -6973,6 +7012,22 @@ fn branch_gate_withholds(
                     index,
                     false,
                     crate::analysis::classify::UnreadItems::Refuse,
+                )
+            })
+            // #20682: the same call spelled through the package's own library
+            // path (`pkg::owner(..)`), under the authority `check` uses.
+            .or_else(|| {
+                value_contradiction::seam_branch_reached_by_qualified_call(
+                    owner,
+                    seam.expression(),
+                    seam.display_line(),
+                    &oracle.text,
+                    test,
+                    || {
+                        crate::analysis::classify::own_crate_qualified_owner_path(
+                            index, test, owner,
+                        )
+                    },
                 )
             }) == Some(false)
         })
