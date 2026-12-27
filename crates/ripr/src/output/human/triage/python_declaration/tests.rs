@@ -35,13 +35,14 @@ const DECLARATIONS: [(&str, &str); 8] = [
 ];
 
 /// Lines that carry behavior on the `def` line itself (#22106).
-const DEF_BEARING_CODE: [(&str, &str); 6] = [
+const DEF_BEARING_CODE: [(&str, &str); 7] = [
     ("function", "def load(key, lim=3):"),
     ("function", "def load(key, lim=4):"),
     ("function", "def big(a): return a > 10"),
     ("function", "def big(a): return a >= 10"),
     ("function", "async def f(x): return x + 1"),
     ("function", "def f(*, key=None):"),
+    ("function", "def lambda_fn(x): return x + 1"),
 ];
 
 /// Still declaration-only headers when nothing on the line runs.
