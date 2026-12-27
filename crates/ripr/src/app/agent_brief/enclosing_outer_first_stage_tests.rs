@@ -124,3 +124,32 @@ fn same_file_function_outside_the_enclosing_chain_is_not_in_changed_scope() {
     assert!(scope.contains(&outer_gap.seam));
     assert!(!scope.contains(&bystander_gap.seam));
 }
+
+/// Test-named production sources keep outer enclosing owners out of changed
+/// scope because review placement cannot anchor them on a changed line.
+#[test]
+fn enclosing_outer_in_a_test_named_production_file_is_not_in_changed_scope() {
+    let file = "src/pricing_tests.rs";
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new(file, 55)])
+            .with_changed_owners(vec![AgentBriefChangedOwner::new(
+                file,
+                55,
+                "pricing_tests::inner",
+            )])
+            .with_enclosing_owners(vec![
+                AgentBriefChangedOwner::new(file, 40, "pricing_tests::outer")
+                    .with_owner_lines((40, 70)),
+                AgentBriefChangedOwner::new(file, 55, "pricing_tests::inner")
+                    .with_owner_lines((54, 58)),
+            ]);
+    let scope = AgentBriefChangedScope::new(&working_set);
+    let outer_gap = classified(
+        file,
+        50,
+        "pricing_tests::outer",
+        "total > 1000",
+        crate::analysis::seams::SeamGripClass::WeaklyGripped,
+    );
+    assert!(!scope.contains(&outer_gap.seam));
+}
