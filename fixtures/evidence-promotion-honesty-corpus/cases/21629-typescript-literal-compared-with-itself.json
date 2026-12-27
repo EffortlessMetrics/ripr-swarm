@@ -1,0 +1,25 @@
+{
+  "id": "typescript_literal_compared_with_itself",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_literal_compared_with_itself",
+  "vector": "discarded_call_supplies_the_differing_input_beside_a_literal_compared_with_itself",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

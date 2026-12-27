@@ -42,13 +42,17 @@ mod typescript;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod unparsed_test_files;
 #[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
+#[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::{
     BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
     TypeScriptBunBridgeConfidence, TypeScriptBunBridgeHint,
     build_registered_edge_evidence_line_for_profile,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
+pub(crate) use typescript::{
+    NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+};
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
