@@ -377,8 +377,14 @@ fn a_wrapped_operand_reached_through_another_module_keeps_credit() -> Result<(),
     let service = "from rules import check\n\n\nclass Service:\n    def run(self, size):\n        return check(0, size)\n";
     let noticing =
         "from service import Service\n\n\ndef test_run():\n    assert Service().run(5) is True\n";
+    // A method that calls the function keeps the reading by itself (#20411), so
+    // the control calls it from a plain function that no test runs.
+    let plain = "from rules import check\n\n\ndef run(size):\n    return check(0, size)\n";
     let unrelated = "def test_other():\n    assert 1 + 1 == 2\n";
-    for (test, expected) in [(noticing, "exposed"), (unrelated, "weakly_exposed")] {
+    for (service, test, expected) in [
+        (service, noticing, "exposed"),
+        (plain, unrelated, "weakly_exposed"),
+    ] {
         let findings = findings_with(
             &row("check(1, 0) is True"),
             &[("src/service.py", service), ("tests/test_service.py", test)],
