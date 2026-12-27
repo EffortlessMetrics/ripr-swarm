@@ -241,7 +241,34 @@ fn targets_rustdoc_does_not_test_register_nothing() -> Result<(), Box<dyn Error>
         ("[lib]\nproc-macro = true\n", "src/lib.rs", 0),
         ("[lib]\ncrate-type = [\"proc-macro\"]\n", "src/lib.rs", 0),
         ("[lib]\ndoctest = \"yes\"\n", "src/lib.rs", 0),
+        ("[lib]\ncrate_type = [\"staticlib\"]\n", "src/lib.rs", 0),
+        ("[lib]\ncrate_type = [\"rlib\"]\n", "src/lib.rs", 1),
+        ("[lib]\nproc_macro = true\n", "src/lib.rs", 0),
         ("autolib = false\n", "src/lib.rs", 0),
+        ("autolib = false\n[lib]\nname = \"wire\"\n", "src/lib.rs", 1),
+        ("autolib = \"no\"\n", "src/lib.rs", 0),
+        // A manifest that spells its targets out, as `cargo package` writes
+        // it, keeps the library's doc examples (#22103).
+        (
+            "autolib = false\nautobins = false\n[lib]\npath = \"src/lib.rs\"\n",
+            "src/lib.rs",
+            1,
+        ),
+        (
+            "[[test]]\nname = \"all\"\npath = \"tests/lib.rs\"\n",
+            "src/lib.rs",
+            1,
+        ),
+        (
+            "[[bench]]\nname = \"b\"\npath = \"perf/b.rs\"\n[[bin]]\nname = \"t\"\npath = \"tool/t.rs\"\n",
+            "src/lib.rs",
+            1,
+        ),
+        (
+            "autolib = false\n[lib]\npath = \"src/other.rs\"\n[[test]]\nname = \"all\"\npath = \"tests/lib.rs\"\n",
+            "src/lib.rs",
+            0,
+        ),
     ] {
         let dir = temp_dir("doctest-targets")?;
         package(&dir.0, manifest, "")?;
