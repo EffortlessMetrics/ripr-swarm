@@ -20,9 +20,10 @@ jobs:
     name: vscode
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Match the existing test profile throughout editor Rust preparation.
+    # The editor builds its server in dev and its genuine fixture producer in test.
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "symbols"
     defaults:
       run:
         working-directory: editors/vscode

@@ -16,6 +16,60 @@ fn coverage_failure_capture_preserves_original_command_and_failure() -> Result<(
 }
 
 #[test]
+fn docs_and_editor_dev_builds_match_the_test_link_settings() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    let manifest: toml::Value = toml::from_str(&workspace).map_err(|e| e.to_string())?;
+    let profile = &manifest["profile"]["test"];
+    assert_eq!(profile["debug"].as_integer(), Some(0));
+    assert_eq!(profile["strip"].as_str(), Some("symbols"));
+
+    for (workflow, name) in [
+        ("routed-rust.yml", "docs-gate"),
+        ("vscode-e2e.yml", "vscode"),
+    ] {
+        let path = root.join(".github/workflows").join(workflow);
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let documents = yaml_rust2::YamlLoader::load_from_str(&text).map_err(|e| e.to_string())?;
+        let [document] = documents.as_slice() else {
+            return Err(format!("expected one workflow in {workflow}"));
+        };
+        let job = &document["jobs"][name];
+        if job.is_badvalue() {
+            return Err(format!("missing job {name} in {workflow}"));
+        }
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or_else(|| format!("missing steps for job {name} in {workflow}"))?;
+        for (key, test_key, value) in [
+            ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "0"),
+            (
+                "CARGO_PROFILE_DEV_STRIP",
+                "CARGO_PROFILE_TEST_STRIP",
+                "symbols",
+            ),
+        ] {
+            assert_eq!(job["env"][key].as_str(), Some(value), "{name} needs {key}");
+            for step in steps {
+                assert_eq!(
+                    step["env"][key],
+                    yaml_rust2::Yaml::BadValue,
+                    "{name} step shadows {key}"
+                );
+                let setting = [step, job, document]
+                    .into_iter()
+                    .map(|scope| &scope["env"][test_key])
+                    .find(|env| !env.is_badvalue());
+                if let Some(setting) = setting {
+                    assert_eq!(setting.as_str(), Some(value), "{name} overrides {test_key}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), String> {
     let root = crate::test_support::workspace_root()?;
     let text = fs::read_to_string(root.join(".github/workflows/coverage.yml"))
