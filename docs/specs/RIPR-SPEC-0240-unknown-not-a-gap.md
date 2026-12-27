@@ -431,10 +431,11 @@ December 2026 and hid 26 useful findings. So
 from syntax:
 
 - **the line always runs** when its owner runs: all of the line stands outside
-  every `if` branch, match arm, loop body, closure, lazy operand, `let .. else`,
-  `async` block, nested item and attributed node, and no `return`, `?`, or
-  `break` or `continue` of a loop around it comes before it. A macro other than
-  the usual std and logging ones may hold a `return`, so it counts as one. A
+  every `if` branch, match arm, loop body, closure, lazy operand, failure
+  message, `let .. else`, `async` block, nested item and attributed node, and no `return`, `?`, or
+  `break` or `continue` of a loop around it or call of an `exit` function comes
+  before it. A macro other than the usual std and logging ones, or one the
+  workspace defines itself, may hold a `return`, so it counts as one. A
   bare `assert..(..)` or `assert..!(..)` statement keeps its gap: on inputs that
   pass it, it changes no outcome;
 - **each caller always calls** the next function from such a position, for at
@@ -445,8 +446,9 @@ from syntax:
   caller's file holds or imports. It refuses when another free function, or
   another method on a type of the same name, has the function's name; when two
   modules declare a type of that name; when an import renames something to
-  either name; when the name is a type parameter in the caller's file; and when
-  configured twins of a struct disagree on the field;
+  either name; when std or a dependency supplies the type; when a pattern in the
+  caller binds the function's name; when the name is a type parameter in the
+  caller's file; and when configured twins of a struct disagree on the field;
 - **a test always calls** the last of them. In a test an earlier `?` and a loop
   over a non-empty list written in the test do not count as exits. An ignored
   or `#[should_panic]` test never counts, and neither does one that a `cfg`
@@ -459,8 +461,8 @@ from syntax:
   `assert_eq!`, `assert_ne!` or `assert_matches!` that always runs and whose
   compared operands read the call itself, a binding made from it, or the value
   it was called on or handed as `&mut`. A failure message is no operand. The
-  value no longer counts once it is assigned, cleared, truncated, taken,
-  replaced or shadowed. Reading one field of the outcome counts only when the
+  value no longer counts once it is assigned, shadowed, borrowed again as `&mut`,
+  or changed by a method that discards it, such as `clear` or `pop`. Reading one field of the outcome counts only when the
   changed statement names that field, and so does a method of the owner's own
   type that reads only other fields.
 

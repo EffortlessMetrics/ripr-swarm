@@ -214,7 +214,15 @@ fn pointee_name(ty: ast::Type) -> Option<String> {
         ast::Type::RefType(reference) => pointee_name(reference.ty()?),
         ast::Type::ParenType(inner) => pointee_name(inner.ty()?),
         ast::Type::PathType(path) => {
-            let segment = path.path()?.segment()?;
+            let path = path.path()?;
+            // `std::collections::HashSet` is not the file's own `HashSet`.
+            if path.qualifier().is_some_and(|outer| {
+                let outer = outer.syntax().text().to_string();
+                !["crate", "self", "super"].contains(&outer.split("::").next().unwrap_or(""))
+            }) {
+                return None;
+            }
+            let segment = path.segment()?;
             let name = segment.name_ref()?.text().to_string();
             if name != "Box" {
                 return Some(name);

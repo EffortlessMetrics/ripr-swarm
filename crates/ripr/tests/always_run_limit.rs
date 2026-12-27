@@ -509,6 +509,16 @@ fn a_condition_later_on_the_line_keeps_the_gap() -> Result<(), String> {
             "assert_eq!(1 + 1, 2, \"{}\", sum);",
         ),
         (
+            "failure message of the caller",
+            "self.settle(extra);",
+            "assert!(extra > 0, \"{:?}\", self.settle(extra));",
+        ),
+        (
+            "std macro name of the project's own",
+            "self.settle(extra);",
+            "macro_rules! trace { () => { if extra < 5 { return 3; } } }\n        trace!();\n        self.settle(extra);",
+        ),
+        (
             "macro that may return",
             "self.settle(extra);",
             "macro_rules! guard { () => { if extra < 5 { return 3; } } }\n        guard!();\n        self.settle(extra);",
@@ -548,6 +558,18 @@ fn a_value_replaced_before_the_check_keeps_the_gap() -> Result<(), String> {
         (
             "shadowed by a loop",
             "for sum in [7] {\n            assert_eq!(sum, 7);\n        }",
+        ),
+        (
+            "assigned in a pattern",
+            "let mut sum = sum;\n        (sum, _) = (7, 0);\n        assert_eq!(sum, 7);",
+        ),
+        (
+            "written through an alias",
+            "let mut sum = sum;\n        let alias = &mut sum;\n        *alias = 7;\n        assert_eq!(sum, 7);",
+        ),
+        (
+            "path that ends in the name",
+            "mod fixed { #[allow(non_upper_case_globals)] pub const sum: u32 = 7; }\n        let _ = sum;\n        assert_eq!(fixed::sum, 7);",
         ),
         (
             "cleared",
@@ -590,6 +612,69 @@ fn another_type_of_the_same_name_keeps_the_gap() -> Result<(), String> {
                 ("use super::*;", import),
             ],
         )?;
+    }
+    Ok(())
+}
+
+/// The call runs std's `HashSet::insert`, or the function a parameter holds,
+/// and never the changed function of that name.
+#[test]
+fn a_std_type_or_a_parameter_of_the_same_name_keeps_the_gap() -> Result<(), String> {
+    let own_set = |field: &str, import: &str| {
+        format!(
+            "pub mod own {{
+    pub struct HashSet(pub Vec<u32>);
+    impl HashSet {{
+        pub fn insert(&mut self, extra: u32) {{
+            self.0.push(extra * 3);
+        }}
+    }}
+}}
+
+{import}
+
+#[derive(Default)]
+pub struct Till {{ seen: {field} }}
+impl Till {{
+    pub fn ring(&mut self) -> usize {{
+        self.seen.insert(1);
+        self.seen.len()
+    }}
+}}
+
+#[test]
+fn rings() {{
+    let mut till = Till::default();
+    assert_eq!(till.ring(), 1);
+}}
+"
+        )
+    };
+    let changed = "            self.0.push(extra * 3);";
+    for (label, lib) in [
+        ("path", own_set("std::collections::HashSet<u32>", "")),
+        (
+            "import",
+            own_set("HashSet<u32>", "use std::collections::HashSet;"),
+        ),
+    ] {
+        let findings = findings_on(&lib, &diff(5, &changed.replace("* 3", "* 2"), changed), 5)?;
+        if findings.iter().any(withheld_here) {
+            return Err(format!("{label}: {:#?}", describe(&findings)));
+        }
+    }
+    let shadowed = HELPER_LIB.replace(
+        "pub fn price(count: u32) -> u32 {",
+        "pub fn price(count: u32, note: fn(&mut Vec<u32>, u32)) -> u32 {",
+    ) + "\n#[test]\nfn priced() {\n    assert_eq!(price(2, |log, count| log.push(count)), 2);\n}\n";
+    let changed = "    log.push(count * 3);";
+    let findings = findings_on(
+        &shadowed,
+        &diff(8, &changed.replace("* 3", "* 2"), changed),
+        8,
+    )?;
+    if findings.iter().any(withheld_here) {
+        return Err(format!("parameter: {:#?}", describe(&findings)));
     }
     Ok(())
 }

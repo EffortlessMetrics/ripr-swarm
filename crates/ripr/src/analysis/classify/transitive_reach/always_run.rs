@@ -52,37 +52,40 @@ mod shape;
 const CALLER_LIMIT: usize = 200;
 
 /// Std macros whose operands always run, in order, where the macro stands.
-const EAGER_MACROS: [&str; 9] = [
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "dbg",
-    "format",
-    "vec",
+/// The number is how many: what follows them in an assertion is its failure
+/// message, which a passing assertion never builds.
+const EAGER_MACROS: [(&str, usize); 11] = [
+    ("assert", 1),
+    ("assert_eq", 2),
+    ("assert_matches", 2),
+    ("assert_ne", 2),
+    ("debug_assert", 1),
+    ("debug_assert_eq", 2),
+    ("debug_assert_ne", 2),
+    ("dbg", usize::MAX),
+    ("format", usize::MAX),
+    ("prop_assert", 1),
+    ("vec", usize::MAX),
 ];
 
-/// Macros besides `assert..!` ones that never leave the calling function on a
+/// Macros besides [`EAGER_MACROS`] that never leave the calling function on a
 /// run that ends well. Any other macro may hold a `return`.
-const STAYING_MACROS: [&str; 18] = [
-    "dbg",
+const STAYING_MACROS: [&str; 17] = [
     "debug",
     "eprint",
     "eprintln",
     "error",
-    "format",
     "format_args",
     "info",
     "matches",
     "panic",
     "print",
     "println",
+    "prop_assert_eq",
+    "prop_assert_ne",
     "todo",
     "trace",
     "unreachable",
-    "vec",
     "write",
     "writeln",
 ];
@@ -171,7 +174,8 @@ pub(in crate::analysis) fn withhold_always_run_gap(
     if owner.source_role.is_evidence_role() {
         return false;
     }
-    let Some(changed) = Body::parse(&owner.body)
+    let Some(changed) = reach
+        .always_run_body(&owner.body)
         .and_then(|body| body.always_run_statement(line - owner.start_line))
         .filter(|changed| !is_guard(changed))
     else {
@@ -313,6 +317,9 @@ impl TransitiveReachIndex<'_> {
                         FunctionImplContext::Impl { self_type: own },
                     ) => self_type == own,
                     (FunctionImplContext::Free, FunctionImplContext::Free) => true,
+                    (FunctionImplContext::Impl { .. }, FunctionImplContext::Unknown) => {
+                        is_blanket(&other.item.container)
+                    }
                     _ => false,
                 });
             !rivals
@@ -324,6 +331,11 @@ impl TransitiveReachIndex<'_> {
                     FunctionImplContext::Unknown => false,
                 }
         })
+    }
+
+    fn always_run_body(&self, text: &str) -> Option<Body> {
+        let defined = &self.graph().macro_definitions;
+        Body::parse(text, |name| defined.contains_key(name))
     }
 
     fn shape(&self, file: &Path) -> Option<Arc<FileShape>> {
@@ -358,6 +370,33 @@ impl TransitiveReachIndex<'_> {
             })
             .collect();
         places.len() == 1
+    }
+
+    /// Whether an unqualified type `name` in `file` is the workspace's own: no
+    /// import takes it from std or a dependency, and the file declares it,
+    /// imports it by name, or sees it through a glob of its own crate.
+    fn names_own_type(&self, file: &Path, name: &str) -> bool {
+        let Some(shape) = self.shape(file) else {
+            return false;
+        };
+        let foreign = self.index.member_crates.foreign_dependency_names(file);
+        let own = |path: &str| {
+            let first = path.split("::").next().unwrap_or("");
+            !matches!(first, "" | "std" | "core" | "alloc") && !foreign.foreign.contains(first)
+        };
+        let mut named = shape
+            .imports
+            .iter()
+            .filter(|import| import.path.rsplit("::").next() == Some(name))
+            .peekable();
+        if named.peek().is_some() {
+            return named.all(|import| own(&import.path));
+        }
+        !shape.type_modules(name).is_empty()
+            || shape
+                .imports
+                .iter()
+                .any(|import| import.path.ends_with("::*") && own(&import.path))
     }
 
     /// Whether some `use .. as name` binds the name to another item.
@@ -433,7 +472,7 @@ impl TransitiveReachIndex<'_> {
             .filter(|&at| self.site_calls(&context, caller_type, &masked, at, callee))
             .collect();
         !sites.is_empty()
-            && Body::parse(&caller.body).is_some_and(|body| {
+            && self.always_run_body(&caller.body).is_some_and(|body| {
                 sites
                     .iter()
                     .any(|&at| body.always_runs(at, Pass::Production))
@@ -471,10 +510,7 @@ impl TransitiveReachIndex<'_> {
                 );
             }
             return !caller.nested_fn_names.contains(&callee.name)
-                && !caller
-                    .let_bindings
-                    .iter()
-                    .any(|binding| binding.name == callee.name)
+                && !binds(&caller.body, &callee.name)
                 && (self.same_file_call(caller, callee)
                     || bare_owner_call_settles_on_owner(self.index, callee, caller)
                     || self.imports_from_workspace(caller, &callee.name));
@@ -483,11 +519,12 @@ impl TransitiveReachIndex<'_> {
         if self
             .shape(&caller.file)
             .is_none_or(|shape| shape.is_type_parameter(self_type))
+            || !self.names_own_type(&caller.file, self_type)
         {
             return false;
         }
         let own_type = caller_type == Some(self_type.as_str());
-        if before.ends_with("Self::") {
+        if is_self_path(before) {
             return own_type;
         }
         if let Some(receiver) = before.strip_suffix('.') {
@@ -550,21 +587,20 @@ impl TransitiveReachIndex<'_> {
     /// declares the name. Configured twins must agree on the field's type.
     fn field_type(&self, file: &Path, holder: &str, field: &str) -> Option<String> {
         let own = self.shape(file)?.field_types(holder, field);
-        let types = if own.is_empty() {
+        let (file, types) = if own.is_empty() {
             let mut others = self
                 .shapes_with(&format!("struct {holder}"))
                 .into_iter()
-                .map(|(_, shape)| shape.field_types(holder, field))
-                .filter(|types| !types.is_empty());
+                .map(|(path, shape)| (path, shape.field_types(holder, field)))
+                .filter(|(_, types)| !types.is_empty());
             let only = others.next()?;
             others.next().is_none().then_some(only)?
         } else {
-            own
+            (file, own)
         };
         let mut types = types.into_iter();
         let first = types.next()??;
-        types
-            .all(|other| other.as_ref() == Some(&first))
+        (types.all(|other| other.as_ref() == Some(&first)) && self.names_own_type(file, &first))
             .then_some(first)
     }
 
@@ -591,7 +627,7 @@ impl TransitiveReachIndex<'_> {
         if sites.is_empty() || self.test_may_be_removed(test) {
             return false;
         }
-        let Some(body) = Body::parse(&test.body) else {
+        let Some(body) = self.always_run_body(&test.body) else {
             return false;
         };
         let compared: Vec<std::ops::Range<usize>> = test
@@ -651,6 +687,39 @@ impl TransitiveReachIndex<'_> {
             .and_then(|open| self_fields(&masked[open..]))
             .is_some_and(|read| read.is_disjoint(&touched))
     }
+}
+
+/// Whether text ends with the path `Self::`, not with `MySelf::`.
+fn is_self_path(before: &str) -> bool {
+    before
+        .strip_suffix("Self::")
+        .is_some_and(|rest| !rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+}
+
+/// Whether any pattern of a function binds `name`: a parameter, a `let`, a
+/// loop, an arm or a closure. A call of the name may then run that value.
+fn binds(function: &str, name: &str) -> bool {
+    SourceFile::parse(function, Edition::CURRENT)
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter_map(|pattern| pattern.name())
+        .any(|bound| bound.text() == name)
+}
+
+/// Whether an impl is `impl<T> Trait for T`, which any type may answer with.
+fn is_blanket(container: &FunctionContainer) -> bool {
+    let FunctionContainer::TraitImpl {
+        self_ty,
+        impl_generics: Some(generics),
+        ..
+    } = container
+    else {
+        return false;
+    };
+    let name = self_ty.trim_start_matches('&').trim();
+    leading_word(name) == name && contains_as_whole_word(generics, name)
 }
 
 /// The word `text` starts with.
@@ -714,6 +783,7 @@ fn outcome_reads<'t>(
     text.match_indices(name).filter_map(move |(at, _)| {
         let after = &text[at + name.len()..];
         (!text[..at].ends_with(|ch: char| is_word(ch) || ch == '.')
+            && !text[..at].ends_with("::")
             && !after.starts_with(is_word)
             && reads_whole(after, changed))
         .then_some(at)
@@ -806,15 +876,23 @@ impl Pass {
 struct Body {
     text: String,
     block: SyntaxNode,
+    /// Known macros the workspace defines itself, so their names say nothing.
+    redefined: Vec<&'static str>,
 }
 
 impl Body {
-    fn parse(text: &str) -> Option<Self> {
+    fn parse(text: &str, is_defined: impl Fn(&str) -> bool) -> Option<Self> {
         let parsed = SourceFile::parse(text, Edition::CURRENT);
         let function = parsed.tree().syntax().children().find_map(ast::Fn::cast)?;
         Some(Self {
             text: mask_comments_and_strings(text),
             block: function.body()?.syntax().clone(),
+            redefined: EAGER_MACROS
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(STAYING_MACROS)
+                .filter(|name| is_defined(name))
+                .collect(),
         })
     }
 
@@ -868,12 +946,15 @@ impl Body {
             .filter_map(ast::MacroCall::cast)
             .filter_map(|call| {
                 let start = usize::from(call.syntax().text_range().start());
-                let name = call.path()?.segment()?.name_ref()?.text().to_string();
+                let name = macro_name(&call)?;
                 let operands = match name.trim_start_matches("prop_") {
                     "assert" => 1,
                     "assert_eq" | "assert_ne" | "assert_matches" => 2,
                     _ => return None,
                 };
+                if self.redefined.contains(&name.as_str()) {
+                    return None;
+                }
                 let tree = call.token_tree()?;
                 (line.contains(&start) && self.always_runs(start, pass))
                     .then(|| leading_operands(&tree, operands))
@@ -973,10 +1054,19 @@ impl Body {
                         before && leaves_loop_around(&child, offset)
                     }
                     SyntaxKind::TRY_EXPR => before && !pass.is_test(),
+                    // `std::process::exit(0)` ends a test that then passes.
+                    SyntaxKind::CALL_EXPR => {
+                        before
+                            && ast::CallExpr::cast(child.clone())
+                                .and_then(|call| call.expr())
+                                .is_some_and(|called| {
+                                    called.syntax().text().to_string().ends_with("exit")
+                                })
+                    }
                     SyntaxKind::MACRO_CALL => {
                         before
                             && !ast::MacroCall::cast(child.clone())
-                                .is_some_and(|call| macro_stays(&call, pass))
+                                .is_some_and(|call| self.macro_stays(&call, pass))
                     }
                     _ => false,
                 };
@@ -987,6 +1077,80 @@ impl Body {
             }
         }
         false
+    }
+
+    /// Whether a macro call cannot leave the function that holds it.
+    fn macro_stays(&self, call: &ast::MacroCall, pass: Pass) -> bool {
+        macro_name(call).is_some_and(|name| {
+            let name = name.as_str();
+            !self.redefined.contains(&name)
+                && (STAYING_MACROS.contains(&name)
+                    || EAGER_MACROS.iter().any(|(eager, _)| *eager == name))
+        }) && !call
+            .syntax()
+            .descendants_with_tokens()
+            .any(|element| match element.kind() {
+                SyntaxKind::RETURN_KW => true,
+                SyntaxKind::QUESTION => !pass.is_test(),
+                _ => false,
+            })
+    }
+
+    /// Whether the token at `at` is an operand of a std macro that the macro
+    /// always evaluates.
+    fn operand_always_runs(&self, call: &ast::MacroCall, at: &TextRange) -> bool {
+        let Some(tree) = call.token_tree() else {
+            return false;
+        };
+        let Some(count) = macro_name(call)
+            .filter(|name| !self.redefined.contains(&name.as_str()))
+            .and_then(|name| {
+                EAGER_MACROS
+                    .iter()
+                    .find(|(eager, _)| *eager == name)
+                    .map(|(_, count)| *count)
+            })
+        else {
+            return false;
+        };
+        let earlier = || {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .take_while(|token| token.text_range().start() < at.start())
+        };
+        let commas = earlier()
+            .filter(|token| {
+                token.kind() == SyntaxKind::COMMA && token.parent().as_ref() == Some(tree.syntax())
+            })
+            .count();
+        // Another macro's operands inside this one, as in `vec![skip!(run())]`.
+        let nested = tree
+            .syntax()
+            .descendants()
+            .skip(1)
+            .filter(|inner| inner.text_range().contains(at.start()))
+            .any(|inner| {
+                inner
+                    .prev_sibling_or_token()
+                    .is_some_and(|before| before.kind() == SyntaxKind::BANG)
+            });
+        commas < count
+            && !nested
+            && !earlier().any(|token| {
+                matches!(
+                    token.kind(),
+                    SyntaxKind::PIPE
+                        | SyntaxKind::PIPE2
+                        | SyntaxKind::AMP2
+                        | SyntaxKind::IF_KW
+                        | SyntaxKind::MATCH_KW
+                        | SyntaxKind::FOR_KW
+                        | SyntaxKind::WHILE_KW
+                        | SyntaxKind::LOOP_KW
+                        | SyntaxKind::ASYNC_KW
+                )
+            })
     }
 
     /// Whether a branch or arm of this body encloses the node.
@@ -1025,8 +1189,10 @@ impl Body {
             carriers.extend(whole_binding(&statement));
         }
         carriers.extend(receiver_root(&self.text, at));
+        let operands = at..self.text.len() - after_call(&self.text[at..]).len();
         for borrowed in statement
             .descendants()
+            .filter(|node| operands.contains(&usize::from(node.text_range().start())))
             .filter_map(ast::RefExpr::cast)
             .filter(|borrow| borrow.mut_token().is_some())
             .filter_map(|borrow| borrow.expr())
@@ -1081,8 +1247,21 @@ fn whole_binding(statement: &SyntaxNode) -> Option<String> {
     }
 }
 
-/// Whether a statement gives `name` a value of its own: `name = 7`,
-/// `name.log.clear()`, `mem::take(&mut name)`.
+/// Methods that discard a value or a part of it.
+const DISCARDING_METHODS: [&str; 8] = [
+    "clear",
+    "clone_from",
+    "drain",
+    "fill",
+    "pop",
+    "retain",
+    "truncate",
+    "set",
+];
+
+/// Whether a statement may give `name` a value of its own: `name = 7`,
+/// `(name, _) = pair`, `name.log.clear()`, or any later `&mut name`, which
+/// covers `mem::take(&mut name)` and an alias that is written through.
 fn resets(statement: &SyntaxNode, text: &str, name: &str) -> bool {
     let assigned = statement
         .descendants()
@@ -1094,21 +1273,15 @@ fn resets(statement: &SyntaxNode, text: &str, name: &str) -> bool {
             )
         })
         .filter_map(|binary| binary.lhs())
-        .any(|target| leading_word(&target.syntax().text().to_string()) == name);
+        .any(|target| contains_as_whole_word(&target.syntax().text().to_string(), name));
     assigned
-        || ["clear", "truncate"].iter().any(|method| {
+        || DISCARDING_METHODS.iter().any(|method| {
             call_sites(text, method).any(|at| receiver_root(text, at).as_deref() == Some(name))
         })
-        || ["take", "replace", "swap"].iter().any(|function| {
-            call_sites(text, function).any(|at| {
-                let call = &text[at..];
-                let operands = &call[..call.len() - after_call(call).len()];
-                operands
-                    .split("&mut ")
-                    .skip(1)
-                    .any(|borrowed| leading_word(borrowed) == name)
-            })
-        })
+        || text
+            .split("&mut ")
+            .skip(1)
+            .any(|borrowed| leading_word(borrowed) == name)
 }
 
 /// Whether a `break` or `continue` before `offset` skips the code there: its
@@ -1127,28 +1300,9 @@ fn leaves_loop_around(exit: &SyntaxNode, offset: TextSize) -> bool {
             .is_none_or(|outer| outer.text_range().contains(offset))
 }
 
-/// Whether a macro call cannot leave the function that holds it.
-fn macro_stays(call: &ast::MacroCall, pass: Pass) -> bool {
-    let known = call
-        .path()
-        .and_then(|path| path.segment())
-        .and_then(|segment| segment.name_ref())
-        .is_some_and(|name| {
-            let name = name.text().to_string();
-            STAYING_MACROS.contains(&name.as_str())
-                || ["assert", "debug_assert", "prop_assert"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-        });
-    known
-        && !call
-            .syntax()
-            .descendants_with_tokens()
-            .any(|element| match element.kind() {
-                SyntaxKind::RETURN_KW => true,
-                SyntaxKind::QUESTION => !pass.is_test(),
-                _ => false,
-            })
+/// The last path segment of a macro call.
+fn macro_name(call: &ast::MacroCall) -> Option<String> {
+    Some(call.path()?.segment()?.name_ref()?.text().to_string())
 }
 
 /// The ranges of the first `count` operands of a macro call.
@@ -1246,44 +1400,9 @@ fn admits(
                 || !is(binary.rhs().map(|part| part.syntax().clone()))
         }),
         SyntaxKind::MACRO_CALL => ast::MacroCall::cast(node.clone())
-            .is_some_and(|call| child.is_none() || operand_always_runs(&call, at)),
+            .is_some_and(|call| child.is_none() || body.operand_always_runs(&call, at)),
         _ => true,
     }
-}
-
-/// Whether the token at `at` is an eager operand of a std macro.
-fn operand_always_runs(call: &ast::MacroCall, at: &TextRange) -> bool {
-    if !call
-        .path()
-        .is_some_and(|path| EAGER_MACROS.contains(&path.syntax().text().to_string().as_str()))
-    {
-        return false;
-    }
-    let Some(tree) = call.token_tree() else {
-        return false;
-    };
-    if at.start() == tree.syntax().text_range().start() {
-        return true;
-    }
-    !tree
-        .syntax()
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .take_while(|token| token.text_range().start() < at.start())
-        .any(|token| {
-            matches!(
-                token.kind(),
-                SyntaxKind::PIPE
-                    | SyntaxKind::PIPE2
-                    | SyntaxKind::AMP2
-                    | SyntaxKind::IF_KW
-                    | SyntaxKind::MATCH_KW
-                    | SyntaxKind::FOR_KW
-                    | SyntaxKind::WHILE_KW
-                    | SyntaxKind::LOOP_KW
-                    | SyntaxKind::ASYNC_KW
-            )
-        })
 }
 
 /// A non-empty array written in place, or a local bound to one.
