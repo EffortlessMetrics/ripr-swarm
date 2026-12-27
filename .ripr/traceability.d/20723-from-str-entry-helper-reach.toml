@@ -14,7 +14,7 @@ tests = [
   "crates/ripr/tests/from_str_entry_helper_reach.rs::a_type_of_the_name_from_elsewhere_is_not_the_type",
   "crates/ripr/tests/from_str_entry_helper_reach.rs::a_local_type_in_the_test_module_shadows_the_glob",
   "crates/ripr/tests/from_str_entry_helper_reach.rs::a_gated_or_generated_impl_refuses",
-  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_second_tested_caller_keeps_the_existing_refusal",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_second_tested_caller_is_never_credited",
 ]
 code = [
   "crates/ripr/src/analysis/classify/related_tests.rs::assoc_entry_identity",

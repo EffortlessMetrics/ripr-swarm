@@ -444,13 +444,21 @@ own!(Size);
 /// The existing multi-caller rule: a second caller that tests also reach
 /// leaves the chain undecided.
 #[test]
-fn a_second_tested_caller_keeps_the_existing_refusal() -> Result<(), String> {
+fn a_second_tested_caller_is_never_credited() -> Result<(), String> {
     let second = "pub fn doubled(n: u64) -> u64 {\n    scale(n)\n}\n";
     let test = format!(
         "{}\n#[test]\nfn other() {{\n    assert_eq!(app::doubled(1), 3);\n}}\n",
         api(IMPORTS, CALL)
     );
     let findings = lib_and_test(&size_lib(second), &test)?;
-    assert_not_reached(&findings, "two tested callers");
+    // Two reached callers carry reach at most (#21668): which caller a test
+    // enters through decides a value.
+    for finding in &findings {
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "two tested callers: {finding:?}"
+        );
+    }
     Ok(())
 }
