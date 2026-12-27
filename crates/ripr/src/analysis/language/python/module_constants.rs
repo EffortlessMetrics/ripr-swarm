@@ -861,6 +861,15 @@ pub(super) struct PythonTestRebinding {
     // Always recomputed from the workspace after loading per-file facts.
     #[serde(skip)]
     pub(super) builtin_monkeypatch: bool,
+    /// The process inputs (`sys.argv`) such fixtures replace, when they
+    /// replace nothing else and `fixture_substitution` is not set
+    /// (`input_patch.rs`, #20583). Filled by the workspace pass.
+    #[serde(default)]
+    pub(super) patched_inputs: Vec<String>,
+    /// The first fixture that substitutes, and its file. Filled by the
+    /// workspace pass.
+    #[serde(default)]
+    pub(super) substituting_fixture: Option<(String, PathBuf)>,
     /// The test module's own scalar-literal constants: bound once at module
     /// scope, never `global`-rebound or attribute-assigned (#10707). Shared by
     /// every test of the module.
@@ -990,6 +999,8 @@ pub(super) fn python_test_rebinding(
         plain_test_module: false,
         fixture_substitution: false,
         builtin_monkeypatch: false,
+        patched_inputs: Vec::new(),
+        substituting_fixture: None,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),

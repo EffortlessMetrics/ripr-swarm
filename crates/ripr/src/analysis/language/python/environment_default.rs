@@ -268,6 +268,7 @@ fn row_distinguishes(
         || !fixture_injects_parameter(&test.body_text, "monkeypatch")
         || !test.constant_rebinding.builtin_monkeypatch
         || test.constant_rebinding.fixture_substitution
+        || !test.constant_rebinding.patched_inputs.is_empty()
         || !test.activation_controls.is_empty()
         || test.constant_rebinding.edited_in_diff
         || test.qualified_name != test.name

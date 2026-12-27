@@ -1,0 +1,23 @@
+# RIPR-SPEC-0238: a patched process input substitutes no code (#20583).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::a_fixture_that_pins_an_input_keeps_the_tests_credit",
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::an_owner_that_reads_the_patched_input_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::any_other_substitution_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::a_check_both_versions_pass_earns_no_credit_under_a_patched_input",
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::a_patched_input_leaves_the_recorded_container_rule_on",
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::a_patched_input_does_not_hide_a_body_patch_of_the_owner",
+  "crates/ripr/src/analysis/language/python/input_patch/tests.rs::the_limit_names_the_fixture_that_patches",
+]
+fixtures = [
+  "fixtures/python_patched_argv_fixture_control",
+  "fixtures/python_patched_argv_owner_reads_it",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_patched_argv_fixture_control",
+  "fixtures/python_patched_argv_owner_reads_it",
+]

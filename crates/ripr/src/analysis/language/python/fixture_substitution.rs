@@ -38,7 +38,8 @@ mod nearest_fixture;
 
 use self::nearest_fixture::{ClassRead, ClassReads};
 use super::fixtures::conftest_chain;
-use super::module_constants::mentions_identifier;
+use super::input_patch::without_input_patches;
+use super::module_constants::{mentions_identifier, visit_exprs_in_statements};
 use super::owners_tests::decorator_names;
 use super::source_utils::text_for_range;
 use super::static_limits::text_has_mocked_module;
@@ -83,6 +84,10 @@ pub(super) struct SubstitutionFixture {
     autouse: bool,
     /// Its text uses a substitution form.
     patches: bool,
+    /// The process inputs it patches, when it substitutes nothing else
+    /// (`input_patch.rs`); `patches` is then set as well.
+    #[serde(default)]
+    inputs: Vec<String>,
     /// Fixtures it requests, by parameter or `usefixtures`.
     requests: Vec<String>,
     /// Its body skips unconditionally before it yields or returns (#17964).
@@ -387,6 +392,19 @@ fn read_function(
             // fixture answers to every request.
             public.push(ANY_FIXTURE.to_string());
         }
+        let inputs = if patches {
+            let (inputs, rest) =
+                without_input_patches(&text, usize::from(start), module_imports, |visit| {
+                    visit_exprs_in_statements(body, &mut |expr| visit(expr));
+                });
+            if text_substitutes(&names, &rest, module_imports) {
+                Vec::new()
+            } else {
+                inputs
+            }
+        } else {
+            Vec::new()
+        };
         let mut requests = parameter_names(args);
         requests.extend(mark_names);
         scope.fixtures.push(SubstitutionFixture {
@@ -395,6 +413,7 @@ fn read_function(
             autouse: decorator_text.contains("autouse=")
                 && !decorator_text.contains("autouse=False"),
             patches,
+            inputs,
             requests,
             skips,
             stands: stands && decorators.len() == 1 && !text.contains("getfixturevalue"),
@@ -647,18 +666,27 @@ pub(super) fn apply_fixture_substitution(
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
         // An inherited test runs under the module that writes its body and
         // under the one that collects it (`imported_mixins.rs`, #17852).
-        test.constant_rebinding.fixture_substitution = unread
-            || (!scopes.is_empty()
-                && std::iter::once(&test.file)
-                    .chain(&test.collected_from)
-                    .any(|file| test_runs_under(test, file, scopes, SetupEffect::Substitutes)));
+        let mut reach = Substitution::default();
+        if unread {
+            reach.code = true;
+        } else if !scopes.is_empty() {
+            for file in std::iter::once(&test.file).chain(&test.collected_from) {
+                read_substitution(test, file, scopes, &mut reach);
+            }
+        }
+        let rebinding = &mut test.constant_rebinding;
+        rebinding.fixture_substitution = reach.code;
+        rebinding.patched_inputs = if reach.code {
+            Vec::new()
+        } else {
+            reach.inputs.into_iter().collect()
+        };
+        rebinding.substituting_fixture = reach.fixture;
         // #17964: a fixture or setup hook the test runs under that skips
         // before the body runs controls the test like a skip mark does. The
         // runner applies those of the module that collects an inherited test,
         // not those of the module that writes it.
-        let skips = !scopes.is_empty()
-            && test_runs_under(test, test.collected_file(), scopes, SetupEffect::Skips);
-        if skips {
+        if !scopes.is_empty() && runs_under_a_skip(test, test.collected_file(), scopes) {
             test.activation_controls
                 .push(super::test_activation::collection_control(
                     SETUP_SKIP,
@@ -671,20 +699,12 @@ pub(super) fn apply_fixture_substitution(
 /// The activation control a skipping fixture or setup hook applies.
 const SETUP_SKIP: &str = "skip raised in a fixture or setup hook";
 
-/// What the read asks of the code a test runs under.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SetupEffect {
-    Substitutes,
-    Skips,
-}
-
-fn test_runs_under(
+/// Whether a fixture, hook or setup the test runs under skips it (#17964).
+fn runs_under_a_skip(
     test: &PythonTest,
     file: &Path,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
-    effect: SetupEffect,
 ) -> bool {
-    let skips = effect == SetupEffect::Skips;
     let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
         .chain(conftest_chain(file))
         .filter_map(|file| scopes.get(&file))
@@ -692,14 +712,42 @@ fn test_runs_under(
     if chain.is_empty() {
         return false;
     }
-    if chain.iter().any(|scope| {
-        if skips {
-            scope.ambient_skip
-        } else {
-            scope.ambient
-        }
-    }) {
+    if chain.iter().any(|scope| scope.ambient_skip) {
         return true;
+    }
+    let own = scopes.get(file);
+    if let (Some((class, _)), Some(own)) = (test.qualified_name.rsplit_once('.'), own)
+        && own.skipping_classes.iter().any(|listed| listed == class)
+    {
+        return true;
+    }
+    nearest_fixture::runs_a_skipping_fixture(test, &chain, own.is_some())
+}
+
+/// What the fixtures, hooks and setup a test runs under substitute.
+#[derive(Default)]
+struct Substitution {
+    /// Something other than a process input, or a form this read cannot name.
+    code: bool,
+    inputs: BTreeSet<String>,
+    /// The fixture that substitutes, code before inputs.
+    fixture: Option<(String, PathBuf)>,
+}
+
+fn read_substitution(
+    test: &PythonTest,
+    file: &Path,
+    scopes: &BTreeMap<PathBuf, SubstitutionScope>,
+    reach: &mut Substitution,
+) {
+    let (files, chain): (Vec<PathBuf>, Vec<&SubstitutionScope>) =
+        std::iter::once(file.to_path_buf())
+            .chain(conftest_chain(file))
+            .filter_map(|file| scopes.get(&file).map(|scope| (file, scope)))
+            .unzip();
+    if chain.iter().any(|scope| scope.ambient) {
+        reach.code = true;
+        return;
     }
     let class = test
         .qualified_name
@@ -707,18 +755,13 @@ fn test_runs_under(
         .map(|(class, _)| class.to_string());
     let own = scopes.get(file);
     if let (Some(class), Some(own)) = (&class, own)
-        && if skips {
-            &own.skipping_classes
-        } else {
-            &own.patching_classes
-        }
-        .iter()
-        .any(|listed| listed == class)
+        && own
+            .patching_classes
+            .iter()
+            .any(|patching| patching == class)
     {
-        return true;
-    }
-    if skips {
-        return nearest_fixture::runs_a_skipping_fixture(test, &chain, own.is_some());
+        reach.code = true;
+        return;
     }
     // Fixtures the test is built on: autouse ones in reach, its parameters
     // and the `usefixtures` marks that apply to it.
@@ -773,11 +816,15 @@ fn test_runs_under(
                     continue;
                 }
                 if fixture.patches {
-                    return true;
+                    let names_code = fixture.inputs.is_empty() && !reach.code;
+                    if names_code || reach.fixture.is_none() {
+                        reach.fixture = Some((fixture.names[0].clone(), files[index].clone()));
+                    }
+                    reach.code |= fixture.inputs.is_empty();
+                    reach.inputs.extend(fixture.inputs.iter().cloned());
                 }
                 wanted.extend(fixture.requests.iter().cloned());
             }
         }
     }
-    false
 }

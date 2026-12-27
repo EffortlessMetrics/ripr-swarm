@@ -1,0 +1,10 @@
+diff --git a/src/calc.py b/src/calc.py
+index d353fcd..03e57f5 100644
+--- a/src/calc.py
++++ b/src/calc.py
+@@ -3,4 +3,4 @@ import sys
+ 
+ def main(count=None):
+     count = len(sys.argv) if count is None else count
+-    return count * 2
++    return count * 3
