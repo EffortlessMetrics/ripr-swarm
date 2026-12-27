@@ -107,7 +107,7 @@ pub(super) fn unrelated_literal_patch(
         return false;
     }
     if !own_file::called_with_literals(owner, test, &module.body)
-        || !answer::read_alone(owner, &module.body, &targets)
+        || !answer::read_alone(owner, test, &module.body, &targets)
     {
         return false;
     }

@@ -7,11 +7,12 @@
 //! `if demo.ready(): assert words(10) == 1` may never assert. Following what
 //! the test runs has no end, so this read allows little: every expression that
 //! holds the answer is built from literals, value builtins and the test
-//! framework's own checks, and no branch stands around or before it.
+//! framework's own checks, no branch stands around it, and nothing that could
+//! end or skip the test runs before it: a helper may skip on a patched name.
 
 use super::own_file::{BUILTINS, VALUE_METHODS, every_expr, every_part};
-use super::{PythonOwner, expr_full_name, mock_kind};
-use rustpython_parser::ast::{ExceptHandler, Expr, Keyword, Stmt};
+use super::{PythonOwner, PythonTest, expr_full_name, mock_kind};
+use rustpython_parser::ast::{ExceptHandler, Expr, ExprContext, Keyword, Stmt};
 use std::collections::BTreeSet;
 
 /// Calls that end or skip a test.
@@ -27,9 +28,25 @@ const EXITS: &[&str] = &[
 
 /// Whether `body` reads the answer of `owner` alone. `targets` are the dotted
 /// names the test patches.
-pub(super) fn read_alone(owner: &PythonOwner, body: &[Stmt], targets: &[String]) -> bool {
+pub(super) fn read_alone(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    body: &[Stmt],
+    targets: &[String],
+) -> bool {
     let mut leaves = false;
+    let mut rebound: BTreeSet<String> = test
+        .imports
+        .iter()
+        .filter(|import| import.source_module != "pytest")
+        .map(|import| import.alias.clone())
+        .collect();
     every_expr(body, &mut |expr| {
+        if let Expr::Name(name) = expr
+            && name.ctx != ExprContext::Load
+        {
+            rebound.insert(name.id.to_string());
+        }
         leaves |= matches!(expr, Expr::Call(call)
         if expr_full_name(&call.func).is_some_and(|name| {
             name.rsplit('.').next().is_some_and(|last| EXITS.contains(&last))
@@ -46,7 +63,9 @@ pub(super) fn read_alone(owner: &PythonOwner, body: &[Stmt], targets: &[String])
             .iter()
             .filter_map(|target| target.rsplit('.').next())
             .collect(),
+        rebound,
         locals: BTreeSet::new(),
+        ran_other_code: false,
     };
     !leaves && answer.block(body)
 }
@@ -54,13 +73,25 @@ pub(super) fn read_alone(owner: &PythonOwner, body: &[Stmt], targets: &[String])
 struct Answer<'a> {
     owner: &'a str,
     patched: BTreeSet<&'a str>,
+    /// Names the test's file or body binds, so not builtins.
+    rebound: BTreeSet<String>,
     /// Locals set from an expression that holds the answer.
     locals: BTreeSet<String>,
+    /// Whether a call that may end the test has run.
+    ran_other_code: bool,
 }
 
 impl Answer<'_> {
     fn block(&mut self, body: &[Stmt]) -> bool {
-        body.iter().all(|stmt| self.statement(stmt))
+        body.iter().all(|stmt| {
+            let held = self.held_in(stmt);
+            if held && self.ran_other_code {
+                return false;
+            }
+            let reads = self.statement(stmt);
+            self.ran_other_code |= !held && self.runs_other_code(stmt);
+            reads
+        })
     }
 
     fn statement(&mut self, stmt: &Stmt) -> bool {
@@ -70,7 +101,9 @@ impl Answer<'_> {
             Stmt::Assert(node) => self.beside_nothing(&node.test),
             Stmt::Assign(node) => match node.targets.as_slice() {
                 [target] => self.assign(target, &node.value),
-                _ => !self.holds(&node.value),
+                targets => {
+                    !self.holds(&node.value) && !targets.iter().any(|target| self.holds(target))
+                }
             },
             Stmt::AnnAssign(node) => match &node.value {
                 Some(value) => self.assign(&node.target, value),
@@ -124,6 +157,39 @@ impl Answer<'_> {
         held
     }
 
+    /// Whether `stmt` calls anything but a patch, a mock, `monkeypatch`, a
+    /// builtin or a check of the framework.
+    fn runs_other_code(&self, stmt: &Stmt) -> bool {
+        let mut other = false;
+        every_expr(std::slice::from_ref(stmt), &mut |expr| {
+            let Expr::Call(call) = expr else {
+                return;
+            };
+            other |= !match call.func.as_ref() {
+                // `patch(...).start()`
+                Expr::Attribute(node) if node.attr.as_str() == "start" => {
+                    matches!(node.value.as_ref(), Expr::Call(_))
+                }
+                callee => {
+                    let name = expr_full_name(callee).unwrap_or_default();
+                    mock_kind(&name).is_some()
+                        || lets_checks_through(expr)
+                        || name.starts_with("monkeypatch.")
+                        || matches!(
+                            name.rsplit('.').next(),
+                            Some("Mock" | "MagicMock" | "AsyncMock")
+                        )
+                        || self.plain_callee(callee)
+                }
+            };
+        });
+        other
+    }
+
+    fn is_builtin(&self, name: &str) -> bool {
+        BUILTINS.contains(&name) && !self.rebound.contains(name) && !self.patched.contains(name)
+    }
+
     fn is_answer_name(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Name(node) => {
@@ -139,7 +205,9 @@ impl Answer<'_> {
         let all = |exprs: &[Expr]| exprs.iter().all(|expr| self.plain(expr));
         match expr {
             Expr::Constant(_) => true,
-            Expr::Name(node) => self.locals.contains(node.id.as_str()),
+            Expr::Name(node) => {
+                self.locals.contains(node.id.as_str()) || self.is_builtin(node.id.as_str())
+            }
             Expr::UnaryOp(node) => self.plain(&node.operand),
             Expr::BinOp(node) => self.plain(&node.left) && self.plain(&node.right),
             Expr::BoolOp(node) => all(&node.values),
@@ -185,7 +253,9 @@ impl Answer<'_> {
             return true;
         }
         match callee {
-            Expr::Name(_) => last == "approx" || BUILTINS.contains(&last),
+            Expr::Name(_) => {
+                (last == "approx" && !self.rebound.contains(last)) || self.is_builtin(last)
+            }
             Expr::Attribute(node) => match node.value.as_ref() {
                 Expr::Name(receiver) if receiver.id.as_str() == "self" => {
                     last.starts_with("assert")

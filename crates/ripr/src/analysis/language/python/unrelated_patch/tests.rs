@@ -171,6 +171,24 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
             "fake",
             "    if subject.ready():\n        pytest.skip(\"no\")\n    assert {} == 30\n",
         ),
+        // Any of these may skip on the patched name.
+        ("fake", "    need()\n    assert {} == 30\n"),
+        ("fake", "    subject.greet()\n    assert {} == 30\n"),
+        ("fake", "    up = subject.greet()\n    assert {} == 30\n"),
+        ("fake", "    got = {}\n    need()\n    assert got == 30\n"),
+        (
+            "fake",
+            "    if subject.on:\n        need()\n    assert {} == 30\n",
+        ),
+        // Names that no longer mean what they say.
+        (
+            "fake",
+            "    got = {}\n    got = other = subject.kept\n    assert got == 30\n",
+        ),
+        (
+            "fake",
+            "    str = subject.show\n    assert str({}) == \"30\"\n",
+        ),
         (
             "fake",
             "    while subject.ready():\n        assert {} == 30\n",
@@ -198,8 +216,10 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
         "    with pytest.raises(ValueError):\n        {}\n",
         "    with patch(\"src.subject.other\") as seen:\n        assert {} == 30\n    seen.assert_not_called()\n",
         // What the test does with other names is its own business.
-        "    assert subject.greet() == \"yo\"\n    assert {} == 30\n",
-        "    if subject.ready():\n        subject.show()\n    assert {} == 30\n",
+        "    assert {} == 30\n    assert subject.greet() == \"yo\"\n",
+        "    if subject.ready:\n        shown = 1\n    assert {} == 30\n    subject.show()\n",
+        "    assert isinstance({}, int)\n    assert {} == 30\n",
+        "    patch(\"src.subject.other\", MagicMock(return_value=1)).start()\n    assert {} == 30\n",
     ] {
         let source = test("fake", &body.replace("{}", call));
         assert!(exempt(&source)?, "{source}");
