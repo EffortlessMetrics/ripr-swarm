@@ -57,6 +57,7 @@ mod actionability_proptest_tests;
 mod added_alternative_guard;
 #[cfg(test)]
 mod added_alternative_guard_tests;
+mod added_guard_witness;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -1919,6 +1920,8 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #12459: both versions of the file, rebuilt at most once.
+            let mut changed_module = None;
             for added in &changed.added_lines {
                 if inside_private_member_boundary(&private_boundaries, added.line) {
                     continue;
@@ -2050,6 +2053,15 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
+                            context.changed_module = changed_module
+                                .get_or_insert_with(|| {
+                                    added_guard_witness::ChangedModule::with_added_guard(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        changed,
+                                    )
+                                    .map(std::sync::Arc::new)
+                                })
+                                .clone();
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
                             context.changed_paths = changed_files
