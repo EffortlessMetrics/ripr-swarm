@@ -100,26 +100,68 @@ pub(super) fn statement_is_compound(stmt: &Stmt) -> bool {
     )
 }
 
-/// Statements of `body` that can run before the first statement that may raise.
+enum LivePrefixMode {
+    /// `collect_with_body_assertions`: fail closed on compound raise sites.
+    Assertions,
+    /// Dead-code ranges and owner-call credit: enter compounds that run.
+    RaisesReachability,
+}
+
+/// Statements collected as assertions inside a truncating `pytest.raises` body.
+pub(super) fn live_body_prefix_for_assertions(body: &[Stmt]) -> &[Stmt] {
+    live_body_prefix_with_mode(body, LivePrefixMode::Assertions)
+}
+
+/// Statements that can run before the first raising statement for dead-code
+/// marking and owner-call reachability inside a raises body.
 pub(super) fn live_body_prefix(body: &[Stmt]) -> &[Stmt] {
+    live_body_prefix_with_mode(body, LivePrefixMode::RaisesReachability)
+}
+
+fn live_body_prefix_with_mode(body: &[Stmt], mode: LivePrefixMode) -> &[Stmt] {
     for (at, stmt) in body.iter().enumerate() {
         if statement_cannot_raise(stmt) {
             continue;
         }
         if let Some(if_body) = literal_true_if_body(stmt) {
-            // The suite under `if True:` always runs. Scan past it only when
-            // nothing inside can raise; otherwise the prefix stops after it.
             if body_cannot_raise(if_body) {
                 continue;
             }
-            return &body[..=at];
+            return match mode {
+                LivePrefixMode::Assertions => &body[..at],
+                LivePrefixMode::RaisesReachability => &body[..=at],
+            };
         }
         if statement_is_compound(stmt) {
-            return &body[..at];
+            return match mode {
+                LivePrefixMode::Assertions => &body[..at],
+                LivePrefixMode::RaisesReachability => {
+                    if compound_body_always_runs(stmt) {
+                        &body[..=at]
+                    } else {
+                        &body[..at]
+                    }
+                }
+            };
         }
         return &body[..=at];
     }
     body
+}
+
+/// Compounds whose body or try suite always starts on entry to the raises block.
+fn compound_body_always_runs(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::If(if_stmt) => constant_truth(&if_stmt.test) == Some(true),
+        Stmt::While(while_stmt) => constant_truth(&while_stmt.test) != Some(false),
+        Stmt::For(_)
+        | Stmt::AsyncFor(_)
+        | Stmt::Try(_)
+        | Stmt::TryStar(_)
+        | Stmt::With(_)
+        | Stmt::AsyncWith(_) => true,
+        _ => false,
+    }
 }
 
 fn literal_true_if_body(stmt: &Stmt) -> Option<&[Stmt]> {
@@ -221,9 +263,27 @@ fn walk_live_statements(statements: &[Stmt], visit: &mut impl FnMut(&[Stmt])) {
             && constant_truth(&if_stmt.test) == Some(true)
         {
             walk_live_statements(&if_stmt.body, visit);
+        } else if statement_is_compound(stmt) {
+            walk_compound_body_for_credit(stmt, visit);
         } else {
             visit(std::slice::from_ref(stmt));
         }
+    }
+}
+
+fn walk_compound_body_for_credit(stmt: &Stmt, visit: &mut impl FnMut(&[Stmt])) {
+    match stmt {
+        Stmt::Try(try_stmt) => walk_live_statements(&try_stmt.body, visit),
+        Stmt::TryStar(try_stmt) => walk_live_statements(&try_stmt.body, visit),
+        Stmt::With(with_stmt) => walk_live_statements(&with_stmt.body, visit),
+        Stmt::AsyncWith(with_stmt) => walk_live_statements(&with_stmt.body, visit),
+        Stmt::For(for_stmt) => walk_live_statements(&for_stmt.body, visit),
+        Stmt::AsyncFor(for_stmt) => walk_live_statements(&for_stmt.body, visit),
+        Stmt::While(while_stmt) => walk_live_statements(&while_stmt.body, visit),
+        Stmt::If(if_stmt) if constant_truth(&if_stmt.test) == Some(true) => {
+            walk_live_statements(&if_stmt.body, visit);
+        }
+        _ => {}
     }
 }
 

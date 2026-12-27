@@ -452,7 +452,9 @@ fn collect_with_body_assertions(
         .unwrap_or(WithBodyCredit::Full);
     let body = match credit {
         WithBodyCredit::Swallowed => return,
-        WithBodyCredit::UntilFirstRaise => super::exception_body_live::live_body_prefix(body),
+        WithBodyCredit::UntilFirstRaise => {
+            super::exception_body_live::live_body_prefix_for_assertions(body)
+        }
         WithBodyCredit::Unknown | WithBodyCredit::Full => body,
     };
     let first = out.len();
