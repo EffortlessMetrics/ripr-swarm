@@ -549,7 +549,9 @@ fn run_ripr_check(repo: &Path, options: &PrEvidenceOptions) -> Result<String, St
         git_candidate: None,
         scope: crate::analysis::DiffScopeFilter::default(),
     };
-    let output = check_workspace(input)?;
+    let output = crate::analysis::with_git_range_input(&options.base, &options.head, || {
+        check_workspace(input)
+    })?;
     // #5203: the internal packet input renders unbounded. Routing counts
     // the full finding set; the external findings-array byte budget must
     // not silently truncate the counts this packet routes from (Codex P1:

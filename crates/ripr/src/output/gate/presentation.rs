@@ -70,15 +70,23 @@ fn subject_json(subject: &super::model::GateSubject) -> Value {
             if let Some(producer) = &input.producer_subject
                 && let Some(object) = entry.as_object_mut()
             {
-                object.insert(
-                    "producer_subject".to_string(),
-                    json!({
-                        "root_identity": producer.root_identity,
-                        "base_sha": producer.base_sha,
-                        "head_sha": producer.head_sha,
-                        "reusable_cache_identity": producer.reusable_cache_identity,
-                    }),
-                );
+                let mut subject = json!({
+                    "root_identity": producer.root_identity,
+                    "base_sha": producer.base_sha,
+                    "head_sha": producer.head_sha,
+                    "reusable_cache_identity": producer.reusable_cache_identity,
+                });
+                // #19107: present only when the receipt is not bound to its
+                // head commit, so a bound receipt renders as it always has.
+                if let Some(limitation) = producer.worktree_limitation
+                    && let Some(fields) = subject.as_object_mut()
+                {
+                    fields.insert(
+                        "worktree_limitation".to_string(),
+                        Value::String(limitation.category().to_string()),
+                    );
+                }
+                object.insert("producer_subject".to_string(), subject);
             }
             (name.clone(), entry)
         })
@@ -272,6 +280,15 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
         }
     }
     inputs
+}
+
+/// The warning that the guidance describes another commit, for stderr (#20359).
+pub(crate) fn gate_decision_other_commit_warning(report: &GateDecisionReport) -> Option<&str> {
+    report
+        .warnings
+        .iter()
+        .find(|warning| warning.starts_with(super::OTHER_COMMIT_GUIDANCE))
+        .map(String::as_str)
 }
 
 /// Extract the first actionable detail from a failing gate report so the
@@ -528,6 +545,14 @@ fn decision_json(decision: &GateDecision) -> Value {
         object.insert(
             "canonical_gap_id".to_string(),
             Value::String(canonical_gap_id.clone()),
+        );
+    }
+    if let Some(check_gap_id) = &decision.check_gap_id
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "check_gap_id".to_string(),
+            Value::String(check_gap_id.clone()),
         );
     }
     if let Some(delta) = &decision.causal_delta

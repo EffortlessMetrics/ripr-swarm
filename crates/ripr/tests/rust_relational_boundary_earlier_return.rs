@@ -33,16 +33,29 @@ fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
 }
 
-/// A crate whose head commit applies `edit` (old text, new text) once to
-/// `lib`, with `statements` as the body of its only test.
-fn materialize(
+/// A crate whose head commit applies `edit` (old text, new text) once to the
+/// file at `edited`, with `lib` as `src/lib.rs`, `extra` files beside it and
+/// `statements` as the body of its only test (#19630: an owner in a non-root
+/// file).
+fn materialize_files(
     lib: &str,
+    extra: &[(&str, &str)],
+    edited: &str,
     edit: (&str, &str),
     statements: &[&str],
 ) -> Result<(TempDirGuard, PathBuf), String> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    if lib.matches(edit.0).count() != 1 {
-        return Err(format!("the library must hold `{}` exactly once", edit.0));
+    let edited_text = if edited == "src/lib.rs" {
+        lib
+    } else {
+        extra
+            .iter()
+            .find(|(path, _)| *path == edited)
+            .map(|(_, text)| *text)
+            .ok_or_else(|| format!("no file {edited}"))?
+    };
+    if edited_text.matches(edit.0).count() != 1 {
+        return Err(format!("{edited} must hold `{}` exactly once", edit.0));
     }
     let root = std::env::temp_dir().join(format!(
         "ripr-relational-earlier-return-{}-{}",
@@ -64,6 +77,9 @@ fn materialize(
         "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )?;
     write(&root, "src/lib.rs", &format!("{lib}{module}"))?;
+    for (path, text) in extra {
+        write(&root, path, text)?;
+    }
     fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
     fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
     fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
@@ -71,11 +87,15 @@ fn materialize(
     fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
     fixture_git_ok(&root, &["add", "-A"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
-    write(
-        &root,
-        "src/lib.rs",
-        &format!("{}{module}", lib.replace(edit.0, edit.1)),
-    )?;
+    if edited == "src/lib.rs" {
+        write(
+            &root,
+            "src/lib.rs",
+            &format!("{}{module}", lib.replace(edit.0, edit.1)),
+        )?;
+    } else {
+        write(&root, edited, &edited_text.replace(edit.0, edit.1))?;
+    }
     fixture_git_ok(&root, &["add", "-A"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
     Ok((guard, root))
@@ -87,7 +107,17 @@ fn finding(
     edit: (&str, &str),
     statements: &[&str],
 ) -> Result<(String, Vec<String>), String> {
-    let (_guard, root) = materialize(lib, edit, statements)?;
+    finding_in(lib, &[], "src/lib.rs", edit, statements)
+}
+
+fn finding_in(
+    lib: &str,
+    extra: &[(&str, &str)],
+    edited: &str,
+    edit: (&str, &str),
+    statements: &[&str],
+) -> Result<(String, Vec<String>), String> {
+    let (_guard, root) = materialize_files(lib, extra, edited, edit, statements)?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&root)
         .args(["check", "--quiet", "--base", "HEAD~1", "--format", "json"])
@@ -195,6 +225,8 @@ const STEPS_WITH_DISPLAY: &str = "pub struct Report(pub u32);\nimpl std::fmt::Di
 const FEE_REENTER_UNIT_DROP: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    pub struct G;\n    impl Drop for G {\n        fn drop(&mut self) {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n        }\n    }\n}\nuse other::G;\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
 const FEE_REENTER_DEREF_COERCION: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    static Z: u32 = 0;\n    pub struct W;\n    impl std::ops::Deref for W {\n        type Target = u32;\n        fn deref(&self) -> &u32 {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1, &W);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n            &Z\n        }\n    }\n}\npub fn fee(a: u32, depth: u32, w: &other::W) -> u32 {\n    let _x: &u32 = w;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, w)\n    } else {\n        1\n    }\n}\n";
 const FEE_REENTER_SAME_FILE_UNIT_DROP: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\npub struct G;\nimpl Drop for G {\n    fn drop(&mut self) {\n        if SEEN.load(Ordering::SeqCst) == 0 {\n            SEEN.store(100, Ordering::SeqCst);\n            let v = crate::fee(18, 1);\n            SEEN.store(v, Ordering::SeqCst);\n        }\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
+const FEE_SELF_CALL: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_GENERIC_NAMED_BOOL: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\npub struct G;\nimpl Drop for G {\n    fn drop(&mut self) {\n        if SEEN.load(Ordering::SeqCst) == 0 {\n            SEEN.store(100, Ordering::SeqCst);\n            let v = crate::fee(18, 1, G);\n            SEEN.store(v, Ordering::SeqCst);\n        }\n    }\n}\npub fn fee<bool>(a: u32, depth: u32, _w: bool) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, _w)\n    } else {\n        1\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -420,4 +452,57 @@ fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String>
             "assert_eq!(s.discount(10), 0);",
         ],
     )
+}
+
+/// #19630: three name collisions hid a re-entry from the closed subset. Each
+/// call takes the earlier return, and something it creates re-enters the owner
+/// on its boundary, so the row keeps its credit.
+///
+/// A generic parameter named like a primitive is the caller's type.
+#[test]
+fn a_generic_parameter_named_like_a_primitive_keeps_the_row() -> Result<(), String> {
+    assert_exposed(
+        FEE_GENERIC_NAMED_BOOL,
+        AGE,
+        &["assert_eq!(fee(18, 0, G), 2);"],
+    )
+}
+
+/// #19630 review controls: a statement macro or a body-level `use
+/// super::*` elsewhere in the file, or a body that is `include!(..)`, says
+/// nothing about what the owner's early-leaving call reaches, so the row
+/// stays withdrawn.
+#[test]
+fn unrelated_macros_and_globs_elsewhere_keep_the_row_withdrawn() -> Result<(), String> {
+    let note =
+        "macro_rules! note {\n    ($($t:tt)*) => {\n        let _ = format!($($t)*);\n    };\n}\n";
+    for (label, lib) in [
+        (
+            "a statement macro in another function",
+            format!("{note}{FEE_SELF_CALL}pub fn other() {{\n    note!(\"x\");\n}}\n"),
+        ),
+        (
+            "a body-level super glob in another module's function",
+            format!(
+                "{FEE_SELF_CALL}pub mod inner {{\n    pub fn g() -> u32 {{\n        use super::*;\n        fee(1, 1)\n    }}\n}}\n"
+            ),
+        ),
+    ] {
+        assert_withdrawn(&lib, AGE, &["assert_eq!(fee(18, 0), 0);"])
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    let lib = format!("{FEE_SELF_CALL}pub fn other() -> u32 {{\n    include!(\"n.in\")\n}}\n");
+    let (class, missing) = finding_in(
+        &lib,
+        &[("src/n.in", "3\n")],
+        "src/lib.rs",
+        AGE,
+        &["assert_eq!(fee(18, 0), 0);"],
+    )?;
+    if class != "infection_unknown" || !missing.iter().any(|line| line.contains(LEAVES_FIRST)) {
+        return Err(format!(
+            "an include! body elsewhere keeps the row withdrawn: {class} {missing:?}"
+        ));
+    }
+    Ok(())
 }

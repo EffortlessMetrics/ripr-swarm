@@ -401,6 +401,10 @@ pub(crate) struct ClassifiedSeamsReport {
     /// Rust files a parse limit declined (#9308). Their seams are
     /// under-credited, so a consumer must not read the run as complete.
     pub(crate) declined_rust_files: Vec<rust_index::DeclinedRustFile>,
+    /// Every Rust file read by the lexical fallback: the declined files and
+    /// the files with a syntax error. They emit no seams, so a zero count over
+    /// them is not a clean result (#20380).
+    pub(crate) lexical_fallback_files: Vec<PathBuf>,
     /// The evidence pass's own limitations (#13340): the one pass-wide
     /// `producer_failure` when its shared-table warm panicked and every seam
     /// carries the opaque stand-in. Empty for a healthy walk and for a cached
@@ -434,6 +438,13 @@ fn refuse_failed_evidence(
             // render; only the unnamed walk failure is pass-wide.
             match limitation.path.as_deref() {
                 Some(path) => format!("unreadable path `{path}`"),
+                // A changed input (#20747) is retried, and its detail names
+                // the file; a failed warm has no known cause file.
+                None if limitation.recovery.kind
+                    == crate::analysis_outcome::AnalysisRecoveryKind::Retry =>
+                {
+                    "pass-wide".to_owned()
+                }
                 None => "pass-wide, no single file is the cause".to_owned(),
             },
             limitation
@@ -716,6 +727,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -844,6 +856,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -987,6 +1000,7 @@ fn inventory_classified_seams_report_collect(
         skipped_generated,
         naming_only_skips,
         declined_rust_files: rust_index::declined_rust_files_at(root, &lexical_fallback_files),
+        lexical_fallback_files,
         evidence_limitations: evidence_limitations
             .into_iter()
             .chain(unreadable_limitations)
@@ -3343,8 +3357,12 @@ thread_local! {
 /// and build mode equal the stored one, so it evaluates against the same
 /// immutable index it would have built; the shared index's own memos are
 /// pure in their keys, as in the multi-scope rerun (#3862). The preparation
-/// is dropped when `body` returns. A nested call joins the open scope.
+/// is dropped when `body` returns. A nested call joins the open scope. The
+/// indexes the lookups build overlap, so their per-source syntax products are
+/// kept for the pass too (#20592).
 pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    // The lookups also ask Git about the same cache folder (#21212).
+    let body = || crate::analysis::seam_cache::with_one_answer_per_cache_base(body);
     struct Close;
     impl Drop for Close {
         fn drop(&mut self) {
@@ -3362,6 +3380,7 @@ pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T
     // `then`, not `then_some`: an eagerly built guard for a nested call would
     // be dropped at once and clear the outer scope's preparation.
     let _close = opened.then(|| Close);
+    let _syntax_memo = crate::analysis::syntax::run_memo::enter();
     body()
 }
 
@@ -3487,9 +3506,15 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
         .filter(|path| production_file_set.contains(path))
         .collect::<BTreeSet<_>>();
     cancellation::checkpoint()?;
-    let repo_seam_limit = with_repo_seam_limit
-        .then(|| repo_seam_limit_from_index(production_files, &cached.index))
-        .transpose()?;
+    // The limit walk's grip context is for this same index, so the scoped
+    // walk's field admission and the evidence pass below read it instead of
+    // each building their own (#20591).
+    let (repo_seam_limit, limit_walk_context) = if with_repo_seam_limit {
+        let (limit, context) = repo_seam_limit_from_index(production_files, &cached.index)?;
+        (Some(limit), context)
+    } else {
+        (None, None)
+    };
     let caller_file_set = immediate_caller_file_set(
         &cached.index,
         &production_file_set,
@@ -3522,8 +3547,11 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
         .collect::<Vec<_>>();
     cancellation::checkpoint()?;
     let seams_started = Instant::now();
-    let (seams, shared_context) =
-        inventory_seams_from_index_checked_with_context(&scoped_production_files, &cached.index)?;
+    let (seams, shared_context) = inventory_seams_from_index_checked_with_seed_context(
+        &scoped_production_files,
+        &cached.index,
+        limit_walk_context,
+    )?;
     trace_latency_phase(
         "inventory_seams",
         "review_scope_ok",
@@ -3795,22 +3823,37 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
 
+/// The seam-limit fact of one index: the cut, if any, or the invalid
+/// override's message.
+type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
+
 /// The repo-wide seam-limit fact without evidence or classification: the
 /// same bounded seam walk and `limit_info` rule the full classified inventory
 /// applies (`inventory_classified_seams_from_state_with_config`), over the
 /// already-built index. An invalid override is `Err`, as there.
-fn repo_seam_limit_from_index(
+///
+/// Also returns the grip context the walk's field admission built, when it
+/// built one, so the caller's scoped walk and evidence pass over the same
+/// index reuse it instead of building it again (#20591).
+fn repo_seam_limit_from_index<'index>(
     production_files: &[PathBuf],
-    index: &RustIndex,
-) -> Result<Result<Option<SeamLimitInfo>, String>, String> {
+    index: &'index RustIndex,
+) -> Result<
+    (
+        SeamLimitFact,
+        Option<test_grip_evidence::CompactGripContext<'index>>,
+    ),
+    String,
+> {
     let limit_and_source = match repo_exposure_seam_limit() {
         Ok(limit) => limit,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok((Err(error), None)),
     };
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
-    let bounded = inventory_seams_from_index_bounded(production_files, index, limit)?;
+    let (bounded, walk_context) =
+        inventory_seams_from_index_bounded_with_context(production_files, index, limit)?;
     let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
-    Ok(Ok(limit_and_source.and_then(|(limit, source)| {
+    let limit_fact = limit_and_source.and_then(|(limit, source)| {
         // The consumer of this fact judges completeness the way `ripr repair`
         // does: a built-in default cut of a repository within the repair
         // ceiling is lifted to the exact total when every file was admitted
@@ -3827,7 +3870,8 @@ fn repo_seam_limit_from_index(
             total: bounded.total_unique,
             source,
         })
-    })))
+    });
+    Ok((Ok(limit_fact), walk_context))
 }
 
 /// Classify the scoped seams, first stage only when `stages` accepts it.
@@ -4800,11 +4844,29 @@ pub(crate) fn inventory_seams_from_index_checked_with_context<'index>(
     ),
     String,
 > {
+    inventory_seams_from_index_checked_with_seed_context(production_files, index, None)
+}
+
+/// [`inventory_seams_from_index_checked_with_context`] over `seed_context`,
+/// a grip context an earlier walk of this same `index` already built: field
+/// admission reads it instead of building its own, and it is returned for
+/// the evidence pass whether or not admission needed it (#20591).
+fn inventory_seams_from_index_checked_with_seed_context<'index>(
+    production_files: &[PathBuf],
+    index: &'index RustIndex,
+    seed_context: Option<test_grip_evidence::CompactGripContext<'index>>,
+) -> Result<
+    (
+        Vec<RepoSeam>,
+        Option<test_grip_evidence::CompactGripContext<'index>>,
+    ),
+    String,
+> {
     if let Some(disclosure) = rust_index::lexical_fallback_disclosure(index) {
         eprintln!("{disclosure}");
     }
     rust_index::eprint_index_limit_disclosures(index);
-    seams_from_index_files_with_context(production_files, index)
+    seams_from_index_files_with_seed_context(production_files, index, seed_context)
 }
 
 /// [`inventory_seams_from_index_checked`] for tests, which are never
@@ -4842,6 +4904,9 @@ impl FileSeamIndex {
         )?;
         let mut index = cached.index;
         rust_index::apply_oracle_policy(&mut index, config.oracles());
+        // A few files cannot show that nothing in the workspace calls a
+        // function; a caller that knows says so per lookup (#20755).
+        index.uncalled_owner_vouch = Some(false);
         Ok(Self {
             index,
             files: files.iter().cloned().collect(),
@@ -5033,6 +5098,7 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         file,
         evidence_files,
         seam_index,
+        false,
         &|seams| vec![true; seams.len()],
     )
     .map(|(classified, _)| classified)
@@ -5045,12 +5111,16 @@ pub(crate) type SeamSelection<'a> = dyn Fn(&[RepoSeam]) -> Vec<bool> + 'a;
 /// [`classify_seams_in_file_with_shared_index`] that classifies only the
 /// seams `select` keeps (see [`FileSeamIndex::classify_in_file_where`])
 /// and also returns the number of seams in the file.
+/// `owner_unreferenced_in_workspace` is the caller's workspace-wide reading
+/// for the finding it asks about: this index holds a few files and cannot
+/// show that nothing calls a function (#20755).
 pub(crate) fn classify_seams_in_file_with_shared_index_where(
     root: &Path,
     config: &RiprConfig,
     file: &Path,
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
+    owner_unreferenced_in_workspace: bool,
     select: &SeamSelection<'_>,
 ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
     let context = production_role_context(root, config, std::iter::once(file));
@@ -5063,10 +5133,12 @@ pub(crate) fn classify_seams_in_file_with_shared_index_where(
             files.push(evidence_file.clone());
         }
     }
-    if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
+    if let Some(index) = seam_index.as_mut().filter(|index| index.covers(&files)) {
+        index.index.uncalled_owner_vouch = Some(owner_unreferenced_in_workspace);
         return index.classify_in_file_where(file, select);
     }
-    let built = FileSeamIndex::build(root, config, &files)?;
+    let mut built = FileSeamIndex::build(root, config, &files)?;
+    built.index.uncalled_owner_vouch = Some(owner_unreferenced_in_workspace);
     let classified = built.classify_in_file_where(file, select)?;
     *seam_index = Some(built);
     Ok(classified)
@@ -5089,8 +5161,22 @@ fn seams_from_index_files_with_context<'index>(
     ),
     String,
 > {
+    seams_from_index_files_with_seed_context(production_files, index, None)
+}
+
+fn seams_from_index_files_with_seed_context<'index>(
+    production_files: &[PathBuf],
+    index: &'index RustIndex,
+    seed_context: Option<test_grip_evidence::CompactGripContext<'index>>,
+) -> Result<
+    (
+        Vec<RepoSeam>,
+        Option<test_grip_evidence::CompactGripContext<'index>>,
+    ),
+    String,
+> {
     let mut seams: Vec<RepoSeam> = Vec::new();
-    let admission = FieldSeamAdmission::new(index);
+    let admission = FieldSeamAdmission::with_seed_context(index, seed_context);
 
     // Iterate `production_files` in caller-given order, but the final
     // sort below makes the output independent of that order anyway.
@@ -5351,6 +5437,9 @@ pub(crate) struct BoundedSeamInventory {
 /// disclosures and the same seam construction, but retains at most K seam
 /// objects instead of materializing the full vector before truncation.
 /// With `limit: None` the retained set equals the legacy output exactly.
+/// Production callers take the walk's grip context too
+/// ([`inventory_seams_from_index_bounded_with_context`]).
+#[cfg(test)]
 pub(crate) fn inventory_seams_from_index_bounded(
     production_files: &[PathBuf],
     index: &RustIndex,
@@ -5359,7 +5448,7 @@ pub(crate) fn inventory_seams_from_index_bounded(
     Ok(inventory_seams_from_index_bounded_with_context(production_files, index, limit)?.0)
 }
 
-/// [`inventory_seams_from_index_bounded`] plus the field admission's grip
+/// `inventory_seams_from_index_bounded` plus the field admission's grip
 /// context when admission built one (Wave F2a; see
 /// [`inventory_seams_from_index_checked_with_context`]).
 pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
@@ -5479,7 +5568,8 @@ struct FieldSeamAdmission<'a> {
     /// test, so a field no such assertion names is never graded and costs no
     /// evidence pass.
     read_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
-    /// The grip context for the exact start check, built on first need.
+    /// The grip context for the exact start check: the seed an earlier walk
+    /// of this index handed over, else built on first need.
     context: std::cell::OnceCell<test_grip_evidence::CompactGripContext<'a>>,
     /// One parse of each file's struct declarations.
     tables: std::cell::RefCell<BTreeMap<PathBuf, Option<crate::analysis::classify::FieldTable>>>,
@@ -5487,15 +5577,27 @@ struct FieldSeamAdmission<'a> {
 
 impl<'a> FieldSeamAdmission<'a> {
     fn new(index: &'a RustIndex) -> Self {
+        Self::with_seed_context(index, None)
+    }
+
+    /// Admission over `seed_context` when an earlier walk of this same
+    /// `index` already built a grip context, else one built on first need.
+    fn with_seed_context(
+        index: &'a RustIndex,
+        seed_context: Option<test_grip_evidence::CompactGripContext<'a>>,
+    ) -> Self {
         Self {
             index,
             read_names: std::cell::OnceCell::new(),
-            context: std::cell::OnceCell::new(),
+            context: seed_context
+                .map(std::cell::OnceCell::from)
+                .unwrap_or_default(),
             tables: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
-    /// The grip context admission built on first need, if any, for reuse by
+    /// The grip context admission holds (its seed, or the one it built on
+    /// first need), if any, for reuse by
     /// the evidence pass over the admitted seams (Wave F2a).
     fn into_shared_context(self) -> Option<test_grip_evidence::CompactGripContext<'a>> {
         self.context.into_inner()

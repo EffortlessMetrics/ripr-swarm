@@ -71,7 +71,7 @@
           "agent_verify_json": "target/ripr/agent/agent-verify.json",
           "base": "origin/main",
           "before_snapshot": "target/ripr/pilot/repo-exposure.json",
-          "command": "ripr agent packet --root <root> --seam-id 67fc764ba37d77bd --json > <root>/target/ripr/agent/agent-packet.json",
+          "command": "ripr agent packet --root <root> --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-packet.json",
           "diagnostic_range": {
             "end": {
               "character": 120,
@@ -110,7 +110,7 @@
           "agent_verify_json": "target/ripr/agent/agent-verify.json",
           "base": "origin/main",
           "before_snapshot": "target/ripr/pilot/repo-exposure.json",
-          "command": "ripr agent brief --root <root> --seam-id 67fc764ba37d77bd --json > <root>/target/ripr/agent/agent-brief.json",
+          "command": "ripr agent brief --root <root> --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-brief.json",
           "diagnostic_range": {
             "end": {
               "character": 120,
@@ -149,7 +149,7 @@
           "agent_verify_json": "target/ripr/agent/agent-verify.json",
           "base": "origin/main",
           "before_snapshot": "target/ripr/pilot/repo-exposure.json",
-          "command": "ripr check --root <root> --base origin/main --mode fast --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json",
+          "command": "ripr check --root <root> --mode fast --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json",
           "diagnostic_range": {
             "end": {
               "character": 120,
@@ -188,7 +188,7 @@
           "agent_verify_json": "target/ripr/agent/agent-verify.json",
           "base": "origin/main",
           "before_snapshot": "target/ripr/pilot/repo-exposure.json",
-          "command": "ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > <root>/target/ripr/agent/agent-verify.json",
+          "command": "ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
           "diagnostic_range": {
             "end": {
               "character": 120,

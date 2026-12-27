@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — err_early_return_rerouted_condition_control (2)
+
+Reason:
+RIPR-SPEC-0259: the next step no longer asks for an error assertion the test already makes (#15274)
+
+Command:
+`cargo xtask goldens bless err_early_return_rerouted_condition_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

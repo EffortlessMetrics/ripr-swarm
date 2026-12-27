@@ -24,6 +24,27 @@ pub(super) fn test_local_literal(
     test_local_value(test, name, call_start, literal_value)
 }
 
+/// Whether `name` is a test local that holds an empty list, tuple, dict or set
+/// at the call: `rows = []; assert total(rows) == 0` passes what `total([])`
+/// passes. The binding and the call must be the only mentions of the name, so
+/// nothing can fill the container in between.
+pub(super) fn test_local_is_empty_display(
+    test: &PythonTest,
+    name: &str,
+    call_start: usize,
+) -> bool {
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    let empty = |text: &str| {
+        let compact: String = text.split_whitespace().collect();
+        matches!(compact.as_str(), "[]" | "()" | "{}" | "set()").then_some(compact)
+    };
+    test_local_value(test, name, call_start, empty).is_some()
+        && lex(&test.body_text, Mode::Module)
+            .filter(|token| matches!(token, Ok((Tok::Name { name: read }, _)) if read == name))
+            .count()
+            == 2
+}
+
 /// [`test_local_literal`] with the caller's reader for the bound value's
 /// text, for a rule that reads one literal form more than [`literal_value`]
 /// does (the match-alternative rule reads `1+2j`). Every other condition is

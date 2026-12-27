@@ -197,7 +197,10 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
                 whole_match_arm: whole_match_arms.get(&removed.line).copied(),
                 sole_unpaired_line: changed.added_lines.is_empty()
                     && changed.removed_lines.len() == 1,
-                compound_loop_edit: compound_loop_owners.contains(&owner.symbol_id()),
+                loop_edit: compound_loop_owners
+                    .get(&owner.symbol_id())
+                    .copied()
+                    .unwrap_or_default(),
                 removed_decorator,
                 ..Default::default()
             },

@@ -1,0 +1,250 @@
+//! Factories that hand an existing instance back before they build one
+//! (#20623, omgovich/colord): `if (input instanceof Colord) return input;`
+//! ahead of `return new Colord(input);`, with a parameter typed `number |
+//! Colord`. Either path yields an instance of the owner's class, so the
+//! factory qualifies like a plain one. Every shape that could yield something
+//! else records no entry.
+
+use super::*;
+
+const COLORD: &str = "export class Colord {\n  readonly value: number;\n\n  constructor(input: number) {\n    this.value = input;\n  }\n\n  public isBig(): boolean {\n    return this.value > 10;\n  }\n}\n\nexport function colord(input: number | Colord): Colord {\n  if (input instanceof Colord) return input;\n  return new Colord(input);\n}\n";
+
+const GUARD: &str = "  if (input instanceof Colord) return input;\n";
+
+fn factories(owner_source: &str) -> Vec<String> {
+    extract_owners(Path::new("src/colord.ts"), owner_source)
+        .into_iter()
+        .find(|owner| owner.name == "isBig")
+        .map(|owner| {
+            owner
+                .module_entries
+                .into_iter()
+                .filter(|entry| entry.instance_factory)
+                .map(|entry| entry.name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `COLORD` with `from` replaced by `to`; an edit that changes nothing would
+/// make its row vacuous.
+fn edited(from: &str, to: &str) -> Result<String, String> {
+    if !COLORD.contains(from) {
+        return Err(format!("the source does not contain `{from}`"));
+    }
+    Ok(COLORD.replace(from, to))
+}
+
+#[test]
+fn a_factory_that_passes_an_instance_through_records_its_entry() -> Result<(), String> {
+    let rows = [
+        ("statement body", COLORD.to_string()),
+        (
+            "braced body",
+            edited(
+                GUARD,
+                "  if (input instanceof Colord) {\n    return input;\n  }\n",
+            )?,
+        ),
+        (
+            "arrow constant",
+            edited(
+                "export function colord(input: number | Colord): Colord {",
+                "export const colord = (input: number | Colord): Colord => {",
+            )?,
+        ),
+        (
+            "annotation only",
+            edited(GUARD, "")?.replace("new Colord(input);", "new Colord(Number(input));"),
+        ),
+        (
+            "guard on the second parameter",
+            edited(
+                "colord(input: number | Colord)",
+                "colord(scale: number, input: number | Colord)",
+            )?,
+        ),
+    ];
+    for (label, source) in rows {
+        assert_eq!(factories(&source), ["colord"], "{label}");
+    }
+    let method = edited(
+        "  public isBig(): boolean {",
+        "  static from(input: number | Colord): Colord {\n    if (input instanceof Colord) return input;\n    return new Colord(input);\n  }\n\n  public isBig(): boolean {",
+    )?;
+    assert_eq!(factories(&method), ["colord", "from"], "static factory");
+    Ok(())
+}
+
+#[test]
+fn a_guard_that_may_yield_something_else_records_no_entry() -> Result<(), String> {
+    let guard = |to: &str| edited(GUARD, to);
+    let rows = [
+        (
+            "negated guard",
+            guard("  if (!(input instanceof Colord)) return input as never;\n")?,
+        ),
+        (
+            "compound guard",
+            guard("  if (input instanceof Colord || input === 0) return input as never;\n")?,
+        ),
+        (
+            "other class",
+            guard("  if (input instanceof Date) return input as never;\n")?,
+        ),
+        (
+            "other class, same value",
+            guard("  if (input instanceof Date) return input;\n")?,
+        ),
+        (
+            "other value",
+            guard("  if (input instanceof Colord) return other;\n")?,
+        ),
+        (
+            "other parameter",
+            edited(
+                "(input: number | Colord)",
+                "(input: number | Colord, other: unknown)",
+            )?
+            .replace("return input;", "return other;"),
+        ),
+        (
+            "tested value is not the parameter",
+            guard("  if (last instanceof Colord) return last;\n")?,
+        ),
+        (
+            "guard with an else",
+            guard("  if (input instanceof Colord) return input;\n  else return null as never;\n")?,
+        ),
+        (
+            "more than the return in the guard",
+            guard(
+                "  if (input instanceof Colord) {\n    input.touch();\n    return input;\n  }\n",
+            )?,
+        ),
+        (
+            "equality in place of instanceof",
+            guard("  if (input === last) return input;\n")?,
+        ),
+        (
+            "assigned parameter",
+            guard("  if (input instanceof Colord) return input;\n  input = Number(input);\n")?,
+        ),
+        (
+            "default value",
+            edited("(input: number | Colord)", "(input: number | Colord = 1)")?,
+        ),
+        (
+            "destructured parameter",
+            edited("(input: number | Colord)", "({ input }: { input: Colord })")?,
+        ),
+        (
+            "class name in the rest of the body",
+            guard("  if (input instanceof Colord) return input;\n  register(Colord);\n")?,
+        ),
+        (
+            "only the guard returns",
+            edited(
+                "  return new Colord(input);\n",
+                "  throw new Error('no');\n",
+            )?,
+        ),
+        (
+            "subclass in the file",
+            format!(
+                "{COLORD}export class Loud extends Colord {{\n  other(): number {{\n    return 1;\n  }}\n}}\n"
+            ),
+        ),
+        (
+            "class expression subclass",
+            format!("{COLORD}export const Loud = class extends (Colord) {{}};\n"),
+        ),
+        (
+            "custom instanceof",
+            edited(
+                "  public isBig(): boolean {",
+                "  static [Symbol.hasInstance](): boolean {\n    return true;\n  }\n\n  public isBig(): boolean {",
+            )?,
+        ),
+    ];
+    for (label, source) in rows {
+        assert!(
+            factories(&source).is_empty(),
+            "{label}: {:?}",
+            factories(&source)
+        );
+    }
+    Ok(())
+}
+
+/// Only a type annotation may name the class: a parameter, a destructured
+/// name, a default value or a rest binding spelled like it shadows or aliases
+/// the class the body builds.
+#[test]
+fn a_parameter_that_binds_or_reads_the_class_name_records_no_entry() -> Result<(), String> {
+    let plain = edited(GUARD, "")?;
+    for params in [
+        "Colord: never",
+        "input: number, Colord = Object",
+        "input: number, { Colord }: Record<string, never>",
+        "input: number, make = Colord",
+        "input: number, { make = Colord }: { make?: typeof Colord }",
+        "...Colord: never[]",
+        "input: number, [...Colord]: never[]",
+    ] {
+        let source = plain.replace("(input: number | Colord)", &format!("({params})"));
+        assert_ne!(source, plain, "{params}");
+        assert!(factories(&source).is_empty(), "{params}");
+    }
+    let rest = plain.replace("(input: number | Colord)", "(...input: Colord[])");
+    assert_eq!(factories(&rest), ["colord"], "rest annotation");
+    Ok(())
+}
+
+/// The class and relation the changed `isBig` boundary reads, end to end.
+fn finding(label: &str, owner_source: &str, test_source: &str) -> Result<Finding, String> {
+    const CHANGED: &str = "    return this.value > 10;";
+    let line = owner_source
+        .lines()
+        .position(|line| line == CHANGED)
+        .map(|index| index + 1)
+        .ok_or_else(|| format!("{label}: the changed line is missing"))?;
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/colord.ts"), owner_source)?;
+    ts_write_file(&root.join("tests/colord.test.ts"), test_source)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/colord.ts", &[(line, CHANGED)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::isBig"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `isBig`"))
+}
+
+#[test]
+fn a_receiver_from_a_pass_through_factory_reads_like_a_plain_factory() -> Result<(), String> {
+    let test = "import { colord } from '../src/colord';\n\ntest('tells big from small', () => {\n  const c = colord(10);\n  expect(c.isBig()).toBe(false);\n});\n";
+    let plain_source = edited(GUARD, "")?.replace("number | Colord", "number");
+    let plain = finding("factory-plain", &plain_source, test)?;
+    let guarded = finding("factory-pass-through", COLORD, test)?;
+    assert_ne!(plain.class, ExposureClass::NoStaticPath, "control");
+    assert_eq!(guarded.class, plain.class);
+    assert_eq!(guarded.related_tests.len(), plain.related_tests.len());
+    let other = finding(
+        "factory-pass-through-refused",
+        &edited(GUARD, "  if (input instanceof Date) return input;\n")?,
+        test,
+    )?;
+    assert_eq!(other.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
