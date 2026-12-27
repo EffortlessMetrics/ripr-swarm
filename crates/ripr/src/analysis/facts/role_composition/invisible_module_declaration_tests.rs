@@ -159,6 +159,35 @@ fn cfg_if_or_macro_rules_in_sibling_hides_unrelated_candidates() -> Result<(), S
 }
 
 #[test]
+fn unicode_mod_stem_matches_reference() -> Result<(), String> {
+    let stem = "x\u{0338}";
+    let root = temp_dir("unicode-mod-stem")?;
+    write_manifest(&root)?;
+    let module_file = format!("src/{stem}.rs");
+    let files = vec![
+        write(
+            &root,
+            "src/lib.rs",
+            &format!("#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    mod {stem};\n}}\n",),
+        )?,
+        write(
+            &root,
+            &module_file,
+            "#[test]\nfn nested() { assert!(true); }\n",
+        )?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(&module_file))?;
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(
+        scan.may_hide_declaration(Path::new(&module_file)),
+        "combining-mark module stem must not be truncated away from mod mentions"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn mod_stem_boundary_matches_reference() -> Result<(), String> {
     let root = temp_dir("mod-boundary")?;
     write_manifest(&root)?;

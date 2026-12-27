@@ -1212,7 +1212,7 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
 struct PackageInvisibleDeclarationScan {
     macro_rules_or_cfg_if: bool,
     unreadable_source_doubt: bool,
-    declared_mod_stems: BTreeSet<String>,
+    source_texts: Vec<String>,
 }
 
 impl PackageInvisibleDeclarationScan {
@@ -1225,9 +1225,14 @@ impl PackageInvisibleDeclarationScan {
         let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
             return true;
         };
-        self.unreadable_source_doubt
-            || self.macro_rules_or_cfg_if
-            || self.declared_mod_stems.contains(stem)
+        if self.unreadable_source_doubt || self.macro_rules_or_cfg_if {
+            return true;
+        }
+        let declaration = format!("mod {stem}");
+        self.source_texts.iter().any(|text| {
+            text.match_indices(&declaration)
+                .any(|(at, _)| mod_declaration_boundary_ok(text, at + declaration.len()))
+        })
     }
 }
 
@@ -1236,29 +1241,6 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .chars()
         .next()
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
-}
-
-fn mod_stems_declared_in_source_text(text: &str) -> BTreeSet<String> {
-    const NEEDLE: &str = "mod ";
-    let mut stems = BTreeSet::new();
-    let mut search_from = 0;
-    while let Some(rel) = text[search_from..].find(NEEDLE) {
-        let mod_at = search_from + rel;
-        let mut index = mod_at + NEEDLE.len();
-        let stem_start = index;
-        while let Some(ch) = text[index..].chars().next() {
-            if ch.is_alphanumeric() || ch == '_' {
-                index += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-        if index > stem_start && mod_declaration_boundary_ok(text, index) {
-            stems.insert(text[stem_start..index].to_owned());
-        }
-        search_from = mod_at + NEEDLE.len();
-    }
-    stems
 }
 
 fn build_package_invisible_declaration_scan(
@@ -1277,7 +1259,7 @@ fn build_package_invisible_declaration_scan(
     let mut scan = PackageInvisibleDeclarationScan {
         macro_rules_or_cfg_if: false,
         unreadable_source_doubt: false,
-        declared_mod_stems: BTreeSet::new(),
+        source_texts: Vec::new(),
     };
     for source in sources {
         let full = workspace_root.join(&source);
@@ -1286,8 +1268,7 @@ fn build_package_invisible_declaration_scan(
                 if text.contains("macro_rules!") || text.contains("cfg_if") {
                     scan.macro_rules_or_cfg_if = true;
                 }
-                scan.declared_mod_stems
-                    .extend(mod_stems_declared_in_source_text(&text));
+                scan.source_texts.push(text);
             }
             Err(_) => {
                 if source != build_rs {
