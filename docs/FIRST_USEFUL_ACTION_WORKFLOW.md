@@ -19,8 +19,11 @@ run mutation testing, change gate policy, or make CI blocking by default.
 
 ## Start In GitHub
 
-In generated CI, start with the `Recommended next test` job-summary section when
-it exists. It is meant to answer:
+In generated CI, a pull request with readable guidance lists the
+`first-useful-action.md` path in the job summary; open it from the
+`ripr-reports` artifact. The `Recommended next test` job-summary section appears
+when guidance is missing, on non-PR runs, or in
+`ripr reports ci-summary --root . --full`. The report is meant to answer:
 
 - what action should happen next;
 - which seam or artifact drove that action;
@@ -37,8 +40,8 @@ target/ripr/reports/first-useful-action.json
 target/ripr/reports/first-useful-action.md
 ```
 
-The GitHub summary is the first-screen view. The Markdown artifact is the
-deeper reviewer view. The JSON artifact is for tools and coding agents.
+The GitHub summary points to the reports. The Markdown artifact is the
+reviewer view. The JSON artifact is for tools and coding agents.
 
 If no first-action inputs exist, generated CI logs that no inputs were
 available and leaves pass/fail behavior unchanged.

@@ -373,6 +373,9 @@ On a clean checkout of the base branch, the diff against that base is empty.
 A plain human-format `ripr check` there analyzes the last commit instead
 (`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
 prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+If that commit held nothing to check (docs, a version bump), the last line on
+stderr names the newest earlier commit that changed source and the
+`ripr check --base HEAD~N` command that checks it.
 Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
 other than `human`, and `--output-dir` or `--write-artifact` runs keep the
 empty result. To analyze a saved patch,
@@ -524,6 +527,8 @@ source file at the root or under `src/`, `tests/` or `test/`; a symlink does not
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
+
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
 
 To enable, add to ripr.toml:
 
