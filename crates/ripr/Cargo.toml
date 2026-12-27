@@ -181,6 +181,7 @@ test = [
   { name = "explain_assertions_not_observing", path = "tests/explain_assertions_not_observing.rs", test = false },
   { name = "explain_location_miss_cause", path = "tests/explain_location_miss_cause.rs", test = false },
   { name = "extracted_helper_header_17366", path = "tests/extracted_helper_header_17366.rs", test = false },
+  { name = "factory_receiver_method_pin", path = "tests/factory_receiver_method_pin.rs", test = false },
   { name = "fallible_owner_return", path = "tests/fallible_owner_return.rs", test = false },
   { name = "ffi_attribute_literals", path = "tests/ffi_attribute_literals.rs", test = false },
   { name = "field_match_selector", path = "tests/field_match_selector.rs", test = false },
