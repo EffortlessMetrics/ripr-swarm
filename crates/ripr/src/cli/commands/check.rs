@@ -1246,6 +1246,37 @@ fn check_inner(
     {
         return Err(suppression_policy_format_refusal(input.format));
     }
+    // #20519: two diff sources that cannot be used together are decided by
+    // argv alone, so they are refused here too. After the snapshot a JSON
+    // caller would read `analysis_failed` for a run that never started.
+    let diff_source_conflict = if worktree_explicitly_provided && input.diff_file.is_some() {
+        Some((
+            "--worktree",
+            "check --worktree cannot be combined with --diff",
+        ))
+    } else if !committed_explicitly_provided {
+        None
+    } else if worktree_explicitly_provided {
+        Some((
+            "--committed",
+            "check --committed and --worktree select different diff sources; pass one",
+        ))
+    } else if input.diff_file.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --diff",
+        ))
+    } else if candidate_tree.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --candidate-tree",
+        ))
+    } else {
+        None
+    };
+    if let Some((flag, message)) = diff_source_conflict {
+        return Err(crate::cli::usage_refusal::conflicting_flags(flag, message));
+    }
     // #6834: refusal-envelope context for every failure below. Argv usage
     // errors above return before this snapshot exists and stay prose-only.
     // `format` never changes after this point (`apply_to_check_input`
@@ -1341,53 +1372,6 @@ fn check_inner(
         )
     })? {
         check_timeout = timeout;
-    }
-    if worktree_explicitly_provided && input.diff_file.is_some() {
-        return Err(super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            "check --worktree cannot be combined with --diff".to_string(),
-        ));
-    }
-    if committed_explicitly_provided {
-        if worktree_explicitly_provided {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed and --worktree select different diff sources; pass one"
-                    .to_string(),
-            ));
-        }
-        if input.diff_file.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --diff".to_string(),
-            ));
-        }
-        if candidate_tree.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --candidate-tree".to_string(),
-            ));
-        }
     }
     // #9277: --path/--exclude narrow a diff's changed files. A repo-scoped
     // format reads no diff, so accepting them there would claim a bound the
@@ -2237,6 +2221,7 @@ fn check_inner(
     // just made. Analyze it instead of costing a caller a dead-end call, and
     // say so. Human format only: gate, JSON, SARIF and GitHub formats keep
     // their empty-range contract.
+    let mut last_commit_held_nothing = false;
     if matches!(format, OutputFormat::Human)
         && !scope_explicitly_provided
         && !base_explicitly_provided
@@ -2301,6 +2286,10 @@ fn check_inner(
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+            last_commit_held_nothing = output
+                .analysis_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.counts.probe_count == 0);
         }
     }
     // #17756/#18115: a CI review job whose default base is not the branch it
@@ -2818,6 +2807,13 @@ fn check_inner(
     {
         record_human_legend_seen(&limited_check_input.root, marker);
     }
+    // #20297: after the report, because this is the reader's next step.
+    if last_commit_held_nothing
+        && let Some(note) =
+            earlier_source_commit_note(&output.root, &config, limited_check_input.git_timeout)
+    {
+        eprintln!("{}", terminal_safe(note));
+    }
     // The producer's unsupported result is already on stdout. Keep that
     // report, including retained findings and coverage identity; appending a
     // refusal here would corrupt machine output. Genuine partial reports
@@ -3044,6 +3040,25 @@ pub(super) fn gap_check_findings_snapshot(
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+/// The last commit held nothing to check: name the newest earlier commit that
+/// did change source, as the command that checks it.
+fn earlier_source_commit_note(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    git_timeout: Option<std::time::Duration>,
+) -> Option<String> {
+    let found =
+        app::diff_source::earlier_source_commit(root, config.languages().enabled(), git_timeout)?;
+    Some(format!(
+        "ripr: to check an earlier change, run ripr check --root {} --base {} ({} is the newest earlier commit that changed source)",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::root_display(
+            &root.display().to_string()
+        )),
+        found.base,
+        found.commit
+    ))
+}
 
 /// #16960: stderr notes for an adopted clean-tree `--base HEAD~1` fallback.
 /// When the last commit contained only non-source or unanalyzed files, its

@@ -24,6 +24,7 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod python_declaration;
 mod removal_action;
 mod top_gap_action;
 
@@ -296,23 +297,28 @@ impl HumanTriageState {
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
 
-pub(crate) fn select_human_triage<'a>(
-    output: &'a CheckOutput,
+/// The finding `Start here` names, chosen from findings the caller has already
+/// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
+/// so the terminal and the editor point at the same change first.
+///
+/// Candidate-actionable eligibility (#3281): the lead names a current
+/// candidate-side obligation. Base-side evidence and unresolved subjects stay
+/// counted findings but never lead. On equal ranks the earliest finding wins.
+pub(crate) fn lead_finding<'a>(
+    findings: &[&'a Finding],
+    root: &std::path::Path,
     config: &RiprConfig,
-) -> HumanTriage<'a> {
+) -> Option<&'a Finding> {
     let role_context = triage_role_context(config);
-    // #13819: owner opt-outs leave triage exactly like policy suppression.
-    let suppressed_ids: BTreeSet<&str> = output.withheld_finding_ids();
     // #9346 (same-owner): decisive production verdicts. An unknown
     // production probe is shadowed only by a decisive verdict that covers
     // the same changed behavior, or when the unknown carries no distinct
     // changed behavior of its own (see `decisive_shadows_unknown`);
     // a lone production unknown, or one describing a distinct edit on a
     // different owner or changed line, is not.
-    let decisive_findings: Vec<&Finding> = output
-        .findings
+    let decisive_findings: Vec<&Finding> = findings
         .iter()
-        .filter(|finding| !suppressed_ids.contains(finding.id.as_str()))
+        .copied()
         .filter(|finding| finding.is_candidate_actionable())
         .filter(|finding| {
             matches!(
@@ -320,31 +326,38 @@ pub(crate) fn select_human_triage<'a>(
                 ExposureClass::Exposed | ExposureClass::WeaklyExposed
             )
         })
-        .filter(|finding| file_role_rank(finding, &output.root, &role_context) == 0)
+        .filter(|finding| file_role_rank(finding, root, &role_context) == 0)
         .collect();
-    let mut selected = None;
-    let mut considered: Vec<&'a Finding> = Vec::new();
-    let mut visible_findings: usize = 0;
-    for finding in &output.findings {
-        if suppressed_ids.contains(finding.id.as_str()) {
-            continue;
-        }
-        considered.push(finding);
-        // Candidate-actionable eligibility (#3281): "Start here" names a
-        // current candidate-side obligation. Base-side evidence and
-        // unresolved subjects remain counted findings (the hidden-count
-        // denominator below keeps them) but never become the top gap.
-        if !finding.is_candidate_actionable() {
-            continue;
-        }
-        visible_findings += 1;
-        if selected.is_none_or(|current| {
-            triage_rank(finding, &output.root, &role_context, &decisive_findings)
-                < triage_rank(current, &output.root, &role_context, &decisive_findings)
-        }) {
-            selected = Some(finding);
-        }
-    }
+    findings
+        .iter()
+        .copied()
+        .filter(|finding| finding.is_candidate_actionable())
+        .map(|finding| {
+            (
+                triage_rank(finding, root, &role_context, &decisive_findings),
+                finding,
+            )
+        })
+        .reduce(|best, next| if next.0 < best.0 { next } else { best })
+        .map(|(_, finding)| finding)
+}
+
+pub(crate) fn select_human_triage<'a>(
+    output: &'a CheckOutput,
+    config: &RiprConfig,
+) -> HumanTriage<'a> {
+    // #13819: owner opt-outs leave triage exactly like policy suppression.
+    let suppressed_ids: BTreeSet<&str> = output.withheld_finding_ids();
+    let considered: Vec<&'a Finding> = output
+        .findings
+        .iter()
+        .filter(|finding| !suppressed_ids.contains(finding.id.as_str()))
+        .collect();
+    let visible_findings = considered
+        .iter()
+        .filter(|finding| finding.is_candidate_actionable())
+        .count();
+    let selected = lead_finding(&considered, &output.root, config);
     let state = selected.map_or_else(
         || {
             if output.no_scope_provided || explicit_range_is_empty(output) {
@@ -542,17 +555,17 @@ pub(crate) fn render_human_triage(
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
     let all_noticed = reads_all_clear_for_case(check_case, output);
-    let first_test_owner = triage
-        .selected
-        .filter(|finding| super::no_path_note::offers_first_rust_test(finding))
-        .and_then(|finding| finding.probe.owner.as_ref())
-        .and_then(|owner| owner.0.rsplit("::").next());
+    let first_test_owner = triage.selected.and_then(|finding| {
+        let first = super::no_path_note::first_test(finding)?;
+        let owner = finding.probe.owner.as_ref()?;
+        Some((first, owner.0.rsplit("::").next()?))
+    });
     out.push_str(&format!(
         "  State: {}\n",
         if all_noticed {
             "no test gap found"
-        } else if first_test_owner.is_some() {
-            "ripr found no Rust tests in the analyzed workspace"
+        } else if let Some((first, _)) = first_test_owner {
+            first.no_tests
         } else if triage.selected.is_none()
             && triage.state == HumanTriageState::NoActionableGap
             && removal_action::is_removal_only(&triage.omitted)
@@ -583,11 +596,14 @@ pub(crate) fn render_human_triage(
         .selected
         .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
     match check_case {
-        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
-            if let Some(owner) = first_test_owner =>
+        NextActionCheckCase::TopGap
+        | NextActionCheckCase::StaticLimited
+        | NextActionCheckCase::PreviewAdvisory
+            if let Some((first, owner)) = first_test_owner =>
         {
             out.push_str(&format!(
-                "  Safe next action: write a first Rust test for `{owner}`\n"
+                "  Safe next action: write a first {} test for `{owner}`\n",
+                first.language
             ));
         }
         NextActionCheckCase::TopGap => {
@@ -607,9 +623,16 @@ pub(crate) fn render_human_triage(
             // findings. #4320 review: the framing must also keep the
             // currentness distinction — `unresolved_subject` is the
             // explicit unknown, not base-side evidence.
-            out.push_str(&no_selection_safe_action_line(&triage.omitted));
+            out.push_str(&no_selection_safe_action_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
             // #15617: a removal-only run also lists what was removed.
-            if let Some(rows) = removal_action::removal_only_rows(&output.root, &triage.omitted) {
+            if let Some(rows) = removal_action::removal_only_rows(
+                &output.root,
+                &triage.omitted,
+                rerun_format_flags(output),
+            ) {
                 out.push_str(&rows);
             }
         }
@@ -694,6 +717,21 @@ pub(crate) fn render_human_triage(
                     }
                     Some(finding) if finding.class == ExposureClass::Exposed => {
                         out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
+                    }
+                    // #20451: when the classifier also stopped on another
+                    // blocker (reach only through same-module callers, an
+                    // unresolved path), that blocker decides the verdict, and
+                    // making the expected value a literal would change nothing.
+                    // Name the classifier's own step instead.
+                    Some(finding)
+                        if !finding.stop_reasons.is_empty()
+                            && typescript_dynamic_blocker_for(finding).is_some()
+                            && let Some(step) = typescript_stop_reason_step(finding) =>
+                    {
+                        let step = super::sections::name_finding_language(finding, step);
+                        out.push_str(&format!(
+                            "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
                     }
                     // An unresolved expected value (a named TypeScript limitation)
                     // is worded for the person who must act on it: which test line
@@ -877,6 +915,15 @@ pub(crate) fn render_human_triage(
                 // on stderr by the check hedge (#7644).
                 out.push_str(&format!(
                     "  Safe next action: no changed files were compared against `{base}`; pass `--base {candidate}` to compare against `{candidate}` instead\n"
+                ));
+            } else if let Some(base) = output.base.as_deref()
+                && !output.unanalyzed_working_tree
+                && output.untracked_working_tree_source_paths.is_empty()
+            {
+                // A new branch without a commit yet (#20297). A plain rerun
+                // reads uncommitted tracked edits, so it needs no flag.
+                out.push_str(&format!(
+                    "  Safe next action: no changed files were compared against `{base}`; edit a tracked source file or commit a change, then re-run\n"
                 ));
             } else if let Some(base) = output.base.as_deref() {
                 // "tracked" (#5258): `--worktree` diffs tracked edits only,
@@ -1133,7 +1180,10 @@ pub(crate) fn render_human_triage(
     } else {
         out.push_str("\nHidden:\n");
         if triage.selected.is_none() {
-            out.push_str(&no_selection_hidden_line(&triage.omitted));
+            out.push_str(&no_selection_hidden_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
@@ -1272,8 +1322,21 @@ pub(crate) fn render_human_triage(
             ));
         }
     }
-    out.push_str("  Full evidence: rerun with --format human-full\n");
-    out.push_str("  Machine data: rerun with --format json\n\n");
+    let rerun = rerun_format_flags(output);
+    out.push_str(&format!("  Full evidence: rerun with {rerun} human-full\n"));
+    out.push_str(&format!("  Machine data: rerun with {rerun} json\n\n"));
+}
+
+/// The flags a "rerun with `--format`" hint names before the format value.
+/// A bare human check on a clean base branch analyzes the last commit
+/// (#13644), but no other format does, so the hint carries that base or the
+/// rerun reports an empty range (#20454). Any other run keeps its own flags.
+fn rerun_format_flags(output: &CheckOutput) -> &'static str {
+    if output.base.as_deref() == Some(crate::app::diff_source::LAST_COMMIT_BASE) {
+        "--base HEAD~1 --format"
+    } else {
+        "--format"
+    }
 }
 
 /// #4320: the `Hidden:` list names omitted findings so the reader can confirm
@@ -1518,7 +1581,15 @@ fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPrev
 fn offers_test_stub(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && finding.class != ExposureClass::Exposed
-        && finding.static_limit_kind != Some(StaticLimitKind::RustAssertionContextUnresolved)
+        // An FFI or binding owner is tested from the other language: its next
+        // step says so instead of a same-language test (#20899).
+        && !matches!(
+            finding.static_limit_kind,
+            Some(
+                StaticLimitKind::RustAssertionContextUnresolved
+                    | StaticLimitKind::CrossLanguageOracleVisibilityUnresolved
+            )
+        )
         // A gap the admission policy withheld states "no missing test" as its
         // non-claim, so neither a stub nor the hand-written test step may
         // follow it: its limitation guidance is the only next action.
@@ -2314,16 +2385,16 @@ fn selected_hidden_line(omitted: &[&Finding]) -> String {
 }
 
 /// The `Hidden:` count line for a run where nothing was candidate-actionable.
-fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
+fn no_selection_hidden_line(omitted: &[&Finding], rerun: &str) -> String {
     let suffix = omitted_identity_suffix(omitted);
     match no_selection_mix(omitted) {
         NoSelectionMix::AllBaseSide => format!(
-            "  All {} finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence{}.\n",
+            "  All {} finding(s) are base-side evidence, not candidate edit targets — rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             suffix
         ),
         NoSelectionMix::AllUnresolved => format!(
-            "  All {} finding(s) have unresolved subject currentness — not established base-side or candidate edit targets; rerun with --format human-full for the full evidence{}.\n",
+            "  All {} finding(s) have unresolved subject currentness — not established base-side or candidate edit targets; rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             suffix
         ),
@@ -2331,7 +2402,7 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
             base_side,
             unresolved,
         } => format!(
-            "  None of the {} finding(s) is a candidate edit target ({} base-side, {} unresolved currentness) — rerun with --format human-full for the full evidence{}.\n",
+            "  None of the {} finding(s) is a candidate edit target ({} base-side, {} unresolved currentness) — rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             base_side,
             unresolved,
@@ -2341,19 +2412,22 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
 }
 
 /// The safe-next-action line for a run where nothing was candidate-actionable.
-fn no_selection_safe_action_line(omitted: &[&Finding]) -> String {
-    if let Some(line) = removal_action::removal_only_safe_action_line(omitted) {
+fn no_selection_safe_action_line(omitted: &[&Finding], rerun: &str) -> String {
+    if let Some(line) = removal_action::removal_only_safe_action_line(omitted, rerun) {
         return line;
     }
     match no_selection_mix(omitted) {
-        NoSelectionMix::AllBaseSide => {
-            "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
-        }
-        NoSelectionMix::AllUnresolved => {
-            "  Safe next action: no finding is resolved to the candidate (subject currentness unresolved); rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
-        }
-        NoSelectionMix::Mixed { base_side, unresolved } => format!(
-            "  Safe next action: no finding is a candidate edit target ({} base-side, {} unresolved currentness); rerun with --format human-full to inspect the full evidence before treating this run as actionable\n",
+        NoSelectionMix::AllBaseSide => format!(
+            "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n"
+        ),
+        NoSelectionMix::AllUnresolved => format!(
+            "  Safe next action: no finding is resolved to the candidate (subject currentness unresolved); rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n"
+        ),
+        NoSelectionMix::Mixed {
+            base_side,
+            unresolved,
+        } => format!(
+            "  Safe next action: no finding is a candidate edit target ({} base-side, {} unresolved currentness); rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n",
             base_side, unresolved
         ),
     }
@@ -2562,6 +2636,9 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         {
             "add a test input that exercises the changed behavior"
         }
+        _ if crate::output::gap_vocabulary::existing_check_unread(finding) => {
+            crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST
+        }
         _ => "add or strengthen a test by hand",
     };
     // Only the quoted reason is bounded; the routing and manual-step parts
@@ -2600,6 +2677,26 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
         return None;
     }
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
+}
+
+/// #20451: the classifier's own next step for a finding it stopped on, with
+/// the advisory preamble and the packet disclaimer removed, since the Safe
+/// next action line states both in its own words.
+fn typescript_stop_reason_step(finding: &Finding) -> Option<String> {
+    let step = finding.recommended_next_step.as_deref()?.trim();
+    let step = [
+        "TypeScript preview advisory: ",
+        "JavaScript preview advisory: ",
+    ]
+    .iter()
+    .find_map(|prefix| step.strip_prefix(prefix))
+    .unwrap_or(step);
+    let step = step
+        .strip_suffix("No repair packet is emitted.")
+        .unwrap_or(step)
+        .trim_end()
+        .trim_end_matches('.');
+    (!step.is_empty()).then(|| step.to_string())
 }
 
 /// #17780: the equality boundary a changed comparison sits on
@@ -2664,6 +2761,16 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
         (
             reason,
             crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS,
+        )
+    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&finding.missing)
+        && repo_scope_no_repair_reason(finding).is_none()
+        && uncredited_boundary_test(&finding.evidence).is_none()
+    {
+        // #20570: the tests that reach this code may already notice the
+        // change; ripr just does not follow the chain to their assertions.
+        (
+            crate::output::gap_vocabulary::HELPER_ONLY_REASON.to_string(),
+            crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST,
         )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
@@ -2991,6 +3098,12 @@ struct TriageRank<'a> {
     /// #19531: 1 for a strong-but-untied TypeScript weak finding, so it
     /// ranks behind the other gaps of its repair tier.
     untied: u8,
+    /// #21212: inside the shared static-limited tier, 0 for a weak or
+    /// unrevealed finding behind a named limit and 1 for `no_static_path` and
+    /// the unknown classes. The first two name a possible gap but carry no gap
+    /// identity, while a bare `static_unknown` does, so without this key an
+    /// unclassified `let` line led the weak return value below it.
+    no_possible_gap: u8,
     no_canonical_gap: u8,
     /// 1 unless a related test is linked by more than a name token (#14734).
     no_linked_oracle_test: u8,
@@ -3002,6 +3115,9 @@ struct TriageRank<'a> {
     /// gap in `provider_contract/`. The class order breaks that tie before
     /// the path does.
     class: u8,
+    /// #21460: 1 for a Python line that declares something. It stands above
+    /// the code it introduces, so without this key it won the path tie below.
+    declares: u8,
     path: &'a std::path::Path,
     line: usize,
 }
@@ -3062,11 +3178,19 @@ fn triage_rank<'a>(
         preview: preview_rank,
         repair: repair_rank,
         untied: u8::from(untied),
+        no_possible_gap: u8::from(
+            repair_rank == STATIC_LIMITED_REPAIR_TIER
+                && !matches!(
+                    finding.class,
+                    ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
+                ),
+        ),
         no_canonical_gap: u8::from(finding.canonical_gap.is_none()),
         no_linked_oracle_test: u8::from(!has_linked_oracle_test(finding)),
         no_missing_evidence: u8::from(finding.missing.is_empty()),
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
+        declares: u8::from(python_declaration::is_python_declaration(finding)),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }

@@ -33,13 +33,15 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:typescript:typescript_preview:c77a33fa
   Changed behavior: if (getter === undefined) {
-  Missing check (1 of 2): Related tests reach `value` with a strong oracle, but no strong assertion
-    observes a `value(...)` call at the changed predicate boundary `getter == undefined`; inputs on
-    one side of the boundary do not discriminate the changed comparison
+  Missing check (1 of 2): Related tests reach `value` with a strong oracle, but the changed
+    predicate boundary `getter == undefined` reads `getter`, which `value` sets itself; ripr does
+    not follow it back to a call argument, so it cannot say whether a test reaches that boundary
   Related test: tests/cache.test.ts:3 cached memoizes the first result (the preview adapter could not confirm that this assertion observes the changed behavior)
-  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `getter == undefined`; no actionable repair packet is emitted until verify, receipt, and
-    edit-boundary fields are available
+  Next step — TypeScript preview advisory: `value` sets `getter` itself, so ripr cannot tell which
+    input makes `getter == undefined` true at the changed line. Check whether an existing test
+    already uses such an input; if none does, add one with an exact assertion on the result. Confirm
+    it by running the test against the old and the new code: ripr may keep reporting this change
+    after that test is added. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `value`
     - infection unknown: TypeScript preview adapter does not yet model infection

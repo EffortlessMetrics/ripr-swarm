@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_compare.py:4 test_lt uses relational check oracle, not graded against this probe: assert Version(1) < Version(2); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - No related Python test calls `_cmp` directly; the related tests reach it only through helper calls (for example `test_lt`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_cmp` with an exact-value assertion
+  - No related Python test calls `_cmp` directly; the related tests reach it only through helper calls (for example `test_lt`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `_cmp` with an exact-value assertion only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_operator_method_helper_reach/input --diff <cwd>/fixtures/python_operator_method_helper_reach/diff.patch --mode fast probe:src_semverx___init__.py:python_preview:e8af6aeb
