@@ -4686,6 +4686,7 @@ fn analyze_related_assertions(
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
+    let changed_default = untaken_default::ChangedDefault::read(probe);
     let probe_tokens = if let Some(fields) = changed_literal_fields(probe) {
         // The diff changed some initializers of a struct literal and left the
         // rest: only the changed fields' text names the behavior, so an
@@ -5668,8 +5669,13 @@ fn analyze_related_assertions(
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the
             // shared name neither matches nor confirms.
+            // Nor does a read of the changed field that expects a value neither
+            // version's `unwrap_or` default gives: both versions return it.
             let matched = matched
-                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion)
+                && !changed_default
+                    .as_ref()
+                    .is_some_and(|default| default.is_not_taken_in(&assertion.text));
             has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
@@ -6199,18 +6205,20 @@ fn analyze_related_assertions(
                 // cannot have written: literals, a struct literal of them, or
                 // a local bound once to one (`let other = Bag { items:
                 // vec![20] }`) and named nowhere else in the test.
-                let effect_operands_owner_independent = (!assertion_outside_test(test, assertion)
-                    && owner_independent_operands::compares_only_owner_independent_values(
-                        &assertion.text,
-                        &test.body,
-                    ))
-                    // #20024: or inside the one same-file helper the test
-                    // calls, with its parameters read at their call sites.
-                    || owner_independent_operands::compares_only_owner_independent_values_via_helper(
-                        &assertion.text,
-                        &test.body,
-                        return_admission.callee_bodies,
-                    );
+                // Only an effect family's credit below reads the answer.
+                let effect_operands_owner_independent = is_effect_family(&probe.family)
+                    && ((!assertion_outside_test(test, assertion)
+                        && owner_independent_operands::compares_only_owner_independent_values(
+                            &assertion.text,
+                            &test.body,
+                        ))
+                        // #20024: or inside the one same-file helper the test
+                        // calls, with its parameters read at their call sites.
+                        || owner_independent_operands::compares_only_owner_independent_values_via_helper(
+                            &assertion.text,
+                            &test.body,
+                            return_admission.callee_bodies,
+                        ));
                 let effect_observation = if is_effect_family(&probe.family)
                     && assertion.kind == OracleKind::WholeObjectEquality
                 {
@@ -7307,7 +7315,15 @@ mod kani_proofs;
 
 mod tuple_operand_read;
 
+/// A changed `unwrap_or` default the asserted value shows was not taken.
+mod untaken_default;
+
+/// `use enc::f;` beside `mod enc;` in a library file.
+mod sibling_module_import;
+
 mod owner_independent_operands;
+
+mod result_side_owner;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -8612,9 +8628,25 @@ fn assertion_matches_probe_detail_with_literals(
         );
     }
     let family_match = oracle_matches_family(family, assertion);
+    // #21130: a result-side check of a bare owner call observes the side a
+    // changed guard predicate decides (RIPR-SPEC-0227), at the weak
+    // strength its kind carries, whatever the literal and however many
+    // other assertions the test holds.
+    let owner_result_side = matches!(family, ProbeFamily::Predicate)
+        && matches!(
+            assertion.kind,
+            OracleKind::BroadError | OracleKind::SmokeOnly
+        )
+        && !import_defeats_owner
+        && !cross_package_defeats_owner
+        && !owner_shadowed
+        && owner_callee.is_some_and(|owner| {
+            result_side_owner::observes_owner_result_side(&assertion.text, owner)
+        });
     let matched = token_match
         || effect_literal_match
         || family_match
+        || owner_result_side
         || producer_owned_result
         || owner_return_pinned
         || assertion_count == 1;
@@ -9021,6 +9053,21 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
     )
 }
 
+/// [`file_imports_foreign_callee_name`] for the text of the indexed `file`,
+/// where `use enc::f;` beside `mod enc;` is this crate's own path (#21161).
+pub(in crate::analysis) fn indexed_file_imports_foreign_callee_name(
+    file: &std::path::Path,
+    source: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    use_statements_import_foreign_callee_name(
+        &sibling_module_import::use_statements_of(file, source),
+        callee,
+        crate_names,
+    ) || super::macro_item_names::macro_may_define_item_named(source, callee)
+}
+
 /// [`file_imports_foreign_callee_name`] with integration-test-file context
 /// (#19892).
 pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
@@ -9151,7 +9198,7 @@ impl FileUseStatements {
         if let Some(statements) = self.by_file.borrow().get(file) {
             return use_statements_import_foreign_callee_name(statements, callee, crate_names);
         }
-        let statements = file_use_statements(source);
+        let statements = sibling_module_import::use_statements_of(file, source);
         let imports = use_statements_import_foreign_callee_name(&statements, callee, crate_names);
         self.by_file
             .borrow_mut()

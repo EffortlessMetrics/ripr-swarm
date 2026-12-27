@@ -526,6 +526,22 @@ wrong credits.
    nested in a list (`use crate::fake::{std::thread};`) refuses. Detached threads, bound handles,
    and joins whose result is dropped or converted (`.ok()`, `let _ =`) stay
    unknown.
+   A closure handed to a function of the same file counts in place (#9080)
+   when that function does nothing but run it:
+   `fn scope<F: FnOnce(&())>(f: F) { f(&()) }`. The closure is the call's only
+   argument, and the callee is a bare name. The function takes one parameter,
+   carries no attribute, is neither `async` nor `unsafe`, and its whole body is
+   one call of that parameter whose arguments are literals, tuples or
+   references to them. It sits in the test's own module, or in the inline
+   parent module when `use super::*;` is the only glob import. The name is
+   declared once in the file, no `use` ends in it, the test holds no glob
+   import of its own (one in a block wins over the items around the test),
+   and no item- or
+   statement-position macro other than a std statement macro could declare it
+   again. Limit: a runner in another file (`tests/common/mod.rs`, another
+   crate), one that does other work around the call, and an iterator's
+   `for_each` over a range stay refused, so a test that does check the change
+   there still reads as a gap.
    Non-empty array loops (#5328, widened by #14116): the body of an
    unlabeled `for` loop is on the path when the loop's iterable is a
    non-empty array, so its first iteration runs. The array is written inline
@@ -2183,6 +2199,27 @@ taken any other exit, because the unwrap panics on `Err`/`None`.
    written file refuses. `assert_ne!`, a different owner and a discarded
    unwrap do not pin.
 
+#### One-exit owners (#20377)
+
+The same reading holds when the owner has a single exit (the `Any` exit gate)
+and declares `Option<..>` or `Result<..>`: `assert_eq!(owner(..).unwrap(), 3)`
+reads as `assert_eq!(owner(..), Some(3))` (`Ok(3)`), and earns exactly what
+that wrapped comparison earns. The wrapper comes from the declared return
+type, because a one-exit tail need not spell a constructor
+(`value.checked_add(1)`).
+
+1. The declared type must be the standard one: a workspace type named
+   `Option` or `Result`, or an owner file that rebinds the name or binds the
+   constructor (or its opposite) as a value, refuses, so a custom `unwrap`
+   never reads as the standard one.
+2. The comparison keeps the call text it was written with, so the
+   same-value fold of #8659 still reads the call's arguments through
+   `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
+   `n * 2` to `n * 3` stays uncredited, as `assert_eq!(scale(0), Some(0))`
+   does.
+3. Every gate of the wrapped comparison applies unchanged, including a pinned
+   value neither version returns and a computed expectation.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -2366,6 +2403,12 @@ change.
    computed, bound or suffixed pinned value. A float literal such as `15.0`
    is not a `.0` projection. The rule covers the owners
    rule 6 lowers.
+   Known limit (#19599): the finding still reads `exposed` when the pinned
+   value neither version returns is spelled `T(0_99)`, `T((99))`, `T(99i64)`
+   or `crate::T(99)`, or is bound by a `let` or `const` first. It also does
+   for the plain `T(99)` of a free-function owner whose test sits in the same
+   file. Such a test fails on both versions, so a suite that passes does not
+   contain it.
    The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
    a `let r = owner(..);` binding) is read through the same gates whether it
    is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of
@@ -4598,11 +4641,16 @@ hand-written function with the same tails does.
   Rust file, or more than 200,000 walked entries, leaves it incomplete, so
   the exception degrades to the conservative refusal on such checkouts
   rather than crediting from a partial inventory. A symlink is inert for the
-  inventory only when it links a directory whose canonical path lies inside
-  the root, outside any `.git`, and no listed manifest directory or Rust file
-  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
-  file link is never inert, because its own name decides what Cargo reads
-  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  inventory only when its canonical target lies inside the root, outside any
+  `.git`, and one of two holds. It links a directory, and no listed manifest
+  directory or Rust file lies at or below it (#17451: ripgrep's
+  `HomebrewFormula -> pkg/brew`). Or it links a regular file, and neither the
+  link nor the target is named `Cargo.toml` or `*.rs`, ASCII case ignored
+  (#20685: rust-url's `url/LICENSE-MIT -> ../LICENSE-MIT`). The names matter
+  because a file link's own name decides what Cargo reads through it
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). The same kind of file
+  link does not stop the reading of a workspace member outside the index,
+  which decides whether that member may compile an indexed file. A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
@@ -5239,6 +5287,11 @@ assertions. This repair shares the existing callback without that larger migrati
   bound and `Option` positives; `mut`, shadowing, method use, owner-derived
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
+- One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+  (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
+  an input the change cannot affect, a value neither version returns, a
+  computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
+  and an imported `Result` keep the refusal).
 
 - Closure-callback helper facts (#9981): the `closure_callback_*` controls in
   `crates/ripr/src/analysis/facts/test_helpers/tests.rs` (direct, generic
@@ -6213,6 +6266,32 @@ field through a verified setter before reading it does not. Any other shape
 a non-literal) keeps today's reading. The rule only downgrades and is not a
 runtime claim.
 
+When the one changed field (#21142) is written `value.unwrap_or(K)` and only the literal
+`K` changed, an `assert_eq!` that reads that field and expects a literal equal
+to neither `K` does not confirm the change. The field held the expected value on
+the old version, so the default was not used and both versions return it. This
+holds however the input was built, and also when the changed field is on a line
+of its own. An assertion that expects the old or the new default keeps the
+credit.
+
+The tests are `crates/ripr/tests/untaken_field_default.rs`.
+
+### A bare import of a sibling module is the crate's own path (#21161)
+
+The same-name import gate refuses a name that a test's file imports from a path
+outside the crate. In a file under `src/`, a top-level `use enc::f;` whose first
+segment is a module declared at the top level of the same file (`mod enc;`) is
+read as `use self::enc::f;`, which is the same path. So tests in `lib.rs` that
+reach the function through `mod enc; pub use enc::f;` earn the credit the
+`self::` spelling earns. The pin on a bare call follows the same path into the
+child module, unless the file also imports from `::enc` or the crate root has a
+second module of that name. The other identity checks are unchanged: a same-named
+item of another module earns nothing. A file outside `src/` keeps the refusal,
+because `mod common; use common::f;` in `tests/it.rs` names the test crate's own
+item.
+
+The tests are `crates/ripr/tests/sibling_module_import.rs`.
+
 ### A returned bare comparison is read at its boundary (#9094)
 
 A `return_value` probe whose changed expression is one bare relational
@@ -6627,3 +6706,34 @@ so it reads as an always-failing statement (#19186) and is not credited.
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
 it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
+
+### Constant and static receivers (#20378)
+
+`CROCKFORD.encode(4)` calls `Encoding::encode` when `CROCKFORD` is a `const`
+or `static` whose written type is `Encoding`. ripr reads that type from the
+item, the same way it reads a `let` with a written type, for both questions
+it asks: does the test call the owner, and does the assertion compare the
+owner's own result.
+
+The item must be in the test's own file. The test may name it directly
+(through `use super::*` or `use super::CROCKFORD`), by a `self::`, `super::`
+or `crate::` path, or through `let e = CROCKFORD;`. The reading is refused,
+and the finding stays as it was, when:
+
+- the test binds the name itself, has its own `use` or glob, or calls a macro
+  ripr does not know, since each can put another item behind the name;
+- the module has the name twice, or has an item macro call that could define
+  it, or the item carries an attribute such as `#[cfg]`;
+- the written type is generic or a path, or the type's name means something
+  else in the test module than in the item's module.
+
+The receiver's fields are inputs, so an item can hide a change. With
+`shift: 0`, `data + self.shift` and `data - self.shift` agree, and the test
+passes on both. ripr evaluates the old and new owner with the item's value
+and gives no credit when they agree. When it cannot read the value and the
+changed owner reads `self`, it gives no credit either. The same holds when it
+cannot evaluate the owner, as with `format!("{}", data + self.shift)`. A test
+that contains `mut` is treated as an unread value, because the copy may be
+changed first, and so is a local the test binds more than once.
+
+The tests are `crates/ripr/tests/item_receiver_pin.rs`.
