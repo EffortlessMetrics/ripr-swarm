@@ -19,15 +19,21 @@ use super::gaps::{GapItem, RepairFixSite};
 use super::workspace::{
     AttemptFailure, RECOVERY_REPAIR_TOO_LARGE, WorkspaceSession, bounded_document,
 };
+use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::diff_source::{DiffSourceRequest, select_live_diff_source};
+use crate::app::gap_bound_repair::gap_bound_start_command;
 use crate::app::repair_attempt::{
     AttemptTerminalReceipt, RepairAttemptInventoryEntry, RepairAttemptState,
     find_manifest_artifact_by_role, find_terminal_artifact_by_role, inventory_repair_attempts_from,
     load_attempt_terminal_receipt, repair_attempt_baseline_reading, repair_attempt_head_reading,
     repair_attempt_state_label,
 };
+use crate::app::task_first::{
+    RefusalRoot, RepairSubjectOutcome, SeamStartHold, resolve_repair_subject_in, seam_start_hold,
+};
 use crate::app::{FindingNavigation, GapRepairRoute};
 use crate::domain::ReceiptId;
+use crate::edit_cage::BuildOutputPreconditionError;
 use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value;
 use serde_json::{Value, json};
@@ -113,8 +119,9 @@ const NON_CLAIMS: [&str; 3] = [
 ];
 
 /// One session repair transaction. Immutable once created: replay returns
-/// the identical document, and no path mutates the state back to an earlier
-/// value.
+/// the same transaction, and no path mutates the state back to an earlier
+/// value. The durable start on a served packet is read on each call and is
+/// not stored ([`with_cli_start`]).
 #[derive(Clone, Debug)]
 pub(crate) struct RepairTransaction {
     pub(crate) attempt_id: String,
@@ -125,8 +132,8 @@ pub(crate) struct RepairTransaction {
     pub(crate) item_address: String,
     pub(crate) root_identity: Option<String>,
     pub(crate) created_unix_ms: u64,
-    /// The exact bounded packet document `ripr_prepare_repair` returned at
-    /// creation; replays return these identical bytes.
+    /// The bounded packet `ripr_prepare_repair` built at creation, without
+    /// the per-call durable start.
     pub(crate) packet: Value,
 }
 
@@ -356,7 +363,7 @@ fn session_attempt_document(transaction: &RepairTransaction) -> Value {
         },
         "claim_boundary": "One session repair transaction bound to one committed snapshot and one canonical item. The server prepared evidence only: it never edits source, never launches a process, and never executes verification or mutation commands.",
         "limitations": [
-            "the transaction is in-memory: restarting the server drops it; the durable CLI before phase (`ripr agent repair --phase before`) owns cross-session attempts",
+            "the transaction is in-memory: restarting the server drops it; the durable CLI before phase owns cross-session attempts (ripr_prepare_repair returns its current command in `next.cli_repair_route` when one is offered)",
             "command routes stay unprojected until a producer publishes typed CommandSpec routes on a durable packet",
         ],
     })
@@ -1270,6 +1277,141 @@ fn cli_gap_repair_route(
     Some(route)
 }
 
+/// The before-phase start that can give one ready item a durable receipt
+/// (#20435), spelled by the shared gap-bound start owner with the portable
+/// root `.` (#10009). `Err` says why no runnable command is projected, with
+/// the next step. The CLI resolves the gap id itself, so the command is offered
+/// only when that resolution reaches the seam this packet is bound to, over
+/// the revisions the snapshot analyzed, and no shared start precondition
+/// ([`seam_start_hold`]) holds it now. MCP runs nothing.
+fn ready_cli_start(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+    seam_id: &str,
+) -> Result<Value, String> {
+    const LIST_IDS: &str = "run `ripr pilot --root .` from the repository root to list repair IDs with their exact commands";
+    let withheld = |reason: &str| format!("({reason}); {LIST_IDS}");
+    let gap_id = item.canonical_id.as_str();
+    if !gap_id.starts_with("gap:rust:") {
+        return Err(withheld("this item has no Rust canonical gap id"));
+    }
+    let producers = snapshot
+        .card_producers
+        .as_ref()
+        .ok_or_else(|| withheld("the snapshot carries no seam inventory"))?;
+    let entry = match resolve_repair_subject_in(
+        &producers.candidate_seams,
+        AgentBriefPolicy::from_config(&producers.config),
+        gap_id,
+        RefusalRoot::implicit(None),
+    ) {
+        RepairSubjectOutcome::Seam(resolved) if resolved == seam_id => producers
+            .candidate_seams
+            .iter()
+            .find(|entry| entry.seam.id().as_str() == seam_id),
+        _other => None,
+    }
+    .ok_or_else(|| withheld("the gap id does not resolve to this item's one repair seam"))?;
+    let revisions = snapshot
+        .analyzed_revisions
+        .as_ref()
+        .ok_or_else(|| withheld("the snapshot records no analyzed base"))?;
+    // The caller's own spelling when one was given, as the refresh route
+    // does; otherwise the default base the loader resolved.
+    let base = snapshot.base.as_deref().unwrap_or(&revisions.base_ref);
+    let head = revisions.head_commit.as_ref();
+    let base_commit = revisions.base_commit.as_ref();
+    if head.is_none() || crate::agent::artifact::current_git_head(root).ok().as_ref() != head {
+        return Err(withheld(
+            "HEAD is not the commit this snapshot analyzed; run ripr_refresh",
+        ));
+    }
+    if base_commit.is_none()
+        || crate::agent::artifact::resolve_commit_rev(root, base)
+            .ok()
+            .as_ref()
+            != base_commit
+    {
+        return Err(withheld(
+            "the base no longer names the commit this snapshot analyzed; run ripr_refresh",
+        ));
+    }
+    match seam_start_hold(root, &snapshot.findings, entry, &producers.candidate_seams) {
+        None => {}
+        Some(SeamStartHold::BelowGitTopLevel) => {
+            return Err("(this server's root is below the Git top-level, where a repair attempt cannot start); restart the server with `ripr mcp --stdio --root <Git top-level>`, then run ripr_refresh".into());
+        }
+        Some(SeamStartHold::NoTestPath(reason)) => return Err(withheld(reason)),
+        Some(SeamStartHold::NoTestFileRoute) => {
+            return Err(withheld(
+                "the before phase finds no test file it can confine the edit to",
+            ));
+        }
+        Some(SeamStartHold::Uncommitted(files)) => {
+            return Err(withheld(&format!(
+                "the before phase refuses to start over uncommitted {}; commit or restore it, then run ripr_refresh",
+                named_files(&files)
+            )));
+        }
+        Some(SeamStartHold::UnreadableWorktree) => {
+            return Err(withheld(
+                "the tracked working-tree changes could not be read",
+            ));
+        }
+        // The shared precondition's own text names the ignore rule to add.
+        Some(SeamStartHold::BuildOutput(BuildOutputPreconditionError::NotIgnored(detail))) => {
+            return Err(format!(
+                "(the before phase refuses to start): {detail} After that, run ripr_prepare_repair again"
+            ));
+        }
+        // Its inspection text carries host paths, so it is not copied here.
+        Some(SeamStartHold::BuildOutput(BuildOutputPreconditionError::Inspection(_))) => {
+            return Err("(Git could not say whether Cargo's build directory is ignored); check that `git check-ignore target` runs in the repository, then call ripr_prepare_repair again".into());
+        }
+        Some(SeamStartHold::BuildOutputMissing(output)) => {
+            return Err(format!(
+                "(Cargo's build directory `{output}/` does not exist yet, so its ignore rule cannot be checked); add `/{output}/` to .gitignore if it is missing there, build the project once or create the directory, then call ripr_prepare_repair again"
+            ));
+        }
+    }
+    let portable_root =
+        crate::agent::loop_commands::root_display(crate::agent::command_specs::PORTABLE_ROOT);
+    Ok(json!({
+        "command": gap_bound_start_command(&portable_root, "", gap_id, base),
+        "run_from": "the repository root",
+        "gap_id": gap_id,
+        "base": base,
+        "phase": "before",
+        "note": "for a durable receipt, run this before editing the test, then edit, run the `ripr continue` command it prints, and read ripr_get_receipt_status with its attempt id. The start rechecks the live workspace and can still refuse, for example while another repair phase runs or target/ripr cannot be written",
+    }))
+}
+
+/// What a stored session packet says about command routes. The durable start
+/// is not part of the transaction: [`with_cli_start`] reads it on every
+/// prepare call.
+const STORED_COMMAND_ROUTE_LIMITATION: &str = "`command_routes` is empty: this session executes nothing and issues no receipt. Call ripr_prepare_repair again for the current durable start command or the reason none is offered";
+
+/// One ready packet as served now: the stored transaction plus this call's
+/// reading of the durable start, so a replay never repeats a command the
+/// workspace no longer accepts, or a refusal it has since lifted.
+fn with_cli_start(packet: &Value, cli_start: Option<Result<Value, String>>) -> Value {
+    let mut document = packet.clone();
+    let limitation = match cli_start
+        .unwrap_or_else(|| Err("(the workspace root is unavailable); restart the server with `ripr mcp --stdio --root <repository>`, then run ripr_refresh".into()))
+    {
+        Ok(route) => {
+            document["next"]["cli_repair_route"] = route;
+            "`command_routes` is empty: this session executes nothing, issues no receipt, and its attempt reads `superseded` after the refresh. For a durable receipt run `next.cli_repair_route.command` from the repository root before editing".to_string()
+        }
+        Err(why) => format!(
+            "`command_routes` is empty: this session executes nothing and issues no receipt. No durable start command is projected {why}"
+        ),
+    };
+    document["command_route_limitation"] = Value::String(limitation);
+    document
+}
+
 /// The seam a ready item's durable attempt would be filed under. Fail closed
 /// (#15244): an item that cannot be mapped to a seam refuses instead of
 /// creating a session attempt that might be a rival the store would have
@@ -1330,6 +1472,10 @@ impl DurableLookup {
             snapshot_id: self.snapshot.snapshot_id.clone(),
             reading,
             custody_notes,
+            cli_start: self
+                .seam_id
+                .as_deref()
+                .map(|seam_id| ready_cli_start(root, &self.snapshot, item, seam_id)),
             cli_gap_route: cli_gap_repair_route(root, &self.snapshot, item)
                 .map(|route| (self.snapshot, route)),
         })
@@ -1345,6 +1491,9 @@ pub(crate) struct DurableCheck {
     /// What [`prepare_custody`] could not establish for this snapshot's item;
     /// produced only by [`DurableLookup::read`] after custody passed.
     custody_notes: Vec<String>,
+    /// The ready item's [`ready_cli_start`]; `None` when the item is not
+    /// ready in the admitted snapshot.
+    cli_start: Option<Result<Value, String>>,
     cli_gap_route: Option<(Arc<super::workspace::Snapshot>, GapRepairRoute)>,
 }
 
@@ -1576,6 +1725,7 @@ impl WorkspaceSession {
                         DurableReading::NotNeeded
                     },
                     custody_notes,
+                    cli_start: None,
                     cli_gap_route: None,
                 })
             }
@@ -1747,6 +1897,7 @@ impl WorkspaceSession {
             return stale_marked_within_bound(document, self);
         }
 
+        let cli_start = durable.as_ref().and_then(|check| check.cli_start.clone());
         // A live durable attempt for this seam wins over a session one: the
         // CLI refuses a second attempt, and a session transaction would be
         // superseded by the very refresh the flow prescribes after editing
@@ -1818,7 +1969,7 @@ impl WorkspaceSession {
         // snapshot, item, and root; otherwise create it once.
         let attempt_id = session_attempt_id(&snapshot_id, item.address(), root_identity)?;
         if let Some(transaction) = self.repairs.get(&attempt_id) {
-            return stale_marked_within_bound(transaction.packet.clone(), self);
+            return stale_marked_within_bound(with_cli_start(&transaction.packet, cli_start), self);
         }
         let Some(fix_site) = readiness.fix_site.clone() else {
             // `ready` implies a fix site; keep the fail-closed shape instead
@@ -1859,7 +2010,7 @@ impl WorkspaceSession {
                 "canonical_id": item.canonical_id,
                 "finding_id": item.finding_id,
                 "created_unix_ms": created_unix_ms,
-                "replay_resistant": "repeating prepare for the same current snapshot, item, and root returns these identical bytes and never creates a second transaction",
+                "replay_resistant": "repeating prepare for the same current snapshot, item, and root returns this same transaction and never creates a second one; `next.cli_repair_route` and `command_route_limitation` are read again on each call",
             },
             "changed_behavior": changed_behavior,
             "discriminator": item.evidence_core.pointer("/causal_attribution/normalized_discriminator").cloned().unwrap_or(Value::Null),
@@ -1890,7 +2041,7 @@ impl WorkspaceSession {
             },
             "next": next,
             "command_routes": Value::Array(Vec::new()),
-            "command_route_limitation": "concrete typed CommandSpec routes are published only by the durable CLI before phase (`ripr agent repair --phase before`); this session never executes commands and never reconstructs argv from display prose",
+            "command_route_limitation": STORED_COMMAND_ROUTE_LIMITATION,
             "limitations": prepare_limitations(&fix_site)
                 .into_iter()
                 .map(str::to_string)
@@ -1908,11 +2059,10 @@ impl WorkspaceSession {
         // #18296: the response (marked when the snapshot is retained after a
         // failed refresh) is bounded BEFORE the transaction is committed, so a
         // packet the marker pushes over the cap returns `result_too_large` and
-        // creates nothing. The stored packet stays unmarked for replay; it is
-        // never larger than the marked response just bounded.
-        let response = stale_marked_within_bound(packet.clone(), self)?;
+        // creates nothing. The stored packet stays unmarked for replay.
+        let response = stale_marked_within_bound(with_cli_start(&packet, cli_start), self)?;
         let transaction = RepairTransaction {
-            packet: packet.clone(),
+            packet,
             ..transaction
         };
         // Bound the in-memory map: transactions bound to an older snapshot can
@@ -2141,7 +2291,7 @@ fn prepare_limitations(fix_site: &RepairFixSite) -> Vec<&'static str> {
     let mut limitations = vec![if fix_site.new_test_kind.is_none() {
         "the seam-pipeline target-admission authority has not run in this session; the fix site is the strongest producer test grip, not an admitted seam target"
     } else {
-        "the fix site is the new-test proposal the shared repair gate admitted; the file-exists, symlink and owning-manifest preflight runs at the CLI start (`ripr agent repair --phase before`), not in this session"
+        "the fix site is the new-test proposal the shared repair gate admitted; the file-exists, symlink and owning-manifest preflight runs at the durable CLI before phase, not in this session"
     }];
     limitations.push("the transaction is in-memory: restarting the server drops it; durable attempts survive under the CLI repair workflow and are readable here with ripr_get_repair_attempt");
     limitations
@@ -2208,6 +2358,25 @@ fn fix_site_file(item: &GapItem) -> String {
 #[cfg(test)]
 #[path = "repair/injected_prepare_panic_tests.rs"]
 pub(super) mod injected_prepare_panic;
+
+/// How many held files a withhold reason names before it counts the rest.
+const NAMED_HELD_FILES: usize = 5;
+
+/// The held files a withhold reason names: the first few, then a count. The
+/// reason rides on a packet under the response byte bound, so a large dirty
+/// tree must not grow it past that bound (#20435).
+fn named_files(files: &[String]) -> String {
+    let named = files
+        .iter()
+        .take(NAMED_HELD_FILES)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match files.len().saturating_sub(NAMED_HELD_FILES) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
 
 #[cfg(test)]
 pub(super) mod tests;

@@ -110,6 +110,13 @@ fn evaluate_and_write(
         let rest = unavailable.strip_prefix("optional ").unwrap_or(unavailable);
         let (field, detail) = rest.split_once(' ').unwrap_or((rest, ""));
         let flag = format!("--{}", field.replace('_', "-"));
+        if !unavailable.contains(" is unavailable: ") {
+            // #21198: a labels file that parsed but was not read as labels.
+            eprintln!(
+                "ripr gate: {flag} {detail}. Write the labels as a JSON array, or an object with a `labels` array, of strings or objects with a string `name`, then rerun"
+            );
+            continue;
+        }
         eprintln!(
             "ripr gate: {flag} {detail}; the decision was evaluated without it. Pass a readable file of the kind {flag} names, or drop the flag"
         );

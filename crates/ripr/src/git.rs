@@ -26,12 +26,18 @@ use std::time::{Duration, Instant};
 use crate::core_error::CoreError;
 use crate::process_owner::OwnedProcess;
 
-/// Grace period for draining stdout/stderr after a timed process-tree kill.
+/// Grace period for joining the stdout/stderr readers after a timed
+/// process-tree kill.
 ///
-/// A descendant can briefly retain an inherited pipe handle after the parent
-/// is terminated. The bounded drain keeps a Windows timeout from blocking the
-/// LSP worker indefinitely while still allowing normal output to finish.
-const POST_KILL_DRAIN_GRACE: Duration = Duration::from_secs(5);
+/// Every caller discards the output of a call that did not exit on its own,
+/// so this wait only lets a reader whose pipe closed at the kill finish
+/// before its thread is left behind. A descendant can keep an inherited pipe
+/// open for as long as it lives: an ordinary Unix run leaves children in the
+/// caller's process group, so a helper that Git started survives the kill.
+/// Waiting five seconds for it made each timed-out call cost its deadline
+/// plus five seconds, and one `check` makes several calls (#21208). The
+/// bound also keeps a Windows timeout from blocking the LSP worker.
+const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
