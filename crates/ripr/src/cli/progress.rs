@@ -60,7 +60,7 @@ impl ProgressPolicy {
 /// Environment switch that silences the stderr progress stream the way
 /// `--quiet` does (agent harnesses set it once instead of threading a flag
 /// through every drill-in command).
-pub(crate) const QUIET_ENV: &str = "RIPR_QUIET";
+pub(crate) use crate::env_progress::QUIET_ENV;
 
 /// Prefix of every stderr progress line this sink formats. New commands must
 /// go through [`format_stage_line`] / [`format_heartbeat_line`] (or this
@@ -104,11 +104,11 @@ pub(crate) fn verbose_env_value(value: Option<&str>) -> bool {
 /// progress on; any other value silences it.
 /// True when `RIPR_QUIET` suppresses voluntary stderr status not tied to errors.
 pub(crate) fn progress_suppressed_by_env() -> bool {
-    quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref())
+    crate::env_progress::progress_suppressed_by_env()
 }
 
 pub(crate) fn quiet_env_value(value: Option<&str>) -> bool {
-    env_switch_on(value)
+    crate::env_progress::quiet_env_value(value)
 }
 
 /// Whether stderr is an interactive terminal for progress purposes, as a pure
@@ -450,40 +450,6 @@ impl Write for CaptureAwareStderr {
 }
 
 impl CliProgressSink {
-    /// Emit `analyzing` when the Rust workspace index is ready (#21570).
-    pub(crate) fn install_workspace_index_ready_boundary(
-        sink: Arc<CliProgressSink>,
-        scope: AnalysisProgressScope,
-    ) {
-        crate::analysis::workspace_prep_progress::set_sendable_workspace_index_ready_boundary(
-            Some(Arc::new(move || {
-                let projection = CliProgressSink::lock_state(&sink.inner);
-                if projection.terminal {
-                    return;
-                }
-                if projection.current_stage != Some(AnalysisProgressStage::PreparingWorkspace) {
-                    return;
-                }
-                let elapsed_ms = u64::try_from(
-                    (projection.now)()
-                        .duration_since(projection.started)
-                        .as_millis(),
-                )
-                .unwrap_or(u64::MAX);
-                drop(projection);
-                sink.emit_event(AnalysisProgressEvent::boundary(
-                    AnalysisProgressStage::Analyzing,
-                    scope,
-                    elapsed_ms,
-                ));
-            })),
-        );
-    }
-
-    pub(crate) fn clear_workspace_index_ready_boundary() {
-        crate::analysis::workspace_prep_progress::set_sendable_workspace_index_ready_boundary(None);
-    }
-
     pub(crate) fn for_stderr(tty: bool, policy: ProgressPolicy) -> Self {
         let mut policy =
             policy_with_progress_env(policy, tty, std::env::var(PROGRESS_ENV).ok().as_deref());
@@ -920,9 +886,17 @@ impl AnalysisProgressSink for CliProgressSink {
     fn note_app_pipeline_finished_for_deferred_cli(
         &self,
         app_finished_ms: u64,
-        _scope: AnalysisProgressScope,
+        scope: AnalysisProgressScope,
     ) {
-        Self::lock_state(&self.inner).deferred_app_finished_ms = Some(app_finished_ms);
+        let mut projection = Self::lock_state(&self.inner);
+        projection.deferred_app_finished_ms = Some(app_finished_ms);
+        if projection.hold_success && projection.pending_success.is_none() && !projection.terminal {
+            projection.pending_success = Some(AnalysisProgressEvent::boundary(
+                AnalysisProgressStage::Completed,
+                scope,
+                app_finished_ms,
+            ));
+        }
     }
 
     fn current_progress_stage(&self) -> Option<AnalysisProgressStage> {

@@ -3397,6 +3397,7 @@ impl RustAdapter {
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
+            None,
         )
     }
 
@@ -3417,6 +3418,9 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
@@ -3852,7 +3856,9 @@ impl RustAdapter {
             },
             main_index_started.elapsed(),
         );
-        crate::analysis::workspace_prep_progress::signal_workspace_index_ready();
+        if let Some(hook) = on_workspace_index_ready {
+            hook.emit_rust_workspace_index_ready_boundary();
+        }
         rust_consumed_sources.file_fact_cache = Some(cached.file_fact_cache.clone());
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation

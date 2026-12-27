@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::analysis::cancellation::AnalysisAbortKind;
+use crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook;
 
 /// Closed stage vocabulary for one check invocation.
 ///
@@ -158,6 +159,29 @@ struct ProgressRunState<'a> {
     phase_mark: Option<(AnalysisProgressStage, u64)>,
 }
 
+/// Emits the `preparing_workspace` → `analyzing` boundary when the Rust index is ready (#21570).
+pub(crate) struct WorkspaceIndexReadyBoundary<'a> {
+    inner: Rc<RefCell<ProgressRunState<'a>>>,
+}
+
+impl<'a> WorkspaceIndexReadyBoundary<'a> {
+    pub(crate) fn from_progress(progress: &ProgressRun<'a>) -> Self {
+        Self {
+            inner: Rc::clone(&progress.inner),
+        }
+    }
+
+    pub(crate) fn emit(&mut self) {
+        ProgressRun::emit_workspace_index_ready_boundary_from_inner(&self.inner);
+    }
+}
+
+impl WorkspaceIndexReadyHook for WorkspaceIndexReadyBoundary<'_> {
+    fn emit_rust_workspace_index_ready_boundary(&mut self) {
+        self.emit();
+    }
+}
+
 pub(crate) struct ProgressRun<'a> {
     inner: Rc<RefCell<ProgressRunState<'a>>>,
 }
@@ -215,10 +239,32 @@ impl<'a> ProgressRun<'a> {
             .and_then(AnalysisProgressSink::workspace_prep_unit_emitter)
     }
 
+    fn emit_workspace_index_ready_boundary_from_inner(inner: &Rc<RefCell<ProgressRunState<'_>>>) {
+        let Ok(mut state) = inner.try_borrow_mut() else {
+            return;
+        };
+        if state.terminal {
+            return;
+        }
+        if state.phase_mark.is_some_and(|(stage, _)| {
+            matches!(
+                stage,
+                AnalysisProgressStage::Analyzing
+                    | AnalysisProgressStage::BuildingOutput
+                    | AnalysisProgressStage::Completed
+            )
+        }) {
+            return;
+        }
+        Self::emit_now(&mut state, AnalysisProgressStage::Analyzing);
+    }
+
     pub(crate) fn emit_analyzing_if_not_reached(&mut self) {
         let mut state = self.inner.borrow_mut();
         if state.terminal
-            || state.phase_mark.is_some_and(|(stage, _)| stage == AnalysisProgressStage::Analyzing)
+            || state
+                .phase_mark
+                .is_some_and(|(stage, _)| stage == AnalysisProgressStage::Analyzing)
             || state
                 .phase_mark
                 .is_some_and(|(stage, _)| stage == AnalysisProgressStage::BuildingOutput)
@@ -247,8 +293,11 @@ impl<'a> ProgressRun<'a> {
         let Some(sink) = state.sink else {
             return;
         };
-        let event =
-            AnalysisProgressEvent::boundary(AnalysisProgressStage::Analyzing, state.scope, boundary_ms);
+        let event = AnalysisProgressEvent::boundary(
+            AnalysisProgressStage::Analyzing,
+            state.scope,
+            boundary_ms,
+        );
         let _ = catch_unwind(AssertUnwindSafe(|| sink.emit(event)));
     }
 
@@ -320,12 +369,12 @@ impl<'a> ProgressRun<'a> {
         Self::emit_now_with_total(state, stage, total_override);
     }
 
-    fn emit_now(state: &mut ProgressRunState<'a>, stage: AnalysisProgressStage) {
+    fn emit_now(state: &mut ProgressRunState<'_>, stage: AnalysisProgressStage) {
         Self::emit_now_with_total(state, stage, None);
     }
 
     fn emit_now_with_total(
-        state: &mut ProgressRunState<'a>,
+        state: &mut ProgressRunState<'_>,
         stage: AnalysisProgressStage,
         total_override: Option<u64>,
     ) {

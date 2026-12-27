@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::workspace_prep_progress"))]
+
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

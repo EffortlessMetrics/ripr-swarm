@@ -21,6 +21,7 @@ mod navigation;
 pub(crate) mod pr_causal_delta;
 pub mod pr_evidence;
 mod progress;
+pub(crate) use progress::WorkspaceIndexReadyBoundary;
 pub(crate) mod verbose_trace;
 pub use pr_evidence::reject_pr_evidence_error_packet;
 pub(crate) mod feedback;

@@ -287,6 +287,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy(
         DiffIntake {
             perl_cache_dir: None,
             scope: &DiffScopeFilter::default(),
+            on_rust_workspace_index_ready: None,
         },
     )
 }
@@ -1567,6 +1568,7 @@ fn run_pipeline_for_diff_text(
         DiffIntake {
             perl_cache_dir: None,
             scope: &DiffScopeFilter::default(),
+            on_rust_workspace_index_ready: None,
         },
         diff_text,
     )
@@ -1831,6 +1833,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     // partial_budget_invalid), not a per-language advisory gap.
     if languages.contains(&LanguageId::Rust) {
         cancellation::checkpoint()?;
+        let on_workspace_index_ready = intake.on_rust_workspace_index_ready;
         let mut result = contain_adapter_panic(options, LanguageId::Rust, || {
             RustAdapter.analyze_diff_for_languages_with_rust_config(
                 options,
@@ -1841,6 +1844,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 languages,
                 rust_config,
                 language_config,
+                on_workspace_index_ready,
             )
         })?;
         cancellation::checkpoint()?;

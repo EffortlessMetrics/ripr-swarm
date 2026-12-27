@@ -480,6 +480,8 @@ fn check_with_progress_and_origins_run(
 
     progress.emit(AnalysisProgressStage::PreparingWorkspace);
     let prep_units = progress.workspace_prep_unit_emitter();
+    let mut on_rust_workspace_index_ready =
+        crate::app::WorkspaceIndexReadyBoundary::from_progress(&progress);
     let analysis_result =
         crate::analysis::workspace_prep_progress::with_listener(prep_units, || match scope {
             AnalysisProgressScope::Diff => run_analysis_with_oracle_policy_and_rust_config(
@@ -491,6 +493,7 @@ fn check_with_progress_and_origins_run(
                 crate::analysis::DiffIntake {
                     perl_cache_dir: config.perl().cache_dir(),
                     scope: &input.scope,
+                    on_rust_workspace_index_ready: Some(&mut on_rust_workspace_index_ready),
                 },
             ),
             AnalysisProgressScope::Worktree => {
@@ -503,6 +506,7 @@ fn check_with_progress_and_origins_run(
                     crate::analysis::DiffIntake {
                         perl_cache_dir: config.perl().cache_dir(),
                         scope: &input.scope,
+                        on_rust_workspace_index_ready: Some(&mut on_rust_workspace_index_ready),
                     },
                     disclosure_probes,
                 )
