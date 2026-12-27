@@ -1,7 +1,7 @@
 //! #15393: a changed default parameter value no related call lets apply.
 
 use super::super::unused_default_guard::{
-    argument_is_definitely_defined, changed_default_parameter,
+    DefaultEdit, argument_is_definitely_defined, changed_default_parameter,
 };
 use super::*;
 
@@ -361,7 +361,7 @@ fn only_a_lone_default_value_edit_is_located() {
         changed_default_parameter(file, &source, 2, PICK_NEW, PICK_OLD).map(|change| change.index),
         Some(1)
     );
-    // A renamed parameter, a body line, or an added default is not one.
+    // A renamed parameter or a body line is not one.
     assert_eq!(
         changed_default_parameter(
             file,
@@ -382,10 +382,112 @@ fn only_a_lone_default_value_edit_is_located() {
         ),
         None
     );
-    assert_eq!(
-        changed_default_parameter(file, &source, 2, PICK_NEW, "  opts: { level: string },"),
-        None
-    );
+    // A default on one side only is one, with or without a type (#21843).
+    let bare = "  opts: { level: string },";
+    let edit_of = |new: &str, old: &str| {
+        let source = PICK.replacen(PICK_OLD, new, 1);
+        changed_default_parameter(file, &source, 2, new, old).map(|change| change.edit)
+    };
+    assert_eq!(edit_of(PICK_NEW, PICK_OLD), Some(DefaultEdit::Moved));
+    for with_default in [PICK_NEW, "  opts = { level: 'AAA' },"] {
+        for without in [bare, "  opts?: { level: string },", "  opts,"] {
+            assert_eq!(edit_of(with_default, without), Some(DefaultEdit::Added));
+            assert_eq!(edit_of(without, with_default), Some(DefaultEdit::Removed));
+        }
+    }
+    // Nothing else may differ: another parameter, or the binding itself.
+    for old in ["  opts, more,", "  { level },", "  options,"] {
+        assert_eq!(edit_of(PICK_NEW, old), None, "{old}");
+    }
+    assert_eq!(edit_of(bare, "  opts?: { level: string },"), None);
+    // On a shared line, code before or after the parameter must match too.
+    let one_line = |new: &str, old: &str| {
+        changed_default_parameter(file, new, 0, new, old).map(|change| change.edit)
+    };
+    let without = "export function wait(s: string, ms: number): string { return s + ms; }";
+    let with = "export function wait(s: string, ms = 1000): string { return s + ms; }";
+    assert_eq!(one_line(with, without), Some(DefaultEdit::Added));
+    assert_eq!(one_line(without, with), Some(DefaultEdit::Removed));
+    for (from, to) in [
+        ("s + ms;", "s + ms + 1;"),
+        ("): string", "): unknown"),
+        ("(s: string", "(s: unknown"),
+        ("export function", "export async function"),
+    ] {
+        assert_eq!(one_line(&with.replace(from, to), without), None, "{to}");
+        assert_eq!(one_line(&without.replace(from, to), with), None, "{to}");
+    }
+}
+
+/// #21843: es-toolkit `withTimeout`. A default the edit adds or removes is as
+/// unused as a moved one when every call passes the argument.
+#[test]
+fn an_added_or_removed_default_every_call_fills_is_not_exposed() -> Result<(), String> {
+    const WAIT: &str =
+        "export function wait(\n  s: string,\n  ms: number\n): string {\n  return s + ms;\n}\n";
+    const WAIT_DEFAULT: &str =
+        "export function wait(\n  s: string,\n  ms = 1000\n): string {\n  return s + ms;\n}\n";
+    let test = |call: &str, expected: &str| {
+        format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ wait }} from '../src/def';\n\nit('waits', () => {{\n  expect({call}).toBe({expected});\n}});\n"
+        )
+    };
+    let filled = test("wait('foo', 5)", "'foo5'");
+    let omitted = test("wait('foo')", "'foo1000'");
+    for (label, source, old, new, wording, next_step) in [
+        (
+            "default-added",
+            WAIT,
+            "  ms: number",
+            "  ms = 1000",
+            "only adds a default value of `ms`",
+            "add a test call that omits it",
+        ),
+        (
+            "default-removed",
+            WAIT_DEFAULT,
+            "  ms = 1000",
+            "  ms: number",
+            "only removes the default value of `ms`",
+            "if a caller may still omit the argument",
+        ),
+    ] {
+        let read = |label: String, test: &str| {
+            finding_at(&label, source, 3, old, new, &[("tests/def.test.ts", test)])
+        };
+        let finding = read(label.to_string(), &filled)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains(wording) && line.contains("`('foo', 5)`")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .recommended_next_step
+                .as_deref()
+                .is_some_and(|step| step.contains(next_step)),
+            "{label}: {:?}",
+            finding.recommended_next_step
+        );
+        // A call that omits the argument does run the difference.
+        let finding = read(format!("{label}-omitted"), &omitted)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
 }
 
 #[test]
