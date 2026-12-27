@@ -835,21 +835,28 @@ closure, a destructuring `let` or the owner as a function value keeps the
 earlier reading: ripr may be unable to credit the check that does notice the
 change, and the withdrawn credit would have been the only one. For the same
 reason the owner must be a free function or an inherent method that nothing but
-the bodies of the related tests names: production code, a helper, an impl, a
-table, an alias or a macro that spells it could let a test run it unseen, and a
-trait's method runs without its name. Changed text that may panic or write (an
-index, a division, a shift, a subtraction, a call that is not a plain standard
-method) keeps it too, because a test of any part sees that. A constructor with statements, a
-macro, a type or function declared twice and a trait getter also keep the
-earlier reading. Known limits: a type whose own `PartialEq` leaves the changed
-field out still reads `exposed`, and overflow of an addition or a
-multiplication is only expected of a test that names `MAX` or `MIN`; an operator
-the workspace defines is not treated as a panic. Proof:
+the bodies of the related tests names, plain one-line `use` items aside. A
+mention in other code, in a comment or in a string (a doc example, a serde
+`default = ".."`) could let a test run it unseen, and so could a README taken in
+by `include_str!`, an `include!` or a module whose file is not read. No
+workspace type may implement `Drop`, and the built type must be declared exactly
+once in the workspace. Changed text that may panic or write (an index, a
+division, a shift, a subtraction, an operator or method the workspace defines,
+any call that is not a plain standard method) keeps it too, because a test of
+any part sees that. An addition or a multiplication may overflow, so it keeps
+the reading where the file of the function or of the type works with 8- or
+16-bit integers or with `Duration`, `Instant` or `SystemTime`, and where a related test names a constant or writes a number of
+five digits or more. A constructor with statements, a
+macro and a trait getter also keep the earlier reading. Known limits: a type
+whose own `PartialEq` leaves the changed field out still reads `exposed`; code
+that ripr does not index, such as a Git-ignored test file, is not seen; and an
+overflow that smaller inputs reach is not expected. Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
 `a_result_the_test_carries_elsewhere_keeps_the_credit`,
 `a_check_ripr_cannot_credit_keeps_the_credit_of_another`,
 `an_owner_that_anything_else_runs_keeps_the_credit`,
+`a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit`,
 `a_finding_on_a_comment_line_is_read_without_a_crash` and
 `a_changed_part_that_may_panic_or_write_keeps_the_credit`.
 

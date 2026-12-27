@@ -13,17 +13,15 @@
 //! owner's result, and every read of it must pick a part that the changed text
 //! does not feed. The same must hold for everything else the related tests do
 //! with the result: a check that ripr cannot credit by itself may still be the
-//! one that notices the change. Nothing but those tests may name the owner, and
-//! it may not be a trait's method: another function, impl, table or alias would
-//! let a test run it unseen. The changed text must be plain
+//! one that notices the change. Nothing but those tests may name the owner, not
+//! even a comment or a string, and it may not be a trait's method: another
+//! function, impl, table, alias or attribute would let a test run it unseen.
+//! No workspace type may act when dropped. The changed text must be plain
 //! ([`is_plain`]): code that may panic or write shows in more than its own
 //! part. Anything this module cannot read keeps the previous answer.
 //! It narrows credit and never adds any.
 
-use super::activation::{
-    UnreadItems, mounts_path_module, owner_named_outside_related_tests,
-    tests_may_reach_owner_unread,
-};
+use super::activation::{mounts_path_module, tests_may_reach_owner_unread};
 use super::reveal::{assertion_comparison_operands, contains_as_whole_word};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
@@ -141,6 +139,18 @@ impl<'a> ReturnedParts<'a> {
         let own_type = own_type_of(owner);
         let (type_name, fed_by_change) =
             feed(index, &value, &parts, &changed, own_type.as_deref(), 0)?;
+        // `250 + 20` of a `u8` panics, and a small input is enough.
+        let changed_text = body.get(usize::from(line.start())..usize::from(line.end()))?;
+        if (may_overflow(changed_text) || may_overflow(before))
+            && (names_narrow_number(index, &owner.file)
+                || type_name.as_deref().is_some_and(|name| {
+                    declaring_files(index, name)
+                        .iter()
+                        .any(|file| names_narrow_number(index, file))
+                }))
+        {
+            return None;
+        }
         fed_by_change.values().any(|fed| !fed).then_some(Self {
             index,
             owner,
@@ -176,12 +186,37 @@ impl<'a> ReturnedParts<'a> {
             FunctionContainer::Free | FunctionContainer::Inherent { .. }
         ) || mounts_path_module(self.index)
             || tests_may_reach_owner_unread(related.iter().copied(), &self.owner.name, self.index)
-            || owner_named_outside_related_tests(
-                self.index,
-                &self.owner.name,
-                related,
-                UnreadItems::Refuse,
-            )
+            // A value that acts when dropped shows its changed part there.
+            || named(self.index, "drop").next().is_some()
+            // A second type of this name may be the one built, and a type of
+            // another crate may act when dropped.
+            || self
+                .type_name
+                .as_deref()
+                .is_some_and(|name| declaring_files(self.index, name).len() != 1)
+            || self
+                .owner
+                .attrs
+                .iter()
+                .any(|attribute| attribute.contains("export_name"))
+            || self.index.files().iter().any(|(path, file)| {
+                let source = file.source.as_ref();
+                let read = related
+                    .iter()
+                    .filter(|test| test.file == *path)
+                    .map(|test| (test.start_line, test.body.as_str()))
+                    .collect::<BTreeMap<_, _>>();
+                let read = read
+                    .values()
+                    .map(|body| word_count(body, &self.owner.name))
+                    .sum::<usize>();
+                let header = usize::from(*path == self.owner.file);
+                mentions(source, &self.owner.name) != read + header
+                    || source.contains("include!")
+                    // A README's examples run as tests.
+                    || source.contains("include_str!") && word_count(source, "doc") > 0
+                    || names_unread_module(self.index, source)
+            })
     }
 
     fn reads_untouched(&self, test: &TestSummary, assertion: &OracleFact) -> Option<bool> {
@@ -215,15 +250,12 @@ impl<'a> ReturnedParts<'a> {
     /// part, stores the whole in an immutable `let`, or drops it.
     fn untouched_reads(&self, test: &TestSummary) -> Option<BTreeSet<String>> {
         let function = parsed_function(test.body.as_str())?;
-        // `#[case(Angle::new(5, 2).twice())]` runs code as well. An input such
-        // as `i64::MAX` can make plain arithmetic panic.
+        // `#[case(Angle::new(5, 2).twice())]` runs code as well.
         if test
             .attrs
             .iter()
             .any(|attribute| contains_as_whole_word(attribute, &self.owner.name))
-            || ["MAX", "MIN"]
-                .iter()
-                .any(|limit| contains_as_whole_word(test.body.as_str(), limit))
+            || has_extreme_input(test.body.as_str())
         {
             return None;
         }
@@ -241,7 +273,7 @@ impl<'a> ReturnedParts<'a> {
                 {
                     continue;
                 }
-                if let Some(name) = stored_or_dropped(&node)? {
+                if let Some(name) = stored_or_dropped(self.index, &node)? {
                     results.insert(name);
                 }
             }
@@ -324,7 +356,7 @@ impl<'a> ReturnedParts<'a> {
                     return (fed == self.fed_by_change && self.closure_reads_untouched(closure))
                         .then_some(());
                 }
-                if !SAME_VALUE_METHODS.contains(&method.as_str()) {
+                if !hands_on_value(self.index, &method) {
                     return None;
                 }
             } else if !matches!(
@@ -405,7 +437,7 @@ fn names_one_of(node: &SyntaxNode, locals: &BTreeSet<String>) -> bool {
 
 /// The local an immutable `let` stores the whole value of `node` in, or
 /// `Some(None)` when the statement drops it. `None` when it goes elsewhere.
-fn stored_or_dropped(node: &SyntaxNode) -> Option<Option<String>> {
+fn stored_or_dropped(index: &RustIndex, node: &SyntaxNode) -> Option<Option<String>> {
     let mut at = node.clone();
     loop {
         let parent = at.parent()?;
@@ -428,7 +460,7 @@ fn stored_or_dropped(node: &SyntaxNode) -> Option<Option<String>> {
             SyntaxKind::METHOD_CALL_EXPR => {
                 let call = ast::MethodCallExpr::cast(parent.clone())?;
                 if call.receiver()?.syntax() != &at
-                    || !SAME_VALUE_METHODS.contains(&&*call.name_ref()?.text())
+                    || !hands_on_value(index, &call.name_ref()?.text())
                 {
                     return None;
                 }
@@ -470,6 +502,119 @@ fn macro_arguments(call: &ast::MacroCall) -> Option<ast::Fn> {
         .or_else(|| parsed_function(&format!("fn probe() {{ [{inside}\n] }}")))
 }
 
+/// Whether `method` is a standard method that hands on the value it is called
+/// on. A workspace `clone` or `deref` may hand on another.
+fn hands_on_value(index: &RustIndex, method: &str) -> bool {
+    let runs = match method {
+        "to_owned" => "clone",
+        "as_deref" => "deref",
+        method => method,
+    };
+    SAME_VALUE_METHODS.contains(&method)
+        && named(index, method).next().is_none()
+        && named(index, runs).next().is_none()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+        .filter(|word| !word.is_empty())
+}
+
+/// How often `text` spells `word`, in comments and strings as well.
+fn word_count(text: &str, word: &str) -> usize {
+    if !text.contains(word) {
+        return 0;
+    }
+    words(text).filter(|spelled| *spelled == word).count()
+}
+
+/// As [`word_count`], without plain one-line `use` items, which run nothing.
+/// `use a as b` counts: `b` runs it unseen.
+fn mentions(source: &str, name: &str) -> usize {
+    let imported = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            (line.starts_with("use ") || line.starts_with("pub use "))
+                && line.find(';') == line.len().checked_sub(1)
+                && !line.contains('<')
+                && !words(line).any(|word| word == "as")
+        })
+        .map(|line| word_count(line, name))
+        .sum::<usize>();
+    word_count(source, name).saturating_sub(imported)
+}
+
+/// Whether `source` declares a module whose file is not indexed, so that its
+/// code is unread.
+fn names_unread_module(index: &RustIndex, source: &str) -> bool {
+    source.match_indices("mod ").any(|(at, keyword)| {
+        let rest = &source[at + keyword.len()..];
+        let Some((name, _)) = rest.split_once(';') else {
+            return false;
+        };
+        let name = name.trim();
+        words(name).next() == Some(name)
+            && !index.files().iter().any(|(path, _)| {
+                path.file_stem().is_some_and(|stem| stem == name)
+                    || path.ends_with(PathBuf::from(name).join("mod.rs"))
+            })
+    })
+}
+
+/// The files that declare a type `name`, one entry for each declaration.
+fn declaring_files(index: &RustIndex, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (path, file) in index.files().iter() {
+        let source = file.source.as_ref();
+        if !source.contains(name) {
+            continue;
+        }
+        let spelled = words(source).collect::<Vec<_>>();
+        let declared = spelled.windows(2).filter(|pair| {
+            matches!(pair[0], "struct" | "enum" | "union" | "type") && pair[1] == name
+        });
+        found.extend(declared.map(|_| path.clone()));
+    }
+    found
+}
+
+fn may_overflow(code: &str) -> bool {
+    code.contains(['+', '*'])
+}
+
+/// Whether `file` works with integers so small that everyday inputs overflow
+/// them, or with times, whose own operators panic.
+fn names_narrow_number(index: &RustIndex, file: &std::path::Path) -> bool {
+    index.files().get(file).is_none_or(|facts| {
+        [
+            "u8",
+            "i8",
+            "u16",
+            "i16",
+            "Duration",
+            "Instant",
+            "SystemTime",
+        ]
+        .iter()
+        .any(|narrow| word_count(facts.data().source.as_ref(), narrow) > 0)
+    })
+}
+
+/// Whether a test names a constant or writes a number so large that plain
+/// arithmetic on it may panic.
+fn has_extreme_input(body: &str) -> bool {
+    words(body).any(|word| {
+        let is_constant = word.len() > 1
+            && word
+                .chars()
+                .all(|letter| letter.is_uppercase() || letter.is_ascii_digit() || letter == '_')
+            && word.starts_with(char::is_uppercase);
+        let digits = word.chars().filter(char::is_ascii_digit).count();
+        is_constant || word.starts_with(|first: char| first.is_ascii_digit()) && digits > 4
+    })
+}
+
 /// Whether `code` neither panics nor writes: names, fields, literals,
 /// arithmetic but division, shifts and subtraction (`1 - 2` of an unsigned
 /// type), and [`PLAIN_METHODS`] no workspace type declares.
@@ -491,22 +636,41 @@ fn is_plain(index: &RustIndex, code: &SyntaxNode) -> bool {
         SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
             .and_then(|operation| operation.op_kind())
             .is_some_and(|operator| {
-                !matches!(
-                    operator,
-                    ast::BinaryOp::Assignment { .. }
-                        | ast::BinaryOp::ArithOp(
-                            ast::ArithOp::Div
-                                | ast::ArithOp::Rem
-                                | ast::ArithOp::Shl
-                                | ast::ArithOp::Shr
-                                | ast::ArithOp::Sub
-                        )
-                )
+                // An operator of a workspace type runs its own code.
+                let is_own = |methods: &[&str]| {
+                    methods
+                        .iter()
+                        .any(|method| named(index, method).next().is_some())
+                };
+                let runs_own_code = match operator {
+                    ast::BinaryOp::ArithOp(_) => {
+                        is_own(&["add", "mul", "bitand", "bitor", "bitxor"])
+                    }
+                    ast::BinaryOp::CmpOp(_) => {
+                        is_own(&["eq", "ne", "partial_cmp", "cmp", "lt", "le", "gt", "ge"])
+                    }
+                    _ => false,
+                };
+                !runs_own_code
+                    && !matches!(
+                        operator,
+                        ast::BinaryOp::Assignment { .. }
+                            | ast::BinaryOp::ArithOp(
+                                ast::ArithOp::Div
+                                    | ast::ArithOp::Rem
+                                    | ast::ArithOp::Shl
+                                    | ast::ArithOp::Shr
+                                    | ast::ArithOp::Sub
+                            )
+                    )
             }),
         // `Some(x)`, `Pair(x)`, a variant.
         SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
             .and_then(|call| last_name(&call_path(&call)?))
             .is_some_and(|name| is_constant_name(&name) && named(index, &name).next().is_none()),
+        SyntaxKind::PREFIX_EXPR => ["neg", "not", "deref"]
+            .iter()
+            .all(|method| named(index, method).next().is_none()),
         SyntaxKind::INDEX_EXPR
         | SyntaxKind::MACRO_CALL
         | SyntaxKind::BLOCK_EXPR
@@ -862,7 +1026,10 @@ fn feed(
             declared.next().filter(|_| declared.next().is_none())?
         }
     };
-    if hops >= MAX_CONSTRUCTOR_HOPS || constructor.source_role.is_evidence_role() {
+    if hops >= MAX_CONSTRUCTOR_HOPS
+        || constructor.source_role.is_evidence_role()
+        || may_overflow(constructor.body.as_str()) && names_narrow_number(index, &constructor.file)
+    {
         return None;
     }
     let function = parsed_function(constructor.body.as_str())?;
@@ -956,7 +1123,10 @@ fn apply_setter(
     let setter = associated(index, type_name, method)?;
     let function = parsed_function(setter.body.as_str())?;
     let list = function.param_list()?;
-    if list.self_param()?.amp_token().is_some() || has_macro(function.syntax()) {
+    if list.self_param()?.amp_token().is_some()
+        || has_macro(function.syntax())
+        || may_overflow(setter.body.as_str()) && names_narrow_number(index, &setter.file)
+    {
         return None;
     }
     let parameters = simple_parameters(&list)?;

@@ -397,6 +397,43 @@ fn an_owner_that_anything_else_runs_keeps_the_credit() -> Result<(), String> {
     )
 }
 
+/// Each row's changed part shows outside the test's own reads: in a README or
+/// doc example, through a name in an attribute, on drop, or as a panic.
+#[test]
+fn a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit() -> Result<(), String> {
+    let plain = shape(CONSTRUCTOR);
+    let blind = "assert_eq!(Shape::new(5, 2).grown().height, 2);";
+    all_read(
+        true,
+        &[
+            (
+                format!("#![cfg_attr(doctest, doc = include_str!(\"../README.md\"))]\n{plain}"),
+                blind,
+            ),
+            (
+                format!(
+                    "{plain}\n#[allow(dead_code)] #[doc = \"`Shape::grown` doubles\"]\npub struct Guide;\n"
+                ),
+                blind,
+            ),
+            (
+                format!(
+                    "{plain}\nimpl Drop for Shape {{\n    fn drop(&mut self) {{\n        assert!(self.width != 15);\n    }}\n}}\n"
+                ),
+                blind,
+            ),
+            (
+                plain.replace("i64", "u8"),
+                "assert_eq!(Shape::new(100, 2).grown().height, 2);",
+            ),
+            (
+                plain.clone(),
+                "assert_eq!(Shape::new(4_000_000_000_000_000_000, 2).grown().height, 2);",
+            ),
+        ],
+    )
+}
+
 /// A deleted line leaves its finding on a line that may hold only a comment.
 #[test]
 fn a_finding_on_a_comment_line_is_read_without_a_crash() -> Result<(), String> {
