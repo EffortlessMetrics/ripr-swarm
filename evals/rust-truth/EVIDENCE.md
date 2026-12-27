@@ -205,7 +205,12 @@ main's code. Four of the other six remove one half of a checkout check that is
 made before and after the work, so the other half covers it. `ripr check` opened
 the same change with a different line of that file, among 644 findings.
 
-Cost is not small: a change here takes 7 minutes, and #19436 took 23 with most
+How far the budget reaches varies. A second run of #19436 settled 12 of the
+249, 5 of them unnoticed, on a slower run: the unchanged tests took 267 s
+against 194 s. All 12 answers matched the first run, and so did every answer on
+the other two changes.
+
+Cost is not small: a change here takes 7 minutes, and #19436 took 23 to 26 with most
 of its versions untried. That suits an occasional check of queue and admission
 code, not every edit. No saving in queue time has been measured.
 
