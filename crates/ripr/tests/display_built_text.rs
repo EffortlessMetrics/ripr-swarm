@@ -339,6 +339,12 @@ fn a_branch_that_may_print_the_text_keeps_it_open() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "an earlier arm that compares with a constant under a lowercase alias",
+                shape: "use std::fmt;\nuse std::u8::MAX as one;\npub enum Shape {\n    Num(u8),\n    Last,\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            Self::Num(one) => write!(f, \"OLD\"),\n            Self::Last => f.write_str(\"last\"),\n            _ => write!(f, \"no {}\", \"shape\"),\n        }\n    }\n}\n",
+                body: "let shape = Shape::Num(2);\n    assert_eq!(shape.to_string(), \"no shape\");",
+                ..ROW
+            },
+            Row {
                 name: "a function whose variant is not spelled",
                 imports: "use demo::named;",
                 body: r#"assert_eq!(named().to_string(), "no shape");"#,

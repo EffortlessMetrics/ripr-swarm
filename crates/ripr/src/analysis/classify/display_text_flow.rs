@@ -46,7 +46,6 @@ use crate::analysis::syntax::{macro_binding_candidates, parse_clean_source_file}
 use crate::domain::{OracleKind, OracleStrength, Probe, ProbeFamily};
 use ra_ap_syntax::ast::{HasArgList, HasGenericParams, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, AstToken, SyntaxNode, ast};
-use std::collections::BTreeSet;
 
 /// The assertion that tells the old and the new text apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,13 +217,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                 continue;
             };
             if !*workspace_admits.get_or_init(|| {
-                !workspace_defines_write(index)
-                    && !patterns_may_name_constants(
-                        &[&base.new_text, &base.old_text],
-                        changed,
-                        index,
-                    )
-                    && to_string_is_display(&type_name, index)
+                !workspace_defines_write(index) && to_string_is_display(&type_name, index)
             }) {
                 return None;
             }
@@ -790,54 +783,14 @@ fn variants_taken(pattern: &ast::Pat, type_name: &str) -> Option<Vec<String>> {
         .then(|| Some(vec![names::plain(path.segment()?.name_ref()?.text())]))?
 }
 
-/// Whether a name that a pattern of the function `items` binds may be a constant
-/// that the pattern compares with: a file of the workspace declares one of that
-/// name, or this diff removes one.
-fn patterns_may_name_constants(items: &[&str], changed: &ChangedFile, index: &RustIndex) -> bool {
-    let bound: BTreeSet<String> = items
-        .iter()
-        .filter_map(|item| parse_clean_source_file(&format!("impl T {{ {item}\n}}")))
-        .flat_map(|parse| {
-            parse
-                .tree()
-                .syntax()
-                .descendants()
-                .filter_map(ast::IdentPat::cast)
-                .filter_map(|pattern| Some(names::plain(pattern.name()?.text())))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let declares = |source: &str| {
-        whole_word_offsets(source, "const").into_iter().any(|at| {
-            // `*const name` is a type.
-            let name = source[at + "const".len()..].trim_start();
-            let name = name.strip_prefix("r#").unwrap_or(name);
-            let end = name
-                .find(|c: char| !c.is_alphanumeric() && c != '_')
-                .unwrap_or(name.len());
-            !source[..at].ends_with('*') && bound.contains(&name[..end])
-        })
-    };
-    !bound.is_empty()
-        && (index.files().values().any(|facts| declares(&facts.source))
-            || changed
-                .removed_lines
-                .iter()
-                .any(|line| declares(&line.text)))
-}
-
-/// Whether `pattern` takes every value of the variants it names. A lowercase
-/// name binds (see [`patterns_may_name_constants`]); any other may be a constant.
+/// Whether `pattern` takes every value of the variants it names. A bare name may
+/// be a constant or a variant that an import, a macro or another file provides;
+/// one behind `ref` or `mut` can only bind.
 fn takes_any_payload(pattern: &ast::Pat) -> bool {
     let binds = |field: ast::Pat| match field {
         ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => true,
         ast::Pat::IdentPat(name) => {
-            name.at_token().is_none()
-                && name.name().is_some_and(|name| {
-                    names::plain(name.text())
-                        .trim_start_matches('_')
-                        .starts_with(char::is_lowercase)
-                })
+            name.at_token().is_none() && (name.ref_token().is_some() || name.mut_token().is_some())
         }
         _ => false,
     };
