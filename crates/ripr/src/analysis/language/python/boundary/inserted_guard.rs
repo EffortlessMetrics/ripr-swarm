@@ -993,6 +993,7 @@ pub(super) fn evidence(
     let shown = arm.shown();
 
     let mut observed = false;
+    let mut pinned_raises = BTreeSet::new();
     let mut unread = calls.gaps;
     // Asking for an input would not help a test that cannot see the body.
     let mut hidden = !shown.result && shown.attributes.is_empty();
@@ -1019,6 +1020,9 @@ pub(super) fn evidence(
         } else {
             observed = true;
             record_observed(row);
+            if arm.raise_is_pinned(row, calls.related) {
+                pinned_raises.insert((row.file.clone(), row.line));
+            }
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
                 line: row.line,
@@ -1039,6 +1043,7 @@ pub(super) fn evidence(
             activation: BoundaryActivation::Observed,
             discriminator: Some(condition.to_string()),
             observed_values,
+            pinned_raises,
             reason: format!(
                 "A strong related test call makes the added condition `{condition}` true"
             ),
@@ -1120,6 +1125,7 @@ pub(super) fn evidence(
         },
         discriminator: (!withheld).then_some(asked),
         observed_values,
+        pinned_raises,
         reason,
     })
 }
@@ -1129,11 +1135,13 @@ pub(super) struct Verdict {
     activation: BoundaryActivation,
     discriminator: Option<String>,
     observed_values: Vec<ValueFact>,
+    pinned_raises: BTreeSet<(std::path::PathBuf, usize)>,
     reason: String,
 }
 
 impl Verdict {
-    pub(super) fn with_calls(self, observed_calls: ObservedCalls) -> PythonBoundaryEvidence {
+    pub(super) fn with_calls(self, mut observed_calls: ObservedCalls) -> PythonBoundaryEvidence {
+        observed_calls.pinned_raises = self.pinned_raises;
         PythonBoundaryEvidence {
             activation: self.activation,
             observed_calls,

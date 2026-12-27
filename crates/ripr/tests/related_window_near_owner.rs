@@ -476,6 +476,19 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
             "assert eligible(10) == True  # boundary",
             Some("test_split"),
         ),
+        // Whichever strong assertion is at the boundary names the test (#22157).
+        (
+            "assert eligible(20) == True\n    assert eligible(10) == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(20) == True\n    result = eligible(10)\n    assert result == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(30) == True\n    eligible(10); assert eligible(20) == True",
+            None,
+        ),
         ("eligible(10); assert eligible(20) == True", None),
         (
             "eligible(10); eligible(15)\n    assert eligible(20) == True",
@@ -538,6 +551,133 @@ fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), St
                 .and_then(|test| test.file.to_str())
                 .map(|p| p.replace('\\', "/")),
             expected.map(str::to_string)
+        );
+    }
+    Ok(())
+}
+
+/// #22157: only an assertion that compares the call's own result names a test
+/// that is not named by its credited assertion.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_second_assertion_must_compare_the_result() -> Result<(), String> {
+    let good = "from src.score import eligible\n\ndef test_good():\n    assert eligible(20) == True\n    assert eligible(10) == True\n";
+    for second in [
+        "type(eligible(10)) == bool",
+        "isinstance(eligible(10), bool) == True",
+        "len([eligible(10)]) == 1",
+        "eligible(10) * 0 == 0",
+        "(eligible(10), 1)[1] == 1",
+    ] {
+        let body = format!("def test_a():\n    assert eligible(20) == True\n    assert {second}\n");
+        let finding = python_boundary_finding(&body, Some(good))?;
+        assert_eq!(
+            finding.headline_related_test().map(|row| row.name.as_str()),
+            Some("test_good"),
+            "{second}"
+        );
+    }
+    Ok(())
+}
+
+/// #22157: under an added guard, a test that expects the exception is named by
+/// the call its `with` block makes, only when the block makes just that call
+/// and expects the message of the added arm.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_exception_test_is_named_by_the_call_in_its_block() -> Result<(), String> {
+    let block = "with pytest.raises(ValueError, match=\"too big\"):\n        ";
+    for (body, expected) in [
+        (format!("{block}total(3)"), "test_total"),
+        (format!("{block}total(3)  # at the limit"), "test_total"),
+        (
+            format!("assert total(1) == 1\n    {block}total(3)"),
+            "test_total",
+        ),
+        (
+            "with pytest.raises(\n        ValueError,\n        match=\"too big\",\n    ):\n        total(3)"
+                .to_owned(),
+            "test_total",
+        ),
+        // Other code of the block, or another guard, raises.
+        (
+            format!("{block}total(3); raise ValueError(\"too big\")"),
+            "test_good",
+        ),
+        (
+            "with pytest.raises(ValueError, match=\"no name\"):\n        total(3, \"\")".to_owned(),
+            "test_good",
+        ),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write(
+            "src/shop.py",
+            "def total(limit, name=\"a\"):\n    if not name:\n        raise ValueError(\"no name\")\n    if limit > 2:\n        raise ValueError(\"too big\")\n    return limit\n",
+        )?;
+        scratch.write(
+            "change.diff",
+            "diff --git a/src/shop.py b/src/shop.py\n--- a/src/shop.py\n+++ b/src/shop.py\n@@ -3,0 +4,2 @@\n+    if limit > 2:\n+        raise ValueError(\"too big\")\n",
+        )?;
+        let good = if expected == "test_good" {
+            format!("\ndef test_good():\n    {block}total(3)\n")
+        } else {
+            String::new()
+        };
+        scratch.write(
+            "tests/test_shop.py",
+            &format!(
+                "import pytest\nfrom src.shop import total\n\ndef test_total():\n    {body}\n{good}"
+            ),
+        )?;
+        let output = analyze_change(&scratch, LanguageId::Python)?;
+        let finding = output
+            .findings
+            .iter()
+            .find(|finding| finding.probe.location.line == 4)
+            .ok_or_else(|| format!("no finding on the guard: {body}"))?;
+        assert_eq!(finding.class, ripr::ExposureClass::Exposed, "{body}");
+        assert_eq!(
+            finding.headline_related_test().map(|row| row.name.as_str()),
+            Some(expected),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+/// #22157: a method of the same name on another class does not name its test.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_second_assertion_must_call_the_owner_class() -> Result<(), String> {
+    let scratch = Scratch::create()?;
+    scratch.write(
+        "src/score.py",
+        "class Keeper:\n    def eligible(self, n):\n        if n >= 5:\n            return 1\n        return 0\n\nclass Joiner:\n    def eligible(self, n):\n        return 1\n",
+    )?;
+    scratch.write(
+        "change.diff",
+        "diff --git a/src/score.py b/src/score.py\n--- a/src/score.py\n+++ b/src/score.py\n@@ -3 +3 @@\n-        if n > 5:\n+        if n >= 5:\n",
+    )?;
+    for (setup, other, owner) in [
+        ("pass", "Joiner()", "Keeper()"),
+        ("k = Keeper(); j = Joiner()", "j", "k"),
+        ("k = Keeper()\n    j = Joiner()", "j", "k"),
+    ] {
+        scratch.write(
+            "tests/test_score.py",
+            &format!(
+                "from src.score import Joiner, Keeper\n\ndef test_a():\n    {setup}\n    assert {owner}.eligible(9) == 1\n    assert {other}.eligible(5) == 1\n\ndef test_good():\n    {setup}\n    assert {owner}.eligible(9) == 1\n    assert {owner}.eligible(5) == 1\n"
+            ),
+        )?;
+        let output = analyze_change(&scratch, LanguageId::Python)?;
+        let [finding] = output.findings.as_slice() else {
+            return Err(format!("expected one finding: {setup}"));
+        };
+        assert_eq!(finding.class, ripr::ExposureClass::Exposed, "{setup}");
+        assert_eq!(
+            finding.headline_related_test().map(|row| row.name.as_str()),
+            Some("test_good"),
+            "{setup}"
         );
     }
     Ok(())
