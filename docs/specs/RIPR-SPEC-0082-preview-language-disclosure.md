@@ -212,6 +212,20 @@ transcript remains observational evidence, not proof that all controls ran.
 Outside GitHub Actions, absent GitHub identifiers use a unique fixture filename,
 including in other CI environments; this does not create a GitHub artifact receipt.
 
+### Unparsed unchanged test files
+
+A test file outside the diff that the Python or TypeScript/JavaScript parser
+refuses contributes no tests (#21360). When its text calls the owner of a
+classified finding (`fee(` or `.fee(`, not a `def` or `function`
+declaration), the adapter emits one `language_scope_unsupported` limitation,
+detail prefix `unchanged_test_file_unparsed`, naming the file and the
+parser's reason; the outcome becomes `partial_with_limitations`. A broken test
+file that calls no finding's owner, and a broken production file outside the
+diff, change nothing. Classes and exit codes do not change. This mirrors the
+Rust `rust_lexical_test_index_partial` rule. The call check is textual: it can
+name a file whose call belongs to a different function of the same name, which
+only costs completeness, never a credit.
+
 ### Three honesty cases
 
 When a diff returns `limited_partial_scope`, enabled Python and
@@ -260,6 +274,13 @@ Not-enabled (default) case:
 ```
 Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
+
+When no `languages.enabled` list is set, project detection made the choice, and
+one paragraph after the note says so (#17738): it names the project files and
+source directories detection looks for at the root, read from the lists
+detection itself uses, and that it found none. Beside a root `Cargo.toml` the
+`package.json` clause names only `src/`, as detection does. An explicit list
+prints no such paragraph: the edit below the note already names the list.
 
 The note names the language by its display name (`TypeScript`,
 `JavaScript`, `Python`, `Perl`, owned by `LanguageId::display_name`) and
