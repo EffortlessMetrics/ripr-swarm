@@ -2401,7 +2401,8 @@ would. Such an assertion is a pin when:
    typed as the same text bound by a `let` would be. Its own text may hold
    dots (`V { name: "".to_string() }.f()`, `..Default::default()`), which are
    not the method call's (#21996). A receiver that holds a dot and calls a
-   function of the owner's name refuses, and so does one in parentheses.
+   function of the owner's name as `name(` refuses, and so does one in
+   parentheses.
 3. (#9074) The condition may instead be one plain identifier (optionally negated by
    one `!`) that the test binds once with an immutable `let` to a complete
    owner call, read under the same binding rules as `assert_eq!(binding, true)`
