@@ -186,6 +186,16 @@ fn validate_ledger(raw: RawExceptionLedger, display: &str) -> Result<ExceptionLe
             DueReview::Fail
         }
     };
+    // #21197: `status = "final"` is the switch for final enforcement. Any
+    // other spelling (`"Final"`, a typo) used to load as a ledger that is not
+    // final, so the enforcement the author asked for was silently off.
+    if let Some(status) = raw.status.as_deref()
+        && !matches!(status, "active" | "final")
+    {
+        violations.push(format!(
+            "status = `{status}` is not supported (expected `active` or `final`)"
+        ));
+    }
     if let Some(updated) = raw.updated.as_deref()
         && !is_iso_date(updated)
     {
