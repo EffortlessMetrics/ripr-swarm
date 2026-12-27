@@ -95,5 +95,7 @@ pub(crate) fn validate_inline_region_edit(
 }
 
 pub(super) fn source_digest(source: &str) -> String {
-    format!("{:x}", Sha256::digest(source.as_bytes()))
+    // The index holds the file as ripr reads it; a caller may hold the disk's.
+    let read = crate::analysis::syntax::text_as_read(source);
+    format!("{:x}", Sha256::digest(read.as_bytes()))
 }
