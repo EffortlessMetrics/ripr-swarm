@@ -398,3 +398,30 @@ fn other_letters_and_line_ends_keep_the_reading() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #22251: a no-break space beside the owner's name does not hide a check
+/// ripr did not read, and the same space inside a comment hides nothing.
+#[test]
+fn a_wide_space_in_code_keeps_the_class() -> Result<(), String> {
+    let unread = |space: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\nconst verify = expect;\nit(\"\u{e9}\", () => {{ expect(f(0)).toBe(0); verify({space}f(3)).toBe(9); }});\n"
+        ))
+    };
+    assert_class(
+        &[
+            ("an ASCII space", &FACTOR, unread(" ")),
+            ("a no-break space", &FACTOR, unread("\u{a0}")),
+            ("an ideographic space", &FACTOR, unread("\u{3000}")),
+            ("a zero-width no-break space", &FACTOR, unread("\u{feff}")),
+        ],
+        "exposed",
+    )?;
+    let commented = file(
+        "import { f } from \"./m\";\n// a\u{a0}b\nit(\"c\", () => { expect(f(0)).toBe(0); });\n",
+    );
+    assert_class(
+        &[("a no-break space in a comment", &FACTOR, commented)],
+        "weakly_exposed",
+    )
+}

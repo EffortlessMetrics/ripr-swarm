@@ -28,7 +28,7 @@ pub(super) fn owner_call_left_unread(
     lines: &[usize],
 ) -> bool {
     let code = ts_mask_keeping_byte_offsets(source);
-    if code.len() != source.len() {
+    if code.len() != source.len() || code.chars().any(is_wide_space) {
         return true;
     }
     let imports = import_spans(&code);
@@ -45,6 +45,12 @@ pub(super) fn owner_call_left_unread(
                 && !only_holds_the_value(&code, at, at + name.len())
         })
     })
+}
+
+/// White space in JavaScript that `identifier_offsets` takes for a letter, so
+/// a name beside it goes unseen.
+fn is_wide_space(c: char) -> bool {
+    !c.is_ascii() && (c.is_whitespace() || c == '\u{feff}')
 }
 
 /// `true` when one of the `expected` sides reads a value that the file binds

@@ -4575,7 +4575,7 @@ tells the versions apart, with both results.
 The reading covers literals, operators, arrays, objects, defaults, `const`
 and `let` locals, `if`, and other functions and constants of the same file,
 over ASCII text. Other letters elsewhere in the test file, and Windows line ends,
-change nothing (#22251). In the test it follows locals, module constants and table
+change nothing (#22251); a non-ASCII space in its code ends the reading. In the test it follows locals, module constants and table
 rows. Everything else ends the reading and the class stays as it was: a
 built-in function or method, a template, a spread, a destructured name, a
 loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module

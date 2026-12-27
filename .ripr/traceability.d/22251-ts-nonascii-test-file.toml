@@ -3,4 +3,5 @@
 id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_unseen_change.rs::other_letters_and_line_ends_keep_the_reading",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_wide_space_in_code_keeps_the_class",
 ]
