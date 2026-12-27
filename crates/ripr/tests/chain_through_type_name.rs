@@ -317,7 +317,8 @@ fn a_method_on_a_value_of_unread_type_is_not_reached() -> Result<(), String> {
 /// file's root it is the workspace's for a test module with `use super::*`.
 #[test]
 fn a_prelude_name_outside_the_types_module_is_the_standard_type() -> Result<(), String> {
-    let own = "pub mod own {\n    pub struct String(pub u32);\n    impl String {\n        pub fn with_capacity(x: u32) -> u32 {\n            crate::inner(x)\n        }\n    }\n}\n";
+    let own_file = "pub struct String(pub u32);\nimpl String {\n    pub fn with_capacity(x: u32) -> u32 {\n        crate::inner(x)\n    }\n}\n";
+    let own = format!("pub mod own {{\n{own_file}}}\n");
     let standard = "pub fn entry(x: usize) -> usize {\n    String::with_capacity(x).len()\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn empty() {\n        assert_eq!(entry(2), 0);\n    }\n}\n";
     assert!(!one_file("prelude", format!("{INNER}{own}{standard}"))?);
     let root = "pub struct String(pub u32);\nimpl String {\n    pub fn with_capacity(x: u32) -> u32 {\n        inner(x)\n    }\n}\n";
@@ -325,8 +326,25 @@ fn a_prelude_name_outside_the_types_module_is_the_standard_type() -> Result<(), 
     let seen = format!("#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}");
     assert!(one_file("at_root", format!("{INNER}{root}{seen}"))?);
     let apart = "mod apart {\n    use crate::own::String;\n    fn _f(_: String) {}\n}\n";
-    let split = format!("{INNER}{own}{apart}{standard}");
-    assert!(!one_file("imported_elsewhere", split)?);
+    let heads = [
+        (apart, false),
+        ("use crate::own::String as Own;\n", false),
+        (
+            "#[cfg(feature = \"off\")]\nuse crate::own::String;\n",
+            false,
+        ),
+        ("use crate::own::String;\n", true),
+    ];
+    for (at, (head, seen)) in heads.iter().enumerate() {
+        let files = [
+            (
+                "src/lib.rs",
+                format!("pub mod own;\n{head}{INNER}{standard}"),
+            ),
+            ("src/own.rs", own_file.to_string()),
+        ];
+        assert_eq!(reached(&format!("import_{at}"), &files)?, *seen, "{head}");
+    }
     Ok(())
 }
 
@@ -397,6 +415,7 @@ fn a_call_that_does_not_run_with_the_caller_is_not_followed() -> Result<(), Stri
     for (at, (tail, runs)) in [
         ("move || Self::inner(x)", false),
         ("return Box::new(move || Self::inner(x));", false),
+        ("Box::pin(async move { Self::inner(x) })", false),
         ("(move || Self::inner(x))()", true),
     ]
     .iter()

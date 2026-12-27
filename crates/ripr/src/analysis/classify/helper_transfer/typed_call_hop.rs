@@ -244,7 +244,7 @@ fn is_bound_and_not_run(node: &SyntaxNode) -> bool {
             let callee = callee.syntax().text().to_string();
             matches!(
                 callee.as_str(),
-                "Some" | "Ok" | "Box::new" | "Rc::new" | "Arc::new"
+                "Some" | "Ok" | "Box::new" | "Box::pin" | "Rc::new" | "Arc::new"
             )
         }),
         Some(expr) => matches!(

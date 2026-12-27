@@ -174,11 +174,9 @@ fn every_module_sees_own_type(source: &str, ty: &str) -> bool {
     let named = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == ty);
     let imported = file
         .items()
-        .filter_map(|item| match item {
-            ast::Item::Use(import) => import.use_tree(),
-            _ => None,
-        })
-        .filter(|tree| super::super::contains_as_whole_word(&tree.syntax().text().to_string(), ty))
+        .filter(|item| matches!(item, ast::Item::Use(_)) && !has_cfg_attribute(item.syntax()))
+        .flat_map(|item| flattened_use_paths(&item.syntax().text().to_string()))
+        .filter(|import| import.alias.is_none() && import.path.rsplit("::").next() == Some(ty))
         .count();
     let declared = file
         .items()
