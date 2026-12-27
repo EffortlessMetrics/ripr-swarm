@@ -927,18 +927,18 @@ takes this limit instead when a test gets the value this way.
 Known limits, where the rule may withhold a real gap: a condition or `cfg!`
 inside the owner that the test's input or build never meets; a length or range
 that is empty only at run time or through an expression (`take(1 - 1)`,
-`0..=LOW`); the far end of a `chain` collected into a `Result` or `Option` that
-stops before it; a function a macro generates under the same name; a feature
-set on the `mod name;` line of a file, on a module around the method, or by a
-`cfg_attr` in its body; an `async` function whose future is never awaited; a
-test that ends early through a macro of its own or `process::exit`; an
-assertion that stands below the call but above the use; a type with its own
-`nth`, `nth_back` or `fold` under adapters that choose between them and `next`
-(`step_by(2).find(..)`, `skip(2).take(5).count()`); a second impl for `&T`; a
-type that a `use other::*` or a `path` dependency brings from outside the
-repository; a value replaced through `std::mem::replace` or whose receiver was
-given another value; and a collection of the workspace that ignores the items
-it is given.
+`0..=LOW`), or because a `skip` passes the last item; the far end of a `chain`
+collected into a `Result` or `Option` that stops before it; a function a macro
+generates under the same name; a feature set on the `mod name;` line of a file,
+on a module around the method, or by a `cfg_attr` in its body; an `async`
+function whose future is never awaited; a test that ends early through a macro
+of its own or `process::exit`; an assertion that stands below the call but
+above the use; a type with its own `nth`, `nth_back` or `fold` under adapters
+that choose between them and `next` (`step_by(2).find(..)`,
+`skip(2).take(5).count()`); a second impl for `&T`; a type that a `use
+other::*` or a `path` dependency brings from outside the repository; a value
+replaced through `std::mem::replace` or whose receiver was given another value;
+and a collection of the workspace that ignores the items it is given.
 
 It may also keep a gap for a line that a test does run: when a `take` or `zip`
 after a `chain` does reach its far end, when a `Vec` is collected from a type
