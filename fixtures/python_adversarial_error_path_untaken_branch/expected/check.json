@@ -60,8 +60,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise KeyError(\"empty\")","line":3}
       ],
-      "evidence": ["owner: parse", "owner_kind: function", "missing_discriminator: raises KeyError matching \"empty\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_parseint.py", "suggested_test_name: test_parse_ok", "suggested_test_node_id: tests/test_parseint.py::test_parse_ok", "suggested_verify_command: python -m pytest tests/test_parseint.py::test_parse_ok", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parse_ok)", "test_verify_command: python -m pytest tests/test_parseint.py::test_parse_ok (test_parse_ok)", "related_test_relation: syntactic_call (test_parse_ok)", "test_oracle_shape: no_error_path_relevant_assertion (test_parse_ok)"],
-      "missing": ["Related Python test reaches `parse`, but its assertions observe a different behavior (strongest: `exact_value`) and none observes the changed error path; add or strengthen a focused assertion for the exact exception type/message."],
+      "evidence": ["owner: parse", "owner_kind: function", "missing_discriminator: raises KeyError matching \"empty\"", "suggested_repair_action: add_new_test", "suggested_test_file: tests/test_parseint.py", "suggested_test_name: test_parse_ok", "suggested_verify_command: python -m pytest tests/test_parseint.py", "suggested_verify_command_confidence: high", "suggested_test_location_reason: add a new test: no related test checks an exception", "test_framework: pytest (test_parse_ok)", "test_verify_command: python -m pytest tests/test_parseint.py::test_parse_ok (test_parse_ok)", "related_test_relation: syntactic_call (test_parse_ok)", "test_oracle_shape: no_error_path_relevant_assertion (test_parse_ok)", "suggested_new_test_beside: test_parse_ok"],
+      "missing": ["Related Python test reaches `parse`, but its assertions observe a different behavior (strongest: `exact_value`) and none observes the changed error path; add a test with a focused assertion for the exact exception type/message."],
       "assertion_texts": {
       },
       "activation": {
@@ -100,8 +100,7 @@
       "repair_placement": {
         "suggested_test_file": "tests/test_parseint.py",
         "suggested_test_name": "test_parse_ok",
-        "suggested_test_node_id": "tests/test_parseint.py::test_parse_ok",
-        "verify_command": "python -m pytest tests/test_parseint.py::test_parse_ok",
+        "verify_command": "python -m pytest tests/test_parseint.py",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -111,20 +110,19 @@
         "language": "python",
         "language_status": "preview",
         "authority_boundary": "preview_advisory_only",
-        "repair_action": "strengthen_existing_test",
+        "repair_action": "add_new_test",
         "changed_owner": "parse",
         "changed_behavior": "exception_path changed at src/parseint.py:3: `raise KeyError(\"empty\")`",
         "current_test_evidence": "tests/test_parseint.py:4 test_parse_ok currently has oracle_strength=unknown, oracle_kind=exact_value: assert parse(\"42\") == 42",
         "missing_discriminator": "raises KeyError matching \"empty\"",
-        "recommended_test_shape": "Add a pytest exception assertion for `raises KeyError matching \"empty\"`.",
+        "recommended_test_shape": "Add a new test with a pytest exception assertion for `raises KeyError matching \"empty\"`. Put it beside `test_parse_ok` and call `parse` so that it raises; leave `test_parse_ok` as it is.",
         "suggested_assertion": "with pytest.raises(KeyError, match=\"empty\"): ...",
         "suggested_location": {
           "test_file": "tests/test_parseint.py",
-          "test_name": "test_parse_ok",
-          "pytest_node_id": "tests/test_parseint.py::test_parse_ok"
+          "test_name": "test_parse_ok"
          },
         "verify": {
-          "command": "python -m pytest tests/test_parseint.py::test_parse_ok",
+          "command": "python -m pytest tests/test_parseint.py",
           "confidence": "high"
          },
         "receipt": {
@@ -138,8 +136,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "unknown",
-      "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises KeyError matching \"empty\"`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises KeyError matching \"empty\"`.",
+      "recommended_next_step": "Python preview: no test ripr found checks an exception from `parse`; add a new test beside `test_parse_ok` that calls it so that it raises, with an exception assertion for the missing check `raises KeyError matching \"empty\"`.",
+      "suggested_next_action": "Python preview: no test ripr found checks an exception from `parse`; add a new test beside `test_parse_ok` that calls it so that it raises, with an exception assertion for the missing check `raises KeyError matching \"empty\"`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

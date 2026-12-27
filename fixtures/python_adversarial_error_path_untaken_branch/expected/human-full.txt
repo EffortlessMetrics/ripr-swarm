@@ -48,27 +48,26 @@ Evidence
   - related test tests/test_parseint.py:4 test_parse_ok uses exact value oracle, not graded against this probe: assert parse("42") == 42; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Related Python test reaches `parse`, but its assertions observe a different behavior (strongest: `exact_value`) and none observes the changed error path; add or strengthen a focused assertion for the exact exception type/message
+  - Related Python test reaches `parse`, but its assertions observe a different behavior (strongest: `exact_value`) and none observes the changed error path; add a test with a focused assertion for the exact exception type/message
   - missing discriminator raises KeyError matching "empty": changed Python exception at line 3 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exception assertion for the missing check `raises KeyError matching "empty"`
+  Python preview: no test ripr found checks an exception from `parse`; add a new test beside `test_parse_ok` that calls it so that it raises, with an exception assertion for the missing check `raises KeyError matching "empty"`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
   canonical gap: gap:python:src/parseint.py:parse:exception_path:error_path:keyerror_empty
   authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
+  repair action: add_new_test
   changed owner: parse
   changed behavior: exception_path changed at src/parseint.py:3: `raise KeyError("empty")`
   current test evidence: tests/test_parseint.py:4 test_parse_ok currently has oracle_strength=unknown, oracle_kind=exact_value: assert parse("42") == 42
   missing discriminator: raises KeyError matching "empty"
-  recommended test shape: Add a pytest exception assertion for `raises KeyError matching "empty"`.
+  recommended test shape: Add a new test with a pytest exception assertion for `raises KeyError matching "empty"`. Put it beside `test_parse_ok` and call `parse` so that it raises; leave `test_parse_ok` as it is.
   suggested assertion: with pytest.raises(KeyError, match="empty"): ...
   suggested file: tests/test_parseint.py
-  suggested test: test_parse_ok
-  pytest node: tests/test_parseint.py::test_parse_ok
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_error_path_untaken_branch/input && python -m pytest tests/test_parseint.py::test_parse_ok)
+  add a new test beside: test_parse_ok
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_error_path_untaken_branch/input && python -m pytest tests/test_parseint.py)
   verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
@@ -85,4 +84,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_adversarial_error_path_untaken_branch/input --diff <cwd>/fixtures/python_adversarial_error_path_untaken_branch/diff.patch --mode fast probe:src_parseint.py:python_preview:0f645328
   ripr context --root <cwd>/fixtures/python_adversarial_error_path_untaken_branch/input --diff <cwd>/fixtures/python_adversarial_error_path_untaken_branch/diff.patch --mode fast --at probe:src_parseint.py:python_preview:0f645328
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
