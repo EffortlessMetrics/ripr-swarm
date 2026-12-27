@@ -4274,7 +4274,11 @@ that function on the inputs that the related assertions write. The finding reads
   path, and a whole module handed on by CommonJS (`module.exports =
   require("./g")`, `exports.u = require("./g")`). Credit stays, wrongly at
   times, for a caller that the test mocks, and where the callers are too many
-  to follow. Rule 18 asks this last question too;
+  to follow. A test file that only runs the caller (`g(5);`) and checks nothing
+  it names does not count, and neither does one that replaces the owner's module
+  with a mock that cannot reach the original. A relative path names the one file it leads to, also where others
+  share its name. Rule 18 asks this last question too, except beside a tested
+  caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without
   that argument or member is such an input. A rewrite that changes no result

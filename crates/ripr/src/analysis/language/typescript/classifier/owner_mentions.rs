@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, is_ident_byte, normalized_path,
-    ts_mask_literals_and_comments,
+    ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments,
 };
 
 mod callers;
@@ -45,7 +45,7 @@ pub(super) struct Read<'a> {
 /// and a value the test holds (`const r = f(1)`, `const run = () => f(1)`)
 /// when every use of the name that holds it is inside one of `reads`.
 pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read<'_>]) -> bool {
-    let code = ts_mask_literals_and_comments(source);
+    let code = ts_mask_keeping_byte_offsets(source);
     if code.len() != source.len() {
         return true;
     }
@@ -134,13 +134,119 @@ pub(super) fn another_test_may_run_owner(
         match given {
             callers::Given::Unread => true,
             callers::Given::Names(names) => match reads {
-                None => !names.is_empty(),
+                None => {
+                    !names.is_empty()
+                        && !only_runs(text, &names)
+                        && !replaces_module(owner, &path, text, sources)
+                }
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     owner_call_left_unread(text, &names, reads)
                 }
             },
         }
+    })
+}
+
+/// `true` when `source` calls `names` only in statements that drop the value
+/// (`g(5);`) and holds nothing else that could notice what they did: beside
+/// them stand only imports and the words of a test that names nothing
+/// (`expect(1 + 1).toBe(2)`). The reading of tested callers (#21048) leaves
+/// such a test out too.
+fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
+    const TEST_WORDS: [&str; 11] = [
+        "describe", "suite", "it", "test", "expect", "async", "await", "not", "true", "false",
+        "null",
+    ];
+    let code = ts_mask_keeping_byte_offsets(source);
+    let mut harmless: Vec<Range<usize>> = import_spans(&code)
+        .into_iter()
+        .map(|(start, end)| start..end)
+        .collect();
+    for name in names {
+        for at in identifier_offsets(&code, name) {
+            if harmless.iter().any(|span| span.contains(&at)) {
+                continue;
+            }
+            let (Some(before), Some(after)) = (code.get(..at), code.get(at + name.len()..)) else {
+                return false;
+            };
+            let before = before.trim_end();
+            let before = before.strip_suffix("await").unwrap_or(before).trim_end();
+            let is_statement = before.ends_with(['{', '}', ';'])
+                && after.starts_with('(')
+                && ends_its_expression(after);
+            match after_brackets(after) {
+                Some(rest) if is_statement => harmless.push(at..code.len() - rest.len()),
+                _ => return false,
+            }
+        }
+    }
+    let mut start = None;
+    code.char_indices()
+        .chain([(code.len(), ' ')])
+        .all(|(at, found)| {
+            if found.is_alphanumeric() || matches!(found, '_' | '$') {
+                start.get_or_insert(at);
+                return true;
+            }
+            let Some(from) = start.take() else {
+                return true;
+            };
+            let word = code.get(from..at).unwrap_or_default();
+            let is_matcher =
+                word.starts_with("to") && code.get(..from).is_some_and(|text| text.ends_with('.'));
+            is_matcher
+                || word.starts_with(|c: char| c.is_ascii_digit())
+                || TEST_WORDS.contains(&word)
+                || harmless.iter().any(|span| span.contains(&from))
+        })
+}
+
+/// `true` when the test file at `path` replaces the module of `owner` for
+/// everything it loads: `vi.mock("./m", () => ({ f: () => 1 }))`. A factory
+/// that can reach the original, and a manual mock beside the module, may
+/// still run the owner.
+fn replaces_module(
+    owner: &TypeScriptOwner,
+    path: &str,
+    source: &str,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    if ["Actual", "Original", "nmock", "resetModules", "__mocks__"]
+        .iter()
+        .any(|word| source.contains(word))
+    {
+        return false;
+    }
+    let code = ts_mask_keeping_byte_offsets(source);
+    let has_manual_mock = || {
+        sources.keys().any(|path| {
+            path.file_stem() == owner.file.file_stem()
+                && path.iter().any(|part| part == "__mocks__")
+        })
+    };
+    ["vi.mock(", "jest.mock("].iter().any(|call| {
+        code.match_indices(call).any(|(at, _)| {
+            let at_margin = at == 0 || code.get(..at).is_some_and(|text| text.ends_with('\n'));
+            let argument = source
+                .get(at + call.len()..)
+                .unwrap_or_default()
+                .trim_start();
+            let Some(quote) = argument.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+                return false;
+            };
+            let Some((target, rest)) = argument.get(1..).and_then(|text| text.split_once(quote))
+            else {
+                return false;
+            };
+            let rest = rest.trim_start();
+            let is_whole = match rest.strip_prefix(',') {
+                Some(factory) => factory.trim_start().starts_with("()"),
+                None => rest.starts_with(')') && !has_manual_mock(),
+            };
+            at_margin && is_whole && callers::leads_to(Path::new(path), target, &owner.file)
+        })
     })
 }
 

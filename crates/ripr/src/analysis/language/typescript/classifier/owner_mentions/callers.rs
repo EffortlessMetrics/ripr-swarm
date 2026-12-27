@@ -34,6 +34,7 @@ pub(super) enum Given {
 pub(super) struct HandedOn<'a> {
     files: Vec<HandedFile>,
     by_stem: HashMap<String, Vec<usize>>,
+    places: HashSet<String>,
     packages: LocalPackages<'a>,
 }
 
@@ -49,15 +50,11 @@ struct HandedFile {
     unread: bool,
 }
 
-/// What one file gained and has not yet handed on.
-struct Gain {
-    at: usize,
-    names: Vec<String>,
-}
-
 /// One source text and what this reader asks of it, each worked out once.
 struct Text<'a> {
     raw: &'a str,
+    /// The places of every file of the workspace (`place_of_file`).
+    places: &'a HashSet<String>,
     known: Rc<CallerText>,
 }
 
@@ -72,6 +69,8 @@ pub(crate) struct CallerText {
 /// A line that names a path or a package.
 struct Load {
     stems: BTreeSet<String>,
+    /// The files it loads by a relative path.
+    relative: Vec<Relative>,
     /// The local names of the default export or the whole module, `default`
     /// where it has none.
     whole: Vec<String>,
@@ -82,14 +81,34 @@ struct Load {
     passes_as: Option<String>,
 }
 
+/// `"../orders/service"`, which names one file however many others share the
+/// last part of its path.
+struct Relative {
+    /// `./src/orders/service`, seen from the root of the workspace.
+    places: Vec<String>,
+    /// Its last part, for a path that leads to no file that was read.
+    stems: BTreeSet<String>,
+}
+
 impl Load {
-    fn is_of(&self, stems: &[String]) -> bool {
-        stems.iter().any(|stem| self.stems.contains(stem.as_str()))
+    /// What may stand for a loaded file in `HandedFile::stems`.
+    fn keys<'t>(&'t self, places: &'t HashSet<String>) -> impl Iterator<Item = &'t String> {
+        let relative = self.relative.iter().flat_map(move |load| {
+            let is_known = load.places.iter().any(|place| places.contains(place));
+            let exact = load.places.iter().filter(move |_| is_known);
+            exact.chain(load.stems.iter().filter(move |_| !is_known))
+        });
+        self.stems.iter().chain(relative)
     }
 }
 
 impl<'a> Text<'a> {
-    fn new(path: &Path, raw: &'a str, packages: &LocalPackages<'_>) -> Self {
+    fn new(
+        path: &Path,
+        raw: &'a str,
+        packages: &LocalPackages<'_>,
+        places: &'a HashSet<String>,
+    ) -> Self {
         let mut hasher = DefaultHasher::new();
         raw.hash(&mut hasher);
         let key = (packages.digest(), path.to_path_buf(), hasher.finish());
@@ -100,7 +119,7 @@ impl<'a> Text<'a> {
                 words: OnceCell::new(),
             })
         });
-        Self { raw, known }
+        Self { raw, places, known }
     }
 
     fn read_loads(path: &Path, raw: &str, packages: &LocalPackages<'_>) -> Vec<Load> {
@@ -116,15 +135,17 @@ impl<'a> Text<'a> {
             if binds {
                 open = Some(start);
             }
-            let mut stems = loaded_stems(line);
+            let (mut stems, relative) = loaded_by_path(path, line);
             stems.extend(packages.loaded_by(path, line));
-            if !stems.is_empty() {
+            if !stems.is_empty() || !relative.is_empty() {
                 let head = if binds || start.starts_with('}') || above.ends_with('=') {
                     open
                 } else {
                     None
                 };
-                loads.push(read_load(stems, head));
+                let mut load = read_load(stems, head);
+                load.relative = relative;
+                loads.push(load);
             }
             above = line.trim_end();
         }
@@ -148,7 +169,10 @@ impl<'a> Text<'a> {
     }
 
     fn loads_of<'t>(&'t self, stems: &'t [String]) -> impl Iterator<Item = &'t Load> {
-        self.known.loads.iter().filter(|load| load.is_of(stems))
+        self.known
+            .loads
+            .iter()
+            .filter(|load| load.keys(self.places).any(|key| stems.contains(key)))
     }
 
     /// The local names under which it uses the default export, or the whole
@@ -171,6 +195,7 @@ impl<'a> Text<'a> {
 fn read_load(stems: BTreeSet<String>, head: Option<&str>) -> Load {
     let mut load = Load {
         stems,
+        relative: Vec::new(),
         whole: Vec::new(),
         passes_all: false,
         passes_as: None,
@@ -222,30 +247,44 @@ impl<'a> HandedOn<'a> {
             alias_map,
             known: RefCell::default(),
         };
+        let places: HashSet<String> = sources
+            .keys()
+            .chain([&owner.file])
+            .flat_map(|path| places_of_file(path))
+            .collect();
         let mut loaders: Vec<(&PathBuf, Text<'_>)> = sources
             .iter()
             .filter(|(path, _)| {
-                **path != owner.file && !super::super::super::discovery::is_test_file(path)
+                **path == owner.file || !super::super::super::discovery::is_test_file(path)
             })
-            .map(|(path, text)| (path, Text::new(path, text, &packages)))
+            .map(|(path, text)| (path, Text::new(path, text, &packages, &places)))
             .collect();
         loaders.sort_unstable_by_key(|(path, _)| *path);
         let mut takers: HashMap<&str, Vec<usize>> = HashMap::new();
         for (at, (_, text)) in loaders.iter().enumerate() {
-            for stem in text.known.loads.iter().flat_map(|load| &load.stems) {
+            for stem in text.known.loads.iter().flat_map(|load| load.keys(&places)) {
                 takers.entry(stem).or_default().push(at);
             }
         }
-        // The owner's module stands first, then every loader in order.
-        let mut files: Vec<HandedFile> = vec![HandedFile {
-            stems: names_of_file(&owner.file),
-            ..HandedFile::default()
-        }];
-        files.extend(loaders.iter().map(|(path, _)| HandedFile {
-            stems: names_of_file(path),
-            ..HandedFile::default()
-        }));
-        let module = files.first_mut()?;
+        let mut files: Vec<HandedFile> = loaders
+            .iter()
+            .map(|(path, _)| HandedFile {
+                stems: names_of_file(path),
+                ..HandedFile::default()
+            })
+            .collect();
+        let own_at = loaders
+            .iter()
+            .position(|(path, _)| **path == owner.file)
+            .unwrap_or(files.len());
+        if own_at == files.len() {
+            // Its text was not read, so it loads nothing here.
+            files.push(HandedFile {
+                stems: names_of_file(&owner.file),
+                ..HandedFile::default()
+            });
+        }
+        let module = files.get_mut(own_at)?;
         let own = vec![owner.name.clone()];
         let gained = match sources.get(&owner.file) {
             Some(text) => module.take_names(&ts_mask_literals_and_comments(text), own, &[]),
@@ -254,13 +293,14 @@ impl<'a> HandedOn<'a> {
                 own
             }
         };
-        let mut open = VecDeque::from([Gain {
-            at: 0,
-            names: gained,
-        }]);
+        // The files that gained something and have not yet handed it on. A
+        // barrel that waits collects what each of its modules gains.
+        let mut open = VecDeque::from([own_at]);
+        let mut waiting: HashMap<usize, Vec<String>> = HashMap::from([(own_at, gained)]);
         let mut reads = 0usize;
-        while let Some(gain) = open.pop_front() {
-            let given = files.get(gain.at)?;
+        while let Some(from) = open.pop_front() {
+            let gained = waiting.remove(&from)?;
+            let given = files.get(from)?;
             let (stems, by_default, unread) = (given.stems.clone(), given.by_default, given.unread);
             let by_path: BTreeSet<usize> = stems
                 .iter()
@@ -269,7 +309,7 @@ impl<'a> HandedOn<'a> {
                 .copied()
                 .collect();
             for at in by_path {
-                if at + 1 == gain.at {
+                if at == from {
                     continue;
                 }
                 reads += 1;
@@ -277,11 +317,10 @@ impl<'a> HandedOn<'a> {
                     return None;
                 }
                 let (_, text) = loaders.get(at)?;
-                let file = files.get_mut(at + 1)?;
+                let file = files.get_mut(at)?;
                 let before = (file.by_default, file.unread);
                 let whole = text.whole_module_names(&stems);
-                let mut taken: Vec<String> = gain
-                    .names
+                let mut taken: Vec<String> = gained
                     .iter()
                     .filter(|name| !file.names.contains(*name) && text.words().contains(*name))
                     .cloned()
@@ -292,7 +331,7 @@ impl<'a> HandedOn<'a> {
                     taken.extend(whole.iter().filter(|name| *name != "default").cloned());
                 }
                 file.unread |= unread;
-                if !gain.names.is_empty() {
+                if !gained.is_empty() {
                     let passed = whole
                         .iter()
                         .filter(|name| *name != "default" && is_passed_on(text.code(), name));
@@ -304,14 +343,20 @@ impl<'a> HandedOn<'a> {
                 }
                 let mut names = file.take_names(text.code(), taken, &whole);
                 if text.loads_of(&stems).any(|load| load.passes_all) {
-                    for name in &gain.names {
+                    for name in &gained {
                         if file.names.insert(name.clone()) {
                             names.push(name.clone());
                         }
                     }
                 }
                 if !names.is_empty() || before != (file.by_default, file.unread) {
-                    open.push_back(Gain { at: at + 1, names });
+                    waiting
+                        .entry(at)
+                        .or_insert_with(|| {
+                            open.push_back(at);
+                            Vec::new()
+                        })
+                        .extend(names);
                 }
             }
         }
@@ -326,18 +371,19 @@ impl<'a> HandedOn<'a> {
         Some(Self {
             files,
             by_stem,
+            places,
             packages,
         })
     }
 
     /// Every name in `text` that a file it loads gives it.
     pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
-        let text = Text::new(path, text, &self.packages);
+        let text = Text::new(path, text, &self.packages, &self.places);
         let loaded: BTreeSet<usize> = text
             .known
             .loads
             .iter()
-            .flat_map(|load| &load.stems)
+            .flat_map(|load| load.keys(&self.places))
             .filter_map(|stem| self.by_stem.get(stem))
             .flatten()
             .copied()
@@ -484,8 +530,67 @@ fn is_only_a_key(text: &Text<'_>, name: &str) -> bool {
         })
 }
 
+/// `./src/orders/service`, and for an index file also its directory. The dot
+/// keeps it apart from a name that is no path.
+fn places_of_file(path: &Path) -> Vec<String> {
+    let path = normalized_path(path);
+    let bare = without_source_ending(&path);
+    let mut places = vec![format!("./{bare}")];
+    if let Some(directory) = bare.strip_suffix("index")
+        && (directory.is_empty() || directory.ends_with('/'))
+    {
+        places.push(format!("./{}", directory.trim_end_matches('/')));
+    }
+    places
+}
+
+fn without_source_ending(path: &str) -> &str {
+    let bare = path.rsplit_once('.').map_or(path, |(bare, _)| bare);
+    if is_source_name(path) { bare } else { path }
+}
+
+/// Whether the relative path `target` names `module` in `file`.
+pub(super) fn leads_to(file: &Path, target: &str, module: &Path) -> bool {
+    let own = places_of_file(module);
+    target.starts_with('.')
+        && places_of_relative(file, target)
+            .iter()
+            .any(|place| own.contains(place))
+}
+
+/// The places that the relative path `target` may name in `file`: with its
+/// ending taken for one (`./g.js`) and for a part of the name (`./g.service`).
+/// Empty when it leaves the workspace or is only worked out as it runs.
+fn places_of_relative(file: &Path, target: &str) -> Vec<String> {
+    let file = normalized_path(file);
+    let mut parts: Vec<&str> = file.split('/').collect();
+    parts.pop();
+    if target.contains(['$', '?', '#', '\\']) || file.starts_with('/') {
+        return Vec::new();
+    }
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Vec::new();
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    let whole = format!("./{}", parts.join("/"));
+    let bare = without_source_ending(&whole).to_string();
+    let mut places = vec![whole];
+    if places.first() != Some(&bare) {
+        places.push(bare);
+    }
+    places
+}
+
 fn names_of_file(path: &Path) -> Vec<String> {
     let mut names = module_stems(path);
+    names.extend(places_of_file(path));
     let path = normalized_path(path);
     names.push("/".to_string());
     names.extend(
@@ -591,7 +696,8 @@ fn declaration_around(code: &str, at: usize) -> Around {
                 let rest = rest.trim_start().trim_start_matches(".exports");
                 return match rest.strip_prefix('.').and_then(first_word) {
                     Some(name) => declared(vec![name], by_default),
-                    None => declared(Vec::new(), true),
+                    // `module.exports = { g: (n) => f(n) }` also gives `g`.
+                    None => exported_object(rest).unwrap_or_else(|| declared(Vec::new(), true)),
                 };
             }
             // `impl = (n) => f(n)`.
@@ -607,6 +713,44 @@ fn declaration_around(code: &str, at: usize) -> Around {
             }
         }
     }
+}
+
+/// For `= { a, g: (n) => ` before a use, the member it stands in: `g`. `None`
+/// when no object literal is assigned.
+fn exported_object(assigned: &str) -> Option<Around> {
+    let literal = assigned.trim_start().strip_prefix('=')?;
+    let inside = literal.trim_start().strip_prefix('{')?;
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (at, found) in inside.match_indices(['(', ')', '[', ']', '{', '}', ',']) {
+        match found {
+            "(" | "[" | "{" => depth += 1,
+            "," if depth == 0 => start = at + 1,
+            "," => {}
+            // The literal ended before the use.
+            _ if depth == 0 => return None,
+            _ => depth -= 1,
+        }
+    }
+    let mut member = inside.get(start..).unwrap_or_default().trim_start();
+    for modifier in ["async ", "get ", "set "] {
+        member = member.strip_prefix(modifier).unwrap_or(member).trim_start();
+    }
+    let member = member.trim_start_matches('*');
+    // `{ f }` gives the use its own name, and `{ ...f }` none.
+    let names = if member.is_empty() || member.starts_with("...") {
+        Vec::new()
+    } else {
+        match first_word(member) {
+            Some(name) => vec![name],
+            // `[key]: f`
+            None => return Some(Around::Unnamed),
+        }
+    };
+    Some(Around::Declared {
+        names,
+        by_default: true,
+    })
 }
 
 /// The names that `a = 1, { b, c: d } = ..` declares, every one of them.
@@ -761,8 +905,11 @@ fn is_loaded_at(line: &str, quote: usize) -> bool {
 /// The last part of every path that `text` quotes, with and without what
 /// follows each dot. A bare word is a
 /// path only where one is loaded: `import { g } from "g"`; `g.ts` always is. A type import runs nothing.
-fn loaded_stems(text: &str) -> BTreeSet<String> {
+/// A relative path that is loaded comes apart from those, with the places it
+/// leads to from `file`.
+fn loaded_by_path(file: &Path, text: &str) -> (BTreeSet<String>, Vec<Relative>) {
     let mut stems = BTreeSet::new();
+    let mut relative = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
         if ["import type ", "export type "]
@@ -771,6 +918,7 @@ fn loaded_stems(text: &str) -> BTreeSet<String> {
         {
             continue;
         }
+        let mut opened = None;
         let mut start = None;
         let mut in_path = false;
         for (at, found) in line.match_indices(['\'', '"', '`', '/']) {
@@ -782,17 +930,37 @@ fn loaded_stems(text: &str) -> BTreeSet<String> {
                     || is_loaded_at(line, at - part.len() - 1)
                     || is_source_name(part))
             {
-                stems.insert(part.to_string());
-                stems.extend(
+                let mut last = BTreeSet::from([part.to_string()]);
+                last.extend(
                     part.match_indices('.')
                         .filter_map(|(dot, _)| part.get(..dot))
                         .filter(|stem| !stem.is_empty())
                         .map(String::from),
                 );
+                let places = opened
+                    .filter(|&quote| is_loaded_at(line, quote))
+                    .and_then(|quote| line.get(quote + 1..at))
+                    .filter(|path| {
+                        matches!(*path, "." | "..")
+                            || path.starts_with("./")
+                            || path.starts_with("../")
+                    })
+                    .map_or_else(Vec::new, |path| places_of_relative(file, path));
+                if places.is_empty() {
+                    stems.extend(last);
+                } else {
+                    relative.push(Relative {
+                        places,
+                        stems: last,
+                    });
+                }
+            }
+            if found.starts_with(QUOTES) {
+                opened = Some(at);
             }
             start = Some(at + 1);
             in_path = found == "/";
         }
     }
-    stems
+    (stems, relative)
 }
