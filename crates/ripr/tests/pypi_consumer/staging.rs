@@ -45,8 +45,10 @@ where
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let last_error =
-            format!("{what} failed with status {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        let last_error = format!(
+            "{what} failed with status {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status.code()
+        );
         if current < max_attempts && transient_download_drop(&stderr, &stdout) {
             continue;
         }
