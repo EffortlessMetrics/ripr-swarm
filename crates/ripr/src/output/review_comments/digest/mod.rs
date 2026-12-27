@@ -8,9 +8,7 @@ pub(crate) use classification::{
     row_behavior, row_location, unlisted_count,
 };
 
-use classification::{
-    anchored_gap_card, cap_omitted_findings, limitation_placement, offers_no_test, rows,
-};
+use classification::{anchored_gap_card, limitation_placement, offers_no_test, rows};
 use serde_json::Value;
 
 /// What the report says about whether its analysis finished.
@@ -98,7 +96,6 @@ impl<'a> ReviewDigest<'a> {
             cap_omitted: classification::cap_omitted_findings(report),
             limited: changed_limitations(report).collect(),
             bounded: bounded_report(report),
-            cap_omitted: cap_omitted_findings(report),
             complete: completeness == Completeness::Complete,
             completeness,
             gap_ledger: gap_cards,
@@ -166,17 +163,6 @@ impl<'a> ReviewDigest<'a> {
             Completeness::Unreadable => notes.push("The analysis report is unreadable for this revision, so this is not a clean result.".into()),
         }
         notes
-    }
-
-    /// The count of listed weak spots. When the report stopped early it is
-    /// what the report lists, not the total (#20325).
-    pub(crate) fn changed_spots(&self) -> String {
-        let count = self.changed.len();
-        format!(
-            "{}{count} changed-behavior {}",
-            if self.bounded { "At least " } else { "" },
-            if count == 1 { "spot" } else { "spots" }
-        )
     }
 
     /// The sentence for changed-line cards with no test to suggest, or none
