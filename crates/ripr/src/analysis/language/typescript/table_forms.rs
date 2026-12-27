@@ -266,7 +266,7 @@ impl Forms<'_> {
             || repeated
             || !below.trim().is_empty()
             || !tail.trim().is_empty()
-            || cells.len() % keys.len() != 0
+            || !cells.len().is_multiple_of(keys.len())
         {
             return None;
         }
