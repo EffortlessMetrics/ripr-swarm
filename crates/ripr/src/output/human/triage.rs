@@ -16,6 +16,7 @@ use crate::domain::{
     current_command_platform, select_canonical_next_action,
 };
 use crate::output::count_noun::count_noun;
+use crate::output::gap_order::is_unexplained_no_path;
 use crate::output::path::display_path;
 use crate::output::preview_actionability::{
     preview_actionability_for, repo_scope_no_repair_reason,
@@ -291,6 +292,10 @@ impl HumanTriageState {
 /// The plain `State:` words for a top gap whose reach the evidence does not
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
+
+/// The plain `State:` words for a selected line with no test path and no named
+/// limit (`output::gap_order`, #21212).
+const NO_PATH_GAP_LABEL: &str = "a possible test gap (no test path found)";
 
 /// The finding `Start here` names, chosen from findings the caller has already
 /// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
@@ -597,6 +602,13 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if triage.state == HumanTriageState::StaticLimited
+            && triage.selected.is_some_and(is_unexplained_no_path)
+        {
+            // #21212: such a line leads because it is the likeliest real gap,
+            // so the words must not call it undecided. The state id is
+            // unchanged.
+            NO_PATH_GAP_LABEL
         } else {
             triage.state.plain_label()
         }
@@ -3038,6 +3050,10 @@ struct TriageRank<'a> {
     shadowed: u8,
     /// 1 for a preview-language finding.
     preview: u8,
+    /// #21212: 0 for a stable `no_static_path` finding without a named limit
+    /// (`output::gap_order`), ahead of a printed route and of the evidence
+    /// keys: those mark lines a test is already linked to.
+    not_unexplained_no_path: u8,
     /// 0 for a non-exposed finding with a printable repair route, the shared
     /// static-limited tier, or the class rank.
     repair: u8,
@@ -3119,6 +3135,7 @@ fn triage_rank<'a>(
         role: role_rank,
         shadowed: shadowed_rank,
         preview: preview_rank,
+        not_unexplained_no_path: u8::from(!is_unexplained_no_path(finding)),
         repair: repair_rank,
         untied: u8::from(untied),
         no_possible_gap: u8::from(

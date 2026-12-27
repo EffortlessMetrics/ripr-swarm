@@ -2069,6 +2069,64 @@ fn start_here_does_not_rank_a_name_token_link_as_a_related_test() {
     );
 }
 
+/// #21212: a line with no test path and no named limit leads a routed weak
+/// gap with better evidence. Each condition is needed: with a named limit, in
+/// a preview language or as a base-side row the weak gap keeps the lead.
+#[test]
+fn start_here_leads_with_an_unexplained_no_path_line() {
+    let mut weak = finding_at(
+        "finding:weak",
+        "src/a_analysis.rs",
+        ExposureClass::WeaklyExposed,
+    );
+    weak.recommended_next_step = Some("strengthen the assertion".to_string());
+    weak.confidence = 0.9;
+    assert!(has_ranked_repair_route(&weak));
+    let mut no_path = finding_at(
+        "finding:no-path",
+        "src/z_provider.rs",
+        ExposureClass::NoStaticPath,
+    );
+    no_path.confidence = 0.3;
+    let selected = |no_path: &Finding| {
+        let output = test_output(vec![weak.clone(), no_path.clone()]);
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        triage.selected.map(|finding| finding.id.clone())
+    };
+    assert_eq!(selected(&no_path).as_deref(), Some("finding:no-path"));
+    let rendered = |finding: &Finding| {
+        let output = test_output(vec![finding.clone()]);
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        assert_eq!(triage.state, HumanTriageState::StaticLimited);
+        let mut out = String::new();
+        render_human_triage(
+            &mut out,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        out
+    };
+    let named = "State: a possible test gap (no test path found)";
+    assert!(rendered(&no_path).contains(named));
+
+    let mut limited = no_path.clone();
+    limited.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    assert_eq!(selected(&limited).as_deref(), Some("finding:weak"));
+    assert!(!rendered(&limited).contains(named));
+
+    let mut base_side = no_path.clone();
+    base_side.source_currentness = SourceCurrentness::BaseDeleted;
+    assert_eq!(selected(&base_side).as_deref(), Some("finding:weak"));
+
+    let mut preview = no_path;
+    preview.language = Some(LanguageId::Python);
+    preview.language_status = Some(LanguageStatus::Preview);
+    assert_eq!(selected(&preview).as_deref(), Some("finding:weak"));
+}
+
 /// #14266 item 2: static-limited findings share one tier, so the
 /// evidence keys still order them among themselves. A `no_static_path`
 /// finding sorts first by path, is listed first and has the better class
@@ -2081,6 +2139,7 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
         ExposureClass::NoStaticPath,
     );
     no_path.recommended_next_step = Some("Tests cannot close this limitation".to_string());
+    no_path.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
     let mut unknown = finding_at(
         "finding:unknown-with-gap",
         "src/z_impls.rs",
@@ -2152,12 +2211,11 @@ fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
         Some("finding:limited-weak")
     );
 
-    // Control: `no_static_path` names no gap either, so between it and the
-    // unknown the evidence keys still decide.
+    // Control: `no_static_path` behind a named limit names no gap either, so
+    // between it and the unknown the evidence keys still decide.
     let mut no_path = weak;
     no_path.id = "finding:no-path".to_string();
     no_path.class = ExposureClass::NoStaticPath;
-    no_path.static_limit_kind = None;
     let output = test_output(vec![no_path, unclassified]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(
@@ -3143,9 +3201,10 @@ fn unreferenced_owner_is_a_top_gap_not_a_static_limit() {
 }
 
 /// #14919 review: an unreferenced owner prints no repair route, so its
-/// advisory next step must not lift it over a gap whose route prints.
+/// advisory next step does not count as one. It still leads a routed gap,
+/// because it is an unexplained `no_static_path` line (#21212).
 #[test]
-fn unreferenced_owner_ranks_behind_a_routed_gap() {
+fn unreferenced_owner_leads_a_routed_gap_without_a_route() {
     let mut unreferenced = unreferenced_owner_finding("finding:unreferenced");
     unreferenced.recommended_next_step = Some("add a test that calls levy".to_string());
     unreferenced.confidence = 0.9;
@@ -3158,11 +3217,11 @@ fn unreferenced_owner_ranks_behind_a_routed_gap() {
     routed.confidence = 0.3;
     assert!(!has_ranked_repair_route(&unreferenced));
     assert!(has_ranked_repair_route(&routed));
-    let output = test_output(vec![unreferenced, routed]);
+    let output = test_output(vec![routed, unreferenced]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(
         triage.selected.map(|finding| finding.id.as_str()),
-        Some("finding:routed")
+        Some("finding:unreferenced")
     );
 }
 
@@ -3249,7 +3308,7 @@ fn untied_weak_finding(id: &str, file: &str) -> Finding {
 
 /// #19531: a strong-but-untied weak finding is listed first (and sorts first
 /// by path) yet an unmarked weak gap leads `Start here` over it; it still
-/// leads `no_static_path`, a static unknown and `exposed`.
+/// leads a limited `no_static_path`, a static unknown and `exposed`.
 #[test]
 fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     let selected = |findings: Vec<Finding>| {
@@ -3278,8 +3337,10 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
 
+    let mut no_path = finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath);
+    no_path.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
     let (id, _) = selected(vec![
-        finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath),
+        no_path,
         untied(),
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));

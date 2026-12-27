@@ -1260,8 +1260,8 @@ fn agent_brief_selector_uses_default_limit_when_zero_is_requested() {
 #[test]
 fn agent_brief_grip_priority_matches_spec_order() {
     let priorities = [
-        (SeamGripClass::WeaklyGripped, 0),
-        (SeamGripClass::Ungripped, 1),
+        (SeamGripClass::Ungripped, 0),
+        (SeamGripClass::WeaklyGripped, 1),
         (SeamGripClass::ReachableUnrevealed, 2),
         (SeamGripClass::ActivationUnknown, 3),
         (SeamGripClass::PropagationUnknown, 4),

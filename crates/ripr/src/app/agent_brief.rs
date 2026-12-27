@@ -1263,9 +1263,12 @@ fn why_now_sort_priority(why_now: &AgentBriefWhyNow) -> u8 {
 
 fn grip_priority(class: SeamGripClass) -> u8 {
     match class {
-        SeamGripClass::WeaklyGripped => 0,
-        SeamGripClass::Ungripped => 1,
-        SeamGripClass::ReachableUnrevealed => 2,
+        // The one order every surface leads with (#21212): 0, 1 and 2.
+        SeamGripClass::Ungripped
+        | SeamGripClass::WeaklyGripped
+        | SeamGripClass::ReachableUnrevealed => {
+            crate::output::gap_order::seam_gap_lead_rank(class).unwrap_or(2)
+        }
         SeamGripClass::ActivationUnknown => 3,
         SeamGripClass::PropagationUnknown => 4,
         SeamGripClass::ObservationUnknown => 5,

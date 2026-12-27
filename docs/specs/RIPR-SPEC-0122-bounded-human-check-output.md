@@ -423,7 +423,10 @@ not a confirmed one: the digest, the full render and the `ripr explain`
 render show a configured `warning` for it as `note` (a configured `off`,
 `info` or `note` is kept), and when it is the selected top gap the
 digest's `State:` line reads `a possible test gap (test reach not confirmed)`. The `top_gap` state id and the next action are
-unchanged. The first-run Evidence legend, explicit `--legend` and the
+unchanged. When the selected finding is a Rust `no_static_path` line without a
+named limit, the line reads `a possible test gap (no test path found)` instead
+of "ripr cannot tell"; the `static_limited` state id, the class and the next
+action are unchanged (#21212). The first-run Evidence legend, explicit `--legend` and the
 `--format human-full` `Terms:` line describe both reached buckets as linked
 to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
@@ -464,7 +467,8 @@ window, the next detail takes its place, and the `N more detail line(s)` count
 covers only the details not shown. Classification, `--format human-full`
 and the machine formats are unchanged.
 
-Start here ranks a finding with a repair route ahead of one without. For a
+After the rule in "Which gap leads" (#21212), Start here ranks a finding with a
+repair route ahead of one without. For a
 stable finding the route is a recommended next step or suggested verify
 command, and only when the finding is not static-limited: a static-limited
 finding (`no_static_path`, the unknown classes, or a named static limit)
@@ -558,7 +562,10 @@ selector is deterministic:
    so the unknown keeps its lead and its limitation headline. A lone
    production unknown, or one whose decisive sibling covers a
    different owner, is likewise not shadowed.
-3. Non-preview findings outrank preview-language findings.
+3. Non-preview findings outrank preview-language findings. Among non-preview
+   findings, a candidate-current `no_static_path` finding without a named
+   static limit leads (#21212, "Which gap leads" below), with or without a
+   repair route.
 4. Non-exposed findings with repair routes outrank findings without repair
    routes. A static-limited finding counts as having no repair route, matching
    the route the screen prints, and all static-limited findings share one tier
@@ -592,6 +599,33 @@ unknown keeps its lead over a decisive test-file finding, and when every
 probe is unknown the selected unknown still yields the `static_limited`
 state. Classification is unchanged; only the selection order moves
 (#9346).
+
+#### Which gap leads
+
+A Rust `no_static_path` finding that is candidate-current and carries no
+`static_limit_kind` is an unexplained missing path: ripr sees no test reach the
+line and names no reason it might have missed one. It leads the other findings
+of its file role (#21212, `output::gap_order::is_unexplained_no_path`) in
+`Start here`, the editor's shared lead, the hidden rows, the findings kept under
+the JSON byte budget and the canonical next action. `ripr pilot`, the agent
+brief and the pull request comments apply the seam form: they withhold seams
+with a named limit, then rank `ungripped` first (RIPR-SPEC-0237).
+
+The rule is measured. Changed lines of published releases were edited one at a
+time and each package's own tests were run; a line is a real gap when the tests
+still pass with it broken. In the first round (129 Rust releases) 38 of 45
+unexplained lines were real gaps, against 21 of 70 `no_static_path` lines with a
+named limit, 98 of 278 weak lines and 34 of 83 unrevealed ones. The rule was then
+checked on crates not used to find it. It changed the first finding in 107 of 800
+releases, and 69 of those, from 58 crates, could be scored: the new first line
+was a real gap and the old one was not 24 times, the reverse 6 times. The
+line the rule puts first was a real gap in 55 of 69 cases.
+
+Two wider orders were measured and not adopted. Putting every `no_static_path`
+finding first gained 2 of 78 changes on the held-out half, turned 35 of 83 Rust
+first screens from "a test gap" into "ripr cannot tell" and halved the offered
+repair starts. Putting weak before unrevealed gained nothing. Python and
+JavaScript showed no reliable gain, so preview languages keep their order.
 
 The selected finding's `Next step` is never truncated, because the guidance
 ends with its remedy (#4323). Text within the digest line budget stays on one
@@ -1788,7 +1822,7 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
 - `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
 - `crates/ripr/src/output/human/tests.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
-- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads a limited `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
 - `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
 - `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
 - `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
@@ -1900,6 +1934,7 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_ranks_a_group_by_its_best_member`
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
+- `crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line` (#21212)
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_window_discloses_only_a_real_tail`

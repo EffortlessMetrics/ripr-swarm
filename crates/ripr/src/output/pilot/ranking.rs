@@ -3,6 +3,7 @@ use crate::analysis::seams::SeamGripClass;
 use crate::config::RiprConfig;
 use crate::output::agent_seam_packets::suggested_assertion_for_classified_seam;
 use crate::output::evidence_record::is_static_limited;
+use crate::output::gap_order::seam_gap_lead_rank;
 use crate::output::path::display_path;
 use crate::output::pilot::PilotCurrentChange;
 use crate::output::pilot::commands::has_repair_route;
@@ -196,7 +197,8 @@ pub(super) fn counts_as_withheld_static_limitation(entry: &ClassifiedSeam) -> bo
         || (class_rank(entry.class).is_some() && is_static_limited(entry))
 }
 
-/// Pilot ranks gap classes only. A class that names a static limitation
+/// Pilot ranks gap classes only, in the shared lead order
+/// (`output::gap_order`, #21212). A class that names a static limitation
 /// (`SeamGripClass::is_static_limitation`: `opaque` and the `*_unknown`
 /// classes) is withheld from the ranking and counted by
 /// [`withheld_static_limitations`] instead, so pilot never offers a seam
@@ -204,22 +206,7 @@ pub(super) fn counts_as_withheld_static_limitation(entry: &ClassifiedSeam) -> bo
 /// Gap-class seams that [`is_static_limited`] marks as static limitations
 /// are withheld the same way.
 fn class_rank(class: SeamGripClass) -> Option<u8> {
-    if class.is_static_limitation() {
-        return None;
-    }
-    Some(match class {
-        SeamGripClass::WeaklyGripped => 0,
-        SeamGripClass::Ungripped => 1,
-        SeamGripClass::ReachableUnrevealed => 2,
-        SeamGripClass::ActivationUnknown
-        | SeamGripClass::PropagationUnknown
-        | SeamGripClass::ObservationUnknown
-        | SeamGripClass::DiscriminationUnknown
-        | SeamGripClass::Opaque
-        | SeamGripClass::StronglyGripped
-        | SeamGripClass::Intentional
-        | SeamGripClass::Suppressed => return None,
-    })
+    seam_gap_lead_rank(class)
 }
 
 fn bool_rank(value: bool) -> u8 {

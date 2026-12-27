@@ -474,9 +474,12 @@ fn property_mentions_respect_known_package_boundaries() -> Result<(), String> {
             assert!(!human.contains(plain_action), "{name}: {human}");
             assert!(!human.contains(named_action), "{name}: {human}");
         } else {
-            assert!(human.contains(
+            // #21212: `no_static_path` without a named limit is a possible gap.
+            assert!(human.contains(if limited {
                 "State: ripr cannot tell from reading the code whether tests would notice this"
-            ));
+            } else {
+                "State: a possible test gap (no test path found)"
+            }));
             assert_eq!(human.contains(plain_action), !limited, "{name}: {human}");
             assert_eq!(human.contains(named_action), limited, "{name}: {human}");
         }

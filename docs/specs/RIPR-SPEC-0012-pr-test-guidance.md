@@ -314,8 +314,8 @@ Rank candidate comments by:
 3. missing discriminator exists;
 4. suggested assertion exists;
 5. related test exists;
-6. seam class priority: `weakly_gripped`, `ungripped`,
-   `reachable_unrevealed`, then unknown-stage classes;
+6. seam class priority: `ungripped`, `weakly_gripped`,
+   `reachable_unrevealed` (RIPR-SPEC-0122 "Which gap leads", #21212), then unknown-stage classes;
 7. stable tie-break: path, line, seam ID.
 
 Default caps:
