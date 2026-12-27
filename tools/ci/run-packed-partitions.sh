@@ -105,7 +105,8 @@ if [[ "${1:-}" == enter ]]; then
   [[ $$ == 1 ]]
   # An inherited host session appears as SID 0 here. Child cleanup needs a visible session.
   /usr/bin/python3 -I -c 'import os, sys; sys.exit(os.getsid(0) != 1 or os.getpgrp() != 1)'
-  (IFS= read -r _ < "$RIPR_READER_SCRATCH/$1.stop"; exit 143) &
+  # A stop message and EOF both mean that this reader must terminate.
+  (IFS= read -r _ < "$RIPR_READER_SCRATCH/$1.stop" || true; exit 143) &
   if [[ "$2" == probe ]]; then trap '' TERM; fi
   # Namespace setup can leave TERM ignored. Restore it for both readers below PID 1.
   /usr/bin/env --default-signal=TERM /bin/bash tools/ci/run-packed-partitions.sh worker "$1" "$2" &

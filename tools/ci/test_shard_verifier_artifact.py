@@ -615,9 +615,39 @@ esac
         self.env["RIPR_PACKED_LIST_CONFIG"] = str(tool)
 
 
+class PackedInputs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("packed", SCRIPT.with_name("packed-nextest.py"))
+        cls.packed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.packed)
+
+    def test_digest_includes_the_last_partial_block(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "product"
+            for data in (b"", bytes(range(256)) * 4096 + b"tail"):
+                path.write_bytes(data)
+                self.assertEqual(self.packed.digest(path), hashlib.sha256(data).hexdigest())
+
+    def test_workspace_manifest_names_are_exact(self):
+        for name, root in (("ripr", "crates/ripr"), ("xtask", "xtask")):
+            manifest = Path.cwd() / root / "Cargo.toml"
+            alias = manifest.parent / ".." / manifest.parent.name / manifest.name
+            self.assertEqual(alias.resolve(), manifest.resolve())
+            graph = {"packages": [{"id": "local", "name": name, "manifest_path": str(alias)}]}
+            if name == "ripr":
+                with self.assertRaisesRegex(ValueError, "one workspace ripr"):
+                    self.packed.workspace_ripr(graph)
+            else:
+                with self.assertRaisesRegex(ValueError, "one xtask package"):
+                    self.packed.check_driver(graph, None, {"driver": {}})
+
+
 class PackedNextest(PackedProductFixture):
     def setUp(self):
-        self.checkout(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.checkout(Path(scratch.name).resolve())
 
     def test_evidence_uses_issued_package_without_another_build(self):
         root = self.calls.parent
@@ -981,6 +1011,17 @@ class PackedPartitionReceipts(PackedProductFixture):
     def test_namespace_init_opens_a_visible_session_before_the_worker(self):
         self.assertIn("/usr/bin/env -i /usr/bin/setsid /bin/bash tools/ci/run-packed-partitions.sh enter", self.launcher)
         self.assertLess(self.launcher.index("os.getsid(0) != 1"), self.launcher.index("run-packed-partitions.sh worker"))
+
+    def test_stop_reader_reports_termination_on_message_or_eof(self):
+        watcher, = [line for line in self.launcher.splitlines() if "read -r" in line and "$1.stop" in line]
+        with tempfile.TemporaryDirectory() as scratch:
+            for message in ("stop\n", ""):
+                # Replay exactly what read sees on a stop or a closed pipe.
+                (Path(scratch) / "1.stop").write_text(message)
+                result = subprocess.run(["bash", "-euc", watcher + '\nwait "$!"', "enter", "1"],
+                                        env=dict(os.environ, RIPR_READER_SCRATCH=scratch),
+                                        timeout=5, capture_output=True)
+                self.assertEqual(result.returncode, 143, (message, result.stderr))
 
     def test_launcher_reaps_cached_reader_statuses(self):
         reap = self.launcher[self.launcher.index("  failed=0"):self.launcher.index("  if [[ $1 == probe ]]")]

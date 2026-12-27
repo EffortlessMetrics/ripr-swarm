@@ -28,8 +28,11 @@ def require(value, message):
 
 
 def digest(path):
+    hasher = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while chunk := stream.read(256 * 1024):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def output(*args):
