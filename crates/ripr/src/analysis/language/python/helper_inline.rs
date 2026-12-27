@@ -119,17 +119,9 @@ fn finish(_source: &str, rewritten: String) -> String {
 /// attribute writer that names its target in a string is read: a helper's own
 /// name in such a string is a mention `helpers` refuses.
 fn file_rebinds_dynamically(source: &str, body: &[Stmt]) -> bool {
-    if [
-        "globals(",
-        "exec(",
-        "eval(",
-        "import *",
-        "__getattr__",
-        "__getattribute__",
-        "__dict__",
-    ]
-    .iter()
-    .any(|needle| source.contains(needle))
+    if ["globals(", "exec(", "eval(", "import *", "__getattr__"]
+        .iter()
+        .any(|needle| source.contains(needle))
     {
         return true;
     }
@@ -289,6 +281,8 @@ fn parameter_names(args: &ast::Arguments) -> impl Iterator<Item = String> + '_ {
 /// `None` when a `match` binds names this does not read.
 fn names_bound_by(body: &[Stmt]) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
+    // A comprehension binds its targets in a scope of its own.
+    let mut own: Vec<(usize, usize)> = Vec::new();
     let mut readable = true;
     visit_statements(body, &mut |stmt| {
         match stmt {
@@ -311,11 +305,21 @@ fn names_bound_by(body: &[Stmt]) -> Option<BTreeSet<String>> {
             _ => {}
         }
         visit_statement_exprs(stmt, &mut |expr| {
-            if let Expr::Name(name) = expr
-                && !matches!(name.ctx, ExprContext::Load)
-            {
-                names.insert(name.id.to_string());
-            }
+            let generators = match expr {
+                Expr::ListComp(list) => list.generators.as_slice(),
+                Expr::SetComp(set) => set.generators.as_slice(),
+                Expr::DictComp(dict) => dict.generators.as_slice(),
+                Expr::GeneratorExp(generator) => generator.generators.as_slice(),
+                Expr::Name(name) if !matches!(name.ctx, ExprContext::Load) => {
+                    let (start, end) = span(name);
+                    if !own.iter().any(|(from, to)| *from <= start && end <= *to) {
+                        names.insert(name.id.to_string());
+                    }
+                    return;
+                }
+                _ => return,
+            };
+            own.extend(generators.iter().map(|part| span(&part.target)));
         });
     });
     readable.then_some(names)

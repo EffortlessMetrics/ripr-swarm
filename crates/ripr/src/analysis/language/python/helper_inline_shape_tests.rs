@@ -93,7 +93,7 @@ fn a_name_bound_for_the_next_statement_is_folded_into_it() -> Result<(), String>
         (
             "def verify(size, want):\n    out = total(size) + 1\n    assert out * 2 == want\n",
             "def test_total():\n    verify(0, 4)\n",
-            "assert (total(0) + 1) * 2 == 4",
+            "out = total(0) + 1; assert out * 2 == 4",
         ),
         // Read twice: kept, once for the test.
         (
@@ -338,7 +338,7 @@ fn a_method_helper_needs_its_own_object() -> Result<(), String> {
 }
 
 #[test]
-fn a_helper_of_several_calls_and_a_folded_number_are_written_whole() -> Result<(), String> {
+fn a_helper_of_several_calls_or_bindings_is_written_whole() -> Result<(), String> {
     check(&[
         (
             &format!("{PLAIN}\n\ndef outer():\n    verify(5, False)\n    verify(0, False)\n"),
@@ -348,24 +348,102 @@ fn a_helper_of_several_calls_and_a_folded_number_are_written_whole() -> Result<(
         (
             "def verify(size, want):\n    out = size\n    assert out.bit_length() == want\n    assert total(size)\n",
             "def test_total():\n    verify(5, 3)\n",
-            "assert (5).bit_length() == 3; assert total(5)",
+            "out = 5; assert out.bit_length() == 3; assert total(5)",
         ),
         (
             "def verify(run, size, want):\n    assert run(size) == want\n",
             "def test_total():\n    verify(total, 0, False)\n",
             "assert total(0) == False",
         ),
-        // A chain of bindings keeps all but its last.
+        // A chain of bindings stays as it is.
         (
             "def verify(size, want):\n    out = total(size)\n    text = out[0]\n    assert text == want\n",
             "def test_total():\n    verify(0, 'a')\n",
-            "out = total(0); assert out[0] == 'a'",
+            "out = total(0); text = out[0]; assert text == 'a'",
         ),
         // The next line's parenthesis is not this name's call.
         (
             &format!("{PLAIN}\n\nfrom other import verify\n(1)\n"),
             "def test_total():\n    verify(0, False)\n",
             "verify(0, False)",
+        ),
+    ])
+}
+
+/// `total(size) // 10` can hide a change of `total(size)`: the test reads as
+/// its own two statements do, with the binding kept.
+#[test]
+fn a_value_computed_from_a_result_keeps_its_binding() -> Result<(), String> {
+    let test = "def test_total():\n    verify(0, 1)\n";
+    for value in [
+        "total(size) // 10",
+        "round(total(size), -1)",
+        "str(total(size))[0]",
+        "total(size) and 'yes'",
+        "total(size) if want else want",
+        "[total(size), 3][1]",
+    ] {
+        let source = module(
+            &format!("def verify(size, want):\n    out = {value}\n    assert out == want\n"),
+            test,
+        );
+        let kept = value.replace("size", "0").replace("want", "1");
+        assert_eq!(
+            body_after(&source)?,
+            format!("out = {kept}; assert out == 1"),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String> {
+    let helper = "def verify(size, extra):\n    assert total(size) == False\n    assert extra\n";
+    for value in ["{**None}", "{[]: 1}", "{key}", "nope", "[nope]"] {
+        let line = format!("verify(0, {value})");
+        let test = format!(
+            "def test_total():\n    key = []\n    with raises(Exception):\n        {line}\n"
+        );
+        check(&[(
+            helper,
+            &test,
+            &format!("key = []|with raises(Exception):|{line}"),
+        )])?;
+    }
+    check(&[
+        (
+            helper,
+            "def test_total():\n    size = 0\n    with self.subTest():\n        verify(size, [size])\n",
+            "size = 0|with self.subTest():|assert total(size) == False; assert [size]",
+        ),
+        // The message is built for a failed assert only.
+        (
+            "def verify(size, extra):\n    assert total(size) == False, extra\n",
+            "def test_total():\n    verify(0, Item(1))\n",
+            "verify(0, Item(1))",
+        ),
+    ])
+}
+
+#[test]
+fn an_unrelated_class_or_comprehension_leaves_the_helper_readable() -> Result<(), String> {
+    let fake = "class Fake:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n";
+    check(&[
+        (
+            &format!("{fake}\n\n{PLAIN}"),
+            "def test_total():\n    verify(0, False)\n",
+            "assert total(0) == False",
+        ),
+        (
+            PLAIN,
+            "def test_total():\n    verify(0, False)\n    assert [total for total in (1,)] == [1]\n",
+            "assert total(0) == False|assert [total for total in (1,)] == [1]",
+        ),
+        (
+            "",
+            "class TestTotal:\n    def setup_method(self):\n        self.__dict__.update(MORE)\n\n    def verify(self, size):\n        assert total(size)\n\n    def test_total(self):\n        self.verify(0)\n",
+            "self.verify(0)",
         ),
     ])
 }
