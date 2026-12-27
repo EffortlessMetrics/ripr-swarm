@@ -615,7 +615,8 @@ fn boundary_evidence_from_test_calls(
                         true
                     })
                 && walk.is_none()
-                && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
+                && (moved_end.is_some()
+                    || !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound))
                 && (split_off_boundary
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
                         && !later_rebinding::only_after_the_condition(source, owner, line_text)))

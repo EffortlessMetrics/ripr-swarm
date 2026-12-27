@@ -12,6 +12,7 @@ tests = [
   "crates/ripr/tests/python_patch_of_another_function.rs::an_elif_range_is_not_credited",
   "crates/ripr/tests/python_patch_of_another_function.rs::only_a_call_on_the_moved_end_notices_a_moved_range",
   "crates/ripr/tests/python_patch_of_another_function.rs::a_converted_argument_keeps_its_place_and_any_other_rebinding_does_not",
+  "crates/ripr/tests/python_patch_of_another_function.rs::an_end_or_a_conversion_that_only_looks_right_is_not_credited",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/boundary/chained_comparison.rs",
@@ -25,6 +26,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs::an_owner_found_through_a_replaced_name_stays_limited",
   "crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs::a_method_outside_the_built_in_values_stays_limited",
   "crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs::a_patch_of_what_the_old_version_ran_stays_limited",
+  "crates/ripr/tests/python_patch_of_another_function.rs::a_store_that_hides_what_the_old_version_called_keeps_the_limit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/unrelated_patch.rs",

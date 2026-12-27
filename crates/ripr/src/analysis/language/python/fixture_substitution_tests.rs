@@ -273,6 +273,15 @@ fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
             plain,
             "import pytest\nimport sqlite3\n\nsqlite3.connect = None\nconnect = sqlite3.connect\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    connect(\"x\")\n".to_string(),
         ),
+        // A lambda default and an `except` type run while the file loads.
+        (
+            plain,
+            format!("{store}cached = lambda conn=sqlite3.connect(\"x\"): conn\n"),
+        ),
+        (
+            plain,
+            format!("{store}try:\n    pass\nexcept sqlite3.connect(\"x\"):\n    pass\n"),
+        ),
         // Another module may read the store in any way; a helper does.
         (plain, "import db\n\ndb.LIMIT = 1\n".to_string()),
         (helper, store.to_string()),

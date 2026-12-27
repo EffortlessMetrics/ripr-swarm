@@ -19,11 +19,11 @@ use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::connective_swap::compare;
 use crate::analysis::language::python::module_constants::{
-    PythonModuleConstant, body_bound_names, visit_statements,
+    PythonModuleConstant, body_bound_names, visit_exprs_in_statements, visit_statements,
 };
 use crate::analysis::language::python::related_tests::text_binds_name;
 use crate::analysis::language::python::source_facts::parse_module_result;
-use rustpython_parser::ast::{BoolOp, CmpOp, Constant, Expr, Mod, Stmt, UnaryOp};
+use rustpython_parser::ast::{BoolOp, CmpOp, Constant, Expr, ExprContext, Mod, Stmt, UnaryOp};
 use std::path::Path;
 
 /// Largest magnitude below which `float(n)` is `n` for every integer.
@@ -200,7 +200,8 @@ fn operand(expression: &Expr) -> Option<String> {
 fn number(value: &Constant) -> Option<String> {
     match value {
         Constant::Int(number) => Some(number.to_string()),
-        Constant::Float(number) if number.is_finite() => Some(number.to_string()),
+        // A larger float prints as an integer it may not equal: `1e23`.
+        Constant::Float(number) if number.abs() < EXACT_FLOAT as f64 => Some(number.to_string()),
         _ => None,
     }
 }
@@ -226,11 +227,27 @@ pub(super) fn integer_kept_by_rebinding(source: &str, owner: &PythonOwner, name:
         && bound.iter().filter(|other| *other == name).count() == kept
         && !["int", "float"].into_iter().any(|conversion| {
             text_binds_name(source, conversion)
+                || binds_in_syntax(&module.body, conversion)
                 || owner
                     .parameters
                     .iter()
                     .any(|parameter| parameter.name == conversion)
         })
+}
+
+/// The bindings a line read misses: `int: object = bool`, `int, x = bool, 1`
+/// and a star import.
+fn binds_in_syntax(body: &[Stmt], name: &str) -> bool {
+    let mut binds = false;
+    visit_exprs_in_statements(body, &mut |expr| {
+        binds |= matches!(expr, Expr::Name(node)
+            if node.id.as_str() == name && node.ctx != ExprContext::Load);
+    });
+    visit_statements(body, &mut |statement| {
+        binds |= matches!(statement, Stmt::ImportFrom(import)
+            if import.names.iter().any(|alias| alias.name.as_str() == "*"));
+    });
+    binds
 }
 
 fn converts_in_place(statement: &Stmt, name: &str) -> bool {

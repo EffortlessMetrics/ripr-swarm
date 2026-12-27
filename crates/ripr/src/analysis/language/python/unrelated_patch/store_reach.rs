@@ -28,7 +28,8 @@ pub(in super::super) struct StoreReach<'a> {
     owner: &'a PythonOwner,
     modules: Vec<String>,
     /// Set when the owner runs only code of its own file and that file
-    /// imports nothing that could use a stored library module.
+    /// imports nothing that could use a stored library module, before and
+    /// after the edit: a store can hide what the old version called.
     own_file: Option<OwnFile>,
     /// The names that the owner and the definitions of its file it names
     /// mention. `None` when it can reach any name.
@@ -38,7 +39,11 @@ pub(in super::super) struct StoreReach<'a> {
 }
 
 impl<'a> StoreReach<'a> {
-    pub(in super::super) fn of(owner: &'a PythonOwner, source: &str) -> Self {
+    pub(in super::super) fn of(
+        owner: &'a PythonOwner,
+        source: &str,
+        old_source: Option<&str>,
+    ) -> Self {
         let mut reach = Self {
             owner,
             modules: owner_module_paths(&owner.file),
@@ -52,8 +57,14 @@ impl<'a> StoreReach<'a> {
         let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
             return reach;
         };
-        reach.own_file = OwnFile::read(owner, &module.body)
-            .filter(|_| loud_imports(&module.body).is_some_and(|loud| loud.is_empty()));
+        let quiet = |body: &[Stmt]| loud_imports(body).is_some_and(|loud| loud.is_empty());
+        let old = old_source.and_then(|old| parse_module_result(&owner.file, old).ok());
+        if let Some(Mod::Module(old)) = old
+            && quiet(&module.body)
+            && quiet(&old.body)
+        {
+            reach.own_file = OwnFile::read(owner, &module.body, &old.body);
+        }
         reach.names = reached_names(owner, source, &module.body);
         reach.imports = with_own_imports(&[], &module.body).into_owned();
         reach.imports.retain(|import| {

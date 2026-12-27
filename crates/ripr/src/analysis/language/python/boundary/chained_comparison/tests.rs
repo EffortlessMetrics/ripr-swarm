@@ -101,6 +101,8 @@ fn only_a_conversion_in_place_keeps_an_integer() -> Result<(), String> {
             false,
         ),
         ("    int = round\n    value = int(value)\n", false),
+        ("    int: object = bool\n    value = int(value)\n", false),
+        ("    int, other = bool, 1\n    value = int(value)\n", false),
         (
             "    value = int(value)\n    def inner():\n        nonlocal value\n        value = 3\n    inner()\n",
             false,

@@ -139,7 +139,7 @@ pub(super) const VALUE_METHODS: &[&str] = &[
 /// Visit every expression of `body` that running it can evaluate. The shared
 /// walk leaves out the types of `except` clauses, `case` guards, parameter
 /// annotations and lambda defaults.
-pub(super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+pub(in super::super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
     visit_exprs_in_statements(body, &mut |expr| with_defaults(expr, visit));
     visit_statements(body, &mut |stmt| {
         let left_out: Vec<&Expr> = match stmt {
@@ -229,19 +229,25 @@ fn names_read(owner: &PythonOwner, source: &str, test: &PythonTest) -> Option<BT
     })
 }
 
-/// The owner's file read once for every test: the names it binds, when the
-/// owner keeps to it.
+/// The owner's file read once for every test: the names it binds before and
+/// after the edit, when the owner keeps to it in both versions.
 pub(super) struct OwnFile {
     bound: BTreeSet<String>,
 }
 
 impl OwnFile {
-    pub(super) fn read(owner: &PythonOwner, body: &[Stmt]) -> Option<Self> {
-        let file = File::read(body)?;
-        file.function_stays(&owner.name, &mut Run::default())
-            .then(|| Self {
-                bound: file.bound.into_keys().collect(),
-            })
+    pub(super) fn read(owner: &PythonOwner, body: &[Stmt], old_body: &[Stmt]) -> Option<Self> {
+        let (file, old) = (File::read(body)?, File::read(old_body)?);
+        let stays = |file: &File| file.function_stays(&owner.name, &mut Run::default());
+        // An added function has no old version.
+        let stayed = !old.bound.contains_key(&owner.name) || stays(&old);
+        (stays(&file) && stayed).then(|| Self {
+            bound: file
+                .bound
+                .into_keys()
+                .chain(old.bound.into_keys())
+                .collect(),
+        })
     }
 
     pub(super) fn stays_for(&self, test: &PythonTest) -> bool {

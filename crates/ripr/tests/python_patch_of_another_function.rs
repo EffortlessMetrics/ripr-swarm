@@ -27,6 +27,16 @@ const RANGE: (&str, &str) = ("if not 0 <= value < 10:", "if not 0 <= value <= 10
 
 /// The class and limit of the one finding for `edit` under `tests`.
 fn read(module: &str, edit: (&str, &str), tests: &[&str]) -> Result<(String, String), String> {
+    read_under("", module, edit, tests)
+}
+
+/// [`read`] with a `conftest.py`.
+fn read_under(
+    conftest: &str,
+    module: &str,
+    edit: (&str, &str),
+    tests: &[&str],
+) -> Result<(String, String), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-py-patch-of-another-{}-{}",
@@ -39,11 +49,18 @@ fn read(module: &str, edit: (&str, &str), tests: &[&str]) -> Result<(String, Str
     };
     std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
     write("ripr.toml", "[languages]\nenabled = ['python']\n")?;
+    write("conftest.py", conftest)?;
     write("demo.py", &module.replace("CHECK", edit.1))?;
+    // Beside a store, a test file may import only the changed module.
+    let tools = if conftest.is_empty() {
+        "import pytest\nfrom unittest.mock import patch\n"
+    } else {
+        ""
+    };
     for (index, body) in tests.iter().enumerate() {
         write(
             &format!("tests/test_{index}.py"),
-            &format!("import demo\nimport pytest\nfrom unittest.mock import patch\n\n\n{body}"),
+            &format!("import demo\n{tools}\n\n{body}"),
         )?;
     }
     let at = module
@@ -276,6 +293,50 @@ fn an_integer_a_float_cannot_hold_is_not_on_the_end() -> Result<(), String> {
         );
         let test = format!("def test_words():\n    assert demo.words({end}) == \"9e15\"\n");
         assert_reads(&module, (&edit.0, &edit.1), &[&test], class, "")?;
+    }
+    Ok(())
+}
+
+/// `1e23` is not the integer `10**23`, and `int` may not be the builtin.
+#[test]
+fn an_end_or_a_conversion_that_only_looks_right_is_not_credited() -> Result<(), String> {
+    let far = "def test_words():\n    assert demo.words(100000000000000000000000) == \"1e23\"\n";
+    let edit = ("if not 0 <= value < 1e23:", "if not 0 <= value <= 1e23:");
+    assert_reads(MODULE, edit, &[far], "weakly_exposed", "")?;
+    let near = ("if not 0 <= value < 10.0:", "if not 0 <= value <= 10.0:");
+    assert_reads(MODULE, near, &[ON_THE_END], "exposed", "")?;
+    for step in [
+        "    int: object = bool\n    value = int(value)\n",
+        "    int, other = bool, 1\n    value = int(value)\n",
+    ] {
+        let module = MODULE.replace("    CHECK\n", &format!("{step}    CHECK\n"));
+        assert_reads(&module, RANGE, &[ON_THE_END], "weakly_exposed", "")?;
+    }
+    for top in ["int: object = bool", "from helpers import *"] {
+        let step = "    value = int(value)\n    CHECK\n";
+        let module = format!("{top}\n\n\n{}", MODULE.replace("    CHECK\n", step));
+        assert_reads(&module, RANGE, &[ON_THE_END], "weakly_exposed", "")?;
+    }
+    Ok(())
+}
+
+/// #22047 review: the replaced `sqlite3.connect` answers what the edit now
+/// writes, so both versions pass.
+#[test]
+fn a_store_that_hides_what_the_old_version_called_keeps_the_limit() -> Result<(), String> {
+    let conftest = "import sqlite3\n\nsqlite3.connect = lambda *args: \"th\"\n";
+    let module = "def words(value):\n    CHECK\n";
+    let test = "def test_words():\n    assert demo.words(10) == \"th\"\n";
+    for (old, class, limit) in [
+        ("return \"ht\"", "exposed", ""),
+        (
+            "import sqlite3; return sqlite3.connect(value)",
+            "static_unknown",
+            "mocked_module",
+        ),
+    ] {
+        let found = read_under(conftest, module, (old, "return \"th\""), &[test])?;
+        assert_eq!(found, (class.to_owned(), limit.to_owned()), "{old}");
     }
     Ok(())
 }

@@ -20,6 +20,7 @@ mod answer;
 mod own_file;
 mod store_reach;
 
+pub(super) use own_file::every_expr;
 pub(super) use store_reach::StoreReach;
 
 use super::related_tests::{is_python_identifier_char, owner_module_paths};

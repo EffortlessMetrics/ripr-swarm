@@ -1511,7 +1511,8 @@ This order is the existing behavior and is normative:
      whose only substitutions are `Imported.attr = value` stores does not
      keep the limit when the owner cannot reach any of them (#20401). The
      owner must be a function that runs only code of its own file, builtins
-     and methods of builtin values, called with literals. Every store must be
+     and methods of builtin values, before and after the edit, called with
+     literals. Every store must be
      on `sqlite3`, `socket`, `smtplib`, `ftplib` or `webbrowser`. Because a
      stored attribute can also decide whether the test runs (a fixture that
      skips when a connection fails), nothing else may read it: the test file,
@@ -2115,7 +2116,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     comparison's operands are equal and every other comparison holds: the two
     versions then answer differently. Operands are bare names and numbers.
     A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
-    integer a call passes, up to 2^53. This reading only adds credit to a changed `if`
+    integer a call passes, up to 2^53, unless the file binds `int` or `float`
+    itself or by a star import. A float end is read below 2^53. This reading only adds credit to a changed `if`
     or `while` condition or to the test of an `a if test else b`. With no such call the line keeps the answer it had,
     and so does an `elif`, which an earlier branch may have decided, and any
     other edit of the condition (`or`, a moved number, two changed
