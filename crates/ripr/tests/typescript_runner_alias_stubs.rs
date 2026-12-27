@@ -225,3 +225,166 @@ fn the_finding_names_the_alias_that_replaces_the_module() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// #20900: the manifest maps the package to one file, so the finding must not
+/// send the reader to it. What is missing is a call ripr can follow.
+#[test]
+fn a_resolved_package_import_without_a_call_names_the_call_not_the_manifest() -> Result<(), String>
+{
+    let spec = format!(
+        "{VITEST}import {{ f }} from '@scope/a';\nconst wrap = (g: any) => g;\nit('doubles', () => {{\n  expect(wrap(f)(10)).toBe(20);\n}});\n"
+    );
+    let finding_with = |main: &str| {
+        let manifest = format!(r#"{{"name":"@scope/a","main":"{main}"}}"#);
+        finding_of(
+            "packages/a/src/index.ts",
+            &[
+                ("package.json", ROOT_MANIFEST),
+                ("packages/a/package.json", &manifest),
+                ("packages/b/package.json", r#"{"name":"@scope/b"}"#),
+                ("packages/b/test/b.test.ts", &spec),
+            ],
+        )
+        .map(|finding| finding.to_string())
+    };
+    let resolved = finding_with("src/index.ts")?;
+    assert!(resolved.contains("static_unknown"), "{resolved}");
+    assert!(
+        resolved.contains(
+            "ripr found no call of `f` from `packages/a/src/index` that it can follow in that test"
+        ),
+        "{resolved}"
+    );
+    assert!(!resolved.contains("exactly one source file"), "{resolved}");
+    // Control: a manifest that names no source file is still the cause.
+    let unresolved = finding_with("lib/missing.js")?;
+    assert!(
+        unresolved.contains("does not map it to exactly one source file"),
+        "{unresolved}"
+    );
+    Ok(())
+}
+
+/// The finding for `f` in `packages/a/src/f.ts`, imported by a test of package
+/// `b` through `@scope/a`, whose entry module is `index`.
+fn through_index(index: &str, more: &[(&str, &str)], spec: &str) -> Result<String, String> {
+    let spec = format!("{VITEST}{spec}");
+    let mut files = vec![
+        ("package.json", ROOT_MANIFEST),
+        (
+            "packages/a/package.json",
+            r#"{"name":"@scope/a","main":"src/index.ts"}"#,
+        ),
+        ("packages/a/src/index.ts", index),
+        ("packages/b/package.json", r#"{"name":"@scope/b"}"#),
+        ("packages/b/test/b.test.ts", spec.as_str()),
+    ];
+    files.extend_from_slice(more);
+    finding_of("packages/a/src/f.ts", &files).map(|finding| finding.to_string())
+}
+
+/// A test that already calls the function is never told that no call was found
+/// or to call it. The reason ripr cannot follow the call is left open.
+#[test]
+fn a_resolved_package_import_that_is_called_is_not_told_to_call_it() -> Result<(), String> {
+    let call = "it('f', () => {\n  expect(f(10)).toBe(1);\n});\n";
+    let import = "import { f } from '@scope/a';\n";
+    let reexport = "export { f } from './f';\n";
+    let mocked = format!(
+        "{import}import {{ vi }} from 'vitest';\nvi.mock('../../a/src/f', () => ({{ f: () => 1 }}));\n{call}"
+    );
+    let renamed = mocked
+        .replace("{ f } from", "{ f as run } from")
+        .replace("expect(f(", "expect(run(");
+    let spied = format!(
+        "{import}import * as m from '@scope/a';\nimport {{ vi }} from 'vitest';\nit('f', () => {{\n  vi.spyOn(m, 'f').mockReturnValue(1);\n  expect(f(10)).toBe(1);\n}});\n"
+    );
+    let plain = format!("{import}{call}");
+    let hops: Vec<(String, String)> = (1..=12)
+        .map(|at| {
+            let next = if at == 12 {
+                "./f".to_string()
+            } else {
+                format!("./h{}", at + 1)
+            };
+            (
+                format!("packages/a/src/h{at}.ts"),
+                format!("export {{ f }} from '{next}';\n"),
+            )
+        })
+        .collect();
+    let chain: Vec<(&str, &str)> = hops
+        .iter()
+        .map(|(name, body)| (name.as_str(), body.as_str()))
+        .collect();
+    let other = [("packages/a/src/g.ts", STUB)];
+    for (label, local, index, more, spec) in [
+        ("mocked source", "f", reexport, &[][..], &mocked),
+        ("renamed import", "run", reexport, &[][..], &renamed),
+        ("spied namespace", "f", reexport, &[][..], &spied),
+        (
+            "own unrelated function",
+            "f",
+            "export const f = (x: number): number => 1;\n",
+            &[][..],
+            &plain,
+        ),
+        (
+            "wrapped export",
+            "f",
+            "import { f as real } from './f';\nconst wrap = (g: any) => g;\nexport const f = wrap(real);\n",
+            &[][..],
+            &plain,
+        ),
+        (
+            "clashing stars",
+            "f",
+            "export * from './f';\nexport * from './g';\n",
+            &other[..],
+            &plain,
+        ),
+        (
+            "long chain",
+            "f",
+            "export { f } from './h1';\n",
+            &chain[..],
+            &plain,
+        ),
+    ] {
+        let finding = through_index(index, more, spec)?;
+        let cause = format!(
+            "ripr cannot tell whether the call of `{local}` in that test reaches the changed owner"
+        );
+        assert!(finding.contains("static_unknown"), "{label}: {finding}");
+        assert!(finding.contains(&cause), "{label}: {finding}");
+        for untrue in [
+            "ripr found no call of",
+            "a direct call there",
+            "no resolved test references",
+            "exactly one source file",
+        ] {
+            assert!(
+                !finding.contains(untrue),
+                "{label}: `{untrue}` in {finding}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A default import is named as the test names it, not `default`.
+#[test]
+fn a_resolved_default_import_without_a_call_is_named_by_its_binding() -> Result<(), String> {
+    let finding = through_index(
+        "export { f as default } from './f';\n",
+        &[],
+        "import f from '@scope/a';\nconst wrap = (g: any) => g;\nit('f', () => {\n  expect(wrap(f)(10)).toBe(20);\n});\n",
+    )?;
+    assert!(
+        finding.contains("ripr found no call of `f` from `packages/a/src/index`")
+            && finding.contains("a direct call there, with the real module loaded"),
+        "{finding}"
+    );
+    assert!(!finding.contains("no call of `default`"), "{finding}");
+    Ok(())
+}

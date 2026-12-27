@@ -1,0 +1,8 @@
+# A package import that resolves names the missing call, not the manifest (#20900).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::a_resolved_package_import_without_a_call_names_the_call_not_the_manifest",
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::a_resolved_package_import_that_is_called_is_not_told_to_call_it",
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::a_resolved_default_import_without_a_call_is_named_by_its_binding",
+]
