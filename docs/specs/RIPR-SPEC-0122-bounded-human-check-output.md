@@ -622,9 +622,8 @@ was a real gap and the old one was not 24 times, the reverse 6 times. The
 line the rule puts first was a real gap in 55 of 69 cases.
 
 Two wider orders were measured and not adopted. Putting every `no_static_path`
-finding first gained 2 of 78 changes on the held-out half, turned 35 of 83 Rust
-first screens from "a test gap" into "ripr cannot tell" and halved the offered
-repair starts. Putting weak before unrevealed gained nothing. Python and
+finding first gained 2 of 78 changes on the held-out half and turned 35 of 83
+Rust first screens from "a test gap" into "ripr cannot tell". Putting weak before unrevealed gained nothing. Python and
 JavaScript showed no reliable gain, so preview languages keep their order.
 
 The selected finding's `Next step` is never truncated, because the guidance
