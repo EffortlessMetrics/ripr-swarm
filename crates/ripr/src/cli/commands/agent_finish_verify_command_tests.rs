@@ -56,7 +56,7 @@ fn receipt(status: &str, movement: &str, digest: &str) -> String {
 }
 
 fn line(root: &Path, receipt: &str) -> Option<String> {
-    packet_verify_command_line(root, receipt)
+    packet_verify_command_line(root, root, receipt)
 }
 
 #[test]
@@ -148,27 +148,54 @@ fn a_command_cannot_forge_another_line_and_a_reported_run_prints_none() -> Resul
     let receipt_path = root.0.join("receipt.json");
     std::fs::write(&receipt_path, receipt("advisory", "improved", &digest))
         .map_err(|error| error.to_string())?;
-    assert!(finish_line(&root.0, &receipt_path, false).is_some());
-    assert_eq!(finish_line(&root.0, &receipt_path, true), None);
+    assert!(finish_line(&root.0, &root.0, &receipt_path, false).is_some());
+    assert_eq!(finish_line(&root.0, &root.0, &receipt_path, true), None);
     assert_eq!(
-        finish_line(&root.0, &root.0.join("no-receipt.json"), false),
+        finish_line(&root.0, &root.0, &root.0.join("no-receipt.json"), false),
         None
     );
     Ok(())
 }
 
-/// #21103: a Rust finish named no command, though its packet had one.
+/// #21103, #21836: a Rust finish prints the command the start step printed,
+/// never the packet's bare name filter.
 #[test]
-fn a_rust_finish_repeats_the_agent_packets_suggested_command() -> Result<(), String> {
+fn a_rust_finish_repeats_the_start_steps_command() -> Result<(), String> {
     let artifact = crate::agent::loop_commands::WORKFLOW_AGENT_PACKET_ARTIFACT;
-    let rust = packet(&serde_json::json!([{
-        "suggested_test_command": "cargo test needs_wrap_boundary_test",
-        "recommended_test": { "name": "needs_wrap_boundary_test", "file": "src/lib.rs" },
-    }]));
-    let (root, digest) = root_with_packet_at(artifact, &rust)?;
+    let rust = |file: &str| {
+        packet(&serde_json::json!([{
+            "suggested_test_command": "cargo test wrap_boundary_test",
+            "recommended_test": { "name": "wrap_boundary_test", "file": file },
+        }]))
+    };
+    let (root, digest) = root_with_packet_at(artifact, &rust("crates/shop/tests/wrap.rs"))?;
+    for (path, text) in [
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/shop\"]\n"),
+        ("crates/shop/Cargo.toml", "[package]\nname = \"shop\"\n"),
+        ("crates/shop/src/lib.rs", ""),
+        ("crates/shop/tests/wrap.rs", ""),
+    ] {
+        let path = root.0.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    }
     let bound = receipt("advisory", "improved", &digest);
-    let expected = "  test command from the repair packet (run from the repository root; ripr did not run it; written for `needs_wrap_boundary_test`, so run your test instead if you added a different one): cargo test needs_wrap_boundary_test";
-    assert_eq!(line(&root.0, &bound).as_deref(), Some(expected));
+    let command = crate::app::test_stub::focused_test_run_command(
+        &root.0,
+        "crates/shop/tests/wrap.rs",
+        "wrap_boundary_test",
+    )
+    .ok_or("the start step has a command")?;
+    assert!(
+        command.contains("crates/shop/Cargo.toml")
+            && command.ends_with(" --test wrap wrap_boundary_test"),
+        "{command}"
+    );
+    let expected = format!(
+        "  test command from the repair start (ripr did not run it; written for `wrap_boundary_test`, so run your test instead if you added a different one): {command}"
+    );
+    assert_eq!(line(&root.0, &bound), Some(expected.clone()));
 
     // An earlier Python attempt's packet beside it is not the bound one.
     let stale = root
@@ -176,15 +203,16 @@ fn a_rust_finish_repeats_the_agent_packets_suggested_command() -> Result<(), Str
         .join(crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT);
     std::fs::write(&stale, packet(&serde_json::json!([item()])))
         .map_err(|error| error.to_string())?;
-    assert_eq!(line(&root.0, &bound).as_deref(), Some(expected));
+    assert_eq!(line(&root.0, &bound), Some(expected));
 
     // A digest neither file has prints nothing.
     let other = receipt("advisory", "improved", &sha256(b"other"));
     assert_eq!(line(&root.0, &other), None);
 
-    // Each packet is read through its own command field only.
-    let (root, digest) = root_with_packet_at(artifact, &packet(&serde_json::json!([item()])))?;
-    let bound = receipt("advisory", "improved", &digest);
+    // An inline test: the start step had no command, so there is no line.
+    let inline = rust("crates/shop/src/lib.rs");
+    std::fs::write(root.0.join(artifact), &inline).map_err(|error| error.to_string())?;
+    let bound = receipt("advisory", "improved", &sha256(inline.as_bytes()));
     assert_eq!(line(&root.0, &bound), None);
     Ok(())
 }

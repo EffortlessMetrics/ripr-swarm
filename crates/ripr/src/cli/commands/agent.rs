@@ -4793,6 +4793,7 @@ fn run_agent_repair_phase(
             // #17731: repeat the packet's test command under the next step.
             summary_lines.extend(super::agent_finish_verify_command::finish_line(
                 &root,
+                &caller_root,
                 &receipt_path,
                 reported_run.is_some(),
             ));
@@ -6079,6 +6080,7 @@ fn recovered_focused_after_output(
         open_attempt_end(&status, manifest.repair_attempt_id.as_str(), root).as_ref(),
     ));
     summary.extend(super::agent_finish_verify_command::finish_line(
+        root,
         root,
         &receipt_path,
         reported_run.is_some(),
