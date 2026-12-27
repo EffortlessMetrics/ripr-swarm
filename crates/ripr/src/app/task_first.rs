@@ -1754,10 +1754,12 @@ fn check_recommended_start(
     output: &super::CheckOutput,
     candidates: &[(String, RepairCandidateNote)],
 ) -> Option<String> {
-    recommended_seam(
-        check_repair_route(root, config, output, &mut None),
-        candidates,
-    )
+    let mut seam_index = None;
+    let mut route = check_repair_route(root, config, output, &mut seam_index);
+    if let Some(displaced) = displaced_repair_route(root, config, output, &route, &mut seam_index) {
+        route = crate::app::CheckRepairRoute::Route(displaced);
+    }
+    recommended_seam(route, candidates)
 }
 
 fn recommended_seam(
@@ -3948,18 +3950,7 @@ pub(crate) fn check_repair_route(
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
     let selected = crate::output::human::selected_triage_finding(output, check_config);
-    let mut route = repair_route_lookup(root, check_config, output, selected, seam_index);
-    // #21212: a line no test reaches can lead ahead of a gap that has a repair
-    // start. The order of the two does not take that start away.
-    if !matches!(
-        route,
-        CheckRepairRoute::Route(_) | CheckRepairRoute::GapRoute(_)
-    ) && let Some(gap) = crate::output::human::displaced_gap_in(output, check_config)
-        && let started @ CheckRepairRoute::Route(_) =
-            repair_route_lookup(root, check_config, output, Some(gap), seam_index)
-    {
-        route = started;
-    }
+    let route = repair_route_lookup(root, check_config, output, selected, seam_index);
     // `ripr check` runs this lookup under what is left of its time budget. A
     // lookup that deadline stopped is named as such, whatever it had read by
     // then: neither a start nor a refusal built on partial evidence is shown.
@@ -3971,6 +3962,36 @@ pub(crate) fn check_repair_route(
         return CheckRepairRoute::Refused(RepairRouteRefusal::LookupBudgetSpent);
     }
     route
+}
+
+/// The repair start of the gap the selected finding leads ahead of only because
+/// no test reaches it (#21212), when the selected finding has no start itself.
+/// Without it the order of two findings would take a start away. A refusal of
+/// this second lookup is not reported: the screen explains its own finding.
+pub(crate) fn displaced_repair_route(
+    root: &Path,
+    check_config: &crate::config::RiprConfig,
+    output: &super::CheckOutput,
+    selected: &crate::app::CheckRepairRoute,
+    seam_index: &mut Option<crate::analysis::FileSeamIndex>,
+) -> Option<crate::app::RepairRoute> {
+    use super::navigation::CheckRepairRoute;
+    if matches!(
+        selected,
+        CheckRepairRoute::Route(_) | CheckRepairRoute::GapRoute(_)
+    ) {
+        return None;
+    }
+    let gap = crate::output::human::displaced_gap_in(output, check_config)?;
+    let route = repair_route_lookup(root, check_config, output, Some(gap), seam_index);
+    match route {
+        CheckRepairRoute::Route(route)
+            if crate::analysis::cancellation::current_abort_kind().is_none() =>
+        {
+            Some(route)
+        }
+        _ => None,
+    }
 }
 
 fn repair_route_lookup(

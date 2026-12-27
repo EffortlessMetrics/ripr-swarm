@@ -1171,20 +1171,20 @@ pub(crate) fn render_human_triage(
                     // #21212: this line leads ahead of a gap ripr can repair.
                     // Keep that start on the screen; `ripr repair` without an
                     // id takes the same one.
-                    if let Some(route) = navigation.repair_route_for_another(&finding.id) {
+                    if let Some(route) = navigation.displaced_repair_route() {
                         let command = navigation.repair_command(&route.seam_id);
-                        // The start refuses over uncommitted files and names
-                        // the commit itself.
-                        let when = if route.uncommitted_target.is_some()
-                            || !route.uncommitted_files.is_empty()
-                        {
-                            " once your edits are committed"
-                        } else {
-                            ""
-                        };
-                        out.push_str(&format!(
-                            "  no repair start for this line; ripr can start one for another gap in this change{when}:\n  {command}\n"
-                        ));
+                        out.push_str("  ripr can start a repair for another gap in this change:\n");
+                        if let Some(commit) = navigation.repair_prerequisite(route) {
+                            out.push_str(&format!(
+                                "  Commit your {} first (the repair start refuses to begin while it is uncommitted):\n  {commit}\n  Then start the repair:\n",
+                                route.commit_subject()
+                            ));
+                        } else if let Some(file) = route.uncommitted_target.as_deref() {
+                            out.push_str(&format!(
+                                "  (needs a committed `{file}`; commit or stash its changes first)\n"
+                            ));
+                        }
+                        out.push_str(&format!("  {command}\n"));
                     }
                 }
             }

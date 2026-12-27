@@ -246,7 +246,7 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
     assert!(check.contains(possible), "{check}");
     let command = check
-        .split_once("ripr can start one for another gap in this change:\n  ")
+        .split_once("ripr can start a repair for another gap in this change:\n  ")
         .and_then(|(_, rest)| rest.lines().next())
         .ok_or_else(|| format!("no start for the other gap: {check}"))?;
     let seam = command
@@ -272,6 +272,38 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     let (code, repair) = repo.ripr_status(&["repair", "--base", "HEAD~1"])?;
     assert_eq!(code, Some(0), "{repair}");
     assert!(repair.contains(seam), "{repair}");
+
+    // The lead keeps its own refusal beside that start, and no later line says
+    // that ripr has no repair route.
+    let unit = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\npub fn fee(w: &mut Vec<u32>, n: u32) {{\n    if n {op} 50 {{ w.push(n); }}\n}}\n\npub fn total(w: &mut Vec<u32>) {{\n    fee(w, 60)\n}}\n"
+        )
+    };
+    let repo = Repo::create(&unit(">"), &unit(">="), test)?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
+    assert!(check.contains("no repair start offered: "), "{check}");
+    assert!(
+        check.contains("ripr can start a repair for another gap in this change:\n  ripr repair "),
+        "{check}"
+    );
+    assert!(!check.contains("ripr has no repair route"), "{check}");
+
+    // An uncommitted change names the commit before the start.
+    let repo = Repo::create_uncommitted(&source(">"), &source(">="), test)?;
+    let check = repo.ripr(&["check", "--worktree"])?;
+    let (_, start) = check
+        .split_once("ripr can start a repair for another gap in this change:\n")
+        .ok_or_else(|| format!("no start for the other gap: {check}"))?;
+    assert!(
+        start.starts_with("  Commit your production change first"),
+        "{check}"
+    );
+    assert!(
+        start.contains("  Then start the repair:\n  ripr repair "),
+        "{check}"
+    );
 
     // A test file ripr could not parse may hold the missing path, so the words
     // stay undecided.

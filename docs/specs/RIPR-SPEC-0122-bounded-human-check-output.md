@@ -612,17 +612,19 @@ state. Classification is unchanged; only the selection order moves
 A Rust `no_static_path` finding that is candidate-current and carries no
 `static_limit_kind` is an unexplained missing path: ripr sees no test reach the
 line and names no reason it might have missed one. It leads the other findings
-of its file role (#21212, `output::gap_order::is_unexplained_no_path`) in
+of its file role in `Start here`; the JSON budget and the hidden rows have no file
+role (#21212, `output::gap_order::is_unexplained_no_path`) in
 `Start here`, the editor's shared lead, the findings kept under the JSON byte
 budget, the rows kept when the hidden list is cut, and the canonical next action.
 
 The rule does not take a repair start away. When the selected line has no start
 and the gap it leads ahead of has one, `Start here` prints that start under "ripr
-can start one for another gap in this change", the JSON keeps it on that finding's
-route, and `ripr repair` without an id takes it. `ripr pilot`, the agent brief and
+can start a repair for another gap in this change", beside the selected line's own
+refusal, the JSON keeps it on that finding's
+route, and `ripr repair` without an id takes it. When the selected line has a start of its
+own (a function nothing calls), that start is the one offered and taken. `ripr pilot`, the agent brief and
 the pull request comments keep their own order (RIPR-SPEC-0237): they rank the
-gaps a repair can start from, so they can name a different line, and `ripr pilot`
-says so. `--format agent` still lists such a line under `limits=`, not as a gap,
+gaps a repair can start from, so they can name a different line. `--format agent` still lists such a line under `limits=`, not as a gap,
 so its `next=` can name another line too.
 
 The rule is measured. Changed lines of published releases were edited one at a
@@ -1948,6 +1950,7 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line` (#21212)
 - `crates/ripr/src/output/human/triage/tests.rs::an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_unread_tests` (#21212)
+- `crates/ripr/tests/check_repair_agree.rs::a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it` (#21212)
 - `crates/ripr/src/output/json/findings_priority/tests.rs::preview_and_base_side_no_path_findings_do_not_lead` (#21212)
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`
