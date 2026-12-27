@@ -43,6 +43,12 @@ use crate::analysis::classify::activation::{
 use crate::analysis::classify::value_transfer::{ExactInputs, evaluate_integer_product};
 use crate::analysis::facts::{FunctionContainer, RustIndex};
 
+mod old_side;
+mod record;
+pub(in crate::analysis) use old_side::ChangedRustFiles;
+pub(in crate::analysis::classify) use old_side::ReceiverSides;
+pub(in crate::analysis::classify) use record::{RecordType, integer_literal, is_integer_type};
+
 /// Whether a row cell value is a constructed receiver string rather than a
 /// scalar literal.
 pub(in crate::analysis::classify) fn is_receiver_cell(value: &str) -> bool {
@@ -213,7 +219,6 @@ fn tuple_struct(
     name: &str,
     typed_file: Option<&std::path::Path>,
 ) -> Option<TupleStruct> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let mut declaration: Option<(String, usize)> = None;
     let mut declarations = 0usize;
     for (file, facts) in index.files().iter() {
@@ -223,26 +228,7 @@ fn tuple_struct(
         if masked.len() != facts.source.len() || masked.contains("struct $") || imported {
             return None;
         }
-        for (at, _) in masked.match_indices(name) {
-            if masked[..at].chars().next_back().is_some_and(is_word)
-                || masked[at + name.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_word)
-            {
-                continue;
-            }
-            let keyword = masked[..at]
-                .trim_end()
-                .rsplit(|ch: char| !is_word(ch))
-                .next()
-                .unwrap_or_default();
-            if !matches!(
-                keyword,
-                "struct" | "enum" | "union" | "type" | "trait" | "fn" | "const" | "static" | "mod"
-            ) {
-                continue;
-            }
+        for (at, keyword) in declaration_offsets(&masked, name) {
             declarations += 1;
             let depth = masked[..at]
                 .chars()
@@ -282,6 +268,34 @@ fn tuple_struct(
     Some(TupleStruct {
         arity: (arity > 0).then_some(arity)?,
         field_type: field_type?,
+    })
+}
+
+/// Where `masked` declares an item called `name`, with the item's keyword.
+fn declaration_offsets<'a>(
+    masked: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = (usize, &'a str)> {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    masked.match_indices(name).filter_map(move |(at, _)| {
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || masked[at + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_word)
+        {
+            return None;
+        }
+        let keyword = masked[..at]
+            .trim_end()
+            .rsplit(|ch: char| !is_word(ch))
+            .next()
+            .unwrap_or_default();
+        matches!(
+            keyword,
+            "struct" | "enum" | "union" | "type" | "trait" | "fn" | "const" | "static" | "mod"
+        )
+        .then_some((at, keyword))
     })
 }
 

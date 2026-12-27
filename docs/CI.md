@@ -151,22 +151,30 @@ for every constituent. An invalid or exhausted deadline fails admission. The
 ten-minute job keeps about two minutes for the remaining checks. The timer
 does not apply to the separate product jobs or to ordinary PR requests.
 
+A failed-job retry can retain outputs from the previous admission. The
+merge-group Rust, Docs and extension E2E jobs compare the admission request
+with the current run ID and attempt before allocating product work. A stale
+request skips those jobs. Result still rechecks eligibility and refuses the
+stale request. Follow the [merge flow](MERGE_FLOW.md) to qualify a fresh
+group. An attempt that also runs admission can produce a fresh request.
+
 Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
-SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
-queue-ref namespace response proving that this exact ref is absent or names a
-different SHA, followed when necessary by a current-`main` read proving the
-exact ref is a stale descendant of a recomposed group, withholds the next
-phase. Exact-ref identity remains authoritative: absence or a changed SHA is
-always supersession, without depending on the `main` read. In the native event
-`merge_group.base_sha` is this group's first parent—the head of the group
-directly ahead, or `main` for the first group—so the predecessor chain is read
-by walking first parents from this head back to current `main`, not by walking
-`base_sha..head_sha`. Every commit strictly between the head and `main` is the
-head of one group ahead; a group already contained in `main` is not ahead. An
-exact current ref may be recognized earlier as stale only when one of those
-predecessor SHAs is no longer the target of any live queue ref. Matching
+SHA, native SHA and actual checkout. A complete authenticated HTTP 200
+queue listing can withhold the next phase if the exact ref is absent or
+points to a different SHA. Neither case needs a second read. The action
+allows 64 KiB plus 768 bytes per validated queue ref for the entire HTTP
+response, capped at 256 KiB before parsing. The separate `main` read for a
+matching ref retains its 64 KiB limit. An oversized response leaves the
+observation `unknown` and the next phase eligible to run.
+
+The native event's `merge_group.base_sha` is this group's first parent. It
+names the group directly ahead or `main` for the first group. The guard walks
+first parents from this head back to current `main`. Every commit strictly
+between the head and `main` represents one group ahead. This excludes any
+group already in `main`. The guard considers a matching ref stale only if
+one of those predecessor SHAs has no live queue ref. Matching
 prefixes are not exact matches. Another unrelated live queue group never
 revokes this one. HTTP errors, unavailable credentials or checkout, partial or
 ambiguous responses, duplicate JSON keys, pagination headers, invalid `main`
@@ -2614,7 +2622,8 @@ spot with its missing check, and the `ripr agent repair` start when it is a plai
 A changed line RIPR has no test to suggest for (a card whose `gap_state` is
 present and not `actionable`) is not one of those spots: the summary and the
 pull request summary comment count such lines apart, name the first, and do not
-call the result clean. On a PR with readable guidance, the front page shows the gate status, analysis
+call the result clean. When no test was found to reach the line, they ask for a
+first test that runs the function. On a PR with readable guidance, the front page shows the gate status, analysis
 limits and available report paths in the `ripr-reports` artifact. Open
 `ripr/reports/index.md` there to navigate the complete packet. Missing guidance
 and non-PR runs retain the detailed diagnostic sections. To preview those

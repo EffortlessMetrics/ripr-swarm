@@ -1646,6 +1646,7 @@ golden fixtures/out_parameter_named_empty_no_promote/expected human.txt
 golden fixtures/out_parameter_unrelated_write_no_promote/expected human.txt
 golden fixtures/owner_name_collision_helper_keeps_credit/expected human-full.txt human.txt
 golden fixtures/owner_parameter_token_coincidence/expected human-full.txt human.txt
+golden fixtures/owner_pin_guard_and_tail_mixed_pin/expected human-full.txt
 golden fixtures/owner_pin_written_alias_not_a_pin/expected human.txt
 golden fixtures/owner_pin_written_expected_not_a_pin/expected human.txt
 golden fixtures/owner_return_pin_called_closure/expected human-full.txt human.txt
@@ -2533,6 +2534,8 @@ golden fixtures/typescript_typeof_kind_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_compound_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_other_kind_exposed/expected human.txt
 golden fixtures/typescript_untaken_arm_reachable_unrevealed/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_awaited_async_owner_control/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_unawaited_async_owner/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unpinned_literal_arm_return/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unused_default_parameter/expected human-full.txt human.txt
 golden fixtures/typescript_witness_dead_argument/expected human.txt

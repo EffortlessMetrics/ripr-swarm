@@ -690,7 +690,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         tests: Vec::new(),
         fixtures: Vec::new(),
         fixture_side_effects: super::fixtures::FixtureSideEffects::default(),
-        substitution_scope: super::fixture_substitution::SubstitutionScope::default(),
+        substitution_scope: super::fixture_substitution::SubstitutionScope::unparsed(),
         helper_module: super::helper_assertions::PythonHelperModule::default(),
         conftest_implicit_setup: false,
         conftest_declares_fixture_or_hook: false,

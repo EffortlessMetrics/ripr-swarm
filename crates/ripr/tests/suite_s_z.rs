@@ -20,6 +20,8 @@ mod scanner_path_states;
 mod scoped_drill_in;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
+#[path = "setter_field_read_21911.rs"]
+mod setter_field_read_21911;
 #[path = "shared_cfg_gate_owner_pin.rs"]
 mod shared_cfg_gate_owner_pin;
 #[path = "short_circuit_operand.rs"]

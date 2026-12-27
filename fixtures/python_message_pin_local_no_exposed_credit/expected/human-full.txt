@@ -23,11 +23,11 @@ Changed
   after:          msg = "negative value: must be at most zero"
 
 Change type
-  a condition or comparison changed
-  family: predicate
+  error handling changed
+  family: error_path
   delta:  control (changes which code path runs)
   owner:  python:src/check.py::check
-  gap id (for scripts): gap:python:src/check.py:check:predicate_boundary:predicate:msg=negative_value_must_be_at_most_zero
+  gap id (for scripts): gap:python:src/check.py:check:exception_path:error_path:msg=negative_value_must_be_at_most_zero
 
 Language
   language: python
@@ -51,19 +51,19 @@ Weakness
   - A strong Python oracle reaches `check`, but every strong related error assertion pins `ValueError` with a literal message pattern (`negative value`) that matches the old message "negative value: must be at least zero" and the new message "negative value: must be at most zero" alike, so it pins only the exception class. Add a `match=` pattern that the old message does not satisfy
 
 Next step
-  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `message "negative value: must be at most zero"`
+  Python preview: strengthen the existing related test with an exception assertion for the missing check `message "negative value: must be at most zero"`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
-  canonical gap: gap:python:src/check.py:check:predicate_boundary:predicate:msg=negative_value_must_be_at_most_zero
+  canonical gap: gap:python:src/check.py:check:exception_path:error_path:msg=negative_value_must_be_at_most_zero
   authority: preview_advisory_only (python/preview)
   repair action: strengthen_existing_test
   changed owner: check
-  changed behavior: predicate_boundary changed at src/check.py:3: `msg = "negative value: must be at most zero"`
+  changed behavior: exception_path changed at src/check.py:3: `msg = "negative value: must be at most zero"`
   current test evidence: tests/test_check.py:6 test_negative_is_rejected currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="negative value")
   missing discriminator: message "negative value: must be at most zero"
-  recommended test shape: Strengthen the existing pytest boundary assertion for `message "negative value: must be at most zero"`.
-  suggested assertion: Assert the owner result or effect at the boundary `message "negative value: must be at most zero"`.
+  recommended test shape: Strengthen the existing pytest exception assertion for `message "negative value: must be at most zero"`.
+  suggested assertion: with pytest.raises(<expected exception>): ...
   suggested file: tests/test_check.py
   suggested test: test_negative_is_rejected
   pytest node: tests/test_check.py::test_negative_is_rejected
@@ -84,4 +84,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_message_pin_local_no_exposed_credit/input --diff <cwd>/fixtures/python_message_pin_local_no_exposed_credit/diff.patch --mode fast probe:src_check.py:python_preview:v1-11825c93
   ripr context --root <cwd>/fixtures/python_message_pin_local_no_exposed_credit/input --diff <cwd>/fixtures/python_message_pin_local_no_exposed_credit/diff.patch --mode fast --at probe:src_check.py:python_preview:v1-11825c93
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
