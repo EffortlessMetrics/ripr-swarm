@@ -42,17 +42,15 @@ pub(super) fn route_unittest_through_pytest(
     else {
         return;
     };
-    let Some(pytest_cmd) =
-        rewrite_unittest_command(&suggested, &file, windows).or_else(|| {
-            evidence
-                .iter()
-                .find_map(|line| line.strip_prefix(QUALIFIED))
-                .and_then(|qualified| {
-                    let node = qualified.replace('.', "::");
-                    crate::domain::python_pytest_verify_display(&file, &node, windows)
-                })
-        })
-    else {
+    let Some(pytest_cmd) = rewrite_unittest_command(&suggested, &file, windows).or_else(|| {
+        evidence
+            .iter()
+            .find_map(|line| line.strip_prefix(QUALIFIED))
+            .and_then(|qualified| {
+                let node = qualified.replace('.', "::");
+                crate::domain::python_pytest_verify_display(&file, &node, windows)
+            })
+    }) else {
         return;
     };
     for line in evidence.iter_mut() {

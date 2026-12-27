@@ -56,7 +56,10 @@ fn pyproject_pytest_ini_options_rewrites_unittest_to_pytest() -> Result<(), Stri
         "pyproject.toml",
         "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
     )?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
@@ -74,7 +77,10 @@ fn pyproject_pytest_ini_options_rewrites_unittest_to_pytest() -> Result<(), Stri
 fn pytest_ini_rewrites_unittest_to_pytest() -> Result<(), String> {
     let root = TempRoot::new("pytest-ini")?;
     write(root.path(), "pytest.ini", "[pytest]\npythonpath = src\n")?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
@@ -87,7 +93,10 @@ fn pytest_ini_rewrites_unittest_to_pytest() -> Result<(), String> {
 fn tox_ini_pytest_section_rewrites_unittest_to_pytest() -> Result<(), String> {
     let root = TempRoot::new("tox")?;
     write(root.path(), "tox.ini", "[pytest]\ntestpaths = tests\n")?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
@@ -99,8 +108,15 @@ fn tox_ini_pytest_section_rewrites_unittest_to_pytest() -> Result<(), String> {
 #[test]
 fn setup_cfg_tool_pytest_rewrites_unittest_to_pytest() -> Result<(), String> {
     let root = TempRoot::new("setup-cfg")?;
-    write(root.path(), "setup.cfg", "[tool:pytest]\ntestpaths = tests\n")?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    write(
+        root.path(),
+        "setup.cfg",
+        "[tool:pytest]\ntestpaths = tests\n",
+    )?;
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
@@ -117,7 +133,10 @@ fn packaging_only_pyproject_keeps_unittest() -> Result<(), String> {
         "pyproject.toml",
         "[project]\nname = \"pkg\"\nversion = \"0\"\n",
     )?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
@@ -134,7 +153,10 @@ fn commented_pytest_section_does_not_rewrite() -> Result<(), String> {
         "pyproject.toml",
         "[project]\nname = \"pkg\"\nversion = \"0\"\n# [tool.pytest.ini_options]\n# pythonpath = [\"src\"]\n",
     )?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
@@ -147,7 +169,10 @@ fn commented_pytest_section_does_not_rewrite() -> Result<(), String> {
 fn tox_ini_without_pytest_section_keeps_unittest() -> Result<(), String> {
     let root = TempRoot::new("tox-plain")?;
     write(root.path(), "tox.ini", "[tox]\nenvlist = py\n")?;
-    let mut evidence: Vec<String> = UNITTEST_PLACEMENT.iter().map(|s| (*s).to_string()).collect();
+    let mut evidence: Vec<String> = UNITTEST_PLACEMENT
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
     assert_eq!(
         suggested_command(&evidence)?,
