@@ -2871,7 +2871,7 @@ fn baseline_delta_human_bucket_label_does_not_reuse_review_staleness_wording() -
     use crate::output::baseline_delta::stale_baseline_entry_bucket_title;
     assert_eq!(
         stale_baseline_entry_bucket_title(),
-        "Baseline identity refused"
+        "Baseline entries not confirmed"
     );
     let baseline = r#"{"schema_version":"0.1","kind":"gate_baseline","entries":[]}"#;
     let current = r#"{"schema_version":"0.1","decisions":[]}"#;
@@ -2884,13 +2884,30 @@ fn baseline_delta_human_bucket_label_does_not_reuse_review_staleness_wording() -
     });
     let markdown = render_baseline_delta_markdown(&report);
     assert!(
-        markdown.contains("| Baseline identity refused |"),
+        markdown.contains("| Baseline entries not confirmed |"),
         "{markdown}"
     );
     assert!(
         !markdown.contains("| Stale baseline entry |"),
         "{markdown}"
     );
+    Ok(())
+}
+
+#[test]
+fn baseline_diff_refuses_numeric_kind_like_gate_check() -> Result<(), String> {
+    let baseline = r#"{"schema_version":"0.1","kind":5,"entries":[]}"#;
+    let current = r#"{"schema_version":"0.1","decisions":[]}"#;
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    assert!(rendered.contains("unsupported kind"), "{rendered}");
+    assert!(rendered.contains("ripr baseline create"), "{rendered}");
     Ok(())
 }
 

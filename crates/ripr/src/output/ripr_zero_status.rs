@@ -1098,9 +1098,10 @@ fn parse_baseline(
         ));
         return parse;
     };
+    let unique_entries = unique_baseline_entry_values(entries);
     let mut metadata = MetadataCounts::default();
     let mut unknown_review_after = Vec::new();
-    for entry in entries {
+    for entry in &unique_entries {
         let review = review_metadata_from_value(entry.get("review"));
         let state = classify_review(review.clone(), generated_at);
         count_metadata(&mut metadata, state);
@@ -1119,8 +1120,14 @@ fn parse_baseline(
     let mut warnings = warnings_from_value(&value);
     warnings.extend(metadata_warnings_excluding_unknown(&metadata));
     warnings.extend(unknown_review_after_warnings(&unknown_review_after));
+    let unnamed_unknown = metadata.unknown.saturating_sub(unknown_review_after.len());
+    if unnamed_unknown > 0 {
+        warnings.push(format!(
+            "{unnamed_unknown} baseline entries have unparseable or incomparable review metadata"
+        ));
+    }
     BaselineParse {
-        entries: entries.len(),
+        entries: unique_entries.len(),
         metadata,
         created_at: string_field(value.get("created_at")),
         warnings,
@@ -1401,6 +1408,22 @@ fn unknown_review_after_warnings(entries: &[(String, String)]) -> Vec<String> {
         entries.len(),
         examples
     )]
+}
+
+fn unique_baseline_entry_values(entries: &[Value]) -> Vec<&Value> {
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::new();
+    for entry in entries {
+        let key = baseline_entry_identity_label(entry);
+        if key == "unknown" {
+            unique.push(entry);
+            continue;
+        }
+        if seen.insert(key) {
+            unique.push(entry);
+        }
+    }
+    unique
 }
 
 fn baseline_entry_identity_label(entry: &Value) -> String {

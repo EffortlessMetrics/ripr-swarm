@@ -186,7 +186,7 @@ impl Bucket {
             Self::NewPolicyEligible => "New policy-eligible",
             Self::Acknowledged => "Acknowledged",
             Self::Suppressed => "Suppressed",
-            Self::StaleBaselineEntry => "Baseline identity refused",
+            Self::StaleBaselineEntry => "Baseline entries not confirmed",
             Self::InvalidBaselineEntry => "Invalid baseline entry",
             Self::MissingCurrentInput => "Missing current input",
         }
@@ -1039,15 +1039,29 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
     };
 
     let mut parse_warnings = Vec::new();
-    if let Some(kind) = value.get("kind").and_then(Value::as_str)
-        && kind != crate::output::baseline::BASELINE_LEDGER_KIND
-    {
-        return BaselineParse {
-            schema_version,
-            unavailable: true,
-            warnings: vec![unsupported_baseline_kind_warning(path, kind)],
-            ..BaselineParse::default()
-        };
+    if let Some(kind_value) = value.get("kind") {
+        match kind_value.as_str() {
+            Some(kind) if kind == crate::output::baseline::BASELINE_LEDGER_KIND => {}
+            Some(kind) => {
+                return BaselineParse {
+                    schema_version,
+                    unavailable: true,
+                    warnings: vec![unsupported_baseline_kind_warning(path, kind)],
+                    ..BaselineParse::default()
+                };
+            }
+            None => {
+                return BaselineParse {
+                    schema_version,
+                    unavailable: true,
+                    warnings: vec![unsupported_baseline_kind_warning(
+                        path,
+                        &kind_display(kind_value),
+                    )],
+                    ..BaselineParse::default()
+                };
+            }
+        }
     }
 
     let mut entries = Vec::new();
@@ -2791,21 +2805,89 @@ fn dedupe_baseline_records(
 }
 
 fn collapse_baseline_entry_warnings(warnings: &mut Vec<String>) {
+    collapse_analyzer_discontinuity_warnings(warnings);
     collapse_warnings_matching(
         warnings,
-        "treated as stale identity discontinuity, not resolved debt",
-        "are absent from current evidence with analyzer-version identity discontinuity (not resolved debt)",
-    );
-    collapse_warnings_matching(
-        warnings,
-        "matched current evidence by fallback path/line/static_class;",
-        "matched current evidence by fallback path/line/static_class and are treated as stale, not historical",
+        "is absent from current evidence but not evaluated:",
+        "are absent from current evidence but not evaluated in the current analysis scope",
     );
     collapse_warnings_matching(
         warnings,
         "matched current evidence by fallback path/line/static_class but canonical identity diverged",
         "matched current evidence by fallback path/line/static_class but canonical identity diverged (treated as stale, not historical)",
     );
+    collapse_warnings_matching(
+        warnings,
+        "current decisions by fallback path/line/static_class; treated as stale",
+        "matched multiple current decisions by fallback path/line/static_class and are treated as stale, not historical",
+    );
+    collapse_fallback_notice_warnings(warnings);
+}
+
+fn collapse_analyzer_discontinuity_warnings(warnings: &mut Vec<String>) {
+    let needle = "treated as stale identity discontinuity, not resolved debt";
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings
+        .drain(..)
+        .partition(|warning| warning.contains(needle));
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first).unwrap_or_else(|| {
+        "see the delta items for identities".to_string()
+    });
+    let build_clause = analyzer_discontinuity_clause(first).unwrap_or_else(|| {
+        "the producing analyzer build changed (see the delta items for baseline and current builds)"
+            .to_string()
+    });
+    warnings.push(format!(
+        "{} baseline entries are absent from current evidence but {build_clause}; treated as stale identity discontinuity, not resolved debt; first: {example}",
+        matched.len()
+    ));
+}
+
+fn analyzer_discontinuity_clause(warning: &str) -> Option<String> {
+    let after_but = warning.split("but ").nth(1)?;
+    let clause = after_but.split("; treated as stale identity discontinuity").next()?;
+    let clause = clause.trim();
+    if clause.is_empty() {
+        None
+    } else {
+        Some(clause.to_string())
+    }
+}
+
+fn collapse_fallback_notice_warnings(warnings: &mut Vec<String>) {
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings.drain(..).partition(|warning| {
+        warning.contains("matched current evidence by fallback path/line/static_class")
+            && !warning.contains(" but ")
+            && !warning.contains("current decisions by")
+    });
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first).unwrap_or_else(|| {
+        "see the delta items for identities".to_string()
+    });
+    warnings.push(format!(
+        "{} baseline entries matched current evidence by fallback path/line/static_class; first: {example}",
+        matched.len()
+    ));
+}
+
+fn kind_display(value: &Value) -> String {
+    value.to_string()
 }
 
 fn collapse_warnings_matching(warnings: &mut Vec<String>, needle: &str, summary: &str) {

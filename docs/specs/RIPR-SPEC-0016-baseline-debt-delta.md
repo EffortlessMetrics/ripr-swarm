@@ -551,7 +551,7 @@ Baseline: .ripr/gate-baseline.json
 | New policy-eligible | 2 |
 | Acknowledged | 1 |
 | Suppressed | 0 |
-| Stale baseline entry | 1 |
+| Baseline entries not confirmed | 1 |
 | Invalid baseline entry | 0 |
 | Missing current input | 0 |
 
