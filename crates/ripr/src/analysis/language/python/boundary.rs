@@ -757,16 +757,23 @@ fn boundary_evidence_from_test_calls(
                 ),
             });
         }
-        return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Unresolved,
-            observed_calls: Default::default(),
-            discriminator,
-            observed_values,
-            reason: format!(
-                "no strong related test call to `{}` binds a literal argument, so static evidence cannot place an input at the changed boundary of `{condition}`",
-                owner.name
-            ),
-        });
+        if read_some_input {
+            // Literal defaults (for example `low=None, high=None` on `words()`)
+            // resolve, but default bindings stay out of `observed_values`. Judge
+            // the boundary in the main loop instead of keeping a strong oracle
+            // with `Unresolved` when equal operands have no ordering (#22186).
+        } else {
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::Unresolved,
+                observed_calls: Default::default(),
+                discriminator,
+                observed_values,
+                reason: format!(
+                    "no strong related test call to `{}` binds a literal argument, so static evidence cannot place an input at the changed boundary of `{condition}`",
+                    owner.name
+                ),
+            });
+        }
     }
 
     let Some((left, right)) = operands else {
