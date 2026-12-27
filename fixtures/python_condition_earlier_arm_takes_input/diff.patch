@@ -1,0 +1,10 @@
+diff --git a/src/shop.py b/src/shop.py
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -1,4 +1,6 @@
+ def size(n):
+     if n > 3:
+         return "mid"
++    elif n > 5:
++        return "big"
+     return "small"

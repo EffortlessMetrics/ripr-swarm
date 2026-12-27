@@ -1,0 +1,25 @@
+{
+  "id": "python_condition_raise_before_input",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_condition_raise_before_input",
+  "vector": "a_call_that_raises_before_the_condition_is_no_boundary_witness",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

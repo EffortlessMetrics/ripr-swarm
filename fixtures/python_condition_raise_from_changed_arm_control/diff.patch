@@ -1,0 +1,10 @@
+diff --git a/src/shop.py b/src/shop.py
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -1,5 +1,5 @@
+ def label(n, k):
+     k += 1
+-    if n > 5:
++    if n >= 5:
+         raise ValueError("big")
+     return "small"
