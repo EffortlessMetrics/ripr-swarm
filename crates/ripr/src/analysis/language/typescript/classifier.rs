@@ -11045,6 +11045,8 @@ pub(crate) struct OwnerLineContext<'a> {
     pub(crate) single_line_replacement: bool,
     /// The owner's module before and after the edit, when both can be read.
     pub(crate) versions: Option<super::result_reach::Versions>,
+    /// What `versions` can return for the calls the tests assert, read once.
+    pub(crate) result_reading: std::sync::OnceLock<super::result_reach::Reading>,
     /// The line under classification is this deleted one, by its number in
     /// the old module. Set per line by the diff-owning driver.
     pub(crate) deleted_line: Option<usize>,
@@ -11126,6 +11128,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_spy,
         single_line_replacement: false,
         versions: None,
+        result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
@@ -11654,7 +11657,7 @@ fn classify_resolved_owner_once(
             };
             super::result_reach::observer(
                 owner,
-                context.versions.as_ref()?,
+                (context.versions.as_ref()?, &context.result_reading),
                 row,
                 related_candidates,
                 alias_map,

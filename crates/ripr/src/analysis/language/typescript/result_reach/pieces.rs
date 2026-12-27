@@ -21,7 +21,7 @@ const MAX_STEPS: usize = 4_000;
 
 /// A call of the owner in an assertion: its arguments and the expected value,
 /// as the test spells them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct AssertedCall {
     pub(super) arguments: Vec<String>,
     pub(super) expected: String,
@@ -456,9 +456,10 @@ impl<'a> Reader<'_, 'a> {
                 return None;
             }
             self.containers |= containers;
-            // A name that is only assigned here is declared further out.
-            if scope.declared.contains(name) {
-                found = true;
+            // A name that is only assigned here, or declared by a block, may
+            // also be one from further out.
+            found |= scope.declared.contains(name);
+            if scope.settled.contains(name) {
                 break;
             }
         }
@@ -614,6 +615,11 @@ impl<'a> Reader<'_, 'a> {
                 for function in functions {
                     match function {
                         Callee::Here(function, outer) => {
+                            // The owner may read the property names of any
+                            // argument, also of one it hands to itself.
+                            if function.id() == self.owner.id {
+                                self.arguments(call, scope, KEYS)?;
+                            }
                             let inner = Rc::new(scope_of(function, outer));
                             // Its text is `[object Promise]`.
                             if inner.asynchronous {
@@ -644,10 +650,12 @@ impl<'a> Reader<'_, 'a> {
                             self.truth(how);
                         }
                         ("Object", "keys" | "entries" | "values") => {
+                            self.container(how)?;
                             self.text(",", CUT);
                             self.arguments(call, scope, KEYS)?;
                         }
                         ("Array", "from") if call.arguments.len() == 1 => {
+                            self.container(how)?;
                             self.text(",", CUT);
                             self.arguments(call, scope, cut)?;
                         }
@@ -692,8 +700,15 @@ impl<'a> Reader<'_, 'a> {
                     | "match" | "exec" => {
                         self.words(&["undefined", "null"], how);
                         if matches!(method, "split" | "match" | "exec") {
-                            // A list as text.
+                            // A new list, which the module may fill.
+                            self.container(how)?;
                             self.text(",", CUT);
+                        }
+                        if how.keys && matches!(method, "match" | "exec") {
+                            // The other property names of a match. The groups
+                            // are named by the pattern.
+                            self.words(&["index", "input", "groups", "indices"], CUT);
+                            self.arguments(call, scope, CUT)?;
                         }
                         self.value(&member.object, scope, cut)?;
                         // The separator, index or predicate does not reach
@@ -718,10 +733,18 @@ impl<'a> Reader<'_, 'a> {
         Some(())
     }
 
-    /// `NaN` and `Infinity` are written as `null`.
+    /// `NaN` and `Infinity` are written as `null`, and a character that has no
+    /// short escape as `\u001a`.
     fn written_as_json(&mut self) {
         self.words(&["null"], CUT);
         self.text("{}[]\":,\\ ntrbfu0123456789", CUT);
+        if self.result.characters.iter().any(|character| {
+            !character.is_ascii()
+                || character.is_ascii_control()
+                    && !matches!(character, '\u{8}' | '\t' | '\n' | '\u{c}' | '\r')
+        }) {
+            self.text("abcdef", CUT);
+        }
     }
 
     fn arguments(
@@ -769,6 +792,7 @@ impl<'a> Reader<'_, 'a> {
                     });
                     return Some(());
                 }
+                let mut declared = false;
                 for scope in self.scopes(scope) {
                     if let Some(function) = scope.functions.get(name.name.as_str()) {
                         found.push(Callee::Here(*function, Some(Rc::clone(&scope))));
@@ -784,13 +808,14 @@ impl<'a> Reader<'_, 'a> {
                             _ => return None,
                         }
                     }
-                    if scope.declared.contains(name.name.as_str())
-                        || scope.functions.contains_key(name.name.as_str())
-                    {
+                    declared |= scope.declared.contains(name.name.as_str())
+                        || scope.functions.contains_key(name.name.as_str());
+                    if scope.settled.contains(name.name.as_str()) {
                         return Some(());
                     }
                 }
-                None
+                // Next to the block that declares it, `String` is the global.
+                (declared && !names::PLAIN_GLOBALS.contains(&name.name.as_str())).then_some(())
             }
             Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {
                 found.push(Callee::Here(
@@ -849,7 +874,14 @@ impl<'a> Reader<'_, 'a> {
         }
         match value.get_inner_expression() {
             Expression::Identifier(name) => {
-                scope.names.get(name.name.as_str()).is_some_and(|sources| {
+                let name = name.name.as_str();
+                if !scope.settled.contains(name)
+                    && (self.module.names.contains_key(name)
+                        || self.module.functions.contains_key(name))
+                {
+                    return false;
+                }
+                scope.names.get(name).is_some_and(|sources| {
                     sources.iter().all(|source| match source {
                         Source::Parameter(_) | Source::Member => true,
                         Source::Value { value, .. } => self.only_arguments(value, scope, depth + 1),
