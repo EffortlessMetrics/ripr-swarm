@@ -137,3 +137,35 @@ fn a_raises_call_in_a_file_no_rule_reads_keeps_credit() -> Result<(), String> {
     assert_eq!(class_beside(diff, &files)?, "exposed");
     Ok(())
 }
+
+/// Another test file that takes a function calling the changed one reaches it,
+/// however it runs that function.
+#[test]
+fn a_caller_of_the_function_in_another_test_file_keeps_credit() -> Result<(), String> {
+    let source = format!(
+        "{SIZE}\n\ndef cap(size):\n    return size_of(size, 5)\n\n\ndef halve(size):\n    return size / 2\n"
+    );
+    for (other, class) in [
+        (
+            "from size import cap\n\n\ndef test_cap():\n    assert list(map(cap, [9])) == [7]\n",
+            "exposed",
+        ),
+        (
+            "import pytest\nfrom size import cap\n\n\n@pytest.mark.parametrize('step', [cap])\ndef test_cap(step):\n    assert step(9) == 7\n",
+            "exposed",
+        ),
+        (
+            "from size import halve\n\n\ndef test_halve():\n    assert halve(9) == 4.5\n",
+            "weakly_exposed",
+        ),
+    ] {
+        let first = tests("pytest.raises(TypeError, size_of, 'a', 5)", "");
+        let files = [
+            ("size.py", source.as_str()),
+            ("test_size.py", first.as_str()),
+            ("test_other.py", other),
+        ];
+        assert_eq!(class_beside(DIFF, &files)?, class, "{other}");
+    }
+    Ok(())
+}

@@ -370,7 +370,7 @@ pub(super) fn owner_paths_enumerated(
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> bool {
-    paths_enumerated(owner, owner_source, related_candidates, run, false)
+    paths_enumerated(owner, owner_source, related_candidates, run, None)
 }
 
 /// [`owner_paths_enumerated`] for a caller that reads the calls of every
@@ -380,7 +380,7 @@ pub(super) fn owner_paths_enumerated(
 /// - the callable-form `raises` (`pytest.raises(TypeError, months, "a")`),
 ///   whose call the rows hold;
 /// - a call of another function of the owner's module that cannot lead back to
-///   the owner (`functions_apart_from`), so a file may test several functions;
+///   the owner (`ModuleReach`), which no test hands on as a value either, so a file may test several functions;
 /// - no test of another file binds the owner or its module, or imports a module
 ///   that leads to it (`unread_test_may_reach_owner`).
 pub(super) fn owner_calls_all_read(
@@ -389,12 +389,30 @@ pub(super) fn owner_calls_all_read(
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> bool {
-    paths_enumerated(owner, owner_source, related_candidates, run, true)
-        && !super::related_tests::unread_test_may_reach_owner(owner, run.0, run.1, |file| {
-            related_candidates
-                .iter()
-                .any(|candidate| candidate.test.file == file)
+    let Some(reach) = owner_source.and_then(|source| {
+        ModuleReach::of(source, &owner.name, |module| {
+            // A project's own `parser.py` hides the standard one.
+            run.0.iter().any(|other| {
+                other.file.iter().any(|part| {
+                    Path::new(part).file_stem().and_then(|stem| stem.to_str()) == Some(module)
+                })
+            })
         })
+    }) else {
+        return false;
+    };
+    paths_enumerated(owner, owner_source, related_candidates, run, Some(&reach))
+        && !super::related_tests::unread_test_may_reach_owner(
+            owner,
+            run.0,
+            run.1,
+            |name| reach.reaching.contains(name),
+            |file| {
+                related_candidates
+                    .iter()
+                    .any(|candidate| candidate.test.file == file)
+            },
+        )
 }
 
 fn paths_enumerated(
@@ -402,13 +420,13 @@ fn paths_enumerated(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
-    every_test_is_read: bool,
+    reach: Option<&ModuleReach>,
 ) -> bool {
     // The owner's own module runs code at import: `BIG = months(137)` below
     // `months` computes a value a test may import and assert, an input no
     // row reads (#16973 review). A module that names the owner or another
     // function of the run outside its function bodies keeps the verdict.
-    let used_otherwise = if every_test_is_read {
+    let used_otherwise = if reach.is_some() {
         owner.used_beyond_raises
     } else {
         owner.used_otherwise
@@ -437,20 +455,6 @@ fn paths_enumerated(
     if owner_source.is_some_and(|source| owner_called_back(source, owner)) {
         return false;
     }
-    let apart = if every_test_is_read {
-        owner_source.map_or_else(Vec::new, |source| {
-            functions_apart_from(source, &owner.name, |module| {
-                // A project's own `parser.py` hides the standard one.
-                owners.iter().any(|other| {
-                    other.file.iter().any(|part| {
-                        Path::new(part).file_stem().and_then(|stem| stem.to_str()) == Some(module)
-                    })
-                })
-            })
-        })
-    } else {
-        Vec::new()
-    };
     let method = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -525,7 +529,7 @@ fn paths_enumerated(
                 AlsoInert {
                     // One the reader did not record (inside a list or a
                     // walrus) is an unread path.
-                    callable_raises: if every_test_is_read {
+                    callable_raises: if reach.is_some() {
                         test.assertions
                             .iter()
                             .filter(|assertion| {
@@ -545,11 +549,12 @@ fn paths_enumerated(
                         .imports
                         .iter()
                         .filter(|import| {
-                            apart.contains(&import.imported)
+                            reach.is_some_and(|reach| reach.apart.contains(&import.imported))
                                 && import_source_module_matches_owner(import, owner, &test.file)
                         })
                         .map(|import| import.imported.as_str())
                         .collect(),
+                    reaching: reach.map(|reach| &reach.reaching),
                 },
             )
     };
@@ -978,158 +983,175 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
     names
 }
 
-/// The top-level functions of a module that cannot lead back to `owner`: no
-/// statement they name, directly or through others, names it. A statement that
-/// uses `global`, looks names up at run time, calls the result of a call or a
-/// subscript, or imports from outside the standard library may reach anything
-/// (`from service import run`, where `run` calls the owner). The run-time
-/// lookups are the known ones: one bound to a local name first
-/// (`f = resolver(name)`, then `f(n)`) is seen only by its listed name. A word of a string counts as a name
-/// (`resolve_name("m.months")`).
-fn functions_apart_from(
-    source: &str,
-    owner: &str,
-    is_project_module: impl Fn(&str) -> bool,
-) -> Vec<String> {
-    const BY_NAME: [&str; 23] = [
-        "__builtins__",
-        "__import__",
-        "_getframe",
-        "attrgetter",
-        "eval",
-        "exec",
-        "f_globals",
-        "gc",
-        "getattr",
-        "globals",
-        "import_module",
-        "inspect",
-        "locals",
-        "locate",
-        "marshal",
-        "methodcaller",
-        "modules",
-        "pickle",
-        "resolve_name",
-        "runpy",
-        "setattr",
-        "shelve",
-        "vars",
-    ];
-    // `module.__dict__`, `f.__globals__`, but not `super().__init__`.
-    let is_reflective = |line: &[Tok], name: &str| {
-        matches!(line, [.., Tok::Dot, Tok::Name { .. }])
-            && name.starts_with("__")
-            && name.ends_with("__")
-            && !matches!(name, "__init__" | "__name__" | "__doc__")
-    };
-    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
-        return Vec::new();
-    };
-    // The names each top-level statement spells, with its decorators.
-    let mut spelled: Vec<HashSet<String>> = vec![HashSet::new(); module.body.len()];
-    // Tokens and statements both come in source order.
-    let mut at = 0;
-    let mut line: Vec<Tok> = Vec::new();
-    let mut beyond_stdlib = false;
-    for result in lex(source, Mode::Module) {
-        let Ok((tok, range)) = result else {
-            return Vec::new();
+/// Which names of the owner's module lead to the owner.
+struct ModuleReach {
+    /// The top-level functions that cannot.
+    apart: Vec<String>,
+    /// The names that may, the owner's own included.
+    reaching: HashSet<String>,
+}
+
+impl ModuleReach {
+    /// A function is apart when no statement it names, directly or through
+    /// others, names `owner`. A statement that uses `global`, looks names up
+    /// at run time, calls the result of a call or a subscript, or imports from
+    /// outside the standard library may reach anything (`from service import
+    /// run`, where `run` calls the owner). The run-time lookups are the known
+    /// ones: one bound to a local name first (`f = resolver(name)`, then
+    /// `f(n)`) is seen only by its listed name. A word of a string counts as a
+    /// name (`resolve_name("m.months")`). `None` when the module does not
+    /// parse or takes names it never spells from outside.
+    fn of(source: &str, owner: &str, is_project_module: impl Fn(&str) -> bool) -> Option<Self> {
+        const BY_NAME: [&str; 23] = [
+            "__builtins__",
+            "__import__",
+            "_getframe",
+            "attrgetter",
+            "eval",
+            "exec",
+            "f_globals",
+            "gc",
+            "getattr",
+            "globals",
+            "import_module",
+            "inspect",
+            "locals",
+            "locate",
+            "marshal",
+            "methodcaller",
+            "modules",
+            "pickle",
+            "resolve_name",
+            "runpy",
+            "setattr",
+            "shelve",
+            "vars",
+        ];
+        // `module.__dict__`, `f.__globals__`, but not `super().__init__`.
+        let is_reflective = |line: &[Tok], name: &str| {
+            matches!(line, [.., Tok::Dot, Tok::Name { .. }])
+                && name.starts_with("__")
+                && name.ends_with("__")
+                && !matches!(name, "__init__" | "__name__" | "__doc__")
         };
-        while module
-            .body
-            .get(at)
-            .is_some_and(|stmt| stmt.range().end() <= range.start())
-        {
-            at += 1;
-        }
-        let Some(names) = spelled.get_mut(at) else {
-            break;
+        let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+            return None;
         };
-        if matches!(tok, Tok::Newline | Tok::Semi | Tok::Colon) {
-            line.clear();
-            beyond_stdlib = false;
-        } else if !matches!(tok, Tok::Indent | Tok::Dedent) {
-            line.push(tok.clone());
-            match imported_module(&line) {
-                Some(module) if names_stdlib_module(module) && !is_project_module(module) => {}
-                Some(_) => {
-                    names.insert(owner.to_string());
-                    beyond_stdlib = true;
-                }
-                None => {}
-            }
-            // `from service import *` binds names this module never spells.
-            if beyond_stdlib && matches!(line.as_slice(), [Tok::From, .., Tok::Import, Tok::Star]) {
-                return Vec::new();
-            }
-        }
-        match tok {
-            Tok::Name { name } => {
-                if BY_NAME.contains(&name.as_str()) || is_reflective(&line, &name) {
-                    names.insert(owner.to_string());
-                }
-                names.insert(name);
-            }
-            // A call of what another call or a subscript gives may be of any
-            // function: `locate(name)(n)`, `table[name](n)`.
-            Tok::Lpar if matches!(line.as_slice(), [.., Tok::Rpar | Tok::Rsqb, Tok::Lpar]) => {
-                names.insert(owner.to_string());
-            }
-            Tok::Global => {
-                names.insert(owner.to_string());
-            }
-            Tok::String { value, .. } => {
-                names.extend(
-                    value
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .map(str::to_string),
-                );
-            }
-            _ => {}
-        }
-    }
-    let mut spelled_by: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (at, names) in spelled.iter().enumerate() {
-        for name in names {
-            spelled_by.entry(name).or_default().push(at);
-        }
-    }
-    let bound = |at: usize| -> Vec<String> {
-        match module.body.get(at) {
-            Some(Stmt::FunctionDef(function)) => vec![function.name.to_string()],
-            Some(Stmt::AsyncFunctionDef(function)) => vec![function.name.to_string()],
-            Some(Stmt::ClassDef(class)) => vec![class.name.to_string()],
-            // Any name of another statement may be what it binds.
-            _ => spelled
+        // The names each top-level statement spells, with its decorators.
+        let mut spelled: Vec<HashSet<String>> = vec![HashSet::new(); module.body.len()];
+        // Tokens and statements both come in source order.
+        let mut at = 0;
+        let mut line: Vec<Tok> = Vec::new();
+        let mut beyond_stdlib = false;
+        for result in lex(source, Mode::Module) {
+            let Ok((tok, range)) = result else {
+                return None;
+            };
+            while module
+                .body
                 .get(at)
-                .map_or_else(Vec::new, |names| names.iter().cloned().collect()),
-        }
-    };
-    let mut settled = vec![false; spelled.len()];
-    let mut reaching = HashSet::from([owner.to_string()]);
-    let mut queue = vec![owner.to_string()];
-    while let Some(name) = queue.pop() {
-        for at in spelled_by.get(name.as_str()).into_iter().flatten() {
-            if std::mem::replace(&mut settled[*at], true) {
-                continue;
+                .is_some_and(|stmt| stmt.range().end() <= range.start())
+            {
+                at += 1;
             }
-            for name in bound(*at) {
-                if reaching.insert(name.clone()) {
-                    queue.push(name);
+            let Some(names) = spelled.get_mut(at) else {
+                break;
+            };
+            if matches!(tok, Tok::Newline | Tok::Semi | Tok::Colon) {
+                line.clear();
+                beyond_stdlib = false;
+            } else if !matches!(tok, Tok::Indent | Tok::Dedent) {
+                line.push(tok.clone());
+                match imported_module(&line) {
+                    Some(module) if names_stdlib_module(module) && !is_project_module(module) => {}
+                    Some(_) => {
+                        names.insert(owner.to_string());
+                        beyond_stdlib = true;
+                    }
+                    None => {}
+                }
+                // `from service import *` binds names this module never spells.
+                if beyond_stdlib
+                    && matches!(line.as_slice(), [Tok::From, .., Tok::Import, Tok::Star])
+                {
+                    return None;
+                }
+            }
+            match tok {
+                Tok::Name { name } => {
+                    if BY_NAME.contains(&name.as_str()) || is_reflective(&line, &name) {
+                        names.insert(owner.to_string());
+                    }
+                    names.insert(name);
+                }
+                // A call of what another call or a subscript gives may be of any
+                // function: `locate(name)(n)`, `table[name](n)`.
+                Tok::Lpar if matches!(line.as_slice(), [.., Tok::Rpar | Tok::Rsqb, Tok::Lpar]) => {
+                    names.insert(owner.to_string());
+                }
+                Tok::Global => {
+                    names.insert(owner.to_string());
+                }
+                Tok::String { value, .. } => {
+                    names.extend(
+                        value
+                            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                            .map(str::to_string),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let mut spelled_by: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (at, names) in spelled.iter().enumerate() {
+            for name in names {
+                spelled_by.entry(name).or_default().push(at);
+            }
+        }
+        let bound = |at: usize| -> Vec<String> {
+            match module.body.get(at) {
+                Some(Stmt::FunctionDef(function)) => vec![function.name.to_string()],
+                Some(Stmt::AsyncFunctionDef(function)) => vec![function.name.to_string()],
+                Some(Stmt::ClassDef(class)) => vec![class.name.to_string()],
+                // A docstring and `__all__` bind nothing that runs.
+                Some(Stmt::Expr(text)) if matches!(text.value.as_ref(), Expr::Constant(_)) => {
+                    Vec::new()
+                }
+                Some(Stmt::Assign(assign)) if matches!(assign.targets.as_slice(), [Expr::Name(name)] if name.id.as_str() == "__all__") => {
+                    Vec::new()
+                }
+                // Any name of another statement may be what it binds.
+                _ => spelled
+                    .get(at)
+                    .map_or_else(Vec::new, |names| names.iter().cloned().collect()),
+            }
+        };
+        let mut settled = vec![false; spelled.len()];
+        let mut reaching = HashSet::from([owner.to_string()]);
+        let mut queue = vec![owner.to_string()];
+        while let Some(name) = queue.pop() {
+            for at in spelled_by.get(name.as_str()).into_iter().flatten() {
+                if std::mem::replace(&mut settled[*at], true) {
+                    continue;
+                }
+                for name in bound(*at) {
+                    if reaching.insert(name.clone()) {
+                        queue.push(name);
+                    }
                 }
             }
         }
+        let apart = module
+            .body
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::FunctionDef(function) => Some(function.name.to_string()),
+                _ => None,
+            })
+            .filter(|name| !reaching.contains(name))
+            .collect();
+        Some(Self { apart, reaching })
     }
-    module
-        .body
-        .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(function) => Some(function.name.to_string()),
-            _ => None,
-        })
-        .filter(|name| !reaching.contains(name))
-        .collect()
 }
 
 /// The top-level module the last token of `line`, the tokens of a statement so
@@ -1151,6 +1173,9 @@ struct AlsoInert<'a> {
     callable_raises: usize,
     /// Imported functions that cannot reach the owner.
     functions: Vec<&'a str>,
+    /// The names that may reach the owner, for a caller that refuses them as
+    /// values too (`apply(cap, 9)`, where `cap` calls the owner).
+    reaching: Option<&'a HashSet<String>>,
 }
 
 /// Whether a test's text names the owner, under its own name or a bare
@@ -1258,6 +1283,12 @@ fn body_calls_enumerated(
             continue;
         }
         if !called {
+            if also
+                .reaching
+                .is_some_and(|reaching| reaching.contains(spelled.as_str()))
+            {
+                return false;
+            }
             continue;
         }
         let allowed = if attribute {

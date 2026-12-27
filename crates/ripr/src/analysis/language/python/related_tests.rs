@@ -1799,8 +1799,8 @@ pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[Pyt
 }
 
 /// Whether a test in a file `is_read_file` does not name may reach the owner
-/// unseen (#21846): it binds the owner or its whole module
-/// (`getattr(m, "check")`), or imports a module that imports the owner's module,
+/// unseen (#21846): it binds the owner, a name of its module that `may_reach`
+/// it, or the whole module (`getattr(m, "check")`), or imports a module that imports the owner's module,
 /// directly or through further modules. A method, a lambda, a table or a
 /// constant there may call the owner with an input no direct test call shows
 /// (`Service().run(5)` calling `check(0, 5)`). The caller walks above follow
@@ -1809,6 +1809,7 @@ pub(super) fn unread_test_may_reach_owner(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &[PythonTest],
+    may_reach: impl Fn(&str) -> bool,
     is_read_file: impl Fn(&Path) -> bool,
 ) -> bool {
     let unread: Vec<&PythonTest> = all_tests
@@ -1839,7 +1840,8 @@ pub(super) fn unread_test_may_reach_owner(
         let modules = owner_import_modules_for(owner, &test.file);
         test.imports.iter().any(|import| {
             binds_module(import, &modules)
-                || (import.imported == owner.name && modules.contains(&import.source_module))
+                || ((import.imported == "*" || may_reach(&import.imported))
+                    && modules.contains(&import.source_module))
         })
     }) {
         return true;

@@ -14,12 +14,16 @@ use std::path::Path;
 /// Classify the line of `owner` that holds `7` (the edit of `6`) against the
 /// indented test `body`.
 fn classify(owner: &str, body: &str) -> Result<ExposureClass, String> {
+    classify_importing("size_of, other", owner, body)
+}
+
+fn classify_importing(names: &str, owner: &str, body: &str) -> Result<ExposureClass, String> {
     let index = owner
         .lines()
         .position(|line| line.contains('7'))
         .ok_or("owner has the edited line")?;
     let new_line = owner.lines().nth(index).ok_or("line")?;
-    let head = "import pytest\nfrom src.m import size_of, other\n\n\n";
+    let head = format!("import pytest\nfrom src.m import {names}\n\n\n");
     let test = if body.contains("self.") {
         format!("{head}class TestF:\n    def test_f(self):\n{body}")
             .replace("\n    ", "\n        ")
@@ -330,6 +334,39 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
         ),
     ] {
         assert_class(&format!("{GUARDED}\n\n{other}"), body, class)?;
+    }
+    Ok(())
+}
+
+/// A function that calls the changed one is another way to it wherever a test
+/// hands it on, not only where a test calls it.
+#[test]
+fn a_function_that_leads_to_the_owner_keeps_credit_as_a_value() -> Result<(), String> {
+    let owner = format!(
+        "\"\"\"Sizes, and limit.\"\"\"\n{GUARDED}\n\ndef other(size):\n    return size_of(size, 5)\n\n\ndef run(step, size):\n    return step(size)\n\n\nLIMIT = 4\n"
+    );
+    let raises = "    with pytest.raises(TypeError):\n        size_of('a', 5)\n";
+    for (more, class) in [
+        ("assert run(other, 9) == 7", ExposureClass::Exposed),
+        (
+            "assert run(step=other, size=9) == 7",
+            ExposureClass::Exposed,
+        ),
+        (
+            "steps = [other]\n    assert steps[0](9) == 7",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert list(map(other, [9])) == [7]",
+            ExposureClass::Exposed,
+        ),
+        ("assert run(abs, 9) == 9", ExposureClass::WeaklyExposed),
+        ("assert LIMIT == 4", ExposureClass::WeaklyExposed),
+    ] {
+        let body =
+            format!("{raises}    assert size_of(4, 5) == 4\n\n\ndef test_run():\n    {more}\n");
+        let class_of = classify_importing("size_of, other, run, LIMIT", &owner, &body)?;
+        assert_eq!(class_of, class, "{more}");
     }
     Ok(())
 }
