@@ -52,7 +52,7 @@ Evidence
   - reach yes: 1 related test(s) found for owner `size`
   - infection no: No related test call enters `s.length === 0`: observed `size` calls: `("abc")`
   - propagation unknown: TypeScript preview adapter does not yet model propagation
-  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
   - local flow reaches returned value: return 1; (line 3)
   - related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)
@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_text_length_guard_skipped_input/input --diff <cwd>/fixtures/typescript_text_length_guard_skipped_input/diff.patch --mode fast probe:src_m.ts:typescript_preview:a35f4582
   ripr context --root <cwd>/fixtures/typescript_text_length_guard_skipped_input/input --diff <cwd>/fixtures/typescript_text_length_guard_skipped_input/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:a35f4582
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

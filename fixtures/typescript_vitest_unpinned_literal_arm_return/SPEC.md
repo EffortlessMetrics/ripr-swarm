@@ -29,8 +29,8 @@ The honesty corpus independently rejects promotion to `exposed`, even if
 the golden report is regenerated. The adapter tests in
 `literal_arm_return_tests.rs` supply the controls: an assertion expecting
 `'one'` (directly, through a local, or inside an object or array), a
-derived observation of the owner's result, an `it.each` table, and a lookup
-with a duplicated or computed return keep the verdict.
+derived observation of the owner's result and an `it.each` table keep the
+verdict.
 
 ## Must Not
 

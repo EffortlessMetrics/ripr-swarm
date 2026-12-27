@@ -38,7 +38,7 @@ Start here:
   Related test: test/m.test.ts:4 %i
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted
-  Evidence: reach yes · infection no · propagation unknown · observation yes · assertion unknown
+  Evidence: reach yes · infection no · propagation unknown · observation weak · assertion unknown
     - reach yes: 1 related test(s) found for owner `tier`
     - infection no: No related test call enters `vip`: observed `tier` calls: `(5, false)`, `(6, false)`
     - 5 more detail line(s) in --format human-full
@@ -53,4 +53,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
