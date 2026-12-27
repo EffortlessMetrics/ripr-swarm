@@ -120,7 +120,11 @@ export function assertActionTargets(commands: CommandObservation[], expected: Ro
         assert.strictEqual(typeof target.command, 'string');
         const tokens = assertCommandRoot(target.command, expected);
         if (['ripr.copyAgentPacketCommand', 'ripr.copyAgentBriefCommand',
-          'ripr.copyAfterSnapshotCommand', 'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          assert.deepStrictEqual(tokens.slice(-2), ['--out', artifact]);
+        }
+        if (command.command === 'ripr.copyAfterSnapshotCommand') {
+          assert.ok(!tokens.includes('--base'));
           assert.strictEqual(tokens[tokens.length - 2], '>');
           assert.strictEqual(normalized(tokens[tokens.length - 1]), normalized(path.join(expected.root, artifact)));
         }

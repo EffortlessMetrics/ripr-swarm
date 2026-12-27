@@ -1,0 +1,1 @@
+crates/ripr/src/analysis/language/typescript/then_handler_rejected.rs|child_process|1|typescript-preview|#21650: the list of Node built-in module names spells child_process so that an import from it is recognised; the analyzer starts no process.

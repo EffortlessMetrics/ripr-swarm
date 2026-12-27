@@ -594,6 +594,14 @@ pub(super) fn validate_and_render_actionable_gap_packet(
     ) else {
         return Some(repair_packet_sentinel(UNBOUND_PACKET_COMMANDS_REASON));
     };
+    // Binding hands an unsafe command back unchanged for its caller to judge,
+    // and ingest validated `receipt_command_or_path`, not `receipt_command`.
+    if [&verify_command, &receipt_command]
+        .iter()
+        .any(|command| !crate::lsp::gap_artifacts::command_payload_is_safe(root, command))
+    {
+        return Some(repair_packet_sentinel(UNSAFE_PACKET_COMMANDS_REASON));
+    }
 
     let allowed_edit_surface: Vec<serde_json::Value> = packet
         .get("allowed_edit_surface")
@@ -844,6 +852,8 @@ pub(super) fn repair_packet_sentinel(reason: &str) -> LSPAny {
 pub(super) const MALFORMED_ACTIONABLE_GAPS_REASON: &str = "actionable-gaps.json is malformed; artifact regeneration required before exposure can be assessed";
 pub(super) const UNBOUND_PACKET_COMMANDS_REASON: &str =
     "packet commands cannot be bound to the selected workspace";
+const UNSAFE_PACKET_COMMANDS_REASON: &str =
+    "actionable-gaps.json records a command ripr does not offer; artifact regeneration required";
 
 pub(super) const MALFORMED_GAP_LEDGER_REASON: &str = "gap-decision-ledger.json is malformed; artifact regeneration required before exposure can be assessed";
 
@@ -863,6 +873,7 @@ pub(super) fn evidence_context_packet(
     let seam = &entry.seam;
     let evidence = &entry.evidence;
     let seam_id = seam.id().as_str();
+    let commands = loop_commands::editor_agent_commands(&root, seam_id, snapshot.mode.as_str());
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
     let related_test = crate::analysis::test_grip_evidence::related_test_to_follow(evidence);
     let missing_discriminator = evidence
@@ -935,34 +946,11 @@ pub(super) fn evidence_context_packet(
             .filter(|_| {
                 !crate::output::evidence_record::repair_start_configured_off(entry, config)
             }),
-        "agent_packet_command": loop_commands::agent_packet_command(
-            &root,
-            seam_id,
-            loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-        ),
-        "agent_brief_command": loop_commands::agent_brief_command(
-            &root,
-            seam_id,
-            loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-        ),
-        "after_snapshot_command": loop_commands::check_repo_exposure_command_with_base(
-            &root,
-            snapshot.base.as_deref(),
-            snapshot.mode.as_str(),
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-        ),
-        "verify_command": loop_commands::agent_verify_command(
-            &root,
-            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-        ),
-        "receipt_command": loop_commands::agent_receipt_command(
-            &root,
-            loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-            seam_id,
-            Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-        ),
+        "agent_packet_command": commands.packet,
+        "agent_brief_command": commands.brief,
+        "after_snapshot_command": commands.after_snapshot,
+        "verify_command": commands.verify,
+        "receipt_command": commands.receipt,
         "limits_note": "Static evidence only; no runtime mutation execution.",
     })
 }

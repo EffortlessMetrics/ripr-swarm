@@ -4,7 +4,7 @@ Spec: RIPR-SPEC-0393
 
 This manifest-only fixture pins normative acceptance shapes for the .NET shared
 project substrate and separate C#, F#, and Visual Basic evidence contracts
-(#5632) before adapter implementation (#5633–#5645).
+(#5632) before adapter implementation (#5633, #5777–#5787).
 
 ## Given
 
@@ -29,7 +29,7 @@ normative rules in RIPR-SPEC-0393.
 - Collapse C#, F#, or Visual Basic identities.
 - Treat project references as changed-owner reach without registered edges.
 
-Run (future, when wired in #5634):
+Run (future, when wired in #5777):
 
 ```bash
 cargo xtask check-fixture-contracts

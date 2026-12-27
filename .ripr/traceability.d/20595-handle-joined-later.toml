@@ -1,0 +1,6 @@
+# An assertion on a spawned thread or task joined by a later statement (#20595).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/joined_handle_20595.rs::an_assertion_on_a_spawned_thread_counts_when_its_bound_handle_is_joined",
+]

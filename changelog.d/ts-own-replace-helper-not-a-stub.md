@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test file that calls a three-argument `replace` list helper over an array literal (radash `_.replace(['a'], item, match)`) is no longer read as stubbing every function in the project. Findings related through that file had lost their tests and carried a `typescript_spy_fabricated_observer` note saying the file "replaces" the changed function. A `replace` whose first argument may be a module (`sandbox.replace(ns, key, fake)`) still withholds the relation (#20570).
