@@ -21818,7 +21818,7 @@ tests = [
   "crates/ripr/tests/always_run_limit.rs::a_test_that_does_not_check_the_outcome_keeps_the_gap",
   "crates/ripr/tests/always_run_limit.rs::a_second_method_of_the_name_on_a_same_named_type_keeps_the_gap",
   "crates/ripr/tests/always_run_limit.rs::table_tests_and_receivers_count_as_checks",
-  "crates/ripr/tests/always_run_limit.rs::tests_the_manifest_switches_off_keep_the_gap",
+  "crates/ripr/tests/always_run_limit.rs::a_test_that_plain_cargo_test_leaves_out_keeps_the_gap",
   "crates/ripr/tests/always_run_limit.rs::a_call_through_a_field_counts_only_when_the_field_type_is_settled",
   "crates/ripr/tests/always_run_limit.rs::a_property_in_the_files_own_macro_counts_as_a_test",
   "crates/ripr/tests/always_run_limit.rs::a_guard_that_only_panics_keeps_the_gap",

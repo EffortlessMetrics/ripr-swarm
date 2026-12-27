@@ -453,8 +453,8 @@ from syntax:
 - **a test always calls** the last of them. In a test an earlier `?` and a loop
   over a non-empty list written in the test do not count as exits. An ignored
   or `#[should_panic]` test never counts, and neither does one that a `cfg`
-  other than `cfg(test)` on the test, its module or its file may remove, or one
-  whose target the manifest gives `test = false`, `harness = false` or
+  other than `cfg(test)` on the test, its module or its file may remove, or one in
+  a file that a macro's `mod` item loads, or one whose target the manifest gives `test = false`, `harness = false` or
   `required-features`. Of one function, the first 64 calls and assertions are
   read. A
   property written in the file's own quickcheck or proptest macro counts as a

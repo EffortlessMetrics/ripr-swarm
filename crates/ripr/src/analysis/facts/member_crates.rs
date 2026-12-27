@@ -1973,7 +1973,8 @@ impl MemberCrates {
     /// Whether the nearest package manifest may keep plain `cargo test` from
     /// running the tests of `file`: `test = false`, `harness = false` or any
     /// `required-features` on `[lib]`, or on a `[[test]]` or `[[bin]]` that
-    /// `file` or a directory around it is named after.
+    /// `file` or a directory around it is named after. A file under `tests/`
+    /// that is no target itself may be a module of any switched-off `[[test]]`.
     pub(crate) fn may_skip_tests_of(&self, file: &Path) -> bool {
         let Some(root) = self.root.as_deref().map(lexical) else {
             return false;
@@ -1997,14 +1998,33 @@ impl MemberCrates {
                 .and_then(toml::Value::as_str)
                 .map(str::to_string)
         };
+        let tests = manifest
+            .get("test")
+            .and_then(toml::Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let is_at_path = |target: &toml::Value| {
+            text(target, "path").is_some_and(|path| lexical(Path::new(&path)) == own)
+        };
+        let discovered = manifest
+            .get("package")
+            .and_then(|package| package.get("autotests"))
+            .and_then(toml::Value::as_bool)
+            != Some(false)
+            && (own.parent() == Some(Path::new("tests")) || own.ends_with("main.rs"));
         manifest.get("lib").is_some_and(off) && own.starts_with("src")
+            || own.starts_with("tests")
+                && !discovered
+                && !tests
+                    .iter()
+                    .any(|target| !off(target) && is_at_path(target))
+                && tests.iter().any(off)
             || ["test", "bin"]
                 .iter()
                 .filter_map(|kind| manifest.get(*kind).and_then(toml::Value::as_array))
                 .flatten()
                 .filter(|target| off(target))
                 .any(|target| {
-                    text(target, "path").is_some_and(|path| lexical(Path::new(&path)) == own)
+                    is_at_path(target)
                         || text(target, "name").is_some_and(|name| {
                             own.ancestors()
                                 .any(|part| part.file_stem().is_some_and(|stem| *stem == *name))

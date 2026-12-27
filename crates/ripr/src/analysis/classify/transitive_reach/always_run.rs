@@ -106,6 +106,8 @@ pub(super) struct Memo {
     shapes: Mutex<HashMap<PathBuf, Option<Arc<FileShape>>>>,
     /// Whether a type name is the workspace's own, by file, module and name.
     own_names: Mutex<HashMap<(PathBuf, Option<u32>, String), bool>>,
+    /// Whether a file's tests may be left out of plain `cargo test`.
+    gated_files: Mutex<HashMap<PathBuf, bool>>,
     /// Known macro names the workspace gives another macro.
     redefined: OnceLock<Vec<&'static str>>,
 }
@@ -389,11 +391,30 @@ impl TransitiveReachIndex<'_> {
         places.len() == 1
     }
 
+    /// Whether an import path in `file` starts neither in std nor in a
+    /// dependency outside the workspace, also not through `use std::io;`.
+    fn is_own_path(&self, file: &Path, path: &str) -> bool {
+        let foreign = self.index.member_crates.foreign_dependency_names(file);
+        let own = |path: &str| {
+            let first = path.split("::").next().unwrap_or("");
+            !matches!(first, "" | "std" | "core" | "alloc") && !foreign.foreign.contains(first)
+        };
+        let first = path.split("::").next();
+        own(path)
+            && self.shape(file).is_none_or(|shape| {
+                shape
+                    .imports
+                    .iter()
+                    .filter(|import| import.path.rsplit("::").next() == first)
+                    .all(|import| own(&import.path))
+            })
+    }
+
     /// Whether an unqualified type `name` in a module of `file` is the
-    /// workspace's own: the module declares it, or the file imports it by name.
-    /// A glob of the workspace's own supplies it only where nothing else may:
-    /// no prelude name, no other glob, no std or dependency type of the name
-    /// that some file imports and a glob may hand on.
+    /// workspace's own: the module declares it, or an import by name or a glob
+    /// of the workspace's own supplies it. An import counts only where nothing
+    /// else may supply the name: no prelude type, no other glob, and no std or
+    /// dependency type that some file imports and may hand on.
     fn names_own_type(&self, file: &Path, module: Option<u32>, name: &str) -> bool {
         let key = (file.to_path_buf(), module, name.to_string());
         remember(&self.always_run.own_names, key, || {
@@ -406,33 +427,42 @@ impl TransitiveReachIndex<'_> {
             if ["Box", "Option", "Result", "String", "Vec"].contains(&name) {
                 return false;
             }
-            let own = |file: &Path, path: &str| {
-                let first = path.split("::").next().unwrap_or("");
-                let foreign = self.index.member_crates.foreign_dependency_names(file);
-                !matches!(first, "" | "std" | "core" | "alloc") && !foreign.foreign.contains(first)
-            };
             let is_named = |path: &str| path.rsplit("::").next() == Some(name);
             let mut named = shape
                 .imports
                 .iter()
                 .filter(|import| is_named(&import.path))
                 .peekable();
-            if named.peek().is_some() {
-                return named.all(|import| own(file, &import.path));
-            }
+            let by_name = named.peek().is_some();
             let mut globs = shape
                 .imports
                 .iter()
                 .filter(|import| import.path.ends_with("::*"))
-                .filter(|import| !import.path.ends_with("prelude::*") || own(file, &import.path))
+                .filter(|import| {
+                    !import.path.ends_with("prelude::*") || self.is_own_path(file, &import.path)
+                })
                 .peekable();
-            globs.peek().is_some()
-                && globs.all(|import| own(file, &import.path))
-                && !self.shapes_with(name).iter().any(|(path, other)| {
-                    other
-                        .imports
-                        .iter()
-                        .any(|import| is_named(&import.path) && !own(path, &import.path))
+            let settled = if by_name {
+                named.all(|import| self.is_own_path(file, &import.path))
+            } else {
+                globs.peek().is_some() && globs.all(|import| self.is_own_path(file, &import.path))
+            };
+            settled
+                && !self.index.files().iter().any(|(path, facts)| {
+                    let source = facts.data().source.as_ref();
+                    (source.contains(name) || source.contains("::*"))
+                        && self.shape(path).is_none_or(|other| {
+                            other.imports.iter().any(|import| {
+                                let handed_on = import.path.ends_with("::*")
+                                    && ["pub use ", "pub(crate) use ", "pub(super) use "]
+                                        .iter()
+                                        .any(|word| {
+                                            source.contains(&format!("{word}{}", import.path))
+                                        });
+                                (is_named(&import.path) || handed_on)
+                                    && !self.is_own_path(path, &import.path)
+                            })
+                        })
                 })
         })
     }
@@ -455,15 +485,15 @@ impl TransitiveReachIndex<'_> {
     fn test_may_be_removed(&self, test: &TestFact) -> bool {
         self.shape(&test.file)
             .is_none_or(|shape| shape.may_be_removed(test.start_line))
-            || self.index.member_crates.may_skip_tests_of(&test.file)
-            || test.file.ancestors().any(|part| {
-                part.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(|stem| {
-                        [format!("mod {stem};"), format!("{stem}.rs\"")]
-                            .iter()
-                            .flat_map(|needle| self.shapes_with(needle))
-                            .any(|(_, shape)| shape.gated_modules.contains(stem))
+            || remember(&self.always_run.gated_files, test.file.clone(), || {
+                self.index.member_crates.may_skip_tests_of(&test.file)
+                    || test.file.ancestors().any(|part| {
+                        let stem = part.file_stem().and_then(|stem| stem.to_str());
+                        stem.is_some_and(|stem| {
+                            self.shapes_with(stem)
+                                .iter()
+                                .any(|(_, shape)| shape.gated_modules.contains(stem))
+                        })
                     })
             })
     }
@@ -613,10 +643,6 @@ impl TransitiveReachIndex<'_> {
         let Some(shape) = self.shape(&caller.file) else {
             return false;
         };
-        let foreign = self
-            .index
-            .member_crates
-            .foreign_dependency_names(&caller.file);
         let mut named = shape
             .imports
             .iter()
@@ -629,11 +655,9 @@ impl TransitiveReachIndex<'_> {
             .peekable();
         named.peek().is_some()
             && named.all(|import| {
-                let first = import.path.split("::").next().unwrap_or("");
                 import.alias.is_none()
                     && import.path.contains("::")
-                    && !matches!(first, "" | "std" | "core" | "alloc")
-                    && !foreign.foreign.contains(first)
+                    && self.is_own_path(&caller.file, &import.path)
             })
     }
 
@@ -1211,6 +1235,8 @@ impl Body {
                             | SyntaxKind::WHILE_KW
                             | SyntaxKind::LOOP_KW
                             | SyntaxKind::ASYNC_KW
+                        // `#[cfg(unix)]` before an argument.
+                        | SyntaxKind::POUND
                     )
             })
     }

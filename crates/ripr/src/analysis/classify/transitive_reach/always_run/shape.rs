@@ -28,7 +28,8 @@ pub(super) struct FileShape {
     item_macro_words: HashSet<String>,
     /// Lines of the `fn` keywords a `cfg` other than `cfg(test)` may remove.
     gated_functions: HashSet<usize>,
-    /// Names of `mod name;` items such a `cfg` may remove, and of their files.
+    /// Names of `mod name;` items such a `cfg` or a macro around them may
+    /// remove, and of their files.
     pub(super) gated_modules: HashSet<String>,
     /// An inner `#![cfg(..)]` may remove the whole file.
     gated: bool,
@@ -78,11 +79,22 @@ impl FileShape {
                     .parent()
                     .is_some_and(|parent| !ast::MacroExpr::can_cast(parent.kind()))
                 {
-                    let words = node
+                    let tokens = node
                         .descendants_with_tokens()
                         .filter_map(|element| element.into_token())
-                        .filter(|token| token.kind() == SyntaxKind::IDENT)
-                        .map(|token| token.text().to_string());
+                        .filter(|token| !token.kind().is_trivia());
+                    let mut declares = false;
+                    let mut words = Vec::new();
+                    for token in tokens {
+                        if token.kind() == SyntaxKind::IDENT {
+                            words.push(token.text().to_string());
+                            // `cfg_if! { if #[cfg(unix)] { mod sys; } }`.
+                            if declares {
+                                shape.gated_modules.insert(token.text().to_string());
+                            }
+                        }
+                        declares = token.kind() == SyntaxKind::MOD_KW;
+                    }
                     shape.item_macro_words.extend(words);
                 }
             } else if let Some(parameter) = ast::TypeParam::cast(node.clone()) {

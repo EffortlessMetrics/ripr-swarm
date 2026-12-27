@@ -170,6 +170,21 @@ fn describe(findings: &[Finding]) -> Vec<String> {
         .collect()
 }
 
+/// Rows of `a ~> b`, where `\n` is a line break.
+fn rows<const N: usize>(table: &str) -> Result<Vec<[String; N]>, String> {
+    table
+        .trim()
+        .lines()
+        .map(|row| {
+            let cells: Vec<String> = row
+                .split(" ~> ")
+                .map(|cell| cell.replace("\\n", "\n"))
+                .collect();
+            cells.try_into().map_err(|_| format!("cells of {row:?}"))
+        })
+        .collect()
+}
+
 fn withheld(label: &str, edits: &[(&str, &str)]) -> Result<(), String> {
     let findings = check(edits)?;
     if findings.iter().all(withheld_here) {
@@ -477,130 +492,47 @@ fn priced() {
 /// not run, although the line it stands on starts with code that does.
 #[test]
 fn a_condition_later_on_the_line_keeps_the_gap() -> Result<(), String> {
-    for (label, from, to) in [
-        (
-            "branch on the changed line",
-            CHANGED,
-            "if extra > 5 { self.log.push(count * 3 + extra); }",
-        ),
-        (
-            "loop on the changed line",
-            CHANGED,
-            "for _ in 0..0 { self.log.push(count * 3 + extra); }",
-        ),
-        (
-            "closure on the changed line",
-            CHANGED,
-            "self.items.get(9).map(|_| { self.log.push(count * 3 + extra); });",
-        ),
-        (
-            "branch on the assertion",
-            "assert_eq!(sum, 7);",
-            "if sum > 100 { assert_eq!(sum, 7); }",
-        ),
-        (
-            "closure on the assertion",
-            "assert_eq!(sum, 7);",
-            "let _check = || assert_eq!(sum, 7);",
-        ),
-        (
-            "failure message",
-            "assert_eq!(sum, 7);",
-            "assert_eq!(1 + 1, 2, \"{}\", sum);",
-        ),
-        (
-            "assertion a cfg removes",
-            "assert_eq!(sum, 7);",
-            "#[cfg(windows)]\n        assert_eq!(sum, 7);\n        let _ = sum;",
-        ),
-        (
-            "caller's macro a cfg removes",
-            "self.settle(extra);",
-            "#[cfg(windows)]\n        assert_eq!(self.settle(extra), ());",
-        ),
-        (
-            "`&&` in a macro",
-            "self.settle(extra);",
-            "let _ = vec![extra > 5 && self.settle(extra) == ()];",
-        ),
-        (
-            "receiver of another type from a pattern",
-            "let sum = basket.total(1);",
-            "struct Fixed;\n        impl Fixed {\n            fn total(&self, _extra: u32) -> u32 {\n                7\n            }\n        }\n        let (basket, _old) = (Fixed, basket);\n        let sum = basket.total(1);",
-        ),
-        (
-            "failure message of the caller",
-            "self.settle(extra);",
-            "assert!(extra > 0, \"{:?}\", self.settle(extra));",
-        ),
-        (
-            "std macro name of the project's own",
-            "self.settle(extra);",
-            "macro_rules! trace { () => { if extra < 5 { return 3; } } }\n        trace!();\n        self.settle(extra);",
-        ),
-        (
-            "macro that may return",
-            "self.settle(extra);",
-            "macro_rules! guard { () => { if extra < 5 { return 3; } } }\n        guard!();\n        self.settle(extra);",
-        ),
-        (
-            "loop that is left first",
-            "let mut basket = Basket::new(vec![1, 2]);\n        let sum = basket.total(1);\n        assert_eq!(sum, 7);",
-            "for extra in [1] {\n            let mut basket = Basket::new(vec![1, 2]);\n            if extra == 1 { continue; }\n            let sum = basket.total(extra);\n            assert_eq!(sum, 7);\n        }",
-        ),
-        (
-            "future that is dropped",
-            "fn settle(&mut self",
-            "async fn settle(&mut self",
-        ),
-        (
-            "test module behind a feature",
-            "#[cfg(test)]",
-            "#[cfg(all(test, feature = \"slow\"))]",
-        ),
-    ] {
-        kept(label, &[(from, to)])?;
+    for [label, from, to] in rows(
+        r#"
+branch on the changed line ~> self.log.push(count * 3 + extra); ~> if extra > 5 { self.log.push(count * 3 + extra); }
+loop on the changed line ~> self.log.push(count * 3 + extra); ~> for _ in 0..0 { self.log.push(count * 3 + extra); }
+closure on the changed line ~> self.log.push(count * 3 + extra); ~> self.items.get(9).map(|_| { self.log.push(count * 3 + extra); });
+branch on the assertion ~> assert_eq!(sum, 7); ~> if sum > 100 { assert_eq!(sum, 7); }
+closure on the assertion ~> assert_eq!(sum, 7); ~> let _check = || assert_eq!(sum, 7);
+failure message ~> assert_eq!(sum, 7); ~> assert_eq!(1 + 1, 2, "{}", sum);
+assertion a cfg removes ~> assert_eq!(sum, 7); ~> #[cfg(windows)]\n        assert_eq!(sum, 7);\n        let _ = sum;
+caller's macro a cfg removes ~> self.settle(extra); ~> #[cfg(windows)]\n        assert_eq!(self.settle(extra), ());
+`&&` in a macro ~> self.settle(extra); ~> let _ = vec![extra > 5 && self.settle(extra) == ()];
+receiver of another type from a pattern ~> let sum = basket.total(1); ~> struct Fixed;\n        impl Fixed {\n            fn total(&self, _extra: u32) -> u32 {\n                7\n            }\n        }\n        let (basket, _old) = (Fixed, basket);\n        let sum = basket.total(1);
+argument a cfg removes ~> self.settle(extra); ~> let _ = vec![#[cfg(windows)] self.settle(extra)];
+failure message of the caller ~> self.settle(extra); ~> assert!(extra > 0, "{:?}", self.settle(extra));
+std macro name of the project's own ~> self.settle(extra); ~> macro_rules! trace { () => { if extra < 5 { return 3; } } }\n        trace!();\n        self.settle(extra);
+macro that may return ~> self.settle(extra); ~> macro_rules! guard { () => { if extra < 5 { return 3; } } }\n        guard!();\n        self.settle(extra);
+loop that is left first ~> let mut basket = Basket::new(vec![1, 2]);\n        let sum = basket.total(1);\n        assert_eq!(sum, 7); ~> for extra in [1] {\n            let mut basket = Basket::new(vec![1, 2]);\n            if extra == 1 { continue; }\n            let sum = basket.total(extra);\n            assert_eq!(sum, 7);\n        }
+future that is dropped ~> fn settle(&mut self ~> async fn settle(&mut self
+test module behind a feature ~> #[cfg(test)] ~> #[cfg(all(test, feature = "slow"))]
+"#,
+    )? {
+        kept(&label, &[(&from, &to)])?;
     }
     Ok(())
 }
 
 #[test]
 fn a_value_replaced_before_the_check_keeps_the_gap() -> Result<(), String> {
-    for (label, to) in [
-        (
-            "assigned",
-            "let mut sum = sum;\n        sum = 7;\n        assert_eq!(sum, 7);",
-        ),
-        (
-            "shadowed in a block",
-            "{\n            let sum = 7;\n            assert_eq!(sum, 7);\n        }",
-        ),
-        (
-            "shadowed by a loop",
-            "for sum in [7] {\n            assert_eq!(sum, 7);\n        }",
-        ),
-        (
-            "assigned in a pattern",
-            "let mut sum = sum;\n        (sum, _) = (7, 0);\n        assert_eq!(sum, 7);",
-        ),
-        (
-            "written through an alias",
-            "let mut sum = sum;\n        let alias = &mut sum;\n        *alias = 7;\n        assert_eq!(sum, 7);",
-        ),
-        (
-            "path that ends in the name",
-            "mod fixed { #[allow(non_upper_case_globals)] pub const sum: u32 = 7; }\n        let _ = sum;\n        assert_eq!(fixed::sum, 7);",
-        ),
-        (
-            "cleared",
-            "basket.log.clear();\n        assert_eq!(basket.log.len(), 0);",
-        ),
-        (
-            "taken",
-            "let _ = std::mem::take(&mut basket.log);\n        assert_eq!(basket.log.len(), 0);",
-        ),
-    ] {
-        kept(label, &[("assert_eq!(sum, 7);", to)])?;
+    for [label, to] in rows(
+        r#"
+assigned ~> let mut sum = sum;\n        sum = 7;\n        assert_eq!(sum, 7);
+shadowed in a block ~> {\n            let sum = 7;\n            assert_eq!(sum, 7);\n        }
+shadowed by a loop ~> for sum in [7] {\n            assert_eq!(sum, 7);\n        }
+assigned in a pattern ~> let mut sum = sum;\n        (sum, _) = (7, 0);\n        assert_eq!(sum, 7);
+written through an alias ~> let mut sum = sum;\n        let alias = &mut sum;\n        *alias = 7;\n        assert_eq!(sum, 7);
+path that ends in the name ~> mod fixed { #[allow(non_upper_case_globals)] pub const sum: u32 = 7; }\n        let _ = sum;\n        assert_eq!(fixed::sum, 7);
+cleared ~> basket.log.clear();\n        assert_eq!(basket.log.len(), 0);
+taken ~> let _ = std::mem::take(&mut basket.log);\n        assert_eq!(basket.log.len(), 0);
+"#,
+    )? {
+        kept(&label, &[("assert_eq!(sum, 7);", &to)])?;
     }
     kept(
         "method over another field",
@@ -679,6 +611,13 @@ fn rings() {{
         ),
         ("glob", own_set("HashSet<u32>", "use std::collections::*;")),
         (
+            "import through an import",
+            own_set(
+                "HashSet<u32>",
+                "use std::collections; use collections::HashSet;",
+            ),
+        ),
+        (
             "prelude",
             own_set("HashSet<u32>", "use own::*;").replace("HashSet", "Vec"),
         ),
@@ -704,21 +643,40 @@ fn rings() {{
     Ok(())
 }
 
+/// `BASE` with its tests in `src/extra.rs`, loaded by `load`.
 #[test]
-fn tests_the_manifest_switches_off_keep_the_gap() -> Result<(), String> {
+fn a_test_that_plain_cargo_test_leaves_out_keeps_the_gap() -> Result<(), String> {
     let settle = "        self.log.push(count * 3 + extra);";
-    let repo = TempRepo::create(BASE, &diff(18, &settle.replace("* 3", "* 2"), settle))?;
-    if !repo.findings()?.iter().any(withheld_here) {
-        return Err("premise: the test counts while the manifest runs it".to_string());
-    }
-    std::fs::write(
-        repo.root.join("Cargo.toml"),
-        "[package]\nname = \"always-run\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ntest = false\n\n[workspace]\n",
-    )
-    .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
-    let findings = repo.findings()?;
-    if findings.iter().any(withheld_here) {
-        return Err(format!("{:#?}", describe(&findings)));
+    let diff = diff(18, &settle.replace("* 3", "* 2"), settle);
+    let (lib, tests) = BASE
+        .split_once("#[cfg(test)]\nmod tests {\n")
+        .ok_or("premise: the fixture holds a test module")?;
+    let tests = tests.trim_end().trim_end_matches('}');
+    let gated = "macro_rules! slow {
+    ($($item:item)*) => { $(#[cfg(feature = \"slow\")] $item)* };
+}
+slow! { mod extra; }
+";
+    for (label, load, target, counts) in [
+        ("plain", "#[cfg(test)]\nmod extra;\n", "", true),
+        ("macro", gated, "", false),
+        (
+            "manifest",
+            "#[cfg(test)]\nmod extra;\n",
+            "[lib]\ntest = false\n",
+            false,
+        ),
+    ] {
+        let repo = TempRepo::create(&format!("{lib}{load}"), &diff)?;
+        let manifest = repo.root.join("Cargo.toml");
+        let plain = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+        std::fs::write(&manifest, format!("{plain}\n{target}"))
+            .and_then(|()| std::fs::write(repo.root.join("src/extra.rs"), tests))
+            .map_err(|error| format!("write fixture failed: {error}"))?;
+        let findings = repo.findings()?;
+        if findings.iter().any(withheld_here) != counts {
+            return Err(format!("{label}: {:#?}", describe(&findings)));
+        }
     }
     Ok(())
 }
