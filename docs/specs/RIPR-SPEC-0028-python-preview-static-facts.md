@@ -2225,9 +2225,10 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   through `nonlocal` or when it is called for no result. A `raise` in a `try`
   body may pass its handlers. An `assert` that holds shows nothing, so an
   added one shows only to a test whose `match=` names its message, and a later
-  one that reads the value does not show. A `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
-  test that asserts on the call's result and, from the call on, on that
-  attribute (`assert cart.total == 0`);
+  one that reads the value does not show. A `with` body is taken to finish. A
+  body that leaves an attribute changed (`self.total = 0`) shows in a test that
+  asserts on the call's result and, from the call on, on that attribute
+  (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed
   when the body is one `return` or one assignment and a `return` stands right
   below the arm, for numbers and strings. Two `return`s spelled alike are
