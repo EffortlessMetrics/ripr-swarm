@@ -1544,6 +1544,45 @@ fn a_call_is_repeated_only_when_an_argument_may_hit_the_boundary() {
     }
 }
 
+/// #22231: the same for a comparison whose sides are not read as a parameter
+/// and a value.
+#[test]
+fn an_unread_comparison_repeats_only_a_call_that_writes_the_boundary() {
+    let shape_of = |call: &str, discriminator: &str| {
+        typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            call,
+            Some(discriminator),
+            Some("free"),
+        )
+    };
+    for (call, discriminator, compared) in [
+        ("free({ n: 3 })", "o.n == 5", "o.n"),
+        ("free({ n: 15 })", "o.n == 5", "o.n"),
+        ("free({ n: -5 })", "o.n == 5", "o.n"),
+        ("free({ n: 3 })", "5 == o.n", "o.n"),
+        ("free([1, 2])", "xs[0] == 5", "xs[0]"),
+        ("free({ n: 3 })", "o.n == LIMIT", "o.n"),
+    ] {
+        let shape = shape_of(call, discriminator);
+        assert!(
+            matches!(&shape, TargetAssertionShape::UnboundOperand { operand, .. } if operand == compared),
+            "{call} for {discriminator}: {shape:?}"
+        );
+    }
+    for (call, discriminator) in [
+        ("free({ n: 5 })", "o.n == 5"),
+        ("free({ n: LIMIT })", "o.n == LIMIT"),
+        ("free([5, 2])", "xs[0] == 5"),
+    ] {
+        let shape = shape_of(call, discriminator);
+        assert!(
+            matches!(shape, TargetAssertionShape::Observed { .. }),
+            "{call} for {discriminator}: {shape:?}"
+        );
+    }
+}
+
 #[test]
 fn string_length_uses_utf16_code_units() {
     // JavaScript `String.prototype.length` counts UTF-16 code units: an

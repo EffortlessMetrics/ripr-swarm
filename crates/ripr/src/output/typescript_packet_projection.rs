@@ -704,7 +704,11 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
         // A member-path operand (mutable object property, enum member) is
         // never resolved to a value here, so the observed call is not shown
         // to hit the boundary: fail closed (#9107).
-        if let Some(operand) = unresolved_member_boundary(discriminator) {
+        // Any other comparison (`order.total == 100`, `n % 2 == 0`) is met only
+        // by a call that writes the boundary (#22231).
+        if let Some(operand) = unresolved_member_boundary(discriminator)
+            .or_else(|| unshown_comparison_operand(discriminator, &call))
+        {
             return TargetAssertionShape::UnboundOperand {
                 shape: format!(
                     "expect({}(/* boundary input for {discriminator} */)){expected_clause}",
@@ -1159,6 +1163,26 @@ fn unresolved_member_boundary(discriminator: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The compared side of a discriminator that [`parse_static_comparison`] does
+/// not read, unless an argument of the call writes the other side
+/// (`total({ price: 100 })` for `item.price == 100`).
+fn unshown_comparison_operand(discriminator: &str, call: &StaticCall) -> Option<String> {
+    let (left, _, right) = split_static_comparison(discriminator)?;
+    let (operand, boundary) = if parse_static_literal(left).is_some() {
+        (right, left)
+    } else {
+        (left, right)
+    };
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    let written = call.args.iter().any(|argument| {
+        argument.match_indices(boundary).any(|(at, _)| {
+            !argument[..at].ends_with(|c: char| in_word(c) || c == '-')
+                && !argument[at + boundary.len()..].starts_with(in_word)
+        })
+    });
+    (!written).then(|| operand.to_string())
 }
 
 /// Parse a discriminator like `user.length == 3` into a static comparison.
