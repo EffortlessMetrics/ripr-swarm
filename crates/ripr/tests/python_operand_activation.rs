@@ -310,6 +310,43 @@ fn a_wrapped_operand_asks_for_a_different_truth() -> Result<(), String> {
     }
 }
 
+/// `-> bool` and `flag: bool` bind nothing, so typed code is read alike; a
+/// `bool` the file does rebind keeps the credit (#21863).
+#[test]
+fn a_bool_annotation_leaves_the_wrapped_operand_readable() -> Result<(), String> {
+    for (other, expected) in [
+        (
+            "def other(size: bool) -> bool:\n    return size\n",
+            "weakly_exposed",
+        ),
+        ("def other(size, bool=str):\n    return size\n", "exposed"),
+        ("bool: type = str\n", "exposed"),
+    ] {
+        let row = (
+            "annotated",
+            "return bool(a or b)",
+            "return bool(a or b == 2)",
+            "",
+            "check(1, 0) is True",
+            expected,
+        );
+        let source = format!(
+            "def check(a, b, name=\"x\", flag=False):\n    return bool(a or b == 2)\n\n\n{other}"
+        );
+        let findings = findings_with(&row, &[("src/rules.py", source.as_str())])?;
+        let classes: Vec<_> = findings
+            .iter()
+            .filter_map(|finding| finding.get("classification")?.as_str())
+            .collect();
+        if classes != [expected] {
+            return Err(format!(
+                "expected {expected}, got {classes:?} beside\n{other}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The noticing test sits in another file and reaches the owner through a
 /// method of another module, so no direct call shows its input (#21863).
 #[test]

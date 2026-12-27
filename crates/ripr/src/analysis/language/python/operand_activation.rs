@@ -36,7 +36,7 @@ use super::connective_swap::{Token, operand_truth, plain_string, spellings};
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::domain::OwnerKind;
-use rustpython_parser::Tok;
+use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Why the edited operand cannot change the chain's value on the read rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,7 +177,9 @@ pub(super) fn python_operand_evidence(
         return None;
     }
     let edit = edited_operand(old_line, new_line, || {
-        owner_source.is_some_and(|source| builtin_names_intact(owner, source, &["bool"]))
+        owner_source.is_some_and(|source| {
+            builtin_names_intact(owner, &without_bool_annotations(source), &["bool"])
+        })
     })?;
     let connective = edit.new.connective.or(edit.old.connective)?;
     // The value that ends the chain early: truthy under `or`, falsy under
@@ -265,6 +267,80 @@ fn decided(
         }
     }
     last
+}
+
+/// `source` with each `bool` that only annotates blanked (`-> bool`,
+/// `flag: bool = False`, `items: list[bool]`): an annotation binds nothing, but
+/// the line-based rebinding check refuses a `def` or a `name: bool` that spells
+/// it. A target or parameter named `bool` stays. A source that does not lex, or
+/// a walrus in an annotation, is returned as it is.
+fn without_bool_annotations(source: &str) -> String {
+    /// Where the current tokens sit.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum At {
+        /// The names that start a statement, `flag` or `self.flag`.
+        Target,
+        /// The rest of a statement.
+        Body,
+        /// `def name`, before the parameter list opens.
+        Header,
+        /// The parameter list.
+        Parameters,
+        /// An annotation, and where the tokens after it sit.
+        Annotation { parameter: bool },
+    }
+    let mut at = At::Target;
+    let mut depth = 0usize;
+    let mut blanked: Vec<std::ops::Range<usize>> = Vec::new();
+    for token in lex(source, Mode::Module) {
+        let Ok((tok, range)) = token else {
+            return source.to_string();
+        };
+        match tok {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => {
+                depth += 1;
+                at = match at {
+                    At::Header if depth == 1 && tok == Tok::Lpar => At::Parameters,
+                    At::Target => At::Body,
+                    other => other,
+                };
+            }
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && matches!(at, At::Parameters | At::Annotation { parameter: true }) {
+                    at = At::Body;
+                }
+            }
+            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent => at = At::Target,
+            Tok::Def => at = At::Header,
+            Tok::Rarrow => at = At::Annotation { parameter: false },
+            Tok::Colon if at == At::Target || (at == At::Parameters && depth == 1) => {
+                at = At::Annotation {
+                    parameter: at == At::Parameters,
+                };
+            }
+            Tok::Colon | Tok::Equal
+                if at == (At::Annotation { parameter: false }) && depth == 0 =>
+            {
+                at = At::Body;
+            }
+            Tok::Comma | Tok::Equal if at == (At::Annotation { parameter: true }) && depth == 1 => {
+                at = At::Parameters;
+            }
+            Tok::ColonEqual if matches!(at, At::Annotation { .. }) => return source.to_string(),
+            Tok::Name { ref name } if name == "bool" && matches!(at, At::Annotation { .. }) => {
+                blanked.push(range.into());
+            }
+            Tok::Name { .. } | Tok::Dot | Tok::Async => {}
+            _ if at == At::Target => at = At::Body,
+            _ => {}
+        }
+    }
+    let mut text = source.to_string();
+    for range in blanked.into_iter().rev() {
+        text.replace_range(range, "    ");
+    }
+    text
 }
 
 /// The old and the new chain and the one operand the edit touches; None
@@ -547,4 +623,43 @@ fn truth(
         .collect::<Vec<_>>()
         .join(" ");
     operand_truth(&text, row, owner, constants)
+}
+
+#[cfg(test)]
+mod annotation_tests {
+    use super::without_bool_annotations;
+
+    #[test]
+    fn only_a_bool_that_annotates_is_blanked() {
+        for (source, expected) in [
+            ("def f(x) -> bool:\n    return bool(x)\n", 1),
+            (
+                "def f(x: bool = False, *, y: list[bool]) -> None:\n    pass\n",
+                0,
+            ),
+            (
+                "async def f(x: int) -> dict[str, bool]:\n    return bool(x)\n",
+                1,
+            ),
+            ("flag: bool = bool(1)\n", 1),
+            (
+                "class K:\n    flag: bool\n    self.other: bool = bool(1)\n",
+                1,
+            ),
+            // Bindings and reads stay.
+            ("bool: int = 3\n", 1),
+            ("def f(bool: int):\n    pass\n", 1),
+            ("def f(x=lambda bool: 1):\n    pass\n", 1),
+            ("if x: bool = str\n", 1),
+            ("def bool(x) -> bool:\n    return x\n", 1),
+            ("def f(x: (bool := str)) -> bool:\n    return x\n", 2),
+            ("bool = str\nitems = {1: bool}\n", 2),
+        ] {
+            assert_eq!(
+                without_bool_annotations(source).matches("bool").count(),
+                expected,
+                "{source}"
+            );
+        }
+    }
 }

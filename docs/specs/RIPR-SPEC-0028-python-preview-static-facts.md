@@ -3230,9 +3230,12 @@ that hold the whole expression on both sides of the edit (#21863), as in
 `return bool(a or b == 2)`. Under `bool` and `not` only the chain's truth leaves
 the owner, so equal truth is an equal result whatever the operands are. An edit
 that adds, drops or changes the wrapper is not read, nor is a `bool` the file
-rebinds. Because a plain `assert` pins a bool, a related call beside a weaker
-assertion counts for a wrapped chain too, and any path to the owner whose inputs
-are not shown (a helper, an alias, `map`) leaves the reading alone. So does a
+rebinds; a type annotation such as `-> bool` rebinds nothing. A method keeps the
+existing reading (#22099), since its test also constructs the object. Because a plain `assert` pins a bool, a related call beside a weaker
+assertion counts for a wrapped chain too, and a path to the owner whose inputs
+are not shown (a helper, an alias, `map`) leaves the reading alone. A path that
+no plain module-level import shows (an import inside `try` or a function,
+`pytest.importorskip`, a subprocess) is not seen (#22016). So does a
 test in another file that imports the owner's module as a whole, or any module
 whose imports lead to it, since a method or a table there may call the owner. Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
