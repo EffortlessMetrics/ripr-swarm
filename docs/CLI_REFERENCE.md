@@ -239,7 +239,7 @@ Write a bounded brief for a coding agent over the current diff or change.
 
 Usage: ripr agent brief [--root PATH]
                         (--diff PATH|--base REV|--files PATHS|--seam-id ID)
-                        --json [--max-seams N] [--line-ranges]
+                        --json [--max-seams N] [--line-ranges] [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -258,6 +258,9 @@ Options:
   --line-ranges    JSON-only lossless grouped inclusive changed-line ranges.
                    Minifies output; requires --json. May grow for many files.
                    Does not truncate locations or change the seam cap.
+  --out PATH       Write the brief to a file instead of stdout. Relative paths
+                   resolve against --root, and missing directories are
+                   created. A refusal writes no file.
 
 When --files or --base produces a working set that matches no seams, the brief
 falls back to all repo-actionable seams. This scope-widening is disclosed in
@@ -322,8 +325,9 @@ Examples:
 ```text
 Write a per-change handoff packet for a coding agent.
 
-Usage: ripr agent packet [--root PATH] --seam-id ID --json
+Usage: ripr agent packet [--root PATH] --seam-id ID --json [--out PATH]
        ripr agent packet [--root PATH] --gap-ledger PATH --gap-id ID --json
+                         [--out PATH]
 
 Options:
   --root PATH        Workspace root. Defaults to the current directory, then
@@ -335,6 +339,9 @@ Options:
                      the current directory.
   --gap-id ID        Select a GapRecord by gap_id or canonical_gap_id.
   --json             Required until a human packet surface exists.
+  --out PATH         Write the packet to a file instead of stdout. Relative
+                     paths resolve against --root, and missing directories
+                     are created. A refusal writes no file.
 
 The packet command expands a seam selected by `ripr agent brief` into the
 existing agent-seam-packets-json envelope with one packet. With `--gap-ledger`,
@@ -790,7 +797,7 @@ Examples:
 Verify static-evidence movement between a before and after snapshot.
 
 Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID]
-                         --json
+                         --json [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -806,6 +813,10 @@ Options:
                    absence from the after snapshot is never closure. Any other
                    outcome is a named refusal (exit `3`, empty stdout).
   --json           Required until a human verify surface exists.
+  --out PATH       Write the comparison to a file instead of stdout. Relative
+                   paths resolve against --root, and missing directories are
+                   created. A refusal writes no file, and a path that names
+                   --before or --after is refused.
 
 The verify command compares two saved static artifacts (`repo-exposure-json`,
 or `check-findings-json` for a diff-scoped TypeScript gap) and emits
@@ -816,19 +827,21 @@ LSP/MCP surfaces.
 
 Refusal contract: a typed verify refusal — drifted analysis inputs
 (`analysis input identities differ`) or no repository movement between the
-artifacts — names the cause on stderr, exits `3`, and leaves stdout empty
-. Other rejections (unreadable or invalid artifacts, lineage
-or metadata mismatches) exit `2`.
+artifacts — names the cause on stderr, exits `3`, and leaves stdout empty.
+Other rejections (unreadable or invalid artifacts, lineage or metadata
+mismatches) exit `2`.
 
 Movement vocabulary: the JSON output uses two related fields:
   - `change` (per-item): improved | changed | regressed | unchanged | new | resolved
-  - `gap_movement` (per-item): closed | persisted | new
-Precedence: `change: improved` means the grip class moved up; `gap_movement: closed`
-means the gap disappeared entirely. A gap can persist even when grip improves.
+  - `gap_movement` (per-item): closed | opened | improved | regressed |
+    changed | unchanged
+Precedence: `change: improved` means the grip class moved up; `gap_movement:
+closed` means the item no longer needs attention. A gap can stay open
+(`gap_movement: improved`) even when grip improves.
 
-The stdout document is the artifact `ripr agent receipt --verify-json` reads;
-save it in the verify loop, for example:
-  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json > agent-verify.json
+The document is the artifact `ripr agent receipt --verify-json` reads; save it
+in the verify loop, for example:
+  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json --out agent-verify.json
 
 Examples:
   ripr agent verify --root . --before before.json --after after.json --json
@@ -1089,7 +1102,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1210,7 +1223,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1626,6 +1639,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.
@@ -2048,8 +2064,11 @@ Options:
 
 Read-only inspection of the resolved workspace root, governing ripr.toml (or
 built-in defaults), active languages and whether each is `explicit` or
-`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
-reports.max_related_tests, and suppressions.path. Exits 0 on valid
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests,
+analysis.base_ref, oracles, severity, lsp, reports.max_related_tests,
+suppressions.path and [typescript]. Also listed when the file sets them:
+analysis.production_like_targets, analysis.test_harnesses, the [languages.*]
+tables, [perl], [profiles.bun_ub] and [[overrides]]. Exits 0 on valid
 configuration and 2 on invalid configuration or usage errors.
 
 Examples:

@@ -1,0 +1,10 @@
+# Registers the guard test for #20274. The end-to-end rows live in the #19523
+# literal-row honesty tests already registered under this spec.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs::a_name_read_only_from_a_block_import_has_no_loop_column",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]

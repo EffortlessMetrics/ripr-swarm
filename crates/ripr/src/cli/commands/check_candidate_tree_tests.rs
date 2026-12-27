@@ -136,6 +136,63 @@ fn candidate_tree_rejects_conflicting_inputs() -> Result<(), String> {
     Ok(())
 }
 
+// #20658: `HEAD` resolves to the tree of the current commit, as the explicit
+// tree ID does, and runs through the real CLI parser.
+#[test]
+fn candidate_tree_head_resolves_to_the_commit_tree() -> Result<(), String> {
+    let (root, base, candidate) = repo_with_candidate("cli-head")?;
+    let _guard = Guard(root.clone());
+    let expected = crate::git::run_git_output_with_deadline(
+        &root,
+        &["rev-parse", "--verify", &format!("{candidate}^{{tree}}")],
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|e| e.to_string())?;
+    let resolved = crate::analysis::git_candidate_execution::resolve_head_tree(&root, None)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(resolved, String::from_utf8_lossy(&expected.stdout).trim());
+    check(&root_args(
+        &root,
+        &[
+            "--candidate-tree",
+            "HEAD",
+            "--candidate-base",
+            &base,
+            "--format",
+            "json",
+        ],
+    ))
+}
+
+// #20658: only the exact spelling `HEAD` is resolved, and an unresolvable
+// `HEAD` refuses instead of analyzing anything.
+#[test]
+fn candidate_tree_refuses_other_spellings_and_an_unborn_head() -> Result<(), String> {
+    let (root, _base, _candidate) = repo_with_candidate("cli-spelling")?;
+    let _guard = Guard(root.clone());
+    for spelling in ["head", "HEAD~1", "HEAD^{tree}", "main"] {
+        let error = check(&root_args(&root, &["--candidate-tree", spelling]))
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("malformed object ID"), "{spelling}: {error}");
+    }
+    let unborn = crate::git::run_git_output_with_deadline(
+        &root,
+        &["symbolic-ref", "HEAD", "refs/heads/unborn"],
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(unborn.status.success(), "symbolic-ref failed: {unborn:?}");
+    let error = check(&root_args(&root, &["--candidate-tree", "HEAD"]))
+        .err()
+        .unwrap_or_default();
+    assert!(
+        error.contains("could not resolve --candidate-tree HEAD"),
+        "{error}"
+    );
+    Ok(())
+}
+
 // #3278: the app layer projects the exact resolved identity —
 // subject_kind, both trees, and a sha256 diff identity — into the
 // check JSON the CLI renders.

@@ -209,8 +209,8 @@ fn is_zero(bytes: &usize) -> bool {
 /// Wire form (#17485): a field that states nothing is left out instead of
 /// written as a placeholder. An absent `route` or `unavailable_reason` is
 /// `None`, an absent `omitted_bytes` is 0, and an absent `detail_digest` is
-/// [`REPAIR_CARD_NO_CONTENT_DIGEST`], so a card round-trips to the same
-/// value and the same identity.
+/// the crate-private `REPAIR_CARD_NO_CONTENT_DIGEST`, so a card round-trips
+/// to the same value and the same identity.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RepairCardDetailRef {
     pub family: RepairCardDetailFamily,

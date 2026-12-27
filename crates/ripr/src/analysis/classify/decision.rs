@@ -269,10 +269,45 @@ impl AssertKind {
         (Self::AwaitKeyword, "await"),
     ];
 
+    /// The test-body signals match whole name segments (#20534), as the
+    /// expression signals below do: `load_fixture`, `fixtures`,
+    /// `Request::builder()` and `arb_u32` count; `prefixture`, `rebuilder`
+    /// and `carb_count` do not. Spelling stays case-sensitive, as it was.
+    ///
+    /// The body is not masked. A related-test body can be Rust, Python or
+    /// TypeScript, and the Rust masker does not know the other languages'
+    /// quoting, so masking could hide a real fixture call. A mention in a
+    /// string or comment therefore still counts; the reason it adds is a
+    /// note that never changes a finding's class.
     fn matches_in_test_body(body: &str) -> bool {
-        Self::TEST_BODY_SIGNALS
+        // The substring test is the cheap filter: no needle, no match.
+        if !Self::TEST_BODY_SIGNALS
             .iter()
             .any(|(_, needle)| body.contains(needle))
+        {
+            return false;
+        }
+        body.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|token| !token.is_empty())
+            .any(Self::token_is_test_body_signal)
+    }
+
+    fn token_is_test_body_signal(token: &str) -> bool {
+        Self::TEST_BODY_SIGNALS.iter().any(|(kind, needle)| {
+            if !token.contains(needle) {
+                return false;
+            }
+            match kind {
+                // `arb_` names a generator by prefix: the `arb` segment
+                // must be followed by more of the name.
+                Self::ArbGeneratorMention => token.starts_with("arb_") || token.contains("_arb_"),
+                _ => name_segments(token).into_iter().any(|segment| {
+                    segment
+                        .strip_prefix(needle)
+                        .is_some_and(|rest| rest.is_empty() || rest == "s")
+                }),
+            }
+        })
     }
 
     /// The expression signals match whole name segments (#14875): an
@@ -298,7 +333,7 @@ impl AssertKind {
 /// The `_`- and case-separated segments of one identifier:
 /// `spawn_blocking` is `spawn`, `blocking`; `readFileAsync` is `read`,
 /// `File`, `Async`.
-fn name_segments(token: &str) -> Vec<&str> {
+pub(super) fn name_segments(token: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     for part in token.split('_').filter(|part| !part.is_empty()) {
         let chars: Vec<(usize, char)> = part.char_indices().collect();
