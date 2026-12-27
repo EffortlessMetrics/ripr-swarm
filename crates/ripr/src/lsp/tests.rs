@@ -1230,6 +1230,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -5641,22 +5642,20 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     // tests); the payload `root` stays the portable role.
     assert_eq!(
         commands[3].2[0]["command"],
-        crate::agent::loop_commands::agent_packet_command(
-            &command_root,
-            seam.seam.id().as_str(),
-            "target/ripr/agent/agent-packet.json",
+        format!(
+            "ripr agent packet --root {} --seam-id {} --json --out target/ripr/agent/agent-packet.json",
+            crate::agent::loop_commands::shell_arg(&command_root),
+            seam.seam.id().as_str()
         )
-        .as_str()
     );
     assert_eq!(commands[4].0, "Agent handoff: copy brief command");
     assert_eq!(
         commands[4].2[0]["command"],
-        crate::agent::loop_commands::agent_brief_command(
-            &command_root,
-            seam.seam.id().as_str(),
-            "target/ripr/agent/agent-brief.json",
+        format!(
+            "ripr agent brief --root {} --seam-id {} --json --out target/ripr/agent/agent-brief.json",
+            crate::agent::loop_commands::shell_arg(&command_root),
+            seam.seam.id().as_str()
         )
-        .as_str()
     );
     assert_eq!(
         commands[5].0,
@@ -5664,9 +5663,8 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     );
     assert_eq!(
         commands[5].2[0]["command"],
-        crate::agent::loop_commands::check_repo_exposure_command_with_base(
+        crate::agent::loop_commands::check_repo_exposure_command(
             &command_root,
-            Some("origin/main"),
             "draft",
             "target/ripr/pilot/after.repo-exposure.json",
         )
@@ -5675,13 +5673,10 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     assert_eq!(commands[6].0, "Verify after test: copy verify command");
     assert_eq!(
         commands[6].2[0]["command"],
-        crate::agent::loop_commands::agent_verify_command(
-            &command_root,
-            "target/ripr/pilot/repo-exposure.json",
-            "target/ripr/pilot/after.repo-exposure.json",
-            Some("target/ripr/agent/agent-verify.json"),
+        format!(
+            "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
+            crate::agent::loop_commands::shell_arg(&command_root)
         )
-        .as_str()
     );
     assert_eq!(commands[7].0, "Review result: copy receipt command");
     assert_eq!(
@@ -9640,7 +9635,6 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
     // literally: both build from the same resolution rule).
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let root = shell_arg(&bound_root(&workspace));
-    let base = shell_arg("origin/main with space");
     let anchored = |tail: &str| shell_arg(&anchored_redirect_target(&workspace, tail));
     let commands = code_action_commands(&actions)?;
     let expected_commands = [
@@ -9649,9 +9643,8 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_packet",
             "target/ripr/agent/agent-packet.json",
             format!(
-                "ripr agent packet --root {root} --seam-id {} --json > {}",
+                "ripr agent packet --root {root} --seam-id {} --json --out target/ripr/agent/agent-packet.json",
                 seam.seam.id().as_str(),
-                anchored("target/ripr/agent/agent-packet.json"),
             ),
         ),
         (
@@ -9659,9 +9652,8 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_brief",
             "target/ripr/agent/agent-brief.json",
             format!(
-                "ripr agent brief --root {root} --seam-id {} --json > {}",
+                "ripr agent brief --root {root} --seam-id {} --json --out target/ripr/agent/agent-brief.json",
                 seam.seam.id().as_str(),
-                anchored("target/ripr/agent/agent-brief.json"),
             ),
         ),
         (
@@ -9669,7 +9661,7 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "after_snapshot",
             "target/ripr/pilot/after.repo-exposure.json",
             format!(
-                "ripr check --root {root} --base {base} --mode ready --format repo-exposure-json > {}",
+                "ripr check --root {root} --mode ready --format repo-exposure-json > {}",
                 anchored("target/ripr/pilot/after.repo-exposure.json"),
             ),
         ),
@@ -9678,8 +9670,7 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_verify",
             "target/ripr/agent/agent-verify.json",
             format!(
-                "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > {}",
-                anchored("target/ripr/agent/agent-verify.json"),
+                "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json"
             ),
         ),
         (
@@ -12145,6 +12136,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -18102,6 +18094,7 @@ fn sample_analysis_snapshot(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }
@@ -20576,9 +20569,8 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         // --root (the anchor math itself is pinned in loop_commands tests).
         assert_eq!(
             packet["after_snapshot_command"],
-            crate::agent::loop_commands::check_repo_exposure_command_with_base(
+            crate::agent::loop_commands::check_repo_exposure_command(
                 &command_root,
-                Some("origin/main"),
                 "draft",
                 "target/ripr/pilot/after.repo-exposure.json",
             )
@@ -20586,13 +20578,10 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         );
         assert_eq!(
             packet["verify_command"],
-            crate::agent::loop_commands::agent_verify_command(
-                &command_root,
-                "target/ripr/pilot/repo-exposure.json",
-                "target/ripr/pilot/after.repo-exposure.json",
-                Some("target/ripr/agent/agent-verify.json"),
+            format!(
+                "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
+                crate::agent::loop_commands::shell_arg(&command_root)
             )
-            .as_str()
         );
         assert!(packet["receipt_command"].as_str().is_some_and(|value| {
             value.contains(&format!(
@@ -22787,6 +22776,49 @@ fn execute_command_collect_repair_packet_incomplete_gap_returns_sentinel() -> Re
             packet["reason"].as_str().is_some_and(|r| !r.is_empty()),
             "sentinel must carry a non-empty reason, got {packet}"
         );
+        Ok(())
+    })
+}
+
+/// The packet names `receipt_command` as the command to run, so it is judged
+/// itself; a safe `receipt_command_or_path` beside it does not vouch for it.
+#[test]
+fn execute_command_collect_repair_packet_refuses_an_unsafe_receipt_command() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        for (receipt, refused) in [
+            ("ripr agent receipt --root . --json", false),
+            ("ripr agent receipt --root . --json; id", true),
+            ("ripr agent receipt --root . --json\u{1b}[2K", true),
+            ("make receipt", true),
+        ] {
+            let root = unique_lsp_test_root("repair-packet-unsafe-receipt")?;
+            let mut report = complete_actionable_gaps_report();
+            report["packets"][0]["receipt_command"] = serde_json::json!(receipt);
+            write_actionable_gaps_report(root.path(), &report)?;
+            let (service, _socket) =
+                LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
+            let backend = service.inner();
+            seed_successful_snapshot(backend)?;
+            let packet = backend
+                .execute_command(ExecuteCommandParams {
+                    command: COLLECT_REPAIR_PACKET_COMMAND.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+                .await
+                .map_err(|err| format!("execute_command failed: {err}"))?
+                .ok_or_else(|| "expected a packet or a sentinel".to_string())?;
+            assert_eq!(
+                packet["status"] == "not_actionable_or_incomplete",
+                refused,
+                "{receipt:?}: {packet}"
+            );
+            assert_eq!(packet.get("receipt_command").is_none(), refused, "{packet}");
+        }
         Ok(())
     })
 }
@@ -26142,6 +26174,7 @@ fn quarantine_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27185,6 +27218,7 @@ fn partition_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27551,6 +27585,7 @@ fn disabled_language_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter,
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -27964,6 +27999,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 nested_packages: Vec::new(),
             },
         ]),
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -37836,7 +37872,7 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
         )
     };
     let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
-        super::backend::empty_scope_disclosure(Some(outcome), requested, false)
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false, &[])
             .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
     };
 
@@ -37977,6 +38013,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         clean.snapshot.analysis_outcome.as_ref(),
         clean.snapshot.base.as_deref(),
         false,
+        &[],
     )
     .ok_or("empty-scope disclosure expected")?;
     if marker.source.as_deref() != Some("ripr")

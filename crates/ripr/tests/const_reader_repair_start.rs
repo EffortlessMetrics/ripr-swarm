@@ -188,15 +188,34 @@ fn exactly_checked_reader_is_already_checked_and_does_not_start() -> Result<(), 
     Ok(())
 }
 
+const OTHER_TEST: &str =
+    "use fx::other;\n\n#[test]\nfn other_is_positive() {\n    assert!(other() > 0);\n}\n";
+
 #[test]
-fn reader_no_test_calls_does_not_start() -> Result<(), String> {
-    let repo = Repo::create(
-        &format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n"),
-        &format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n")
-            .replace("\"hello\"", "\"hi\""),
-        "use fx::other;\n\n#[test]\nfn other_is_positive() {\n    assert!(other() > 0);\n}\n",
-    )?;
+fn reader_only_other_code_calls_does_not_start() -> Result<(), String> {
+    // `welcome` calls `greet`, and no test reaches either.
+    let old = format!(
+        "{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n\npub fn welcome() -> String {{\n    greet(\"bob\")\n}}\n"
+    );
+    let repo = Repo::create(&old, &old.replace("\"hello\"", "\"hi\""), OTHER_TEST)?;
     assert_no_start("no test calls greet", &repo).map(|_| ())
+}
+
+#[test]
+fn reader_nothing_calls_starts_on_the_value_it_returns() -> Result<(), String> {
+    // A test of what `greet` returns notices the changed constant (#20755).
+    let old = format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n");
+    let repo = Repo::create(&old, &old.replace("\"hello\"", "\"hi\""), OTHER_TEST)?;
+    let (check, started, repair) = repo.answers()?;
+    let Some(id) = check_start_id(&check) else {
+        return Err(format!("check must offer a repair start:\n{check}"));
+    };
+    if !started || !repair.contains(&format!("seam `{id}`")) {
+        return Err(format!(
+            "bare repair must start on the id check prints ({id}):\n{repair}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]

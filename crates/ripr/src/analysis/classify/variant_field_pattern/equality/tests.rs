@@ -269,3 +269,84 @@ fn a_struct_declaration_is_not_a_production_build() {
             .is_some_and(|at| !super::super::declares_struct(&masked, *at))
     );
 }
+
+/// #20616 (rust-hex `val`): the owner returns the variant from two places.
+const TWO: &str = "fn val(bytes: &[u8], idx: usize) -> Result<u8, HexError> {
+    if !bytes[0].is_ascii_hexdigit() {
+        return Err(HexError::Invalid { c: bytes[0] as char, index: idx + 7 });
+    }
+    if !bytes[1].is_ascii_hexdigit() {
+        return Err(HexError::Invalid {
+            c: bytes[1] as char,
+            index: idx + 2,
+        });
+    }
+    Ok(bytes[0])
+}";
+
+const TWO_TEST: &str = "assert_eq!(val(b\"1z\", 4), Err(HexError::Invalid { c: 'z', index: 5 }));";
+
+fn two_returns(owner_body: &str, heads: usize) -> bool {
+    let field = ConstructedField {
+        owner_body,
+        owner_start_line: 10,
+        owner_name: "val",
+        probe_line: 17,
+        probe_expression: "index: idx + 2,",
+    };
+    equality_pins_constructed_field(
+        &ChangedInitializer {
+            field: &field,
+            before: "index: idx + 1",
+        },
+        TWO_TEST,
+        TWO_TEST,
+        &|_| true,
+        &|_| heads,
+        &|_| true,
+    )
+}
+
+#[test]
+fn another_return_of_the_variant_that_gives_another_value_keeps_the_pin() {
+    // The first return gives 11 at `idx == 4`, never the expected 5.
+    assert!(two_returns(TWO, 2));
+    // rust-hex's own first return, and a literal one.
+    for value in ["idx", "0", "idx * 3"] {
+        let owner = TWO.replace("idx + 7", value);
+        assert!(two_returns(&owner, 2), "{value}");
+    }
+}
+
+#[test]
+fn another_return_that_may_give_the_expected_value_withholds_the_pin() {
+    for (label, owner) in [
+        // `idx + 1` is 5 at the input: the equality may read this literal.
+        ("same value", TWO.replace("idx + 7", "idx + 1")),
+        ("the literal value", TWO.replace("idx + 7", "5")),
+        ("not evaluated", TWO.replace("idx + 7", "place(idx)")),
+        ("a local", TWO.replace("idx + 7", "at")),
+        (
+            "field left to a base",
+            TWO.replace("index: idx + 7 }", "..base }"),
+        ),
+        // Built, then changed before it is returned.
+        (
+            "bound first",
+            TWO.replace(
+                "return Err(HexError::Invalid { c: bytes[0] as char, index: idx + 7 });",
+                "let mut e = HexError::Invalid { c: 'a', index: idx + 7 }; e.set(5); return Err(e);",
+            ),
+        ),
+        // The parameter is written before the literals read it.
+        (
+            "rebound",
+            TWO.replacen("{\n    if", "{ let idx = idx - 6;\n    if", 1),
+        ),
+    ] {
+        assert_ne!(owner, TWO, "{label}: the edit applies");
+        assert!(!two_returns(&owner, 2), "{label}");
+    }
+    // A third head outside the owner may build the compared value.
+    assert!(!two_returns(TWO, 3));
+}

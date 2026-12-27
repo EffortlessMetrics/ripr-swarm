@@ -600,8 +600,8 @@ Two pattern terms are used below.
      reached, and so does a closure that is not bound by a plain `let`;
    - the statements after an unconditional `return`, `panic!`,
      `unreachable!`, `todo!` or `unimplemented!` (bare, `std::` or
-     `core::` qualified), `std::process::exit(..)` or `process::exit(..)`
-     statement, up to the end of the same block (examples 36 and 37). The
+     `core::` qualified), `std::process::exit(..)`, `process::exit(..)`,
+     `std::process::abort()` or `process::abort()` (#15005) statement, up to the end of the same block (examples 36 and 37). The
      region stops early at an item declaration or attribute at statement
      start, because a nested `fn` stays callable from earlier code; a
      divergence nested in a condition, a match arm or a closure ends only
@@ -612,7 +612,8 @@ Two pattern terms are used below.
      variant and whose value is a literal of another variant
      (`let Some(x) = None::<i32> else { return; };`), or a statement that
      starts with a literal `Err(..)?` or `None?` (each optionally with a
-     turbofish). A value that can match, an or-pattern, a computed value,
+     turbofish), also spelled through its type as `Result::Err(..)?` or
+     `Option::None?` with an optional turbofish on the type (#15005). A value that can match, an or-pattern, a computed value,
      `Ok(..)?` and `Some(..)?` stay reached. When the `else` block holds a
      `return` at its own depth, RIPR-SPEC-0197 execution admission reads
      that earlier return, so a strong assertion after it stays for that
@@ -625,8 +626,8 @@ Two pattern terms are used below.
    assertion's owner pin and names why in the finding's "not credited"
    note, so dropping it here would only hide that explanation and could
    let a weaker sibling oracle stand as the test's evidence. That
-   admission reads no exit in a diverging macro or `process::exit(..)`, so
-   after one of those every oracle is dropped, a strong `assert_eq!`
+   admission reads no exit in a diverging macro, `process::exit(..)` or
+   `process::abort()`, so after one of those every oracle is dropped, a strong `assert_eq!`
    included (example 37).
 
    The reading is fail-closed toward the existing credit: unbalanced
@@ -796,6 +797,15 @@ Any other sibling-only assertion stays refused, so an inequality on a value
 that is not the owner's result shares only the enum qualifier and observes
 nothing. The admitted oracle is weak, so the finding reads
 `weakly_exposed`, never `exposed`.
+
+### Families a whole-object equality may observe
+
+A `whole_object_equality` assertion can observe a changed `predicate` or
+`match_arm` probe in the same way as an `exact_value` one (#21376). Before
+that, those two families admitted the kind only as the test's sole assertion,
+so a second assertion turned a correct whole-struct boundary test into "no
+assertion observes the change". Admission is not credit: the input, pairing and
+`match_arm` token checks still decide whether the finding reads `exposed`.
 
 ### Decisions
 
@@ -1283,6 +1293,9 @@ rejected alternative. Any can be reversed later without touching the rest.
   `crates/ripr/src/analysis/value_resolution/tests.rs`.
 - `crates/ripr/tests/rust_test_attribute_contracts/rstest_named_case_rows.rs` (rule 9 named rstest rows,
   #15341) and `extract_rstest_cases_reads_named_case_rows`.
+- #21376: `crates/ripr/tests/predicate_assertion_strength/whole_struct_equality_match.rs`
+  (a second assertion keeps the credit; the same values on both versions, a
+  dropped result, an unrelated function and an inequality earn none).
 
 ## Implementation Mapping
 

@@ -29,10 +29,12 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod asv_benchmarks;
 mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
 mod dead_local_store;
+mod except_clause;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -315,6 +317,7 @@ mod caller_rows;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
+mod class_field_default;
 mod classify;
 mod coarse_projection;
 mod computed_argument;
@@ -332,6 +335,7 @@ mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -361,6 +365,7 @@ mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
+mod unevaluated_expression;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
@@ -399,6 +404,7 @@ mod module_constants;
 mod module_parse;
 mod nested_result;
 mod no_behavior;
+mod operand_activation;
 mod oracles;
 mod owner_exact;
 mod owner_method_result;
@@ -414,6 +420,7 @@ mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
 mod property_read;
+mod raised_local;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
@@ -431,10 +438,12 @@ mod self_container_reader;
 mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
+mod sole_element;
 mod source_facts;
 mod table_readers;
 mod table_reads;
 mod table_rows;
+mod uncredited_membership;
 mod value_helpers;
 #[cfg(test)]
 use discriminators::{
@@ -453,8 +462,9 @@ use discriminators::{
     top_level_python_segments,
 };
 use no_behavior::{
-    BracketEvidence, header_param_line_defaults, is_python_import_line, is_python_structural_line,
-    is_structural_def_header_text, multi_line_def_header_span, python_quiet_lines_covered_by_run,
+    BracketEvidence, header_param_line_defaults, is_annotation_only_header_line_change,
+    is_python_import_line, is_python_structural_line, is_structural_def_header_text,
+    line_is_direct_header_parameter, multi_line_def_header_span, python_quiet_lines_covered_by_run,
 };
 #[cfg(test)]
 use no_behavior::{
@@ -495,6 +505,7 @@ pub(crate) use source_facts::{detect_python_test_framework, detect_python_test_f
 use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
+pub(crate) use verify_interpreter::src_layout_import_unestablished;
 mod source_utils;
 mod suppress_binding;
 /// The adapter's test-file authority, for partial-diff ordering (#17396).
@@ -512,6 +523,7 @@ mod helper_assertions;
 mod literal_patch;
 mod module_callees;
 mod receiver_attribute_calls;
+mod result_unread_store;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;
@@ -987,7 +999,7 @@ struct PythonTest {
     fixture_defs: Vec<PythonFixtureDef>,
     /// Same-file value helpers the body calls by bare name (#15350); filled
     /// by `value_helpers.rs` and read only as reach-only relations.
-    value_helpers: Vec<value_helpers::PythonValueHelper>,
+    value_helpers: Vec<std::sync::Arc<value_helpers::PythonValueHelper>>,
     /// Source text of each same-module function and same-class method the
     /// body calls by bare name or through `self.`, followed through their
     /// own such calls (#19495): a helper can replace the owner method on a
@@ -1206,10 +1218,11 @@ struct PythonAssertion {
     /// other owner; `owner_exact.rs` re-reads it as an exact pin per finding
     /// whose owner is `f` (#9814).
     owner_exact_callee: Option<String>,
-    /// Set for `self.assertTrue/assertFalse/assertIs(..)` whose class visibly
-    /// keeps unittest's own methods (`oracles/stock_receivers.rs`). A class
-    /// that may have its asserts replaced leaves it false, so the #17344
-    /// on-boundary read never trusts such a call (#17880).
+    /// Set for `self.assertTrue/assertFalse/assertIs/assertIn/assertNotIn(..)`
+    /// whose class visibly keeps unittest's own methods
+    /// (`oracles/stock_receivers.rs`). A class that may have its asserts
+    /// replaced leaves it false, so the #17344 on-boundary read and the
+    /// #17435 membership read only trust a stock call (#17880).
     #[serde(default)]
     stock_unittest_receiver: bool,
 }
@@ -2093,6 +2106,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`
@@ -2621,6 +2635,7 @@ impl PythonAdapter {
         // file changed (production, absent, or excluded/generated before this
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut benchmark_files: usize = 0;
         let mut any_non_evidence_file = python_changed_files.len()
             < changed_files
                 .iter()
@@ -2637,7 +2652,10 @@ impl PythonAdapter {
                 .sources
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
-            if is_test_file(&changed.path) {
+            let benchmark = !is_test_file(&changed.path)
+                && asv_benchmarks::is_declared_benchmark(&options.root, &changed.path);
+            if benchmark || is_test_file(&changed.path) {
+                benchmark_files += usize::from(benchmark);
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -2686,7 +2704,7 @@ impl PythonAdapter {
                 .unwrap_or_default();
             // An `__all__` edit that only lists more names is as quiet as a
             // docstring on both sides (#20256).
-            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+            let (mut new_export_ranges, mut old_export_ranges) = export_list::quiet_export_lines(
                 &changed.path,
                 workspace_read
                     .sources
@@ -2694,6 +2712,37 @@ impl PythonAdapter {
                     .map(String::as_str),
                 old_source.as_deref(),
             );
+            // So is a `def` header whose edit changes only annotations or
+            // layout (#21212).
+            let (new_header_ranges, old_header_ranges) =
+                header_annotations::annotation_only_header_lines(
+                    &changed.path,
+                    workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .map(String::as_str),
+                    old_source.as_deref(),
+                );
+            new_export_ranges.extend(new_header_ranges);
+            old_export_ranges.extend(old_header_ranges);
+            // And so is a line that only gains or loses the comma after an
+            // element (#21212).
+            let separators = workspace_read
+                .sources
+                .get(&changed.path)
+                .map(|source| {
+                    crate::analysis::diff::separator_only_lines(
+                        changed,
+                        source,
+                        crate::domain::LanguageId::Python,
+                    )
+                })
+                .unwrap_or_default();
+            for (added, removed) in separators {
+                new_export_ranges.push(added..=added);
+                old_export_ranges.push(removed..=removed);
+            }
+            let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
             old_docstring_ranges.extend(old_export_ranges.iter().cloned());
@@ -2863,26 +2912,42 @@ impl PythonAdapter {
                     continue;
                 }
                 let old_line_text = old_line.map(|removed| removed.text.as_str());
-                // Only a structural or default-carrying line can matter inside a
-                // multi-line header, so other lines skip the span lookup.
-                let in_multi_line_def_header = (is_structural_def_header_text(&added.text)
-                    || header_param_line_defaults(&added.text).is_some())
-                    && workspace_read
-                        .sources
-                        .get(&changed.path)
-                        .zip(owner_for_changed_line(
-                            &changed.path,
-                            added.line,
-                            &all_owners,
-                        ))
-                        .and_then(|(source, owner)| {
-                            *header_spans.entry(owner.start_line).or_insert_with(|| {
+                // Only a structural, default-carrying or annotated line can
+                // matter inside a multi-line header, so other lines skip the
+                // span lookup. The span comes before the annotation reading
+                // because that reading parses both lines (#20545).
+                let header_candidate = is_structural_def_header_text(&added.text)
+                    || header_param_line_defaults(&added.text).is_some();
+                let annotated_pair =
+                    old_line_text.filter(|old| old.contains(':') || added.text.contains(':'));
+                let header_around_line = (header_candidate || annotated_pair.is_some())
+                    .then(|| {
+                        workspace_read
+                            .sources
+                            .get(&changed.path)
+                            .zip(owner_for_changed_line(
+                                &changed.path,
+                                added.line,
+                                &all_owners,
+                            ))
+                    })
+                    .flatten()
+                    .and_then(|(source, owner)| {
+                        let (def_line, header_end) =
+                            (*header_spans.entry(owner.start_line).or_insert_with(|| {
                                 multi_line_def_header_span(source, owner.start_line)
-                            })
-                        })
-                        .is_some_and(|(def_line, header_end)| {
-                            (def_line..=header_end).contains(&added.line)
-                        });
+                            }))?;
+                        (def_line..=header_end)
+                            .contains(&added.line)
+                            .then_some((source, def_line))
+                    });
+                let in_multi_line_def_header = header_candidate && header_around_line.is_some();
+                let annotation_only_def_header_line = header_around_line
+                    .zip(annotated_pair)
+                    .is_some_and(|((source, def_line), old)| {
+                        line_is_direct_header_parameter(source, def_line, added.line)
+                            && is_annotation_only_header_line_change(old, &added.text)
+                    });
                 let no_behavior = PythonNoBehaviorContext {
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
@@ -2928,6 +2993,7 @@ impl PythonAdapter {
                     structural_def_header_line: in_multi_line_def_header
                         && is_structural_def_header_text(&added.text),
                     multi_line_def_header_line: in_multi_line_def_header,
+                    annotation_only_def_header_line,
                     // Removed lines carry the new-side line where the removal
                     // sits, so a replacement in place has equal coordinates.
                     sole_line_replacement: matches!(
@@ -3093,12 +3159,22 @@ impl PythonAdapter {
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {
-            let kinds = [format!("test: {}", evidence_only_files.len())];
+            let tests = evidence_only_files.len() - benchmark_files;
+            let kinds: Vec<String> = [("test", tests), ("benchmark", benchmark_files)]
+                .iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| format!("{kind}: {count}"))
+                .collect();
+            let (every_file_is, files_are) = if benchmark_files == 0 {
+                ("is a test file", "are test files")
+            } else {
+                ("is a test or benchmark file", "are test or benchmark files")
+            };
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
                 &crate::analysis::evidence_only::EvidenceOnlyWording {
                     language: "Python",
-                    every_file_is: "is a test file",
-                    files_are: "are test files",
+                    every_file_is,
+                    files_are,
                 },
                 &evidence_only_files,
                 &kinds,
@@ -3186,6 +3262,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod negated_guard_tests;
 #[cfg(test)]
 mod str_affix_guard_tests;
 

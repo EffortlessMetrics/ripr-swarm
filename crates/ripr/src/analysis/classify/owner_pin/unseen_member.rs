@@ -15,8 +15,8 @@
 //! from placement while every other file keeps it.
 //!
 //! Anything this reading cannot bound answers `None`, which switches
-//! placement off for the whole workspace as before: a symlink, a file that
-//! is not a regular file, an unreadable or non-UTF-8 file, a member whose
+//! placement off for the whole workspace as before: a symlink (except a
+//! `LICENSE` link, see [`link_carries_no_rust`]), a file that is not a regular file, an unreadable or non-UTF-8 file, a member whose
 //! read closure passes the file or byte budget (charged before each read), a
 //! manifest target outside the member, a non-literal or nested `#[path]`,
 //! `#![path]`, `r#path` or a `cfg_attr`-introduced path, an `include!` that
@@ -206,8 +206,21 @@ fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
     Some(targets)
 }
 
+/// Whether the symlink at `link` leads to a regular file and neither its name
+/// nor the file's is a manifest's or a Rust source's (#20685:
+/// `idna/LICENSE-MIT -> ../LICENSE-MIT`). The member's targets, modules and
+/// includes then reach it only by a path the reading follows on its own.
+fn link_carries_no_rust(link: &Path) -> bool {
+    use crate::analysis::workspace::names_manifest_or_rust_source;
+    link.canonicalize().is_ok_and(|target| {
+        target.is_file()
+            && !names_manifest_or_rust_source(link)
+            && !names_manifest_or_rust_source(&target)
+    })
+}
+
 /// Every `.rs` file under `member_dir`, skipping the member's own `target/`.
-/// `None` for a symlink, an unlistable directory, a `.rs` entry that is not a
+/// `None` for a symlink that may carry Rust, an unlistable directory, a `.rs` entry that is not a
 /// regular file, or past [`MEMBER_FILES`].
 fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
@@ -218,6 +231,9 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
             let kind = entry.file_type().ok()?;
             let path = entry.path();
             if kind.is_symlink() {
+                if link_carries_no_rust(&path) {
+                    continue;
+                }
                 return None;
             }
             if kind.is_dir() {

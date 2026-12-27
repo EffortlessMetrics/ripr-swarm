@@ -134,7 +134,7 @@ fn repair_summary_routes_an_ended_unchanged_attempt_away_from_agent_verify() {
         vec![
             "result for gap `s`: weak -> weak (weakly_gripped -> weakly_gripped, unchanged). Static grip did not improve.".to_string(),
             "the discriminate leg is still weak.".to_string(),
-            "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `tests/pricing.rs` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root /repo --base <commit before your source change>` to re-read the gap; `ripr status --root /repo` says why no new attempt is offered.".to_string(),
+            "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `tests/pricing.rs` assert the exact value the change is meant to produce at the changed input (if the code produces something else, report it instead of asserting it), then rerun `ripr check --root /repo --base <commit before your source change>` to re-read the gap; `ripr status --root /repo` says why no new attempt is offered.".to_string(),
         ]
     );
     // A gap-bound attempt recorded its diff base: the recheck names it.

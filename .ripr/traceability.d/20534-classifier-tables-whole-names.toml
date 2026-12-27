@@ -1,0 +1,8 @@
+# Three typed classifier tables match whole names, not substrings (#20534).
+[[extend]]
+id = "RIPR-SPEC-0411"
+tests = [
+  "crates/ripr/src/analysis/classify/decision/tests.rs::test_body_signals_match_whole_name_segments",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::builder_pattern_matches_whole_names",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::flow_effect_kind_matches_name_needles_on_segment_starts",
+]
