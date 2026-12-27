@@ -79,7 +79,8 @@ possible mistake. `missed` can be a harmless version; a person still decides.
   test closes nothing, since an empty test can do that. It accepts nothing while
   a version that was noticed before has not run again, so compare runs with the
   same `--only`, or none.
-- `score` refuses check output about other commits than the receipt's.
+- `score` refuses check output that names other commits than the receipt's. When
+  the output names none, it says `"same_versions": null`; only `true` is a match.
 
 A receipt records the commits, tree, `Cargo.lock`, compiler, cargo-mutants
 version, package and feature selection, relevant environment, program digests,

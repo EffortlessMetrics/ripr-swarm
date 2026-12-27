@@ -737,7 +737,9 @@ fn revisions_and_diffs_are_the_callers() -> Outcome<()> {
     shop.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
     shop.git(&["branch", "-f", "-M", "main"])?;
     shop.git(&["checkout", "-q", "--detach"])?;
-    shop.git(&["config", "diff.noprefix", "true"])?;
+    // The tool works in a clone, which gets the user's settings, not these.
+    let settings = shop.0.join("gitconfig");
+    write(&settings, "[diff]\n\tnoprefix = true\n")?;
     let expected = shop.git(&["rev-parse", "HEAD~1"])?.stdout;
     let out = shop.0.join("first");
     ok(Command::new(env!("CARGO_BIN_EXE_rust-truth"))
@@ -756,6 +758,7 @@ fn revisions_and_diffs_are_the_callers() -> Outcome<()> {
         .arg(&out)
         .arg("--cargo-mutants")
         .arg(shop.0.join("no-mutants"))
+        .env("GIT_CONFIG_GLOBAL", &settings)
         .env_remove("CARGO_TARGET_DIR"))?;
     let text = std::fs::read_to_string(out.join("receipt.json")).map_err(|e| e.to_string())?;
     let receipt: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -1124,5 +1127,25 @@ fn deleted_files_are_named() -> Outcome<()> {
         receipt["deleted_files"],
         serde_json::json!(["src/bin/old.rs"])
     );
+    Ok(())
+}
+
+/// The confirmation on the head version runs under the program's own name.
+#[test]
+fn a_test_that_looks_at_its_own_name_still_counts() -> Outcome<()> {
+    let case = Case {
+        name: "own-name",
+        manifest: NO_DOCTESTS,
+        same: &[(
+            "tests/t.rs",
+            "#[test]\nfn t() {\n    assert!(std::env::current_exe().unwrap().extension().is_none());\n    assert_eq!(shop::f(), 2);\n}\n",
+        )],
+        file: "src/lib.rs",
+        old: "pub fn f() -> u32 {\n    1\n}\n",
+        new: "pub fn f() -> u32 {\n    2\n}\n",
+        mutants: &[],
+    };
+    let (receipt, _) = case.shop()?.measure("first", &[])?;
+    assert_eq!(row(&receipt, 2)?["verdict"], "caught", "{receipt:#}");
     Ok(())
 }

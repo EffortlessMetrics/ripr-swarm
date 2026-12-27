@@ -400,7 +400,10 @@ pub fn render(cards: &[Value], receipt: &Value) -> String {
             silent += usize::from(!is_noticed(verdict) && !is_gap(verdict));
             hung += usize::from(verdict == "timeout");
         }
+        // The caller may have asked for no cards.
+        let hidden = self::cards(receipt, usize::MAX).len();
         let first = match caught {
+            _ if hidden > 0 => format!("Gaps found but not shown: {hidden}. See --limit."),
             0 => "No wrong version was caught, and no specific one was missed.".to_string(),
             n => format!("Specific wrong versions caught: {n}. Missed: none ({scope})."),
         };
@@ -449,15 +452,15 @@ pub fn render(cards: &[Value], receipt: &Value) -> String {
     out + &end
 }
 
-/// Whether a repaired tree closes a gap that the first receipt found. Only a
-/// test that was not there before can close it, and no earlier test may be
-/// gone.
+/// Whether a repaired tree closes a gap that the first receipt found. A new or
+/// stronger test must fail for it, and no earlier test may be gone.
 pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
     for key in [
         "/subject/head",
         "/subject/base",
         "/build/rustc",
         "/build/selection",
+        "/build/environment",
         "/tests/doctests",
     ] {
         if before.pointer(key) != after.pointer(key) {
@@ -748,6 +751,12 @@ mod tests {
         ]);
         let said = render(&cards(&receipt, 2), &receipt);
         assert!(said.contains("caught: 1. Missed: none"), "{said}");
+        let mut gap = receipt.clone();
+        gap["variants"][0] = variant("expression_mutant", 3, 3, "missed");
+        let none = render(&cards(&gap, 0), &gap);
+        assert!(none.contains("Gaps found but not shown: 1"), "{none}");
+        let one = render(&cards(&gap, 1), &gap);
+        assert!(one.contains("Wrong version nobody noticed"), "{one}");
         assert!(said.contains("The whole change can be undone"), "{said}");
         for key in ["deleted_files", "changed_files_outside_selection"] {
             let mut part = receipt.clone();
@@ -815,6 +824,7 @@ mod tests {
             ("subject", "head"),
             ("subject", "base"),
             ("tests", "doctests"),
+            ("build", "environment"),
         ] {
             let mut other = after.clone();
             other[part][key] = json!("other");

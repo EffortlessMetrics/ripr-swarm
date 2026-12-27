@@ -1106,8 +1106,12 @@ impl<'a> Session<'a> {
             .filter(|(key, _)| {
                 matches!(
                     key.as_str(),
-                    "RUSTFLAGS" | "RUSTUP_TOOLCHAIN" | "CARGO_BUILD_TARGET"
-                )
+                    "RUSTFLAGS"
+                        | "RUSTDOCFLAGS"
+                        | "RUSTC_WRAPPER"
+                        | "RUSTUP_TOOLCHAIN"
+                        | "CARGO_BUILD_TARGET"
+                ) || key.ends_with("_RUSTFLAGS")
             })
             .collect();
         let mut mutants_version = Command::new(&options.mutants_bin);
@@ -1327,18 +1331,24 @@ impl<'a> Session<'a> {
             }
             Noticed::Test(label, name) => (label, name),
         };
-        let mut product = head
+        let product = head
             .iter()
             .find(|p| p.label == *label)
-            .ok_or_else(|| format!("{label}: not a head target"))?
-            .clone();
-        if program_changed {
-            self.build(&[])?;
-        } else {
-            product.path = product.head_copy();
-        }
+            .ok_or_else(|| format!("{label}: not a head target"))?;
         let only = (name != WHOLE).then_some(name.as_str());
-        let run = self.runner().run(&product, only, limit, None)?;
+        let run = if program_changed {
+            self.build(&[])?;
+            self.runner().run(product, only, limit, None)
+        } else {
+            // At its own place, since a test may look at its own name. Cargo
+            // gets its file back afterwards.
+            let aside = product.path.with_extension("variant");
+            std::fs::rename(&product.path, &aside).map_err(io(&aside))?;
+            std::fs::copy(product.head_copy(), &product.path).map_err(io(&product.path))?;
+            let run = self.runner().run(product, only, limit, None);
+            std::fs::rename(&aside, &product.path).map_err(io(&aside))?;
+            run
+        }?;
         let results = product::results_of(&run, only.is_some());
         Ok(results.get(name) == Some(&TestResult::Passed))
     }

@@ -174,7 +174,8 @@ fn blank(hunk: &Hunk) -> Hunk {
 pub fn revert_checked(head: &str, hunk: &Hunk) -> Result<Variant, String> {
     let mut variant = revert(head, hunk)?;
     let shifted = revert(head, &blank(hunk))?.source;
-    if shifted != head {
+    // A blank line inside a string is not a mere shift.
+    if shifted != head && same_code(head, &shifted) {
         variant.shifted.push((hunk.file.clone(), shifted));
     }
     Ok(variant)
@@ -198,7 +199,11 @@ pub fn revert_all(
         Ok::<_, String>(files)
     };
     let mut shifted = apply(&blank)?;
-    shifted.retain(|file, source| sources.get(file) != Some(source));
+    shifted.retain(|file, source| {
+        sources
+            .get(file)
+            .is_some_and(|head| head != source && same_code(head, source))
+    });
     let mut files = apply(&Hunk::clone)?.into_iter();
     Ok(files.next().map(|(file, source)| Variant {
         kind: Kind::Whole,
@@ -726,16 +731,19 @@ pub fn test_ranges(source: &str) -> Vec<(usize, usize)> {
 pub fn in_const_fn(source: &str, line: usize) -> bool {
     let masked = mask(source);
     let above: Vec<&str> = masked.lines().take(line).collect();
-    let header = above
-        .iter()
-        .rev()
-        .find(|text| text.split(|c| !is_ident(c)).any(|word| word == "fn"));
-    header.is_some_and(|text| {
-        let words = text
-            .split(|c| !is_ident(c))
-            .take_while(|word| *word != "fn");
-        words.into_iter().any(|word| word == "const")
-    })
+    // `fn` with a name after it; a pointer type such as `fn(u8)` has none.
+    let before_name = |text: &str| -> Option<String> {
+        let (at, _) = text.match_indices("fn").find(|(at, _)| {
+            let alone = !text[..*at].ends_with(is_ident);
+            let rest = &text[at + 2..];
+            alone
+                && rest.starts_with(char::is_whitespace)
+                && rest.trim_start().starts_with(is_ident)
+        })?;
+        Some(text[..at].to_string())
+    };
+    let header = above.iter().rev().find_map(|text| before_name(text));
+    header.is_some_and(|text| text.split(|c| !is_ident(c)).any(|word| word == "const"))
 }
 
 /// Puts small edits first and takes the files in turn, so that neither guessed
@@ -931,6 +939,30 @@ mod tests {
         let source = "pub const unsafe fn a() {\n    x\n}\nconst C: u8 = 1;\nfn b() {\n    x\n}\n";
         let inside: Vec<bool> = [2, 6].iter().map(|l| in_const_fn(source, *l)).collect();
         assert_eq!(inside, [true, false]);
+        let pointer = "pub const fn a(\n    _: fn(),\n    x: u8,\n) -> u8 {\n    x\n}\n";
+        assert!(in_const_fn(pointer, 5));
+    }
+
+    #[test]
+    fn a_blank_line_inside_a_string_is_no_shift() -> Result<(), String> {
+        let head = "const A: &str = r\"x\ny\";\nfn f() {}\n";
+        let hunk = Hunk {
+            file: "a.rs".to_string(),
+            old_lines: vec![String::new()],
+            new_start: 1,
+            new_lines: Vec::new(),
+        };
+        assert!(revert_checked(head, &hunk)?.shifted.is_empty());
+        let sources = [("a.rs".to_string(), head.to_string())].into();
+        let all = revert_all(&sources, std::slice::from_ref(&hunk))?;
+        assert!(all.is_some_and(|v| v.shifted.is_empty()));
+        // The same between two items only moves lines.
+        let hunk = Hunk {
+            new_start: 2,
+            ..hunk
+        };
+        assert_eq!(revert_checked(head, &hunk)?.shifted.len(), 1);
+        Ok(())
     }
 
     #[test]
