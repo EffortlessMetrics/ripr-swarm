@@ -155,6 +155,11 @@ contradicting limitation. The rest is either correct but unstated
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0243.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 Paths are relative to `crates/ripr/src/analysis/language/typescript/`.
 Paragraphs headed Rule 1 to Rule 22 mark behavior changes. Rules 1 to 8
 are numbered in reading order; rules 9 to 11 were added later. Every other statement below is current behavior and is
@@ -908,6 +913,14 @@ parameter used other than as a plain read, a parameter re-declared or
 shadowed in the body, a nested `function`, a template substitution, a
 regular-expression literal, a non-ASCII parameter or callback body, or a
 substituted body that does not re-parse.
+
+Amended for #21475: a type on the table, on one of its rows or on a cell
+(`[...] as const`, `[...] as any[]`, `[...] satisfies Row[]`, `<Row[]>[...]`)
+and parentheses around it are erased before the test runs, so they are looked
+through, for array rows and object rows alike. A table whose elements are plain
+literals (`it.each([0, 5])`) hands each element to the callback as its one
+argument, and reads one case per element when the callback takes exactly one
+parameter.
 
 Amended for #9533: a `for (const [a, b] of rows) { ... }` loop over a
 test-local table reads the same way. `rows` must be a top-level `const`

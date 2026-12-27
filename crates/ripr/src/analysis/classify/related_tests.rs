@@ -8413,6 +8413,17 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         // #17874: an annotation's bare type name is the owner's only when
         // the test file neither aliases nor renames that spelling. With no
         // index there is no file to read, and the annotation stands.
+        if ty == BODY_PARENT_GLOB_REQUEST || ty == BODY_PARENT_GLOB_VALUE_REQUEST {
+            return index.is_some_and(|index| {
+                body_parent_glob_adds_nothing(
+                    index,
+                    test,
+                    name,
+                    (owner, impl_type),
+                    ty == BODY_PARENT_GLOB_VALUE_REQUEST,
+                )
+            });
+        }
         if ty == root_rebinding::ANNOTATION_REQUEST {
             return index.is_none_or(|index| {
                 !root_rebinding::file_respells_type(index, &test.file, name, test)
@@ -9179,6 +9190,10 @@ fn deref_wrapper_call_resolves(
         return false;
     };
     let constructor = |ty: &str, name: &str| {
+        // The wrapper route carries no owner to place beside the test.
+        if ty == BODY_PARENT_GLOB_REQUEST || ty == BODY_PARENT_GLOB_VALUE_REQUEST {
+            return false;
+        }
         if ty == root_rebinding::ANNOTATION_REQUEST {
             return !root_rebinding::file_respells_type(index, &test.file, name, test);
         }
@@ -9496,7 +9511,8 @@ fn scoped_receiver_names_type(
             factory(ty, name)
                 && (ty.is_empty() || !enclosing_fn_rebinds_type_name(call, impl_type))
                 && (!ty.is_empty()
-                    || (!enclosing_fn_binds(call, name) && !enclosing_module_binds(call, name)))
+                    || (!enclosing_fn_binds(call, name, factory)
+                        && !enclosing_module_binds(call, name)))
         })
 }
 
@@ -10913,6 +10929,297 @@ fn use_item_binds(item: &ast::Use, name: &str) -> bool {
     })
 }
 
+/// Asks the shared `factory` probe, the way [`root_rebinding::ANNOTATION_REQUEST`]
+/// does, whether a `use super::*;` in the test body can leave the name given
+/// as the probe's name argument meaning what it means without it
+/// ([`body_parent_glob_adds_nothing`]). A real type spelling never starts
+/// with `(`.
+const BODY_PARENT_GLOB_REQUEST: &str = "(body-parent-glob";
+
+/// [`BODY_PARENT_GLOB_REQUEST`] for a name called as a function (a factory
+/// head), which the parent may declare as a `fn`.
+const BODY_PARENT_GLOB_VALUE_REQUEST: &str = "(body-parent-glob-value";
+
+/// Whether `item` is exactly `use super::*;`, with no attribute (a `cfg` on
+/// it would make what it binds depend on the build) and no other leaf.
+fn is_plain_parent_glob(item: &ast::Use) -> bool {
+    // The tree's own text: a comment above the import belongs to the item.
+    ast::HasAttrs::attrs(item).next().is_none()
+        && ast::HasVisibility::visibility(item).is_none()
+        && item.use_tree().is_some_and(|tree| {
+            let compact: String = tree
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            compact == "super::*"
+        })
+}
+
+/// Whether a `use super::*;` inside `test`'s body reads like the same import
+/// written in the test's module, as far as `name` goes. A block's glob
+/// shadows the module's own items and imports, so it does only when neither
+/// the module nor any other `use` in the body binds `name` as something else
+/// than the parent's (`use super::Name;`), and the parent is in view: the test
+/// sits in an inline module whose parent declares the type `name` itself under
+/// no `cfg`. Another glob in the test module, an item of the name or an
+/// unread macro call in the body, a parent that only imports the name, a test
+/// module that is its own file, or an unplaced test function keeps the answer
+/// no.
+fn body_parent_glob_adds_nothing(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+    (owner, impl_type): (Option<&FunctionSummary>, &str),
+    called: bool,
+) -> bool {
+    // The probed method must sit in this file, or a same-named type beside
+    // the test would take the credit of an owner declared elsewhere.
+    let Some(owner) = owner.filter(|owner| owner.file == test.file) else {
+        return false;
+    };
+    let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
+        return false;
+    };
+    let Some(home) = enclosing_item_container(function.syntax()) else {
+        return false;
+    };
+    if !ast::ItemList::can_cast(home.kind()) {
+        return false;
+    }
+    let Some(parent) = parent_item_container(&home) else {
+        return false;
+    };
+    let name = name.trim_start_matches("r#");
+    let declares = |child: &SyntaxNode| {
+        child
+            .children()
+            .find_map(ast::Name::cast)
+            .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+    };
+    // The one declaration the parent glob can hand over as the owner's type:
+    // a struct, enum or union under no `cfg`. A function, const, static or
+    // macro of the name lives in another namespace and leaves the type to
+    // the parent's own imports.
+    let gated = |child: &SyntaxNode| {
+        ast::AnyHasAttrs::cast(child.clone()).is_some_and(|item| {
+            ast::HasAttrs::attrs(&item).any(|attr| {
+                let text: String = attr
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect();
+                text.starts_with("#[cfg(")
+            })
+        })
+    };
+    // A called name (a factory head) is read in the value namespace: the
+    // parent's own `fn`, or a tuple struct, whose constructor it is. A record
+    // struct leaves the call to a same-named constant.
+    let declares_type = |child: &SyntaxNode| {
+        let fits = if called {
+            ast::Fn::can_cast(child.kind())
+                || (ast::Struct::can_cast(child.kind())
+                    && child
+                        .children()
+                        .any(|part| ast::TupleFieldList::can_cast(part.kind())))
+        } else {
+            ast::Struct::can_cast(child.kind())
+                || ast::Enum::can_cast(child.kind())
+                || ast::Union::can_cast(child.kind())
+        };
+        fits && !gated(child) && declares(child)
+    };
+    // The parent must also hold the inherent `impl` the probed method is in,
+    // so the type it declares is the owner's and not a namesake.
+    let Some(root) = function.syntax().ancestors().last() else {
+        return false;
+    };
+    let source = root.text().to_string();
+    let line_of = |offset: ra_ap_syntax::TextSize| {
+        source
+            .get(..usize::from(offset))
+            .map(|before| before.matches('\n').count() + 1)
+    };
+    let parent_holds_owner = parent.children().filter_map(ast::Impl::cast).any(|block| {
+        let range = block.syntax().text_range();
+        // `impl real::Name` is another type than the parent's `Name`.
+        let bare_owner = block.self_ty().is_some_and(|ty| {
+            let text = ty.syntax().text().to_string();
+            text.split('<')
+                .next()
+                .unwrap_or(&text)
+                .trim()
+                .trim_start_matches("r#")
+                == impl_type.trim_start_matches("r#")
+        });
+        bare_owner
+            && block.trait_().is_none()
+            && !gated(block.syntax())
+            && line_of(range.start())
+                .zip(line_of(range.end()))
+                .is_some_and(|(start, end)| start <= owner.start_line && owner.start_line <= end)
+    });
+    let binds_otherwise = |item: &ast::Use| {
+        let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
+        // An import the reader cannot split (`use{a::Name};`) may bind anything.
+        imports.is_empty()
+            || imports.iter().any(|import| {
+                let mut segments: Vec<&str> = import
+                    .path
+                    .split("::")
+                    .map(|segment| segment.trim().trim_start_matches("r#"))
+                    .collect();
+                if segments.last() == Some(&"self") {
+                    segments.pop();
+                }
+                let Some(last) = segments.last().copied() else {
+                    return true;
+                };
+                if last == "*" {
+                    return true;
+                }
+                let alias = import
+                    .alias
+                    .as_deref()
+                    .map(|alias| alias.trim_start_matches("r#"));
+                alias.unwrap_or(last) == name && (alias.is_some() || segments != ["super", name])
+            })
+    };
+    // A macro call or an `extern crate` in item position may declare or
+    // import the name unseen.
+    let module_is_quiet = home.children().all(|child| {
+        if let Some(item) = ast::Use::cast(child.clone()) {
+            is_plain_parent_glob(&item) || !binds_otherwise(&item)
+        } else {
+            !declares(&child)
+                && !ast::MacroCall::can_cast(child.kind())
+                && !ast::ExternCrate::can_cast(child.kind())
+        }
+    });
+    // The parent must declare the type itself: its declaration wins over its
+    // globs and cannot stand beside an import of the name. A parent that only
+    // imports the name (`use super::Name;` there reaches the grandparent), or
+    // leaves it to the prelude, is not read.
+    let parent_declares_type = parent.children().any(|child| declares_type(&child));
+    // In the body, any item of the name (a mock `struct Name`), any other
+    // import that may bind it, and any macro call that is not a plain std
+    // assertion or printing macro (it may expand to either) shadow the glob.
+    let body_is_quiet = function.syntax().descendants().all(|node| {
+        if let Some(item) = ast::Use::cast(node.clone()) {
+            is_plain_parent_glob(&item) || !binds_otherwise(&item)
+        } else if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            call.path().is_some_and(|path| {
+                let text: String = path
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect();
+                // A bare name, or `std`/`core` themselves, can be local when
+                // this file declares or imports that name; `::std` cannot.
+                let (absolute, text) = match text.strip_prefix("::") {
+                    Some(rest) => (true, rest),
+                    None => (false, text.as_str()),
+                };
+                match text.split_once("::") {
+                    Some((root_crate @ ("std" | "core"), leaf)) => {
+                        BODY_PLAIN_MACROS.contains(&leaf)
+                            && (absolute || !file_rebinds_macro(&root, root_crate))
+                    }
+                    Some(_) => false,
+                    None => BODY_PLAIN_MACROS.contains(&text) && !file_rebinds_macro(&root, text),
+                }
+            })
+        } else if ast::Item::can_cast(node.kind()) {
+            !declares(&node)
+        } else {
+            true
+        }
+    });
+    module_is_quiet && parent_declares_type && parent_holds_owner && body_is_quiet
+}
+
+/// Whether the file under `root` gives `name` a meaning of its own: any
+/// declaration or alias of that name (a `macro_rules!`, a module, a rename),
+/// or an import that may bind it. An unaliased import of the same leaf from
+/// another crate (`use pretty_assertions::assert_eq;`) is the one import
+/// passed over: its root must be no `crate`/`self`/`super` and no name this
+/// file declares.
+fn file_rebinds_macro(root: &SyntaxNode, name: &str) -> bool {
+    // Any name at all, for a module or crate spelling (`std`, an import's
+    // root); for the macro itself only a `macro_rules!` or a rename, since a
+    // local, field or function of the name (`let vec = vec![..];`) is no macro.
+    let declared = |wanted: &str, any_item: bool| {
+        root.descendants().filter_map(ast::Name::cast).any(|bound| {
+            bound.text().trim_start_matches("r#") == wanted
+                && (any_item
+                    || bound.syntax().parent().is_some_and(|holder| {
+                        ast::MacroRules::can_cast(holder.kind())
+                            || ast::Rename::can_cast(holder.kind())
+                    }))
+        })
+    };
+    declared(name, matches!(name, "std" | "core"))
+        || root.descendants().filter_map(ast::Use::cast).any(|item| {
+            let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
+            imports.is_empty()
+                || imports.iter().any(|import| {
+                    let segments: Vec<&str> = import
+                        .path
+                        .split("::")
+                        .map(|segment| segment.trim().trim_start_matches("r#"))
+                        .filter(|segment| !segment.is_empty())
+                        .collect();
+                    let leaf = segments.last().copied().unwrap_or("*");
+                    // A glob cannot stand in for a std macro: the bare
+                    // call would be ambiguous and not compile.
+                    if leaf == "*" {
+                        return false;
+                    }
+                    let alias = import
+                        .alias
+                        .as_deref()
+                        .map(|alias| alias.trim_start_matches("r#"));
+                    if alias.unwrap_or(leaf) != name {
+                        return false;
+                    }
+                    let foreign = segments.len() >= 2
+                        && segments.first().is_some_and(|first| {
+                            !matches!(*first, "crate" | "self" | "super") && !declared(first, true)
+                        });
+                    alias.is_some() || !foreign
+                })
+        })
+}
+
+/// Std macros that expand to no item and no import, so a test body may use
+/// them beside a `use super::*;` that [`body_parent_glob_adds_nothing`] reads.
+const BODY_PLAIN_MACROS: [&str; 20] = [
+    "write",
+    "writeln",
+    "todo",
+    "unimplemented",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "matches",
+    "println",
+    "eprintln",
+    "print",
+    "eprint",
+    "dbg",
+    "format",
+    "vec",
+    "panic",
+    "unreachable",
+];
+
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
 /// only reach the immediate parent module (#8917 free-fixture rebind), and a
 /// `use super::Name;` that names the file root's tuple struct (#18914).
@@ -10932,7 +11239,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
 /// a free-function spelling there may be a local closure or import instead.
-fn enclosing_fn_binds(call: &SyntaxNode, name: &str) -> bool {
+fn enclosing_fn_binds(call: &SyntaxNode, name: &str, factory: &dyn Fn(&str, &str) -> bool) -> bool {
     call.ancestors()
         .find_map(ast::Fn::cast)
         .is_none_or(|function| {
@@ -10945,10 +11252,10 @@ fn enclosing_fn_binds(call: &SyntaxNode, name: &str) -> bool {
                         bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
                     })
                 })
-                || syntax
-                    .descendants()
-                    .filter_map(ast::Use::cast)
-                    .any(|item| use_item_binds(&item, name))
+                || syntax.descendants().filter_map(ast::Use::cast).any(|item| {
+                    !(is_plain_parent_glob(&item) && factory(BODY_PARENT_GLOB_VALUE_REQUEST, name))
+                        && use_item_binds(&item, name)
+                })
         })
 }
 
@@ -11091,6 +11398,32 @@ fn visible_receiver_binding_names_type(
             return false;
         }
         if let Some(list) = ast::StmtList::cast(ancestor.clone()) {
+            // A `let` of this block is the receiver whatever the parent glob
+            // supplies; the glob can still respell the owner's type name, so
+            // it is passed over only when it cannot (`use super::*;` in a
+            // test body, the shape `ripr agent stub` writes).
+            // A `let` of the name under an attribute (`#[cfg(windows)]`) may
+            // not be the one that compiles, so it leaves the glob unread.
+            let lets_here: Vec<ast::LetStmt> = list
+                .syntax()
+                .children()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| binding.syntax().text_range().end() <= call.text_range().start())
+                .filter(|binding| {
+                    binding.pat().is_some_and(|pattern| {
+                        pattern
+                            .syntax()
+                            .descendants()
+                            .filter_map(ast::IdentPat::cast)
+                            .filter_map(|pattern| pattern.name())
+                            .any(|bound| bound.text().trim_start_matches("r#") == name)
+                    })
+                })
+                .collect();
+            let let_bound_here = !lets_here.is_empty()
+                && lets_here
+                    .iter()
+                    .all(|binding| ast::HasAttrs::attrs(binding).next().is_none());
             // Scope-wide items can shadow an outer value even when their
             // declaration follows the call. Imports/globs remain unresolved.
             if list.syntax().children().any(|node| {
@@ -11098,7 +11431,12 @@ fn visible_receiver_binding_names_type(
                     && ast::AnyHasName::cast(node.clone())
                         .and_then(|item| item.name())
                         .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
-                    || ast::Use::cast(node).is_some_and(|item| use_item_binds(&item, name))
+                    || ast::Use::cast(node).is_some_and(|item| {
+                        !(let_bound_here
+                            && is_plain_parent_glob(&item)
+                            && factory(BODY_PARENT_GLOB_REQUEST, impl_type))
+                            && use_item_binds(&item, name)
+                    })
             }) {
                 return false;
             }
@@ -11169,7 +11507,7 @@ fn visible_receiver_binding_names_type(
                                 && (ty.is_empty()
                                     || !enclosing_fn_rebinds_type_name(call, impl_type))
                                 && (!ty.is_empty()
-                                    || (!enclosing_fn_binds(call, name)
+                                    || (!enclosing_fn_binds(call, name, factory)
                                         && !enclosing_module_binds(call, name)))
                         })
                             // A bare type name is a value only for a verified
@@ -11229,7 +11567,7 @@ fn tuple_binding_names_type(
     else {
         return false;
     };
-    !enclosing_fn_binds(call, &head)
+    !enclosing_fn_binds(call, &head, factory)
         && !enclosing_module_binds(call, &head)
         && factory(
             &tuple_receiver::tuple_element_request(position, arity),
