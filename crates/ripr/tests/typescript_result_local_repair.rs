@@ -227,6 +227,8 @@ fn a_comparison_inside_a_returned_value_does_not_repeat_an_exact_check() -> Resu
     };
     let (old, new) = ("return w < 10 || h > 100;", "return w <= 10 || h > 100;");
     assert_eq!(shape(new, old, "toBe(true)")?, None);
+    // A weak check of a call that both versions answer alike.
+    assert_eq!(shape(new, old, "toBeLessThan(100)")?, None);
     assert_eq!(
         shape("return w * h;", "return w + h;", "toBeGreaterThan(0)")?,
         Some("expect(r).toBe(expected)".to_string())
@@ -236,6 +238,18 @@ fn a_comparison_inside_a_returned_value_does_not_repeat_an_exact_check() -> Resu
             "return { ok: w <= 10 };",
             "return { ok: w < 10 };",
             "toEqual({ ok: true })"
+        )?,
+        None
+    );
+    // The repair would go to the first test and repeat the second one's check.
+    let twice = "const r = area(2, 3); expect(r).toBe(true);";
+    assert_eq!(
+        ready_shape_before(
+            "    return 1;\n}\n",
+            "export function area(w: number, h: number): unknown {",
+            old,
+            new,
+            &format!("{IMPORT}it('a', () => {{ {twice} }});\nit('b', () => {{ {twice} }});\n"),
         )?,
         None
     );
@@ -318,6 +332,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it('a', () => { [0].forEach(() => { expect.assertions(1); }); expect(area(2, 3)).toBe(1); });",
         "const setup = () => { (() => { expect.assertions(1); })(); };\nit('a', () => { [0].forEach(() => setup()); expect(area(2, 3)).toBe(1); });",
         "let setup: any;\nsetup = () => expect.assertions(1);\nit('a', () => { setup(); expect(area(2, 3)).toBe(1); });",
+        "function count() { expect.assertions(1); }\nit('a', () => { [1].forEach(count); expect(area(2, 3)).toBe(1); });",
         "const useCount = () => { beforeEach(() => { expect.assertions(1); }); };\nuseCount();\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "describe('d', () => { [1].forEach(() => { beforeEach(() => { expect.assertions(1); }); }); it('a', () => { expect(area(2, 3)).toBe(1); }); });",
         "it('a', (t: any) => { [1].forEach(() => t.plan(1)); const r = area(2, 3); t.assert.strictEqual(r, 1); });",

@@ -1903,7 +1903,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     &facts,
                     target_shape,
                     target,
-                    own_test.then_some(related_test),
+                    related_test,
+                    proof_ref.and_then(|reference| proof_row(finding, reference)),
                     typescript_owner_name(finding),
                 )
             } else {

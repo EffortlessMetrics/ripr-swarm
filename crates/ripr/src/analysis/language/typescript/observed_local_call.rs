@@ -460,7 +460,20 @@ impl<'a> Visit<'a> for Counts<'a> {
         self.calls
             .extend(first.map(|argument| (call.span.start, argument.span().start)));
         let callee = call.callee.get_inner_expression();
-        if registers_a_test(callee) {
+        if !registers_a_test(callee) {
+            // `rows.forEach(count)` may call `count`.
+            let running = self.running();
+            for argument in &call.arguments {
+                if let Some(Expression::Identifier(id)) = argument
+                    .as_expression()
+                    .map(|argument| argument.get_inner_expression())
+                {
+                    let name = id.name.as_str();
+                    self.helpers
+                        .extend(running.iter().map(|span| (*span, name)));
+                }
+            }
+        } else {
             for argument in call
                 .arguments
                 .iter()

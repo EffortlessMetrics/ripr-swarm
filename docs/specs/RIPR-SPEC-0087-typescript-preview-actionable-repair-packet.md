@@ -297,7 +297,8 @@ that ineligibility and remains the sole packet-readiness authority.
   literal that may belong to another parameter) may miss it, and `expect(r)` would then repeat the test's own
   assertion, so the packet fails closed. A missing check on the result
   (`return value == 7`) is about no input and keeps `expect(r)`,
-  unless the test compares `r` with an exact value already. A boundary
+  unless that value has a comparison in it (`return value == (w <= 10)`), or the
+  test, or the one that holds `r`, has an exact check already. A boundary
   call is derived from it (`expect(area(10, 3))`) only where
   `typescript_repair_file_binding` says the packet's test file binds the name
   to the owner once and, for another test of the file, the call holds only

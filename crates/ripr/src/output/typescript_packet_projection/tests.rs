@@ -2557,11 +2557,13 @@ fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
 /// whatever input the call has (`typescript_switch_return_weak_oracle`).
 #[test]
 fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
-    for (family, ready) in [
-        (ProbeFamily::ReturnValue, true),
-        (ProbeFamily::Predicate, false),
+    for (family, missing, ready) in [
+        (ProbeFamily::ReturnValue, "return value == 7", true),
+        (ProbeFamily::ReturnValue, "return value == '<b>'", true),
+        (ProbeFamily::ReturnValue, "return value == (n <= 10)", false),
+        (ProbeFamily::Predicate, "return value == 7", false),
     ] {
-        let mut finding = boundary_finding("r", "9", "return value == 7");
+        let mut finding = boundary_finding("r", "9", missing);
         finding.probe.family = family;
         finding
             .evidence

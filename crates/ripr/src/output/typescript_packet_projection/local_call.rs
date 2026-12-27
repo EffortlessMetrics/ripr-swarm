@@ -29,12 +29,13 @@ pub(super) struct BoundaryFacts<'a> {
 /// is shown to meet the missing check: any other `expect(local)` may be the
 /// assertion the test already makes. `callable` is the name the packet's
 /// test may call; a derived call of any other name is only a placeholder.
-/// `local_in` is that test when it is the one that holds the local.
+/// `target` is that test, and `holder` the one that holds the local.
 pub(super) fn judge_local_call(
     facts: &BoundaryFacts<'_>,
     shape: TargetAssertionShape,
     callable: Option<&str>,
-    local_in: Option<&RelatedTest>,
+    target: &RelatedTest,
+    holder: Option<&RelatedTest>,
     owner: Option<&str>,
 ) -> TargetAssertionShape {
     let discriminator = facts.discriminator;
@@ -80,7 +81,9 @@ pub(super) fn judge_local_call(
                 operand: operand.to_string(),
             }
         }
-        TargetAssertionShape::Observed { .. } if local_in.is_some_and(pins_its_value) => {
+        TargetAssertionShape::Observed { .. }
+            if pins_its_value(target) || holder.is_some_and(pins_its_value) =>
+        {
             TargetAssertionShape::Unreachable {
                 shape: format!(
                     "expect({callee}(/* input that tells the two versions apart */)).toBe(expected)"
@@ -89,7 +92,11 @@ pub(super) fn judge_local_call(
                 discriminator: discriminator.to_string(),
             }
         }
-        TargetAssertionShape::Observed { .. } if local_in.is_some() => shape,
+        TargetAssertionShape::Observed { .. }
+            if holder.is_some_and(|holder| std::ptr::eq(holder, target)) =>
+        {
+            shape
+        }
         // The packet's test is another one, which has no such local.
         TargetAssertionShape::Observed { .. } if Some(callee) == callable => {
             TargetAssertionShape::Observed {
@@ -129,7 +136,7 @@ pub(super) fn judge_local_call(
     }
 }
 
-/// Whether the test compares the local with an exact value already. The finding
+/// Whether the test compares the result with an exact value already. The finding
 /// says that this check cannot tell the two versions apart, so the same check
 /// once more cannot either.
 fn pins_its_value(test: &RelatedTest) -> bool {
@@ -144,6 +151,29 @@ fn names_an_input(facts: &BoundaryFacts<'_>) -> bool {
         || facts.input.is_some()
         || facts.parameters.is_some()
         || typescript_boundary_keyword_fact(facts.finding).is_some()
+        // `return value == (w <= 10 || h > 100)`: the result has a comparison
+        // in it, and the call may give it the same answer on both versions.
+        || split_static_comparison(facts.discriminator)
+            .is_some_and(|(_, _, value)| holds_a_comparison(value))
+}
+
+/// Whether `expression` has a comparison, or any other `<` or `>`, outside of
+/// its strings.
+fn holds_a_comparison(expression: &str) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut code = String::new();
+    for c in expression.chars() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
+            None => code.push(c),
+        }
+    }
+    code.contains(['<', '>']) || code.contains("==") || code.contains("!=")
 }
 
 /// Whether the literal inputs of `call` meet the missing check. Only a fact of
