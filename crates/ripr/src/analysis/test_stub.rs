@@ -1063,7 +1063,7 @@ fn stub_body(
     // discriminated when the receiver sits on it; a constructed default
     // (`len == 0`) passes under both comparisons.
     let state_note = if let Some(choice) = choice {
-        names_input(choice, "self").then(|| format!("; for this case, set it so {choice}"))
+        choice_names(choice, "self").then(|| format!("; for this case, set it so {choice}"))
     } else if arm_state.is_empty() {
         receiver_boundary_state(seam, signature, subject)
             .map(|state| format!("; for this case, set it so {state}"))
@@ -1299,11 +1299,20 @@ fn stub_body(
                 lines.push(format!("{keyword} {binding}: {binding_ty} = {value};"));
                 written_inputs.push((binding.clone(), value.to_string()));
             }
-            (None, None) => {
+            // #20470: every input the choice names is chosen for it.
+            (None, None) if choice.is_some_and(|choice| choice_names(choice, &binding)) => {
                 let label = format!(
-                    "ripr: choose `{binding}`{}",
-                    input_hint(seam, &binding, choice)
+                    "ripr: choose `{binding}` so that {}",
+                    choice.unwrap_or_default()
                 );
+                lines.push(format!(
+                    "{keyword} {binding}: {binding_ty} = todo!(\"{}\");",
+                    escape(&label)
+                ));
+                fill_ins.push(label);
+            }
+            (None, None) => {
+                let label = format!("ripr: choose `{binding}`{}", input_hint(seam, &binding));
                 lines.push(format!(
                     "{keyword} {binding}: {binding_ty} = todo!(\"{}\");",
                     escape(&label)
@@ -2296,14 +2305,7 @@ fn names_input(text: &str, binding: &str) -> bool {
     })
 }
 
-fn input_hint(seam: &RepoSeam, binding: &str, choice: Option<&str>) -> String {
-    if let Some(choice) = choice {
-        return if names_input(choice, binding) {
-            format!(" so that {choice}")
-        } else {
-            String::new()
-        };
-    }
+fn input_hint(seam: &RepoSeam, binding: &str) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
             if names_input(description, binding) =>
@@ -2467,6 +2469,15 @@ fn receiver_boundary_state(
         respelled.replace_range(at..at + "self".len(), subject);
     }
     Some(format!("`{respelled}`"))
+}
+
+/// True when the inputs `choice` asks for (#20470) name `binding` itself, not
+/// a field or method after a `.`.
+fn choice_names(choice: &str, binding: &str) -> bool {
+    word_offsets(choice, binding).into_iter().any(|at| {
+        let head = &choice[..at];
+        !head.ends_with('.') || head.ends_with("..")
+    })
 }
 
 /// Byte offsets where `word` occurs in `text` as a whole identifier (the

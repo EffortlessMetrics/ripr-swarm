@@ -2,7 +2,7 @@ mod base_owner;
 mod copy_section;
 #[cfg(test)]
 mod differential_tests;
-mod dropped_operand;
+pub(crate) mod dropped_operand;
 #[cfg(test)]
 mod limitations_tests;
 mod load;
@@ -18,8 +18,6 @@ pub(crate) use base_owner::{
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
-
-pub(crate) use dropped_operand::{DroppedOperands, dropped_operands};
 
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
