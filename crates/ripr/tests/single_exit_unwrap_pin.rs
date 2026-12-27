@@ -1,0 +1,292 @@
+//! #20377: beside an owner whose changed tail is its only exit, an exact pin
+//! spelled `assert_eq!(owner(..).unwrap(), lit)` reads the same as the
+//! wrapped spelling `assert_eq!(owner(..), Some(lit))` / `Ok(lit)`.
+//! `Option::unwrap` and `Result::unwrap` panic on the other variant, so a
+//! passing unwrapped comparison saw exactly the wrapped value.
+//!
+//! The wrapped spelling's own honesty (zero factors, a value neither version
+//! returns) is pinned elsewhere; here each unwrapped pin must earn exactly
+//! what its wrapped twin earns, and a return type that is not the standard
+//! `Option` / `Result` must keep the refusal.
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+
+/// One owner: the lines above it, its signature, old and new tail.
+struct Owner {
+    top: &'static str,
+    signature: &'static str,
+    old_tail: &'static str,
+    new_tail: &'static str,
+}
+
+const OPTION_BUMP: Owner = Owner {
+    top: "",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
+const RESULT_BUMP: Owner = Owner {
+    top: "",
+    signature: "pub fn bump(n: i32) -> Result<i32, String> {",
+    old_tail: "    Ok(n + 1)",
+    new_tail: "    Ok(n + 2)",
+};
+
+/// The two versions agree at zero.
+const OPTION_SCALE: Owner = Owner {
+    top: "",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n * 2)",
+    new_tail: "    Some(n * 3)",
+};
+
+/// A whole body replaced by a constant, as a mutation tool writes it.
+const OPTION_CONSTANT: Owner = Owner {
+    top: "",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    None",
+};
+
+/// A type with its own `unwrap`, which ignores the changed payload.
+const CUSTOM_UNWRAP: Owner = Owner {
+    top: "pub struct Maybe(pub i32);\nimpl Maybe {\n    pub fn unwrap(self) -> i32 {\n        7\n    }\n}\n",
+    signature: "pub fn bump(n: i32) -> Maybe {",
+    old_tail: "    Maybe(n + 1)",
+    new_tail: "    Maybe(n + 2)",
+};
+
+/// A workspace type named `Result` whose `unwrap` reads an unchanged field.
+const LOCAL_RESULT: Owner = Owner {
+    top: "pub struct Result<T, E>(pub T, pub E);\nimpl<T, E> Result<T, E> {\n    pub fn unwrap(self) -> E {\n        self.1\n    }\n}\n",
+    signature: "pub fn bump(n: i32) -> Result<i32, i32> {",
+    old_tail: "    Result(n + 1, 7)",
+    new_tail: "    Result(n + 2, 7)",
+};
+
+/// The same type imported under the standard name from a module.
+const IMPORTED_RESULT: Owner = Owner {
+    top: "mod other {\n    pub struct Outcome<T, E>(pub T, pub E);\n    impl<T, E> Outcome<T, E> {\n        pub fn unwrap(self) -> E {\n            self.1\n        }\n    }\n}\nuse other::Outcome as Result;\n",
+    signature: "pub fn bump(n: i32) -> Result<i32, i32> {",
+    old_tail: "    other::Outcome(n + 1, 7)",
+    new_tail: "    other::Outcome(n + 2, 7)",
+};
+
+/// The class of the return-value finding on the changed tail line.
+fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, String> {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("single_exit_unwrap_pin")
+        .join(name);
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"single_exit_unwrap_subject\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Owner {
+        top,
+        signature,
+        old_tail,
+        new_tail,
+    } = owner;
+    let source = format!(
+        "{top}{signature}\n{new_tail}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn bump_is_pinned() {{\n{body}\n    }}\n}}\n"
+    );
+    std::fs::write(root.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
+    let first = top.lines().count() + 1;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{first},3 +{first},3 @@\n {signature}\n-{old_tail}\n+{new_tail}\n }}\n"
+    );
+    std::fs::write(root.join("diff.patch"), diff).map_err(|e| e.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: root.clone(),
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let changed_line = first + 1;
+    let mut found = report.findings.iter().filter(|finding| {
+        finding.probe.family.as_str() == "return_value"
+            && finding.probe.location.line == changed_line
+            && finding.probe.expression.trim() == new_tail.trim()
+    });
+    match (found.next(), found.next()) {
+        (Some(finding), None) => Ok(finding.class.as_str().to_string()),
+        (None, _) => Err(format!("{name}: no return_value finding on the new tail")),
+        _ => Err(format!("{name}: more than one return_value finding")),
+    }
+}
+
+#[test]
+fn an_unwrapped_pin_beside_a_one_exit_owner_reads_exposed() -> Result<(), String> {
+    let cases = [
+        (
+            "option_unwrap",
+            &OPTION_BUMP,
+            "        assert_eq!(bump(2).unwrap(), 4);",
+        ),
+        (
+            "option_unwrap_reversed",
+            &OPTION_BUMP,
+            "        assert_eq!(4, bump(2).unwrap());",
+        ),
+        (
+            "option_expect",
+            &OPTION_BUMP,
+            "        assert_eq!(bump(2).expect(\"some\"), 4);",
+        ),
+        (
+            "result_unwrap",
+            &RESULT_BUMP,
+            "        assert_eq!(bump(2).unwrap(), 4);",
+        ),
+        (
+            "option_scale_nonzero",
+            &OPTION_SCALE,
+            "        assert_eq!(bump(2).unwrap(), 6);",
+        ),
+    ];
+    for (name, owner, body) in cases {
+        assert_eq!(
+            return_value_class(name, owner, body)?,
+            "exposed",
+            "{name}: the unwrapped pin sees the changed payload"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unwrapped_pin_earns_what_its_wrapped_twin_earns() -> Result<(), String> {
+    // (name, owner, unwrapped body, wrapped twin)
+    let pairs = [
+        (
+            "option",
+            &OPTION_BUMP,
+            "        assert_eq!(bump(2).unwrap(), 4);",
+            "        assert_eq!(bump(2), Some(4));",
+        ),
+        (
+            "result",
+            &RESULT_BUMP,
+            "        assert_eq!(bump(2).unwrap(), 4);",
+            "        assert_eq!(bump(2), Ok(4));",
+        ),
+        // Both versions return `Some(0)` at zero.
+        (
+            "zero_factor",
+            &OPTION_SCALE,
+            "        assert_eq!(bump(0).unwrap(), 0);",
+            "        assert_eq!(bump(0), Some(0));",
+        ),
+        (
+            "zero_factor_expect",
+            &OPTION_SCALE,
+            "        assert_eq!(bump(0).expect(\"some\"), 0);",
+            "        assert_eq!(bump(0), Some(0));",
+        ),
+        // Neither version returns 99 for this call.
+        (
+            "value_neither_returns",
+            &OPTION_BUMP,
+            "        assert_eq!(bump(2).unwrap(), 99);",
+            "        assert_eq!(bump(2), Some(99));",
+        ),
+        // A computed expectation is no literal pin in either spelling.
+        (
+            "computed_expectation",
+            &OPTION_BUMP,
+            "        let want = bump(2).unwrap();\n        assert_eq!(bump(2).unwrap(), want);",
+            "        let want = bump(2);\n        assert_eq!(bump(2), want);",
+        ),
+        // A smoke check stays a smoke check.
+        (
+            "is_some",
+            &OPTION_BUMP,
+            "        assert!(bump(2).is_some());",
+            "        assert!(bump(2) != None);",
+        ),
+    ];
+    for (name, owner, unwrapped, wrapped) in pairs {
+        let unwrapped_class = return_value_class(&format!("{name}_unwrapped"), owner, unwrapped)?;
+        let wrapped_class = return_value_class(&format!("{name}_wrapped"), owner, wrapped)?;
+        if wrapped_class != "exposed" {
+            assert_ne!(
+                unwrapped_class, "exposed",
+                "{name}: the unwrapped pin is credited where its wrapped twin ({wrapped_class}) is not"
+            );
+        }
+    }
+    // The zero-factor and unreturned-value pins cannot tell the versions
+    // apart, whatever the wrapped twin reads.
+    for (name, owner, body) in [
+        (
+            "zero_factor_direct",
+            &OPTION_SCALE,
+            "        assert_eq!(bump(0).unwrap(), 0);",
+        ),
+        (
+            "zero_factor_expect_direct",
+            &OPTION_SCALE,
+            "        assert_eq!(bump(0).expect(\"some\"), 0);",
+        ),
+        (
+            "value_neither_returns_direct",
+            &OPTION_BUMP,
+            "        assert_eq!(bump(2).unwrap(), 99);",
+        ),
+    ] {
+        assert_ne!(
+            return_value_class(name, owner, body)?,
+            "exposed",
+            "{name}: this pin passes or fails on both versions alike"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constant_body_is_noticed_by_an_unwrapped_pin() -> Result<(), String> {
+    // `bump(2).unwrap()` panics once the body is `None`.
+    assert_eq!(
+        return_value_class(
+            "constant_none",
+            &OPTION_CONSTANT,
+            "        assert_eq!(bump(2).unwrap(), 3);",
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unwrap_that_is_not_the_standard_one_keeps_the_refusal() -> Result<(), String> {
+    let cases = [
+        (
+            "custom_unwrap",
+            &CUSTOM_UNWRAP,
+            "        assert_eq!(bump(2).unwrap(), 7);",
+        ),
+        (
+            "local_result",
+            &LOCAL_RESULT,
+            "        assert_eq!(bump(2).unwrap(), 7);",
+        ),
+        (
+            "imported_result",
+            &IMPORTED_RESULT,
+            "        assert_eq!(bump(2).unwrap(), 7);",
+        ),
+    ];
+    for (name, owner, body) in cases {
+        assert_ne!(
+            return_value_class(name, owner, body)?,
+            "exposed",
+            "{name}: this `unwrap` never reads the changed payload"
+        );
+    }
+    Ok(())
+}

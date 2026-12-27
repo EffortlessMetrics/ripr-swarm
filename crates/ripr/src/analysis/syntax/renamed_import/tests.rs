@@ -278,3 +278,25 @@ fn a_macro_input_that_may_bind_the_alias_drops_it() {
         assert!(keeps_dt(body), "{body}");
     }
 }
+
+#[test]
+fn a_body_local_macro_rules_that_may_emit_a_binding_of_the_alias_drops_it() {
+    // #19458: `imp!()` expands to its rules' tokens, so a `use` in a rule
+    // binds the alias at the invocation; rustc calls `rival` here.
+    for body in [
+        "macro_rules! imp { () => { use crate::rival as dt; }; }\nimp!();\nassert_eq!(dt(100), 0);",
+        "macro_rules! imp ( () => { use crate::fakes::*; } );\nimp!();\nassert_eq!(dt(100), 0);",
+        "macro_rules! imp [ () => { fn dt(_: i32) -> i32 { 0 } } ];\nimp!();\nassert_eq!(dt(100), 0);",
+        "macro_rules!imp{($n:ident)=>{let $n = |_: i32| 0; let dt = $n;}}\nimp!(f);\nassert_eq!(dt(100), 0);",
+    ] {
+        assert!(!keeps_dt(body), "{body}");
+    }
+    // Controls: a rule that only calls the alias binds nothing, and a macro
+    // whose name merely ends in `macro_rules` is an ordinary call.
+    for body in [
+        "macro_rules! check { ($v:expr) => { assert_eq!(dt($v), 90); }; }\ncheck!(100);",
+        "my_macro_rules! imp { use crate::rival as dt; }\nassert_eq!(dt(100), 90);",
+    ] {
+        assert!(keeps_dt(body), "{body}");
+    }
+}

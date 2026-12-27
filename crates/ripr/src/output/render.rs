@@ -141,18 +141,13 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::RepoBadgeJson => repo_inventory_with_progress(
             progress,
             || ripr_repo_canonical_actionable_summary(output, config),
-            |(mut summary, limit_info)| {
+            |(mut summary, scan)| {
                 Ok(render_native_badge_with_persisted_source_report(
                     &mut summary,
                     &output.root,
                     REPO_RIPR_BADGE_SOURCE_REPORT,
                     |summary, source| {
-                        attach_repo_badge_projection(
-                            summary,
-                            limit_info.as_ref(),
-                            source,
-                            &output.root,
-                        )
+                        attach_repo_badge_projection(summary, &scan, source, &output.root)
                     },
                 ))
             },
@@ -164,13 +159,13 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::RepoBadgeShields => repo_inventory_with_progress(
             progress,
             || ripr_repo_canonical_actionable_summary(output, config),
-            |(mut summary, limit_info)| {
+            |(mut summary, scan)| {
                 // Shields output carries exactly four fields and no
                 // `source_report` member, so the pointer needs no persisted
                 // artifact here; the count state is the fresh run's.
                 attach_repo_badge_projection(
                     &mut summary,
-                    limit_info.as_ref(),
+                    &scan,
                     Some(REPO_RIPR_BADGE_SOURCE_REPORT),
                     &output.root,
                 );
@@ -333,11 +328,18 @@ pub(crate) fn render_check_with_config_and_progress(
             progress,
             || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
             |report| {
+                let ts_guidance = detect_ts_full_repo_guidance(&output.root, &report.classified);
+                let python_guidance =
+                    detect_python_repo_exposure_guidance(&output.root, &report.classified);
                 let results_budget = sarif::sarif_results_byte_budget()?;
                 Ok(sarif::render_repo_seams_sarif_with_budget(
                     &report.classified,
-                    report.limit_info.as_ref(),
-                    &report.evidence_limitations,
+                    sarif::RepoSarifDisclosures {
+                        limit_info: report.limit_info.as_ref(),
+                        evidence_limitations: &report.evidence_limitations,
+                        ts_guidance: ts_guidance.as_ref(),
+                        python_guidance: python_guidance.as_ref(),
+                    },
                     config,
                     results_budget,
                     &CheckoutAnchor::discover(&output.root),
@@ -348,10 +350,17 @@ pub(crate) fn render_check_with_config_and_progress(
             progress,
             || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
             |report| {
+                let ts_guidance = detect_ts_full_repo_guidance(&output.root, &report.classified);
+                let python_guidance =
+                    detect_python_repo_exposure_guidance(&output.root, &report.classified);
                 sarif::render_repo_seams_sarif_compact(
                     &report.classified,
-                    report.limit_info.as_ref(),
-                    &report.evidence_limitations,
+                    sarif::RepoSarifDisclosures {
+                        limit_info: report.limit_info.as_ref(),
+                        evidence_limitations: &report.evidence_limitations,
+                        ts_guidance: ts_guidance.as_ref(),
+                        python_guidance: python_guidance.as_ref(),
+                    },
                     config,
                     &CheckoutAnchor::discover(&output.root),
                 )
@@ -735,6 +744,14 @@ fn ripr_summary_with_suppressions(
     ))
 }
 
+/// How complete the repo walk behind a badge was.
+#[derive(Default)]
+struct RepoBadgeScan {
+    limit_info: Option<analysis::SeamLimitInfo>,
+    /// Rust files read by the lexical fallback, which emits no seams.
+    lexical_fallback_files: usize,
+}
+
 /// The repo badge's `canonical_actionable_gap` basis derives from the same
 /// full classified seam inventory `repo-exposure-json` renders (#5261). The
 /// compact classified walk zeroes the related-test and observed-value
@@ -749,7 +766,7 @@ fn ripr_summary_with_suppressions(
 fn ripr_repo_canonical_actionable_summary(
     output: &CheckOutput,
     config: &RiprConfig,
-) -> Result<(badge::BadgeSummary, Option<analysis::SeamLimitInfo>), String> {
+) -> Result<(badge::BadgeSummary, RepoBadgeScan), String> {
     let mut report =
         analysis::inventory_classified_seams_report_at_with_config(&output.root, config)?;
     // #13340: a failed seam-evidence warm leaves every seam an opaque
@@ -766,7 +783,11 @@ fn ripr_repo_canonical_actionable_summary(
     // A seam-capped inventory must not project its partial count as a clean
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
-    Ok((summary, report.limit_info))
+    let scan = RepoBadgeScan {
+        limit_info: report.limit_info,
+        lexical_fallback_files: report.lexical_fallback_files.len(),
+    };
+    Ok((summary, scan))
 }
 
 /// Diff-first preview languages present at the root (#18309), in stable
@@ -817,7 +838,7 @@ fn withhold_repo_seam_owner_opt_outs(
 /// it could not.
 fn attach_repo_badge_projection(
     summary: &mut badge::BadgeSummary,
-    limit_info: Option<&analysis::SeamLimitInfo>,
+    scan: &RepoBadgeScan,
     source_report: Option<&str>,
     root: &std::path::Path,
 ) {
@@ -826,50 +847,86 @@ fn attach_repo_badge_projection(
     // Set here, not in the shared summary builder, so the repo plus badge
     // keeps its own preview semantics.
     summary.preview_skipped = repo_diff_first_preview_languages(root);
-    match limit_info {
+    let (run_status, limited_reason) = match &scan.limit_info {
         Some(limit) => {
-            let limited_reason = format!(
-                "seam limit applied: analyzed {} of {} seams; unscanned seams are not counted",
-                limit.analyzed, limit.total
-            );
-            badge::attach_public_projection_with_optional_source(
-                summary,
-                source_report,
-                "limited_seam_cap",
-                Some(limited_reason),
-            );
             push_repo_badge_seam_limit_warning_once(summary, limit);
+            (
+                "limited_seam_cap",
+                Some(format!(
+                    "seam limit applied: analyzed {} of {} seams; unscanned seams are not counted",
+                    limit.analyzed, limit.total
+                )),
+            )
         }
-        // #18309: no seam was analyzed and diff-first preview languages are
-        // present, so the repo run produced no verdict at all. Resolve to the
-        // existing `limited` state instead of a clean `0 actionable`. When
-        // the root holds Rust source (a mixed root), the Rust verdict stands,
-        // even at zero seams, and `preview_skipped` discloses the skipped
-        // languages.
-        None if summary.counts.analyzed_seams == 0
-            && !summary.preview_skipped.is_empty()
-            && !analysis::workspace_has_rust_source(root) =>
-        {
-            let reason = format!(
+        None => match zero_seam_limitation(summary, scan, root) {
+            Some((run_status, reason)) => (run_status, Some(reason)),
+            None => ("full", None),
+        },
+    };
+    match (source_report, limited_reason) {
+        (Some(source), None) => badge::attach_public_projection(summary, source),
+        (source, reason) => badge::attach_public_projection_with_optional_source(
+            summary, source, run_status, reason,
+        ),
+    }
+}
+
+/// Why a repo walk that analyzed no seam gives no verdict, as the
+/// projection's `run_status` and `limited_reason`. `None` when seams were
+/// analyzed, or when the walk read every file of a language it analyzes and
+/// found nothing to count: that Rust (or Perl) verdict stands.
+fn zero_seam_limitation(
+    summary: &badge::BadgeSummary,
+    scan: &RepoBadgeScan,
+    root: &std::path::Path,
+) -> Option<(&'static str, String)> {
+    if summary.counts.analyzed_seams != 0 {
+        return None;
+    }
+    // #20380: a file with a syntax error emits no seam, so zero says only
+    // that the file was not analyzed.
+    if scan.lexical_fallback_files != 0 {
+        return Some((
+            "limited_unparsed_rust",
+            format!(
+                "unparsed_rust_source: {} Rust file(s) could not be fully parsed and no seam was \
+                 analyzed, so zero is not a clean result; stderr names each file and 'cargo check' \
+                 reports a syntax error",
+                scan.lexical_fallback_files
+            ),
+        ));
+    }
+    if analysis::workspace_has_rust_source(root) {
+        return None;
+    }
+    // #18309: diff-first preview languages are present, so the repo run
+    // produced no verdict at all. When the root holds Rust source (a mixed
+    // root), the Rust verdict stands, even at zero seams, and
+    // `preview_skipped` discloses the skipped languages.
+    if !summary.preview_skipped.is_empty() {
+        return Some((
+            "limited_diff_first_preview",
+            format!(
                 "diff_first_preview_language: {} is analyzed diff-first and repo mode emits no \
                  seams for it, so zero seams analyzed is not a clean result; run 'ripr check' \
                  or '--diff <file>' to evaluate changed behavior",
                 summary.preview_skipped.join(", ")
-            );
-            badge::attach_public_projection_with_optional_source(
-                summary,
-                source_report,
-                "limited_diff_first_preview",
-                Some(reason),
-            );
-        }
-        None => match source_report {
-            Some(source) => badge::attach_public_projection(summary, source),
-            None => {
-                badge::attach_public_projection_with_optional_source(summary, None, "full", None)
-            }
-        },
+            ),
+        ));
     }
+    // #20380: nothing here is in a language ripr reads (an empty, docs-only
+    // or Go-only root), so there is nothing to call clean.
+    analysis::workspace_preview_language_files(root)
+        .is_empty()
+        .then(|| {
+            (
+                "limited_no_analyzable_source",
+                "no_analyzable_source: no source file ripr analyzes was found under this root, so \
+                 zero seams analyzed is not a clean result; pass '--root' for the directory that \
+                 holds the code"
+                    .to_string(),
+            )
+        })
 }
 
 /// Seam-cap repair disclosure for native repo badges (#12508). Idempotent so
@@ -991,13 +1048,13 @@ fn ripr_plus_summary_from_disk(
         ..badge::BadgePolicy::default()
     };
     if repo_scope {
-        let (exposure, limit_info) = ripr_repo_canonical_actionable_summary(output, config)?;
+        let (exposure, scan) = ripr_repo_canonical_actionable_summary(output, config)?;
         let summary = badge::ripr_plus_canonical_actionable_gap_badge_summary(
             exposure,
             test_efficiency,
             policy,
         );
-        Ok((summary, limit_info))
+        Ok((summary, scan.limit_info))
     } else {
         Ok((
             badge::ripr_plus_badge_summary_with_suppressions(
