@@ -54,6 +54,7 @@ use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
     NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -148,6 +149,9 @@ pub(crate) struct CallIdentityMemos {
     /// pass over the workspace's tests.
     pub(super) asserting_tests_spelling:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
+    /// #21429: what [`test_file_answer`] read from a test file, per (file,
+    /// question).
+    test_file_answers: crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), bool>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -167,6 +171,15 @@ pub(crate) struct CallIdentityMemos {
     /// assertion), and each ask read and walked the whole test file.
     pub(in crate::analysis) test_file_root_bindings:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), TestFileRootBinding>>,
+    /// #20645: where production code constructs each enum variant asked about,
+    /// by variant name. Only a guard whose error a test pins exactly asks.
+    pub(in crate::analysis) error_variant_sites: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<crate::analysis::test_grip_evidence::VariantSites>>,
+    >,
+    /// #20645: whether anything a function may call leads back to it, by
+    /// function id. Asked only for the guard of an exactly pinned error.
+    pub(in crate::analysis) owner_reentry:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -490,7 +503,7 @@ impl CallIdentityMemos {
 
     /// Positions (in [`RustIndex::functions`] order) of the functions whose
     /// name, `r#` prefix removed, is `unraw_name`; ascending.
-    pub(super) fn function_positions_named<'m>(
+    pub(in crate::analysis) fn function_positions_named<'m>(
         &'m self,
         index: &RustIndex,
         unraw_name: &str,
@@ -1709,10 +1722,20 @@ impl OwnerCallIdentity {
                             Some((_, module)) if !module.is_empty() => {
                                 // An import does not rebind its own path prefix:
                                 // `use thr::thr` imports a value from crate `thr`.
-                                let mut import_scope = NameScope::clone(scope);
-                                import_scope.imports.retain(|import| {
-                                    !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
-                                });
+                                // Only the first segment is looked up in the
+                                // scope, which holds every item of the file, so
+                                // it is copied only when that import binds it.
+                                let is_this = |binding: &UseBinding| matches!(binding, UseBinding::Path(bound) if *bound == *path);
+                                let mut import_scope = Cow::Borrowed(&**scope);
+                                if scope.imports.iter().any(|import| {
+                                    is_this(&import.binding)
+                                        && module.first() == Some(&import.bound)
+                                }) {
+                                    import_scope
+                                        .to_mut()
+                                        .imports
+                                        .retain(|import| !is_this(&import.binding));
+                                }
                                 // `use member::owner;` through the member's own
                                 // re-export of the owner (#15911).
                                 self.matches_module(
@@ -1966,6 +1989,29 @@ fn use_target(
         }
         _ => crate_names.reexports.crate_module(path, scope),
     }
+}
+
+/// The answer `read` gives for the text of the indexed file `file`, read once
+/// for the run. Each assertion of each related test asks the same `question` of
+/// one file, and an answer walks the whole file. A file the index does not hold
+/// answers `true`: every question here is whether the file may get in the way.
+pub(super) fn test_file_answer(
+    index: &RustIndex,
+    file: &Path,
+    question: &str,
+    read: impl FnOnce(&str) -> bool,
+) -> bool {
+    let key = (file.to_path_buf(), question.to_string());
+    let memo = &index.call_identity_memos.test_file_answers;
+    if let Some(known) = memo.borrow().get(&key).copied() {
+        return known;
+    }
+    let answer = index
+        .files()
+        .get(file)
+        .is_none_or(|facts| read(&facts.source));
+    memo.borrow().insert(key, answer);
+    answer
 }
 
 /// Whether `scope` binds the crate-name identifier `name` to something other
@@ -4655,7 +4701,10 @@ pub(in crate::analysis) fn calls_only_a_module_function(text: &str, name: &str) 
 /// since then the call may name any same-named function, and when the name
 /// is mentioned anywhere else (a path not called in place, a nested `fn
 /// name`). Comments and strings are masked.
-pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+pub(in crate::analysis) fn path_qualified_call_types(
+    body: &str,
+    name: &str,
+) -> Option<Vec<String>> {
     let sites = call_sites(body, name, true);
     // Every mention must be such a call: a path not called in place
     // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may
@@ -7733,12 +7782,11 @@ pub(in crate::analysis) fn test_calls_only_a_local_value_item(
 /// test's file that defines the rival, a bare call bound to it by a simple
 /// `use`, a `use m::*` glob, and the test's own `use` items, which shadow the
 /// module's. Cases that still keep the production relation although Rust
-/// would resolve to the local rival: grouped or chained `use` items, a
-/// renamed bare import (shared call identity, #10240), and a rival fn at the
-/// file root reached from a nested test module (`use super::*`, `use
-/// super::name`, `use crate::name`), because root-level rivals are not
-/// representable in the module table (#10855). A bare call in the rival's own
-/// module is withheld. A wrapper module that delegates to the library is
+/// would resolve to the local rival: grouped or chained `use` items and a
+/// renamed bare import (shared call identity, #10240). A rival fn at the file
+/// root counts from any module nested in the file (`use super::*`, `use
+/// super::name`, `super::name(..)`). A bare call in the rival's own module is
+/// withheld. A wrapper module that delegates to the library is
 /// withheld too, because its call names the wrapper.
 pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     index: &RustIndex,
@@ -7893,7 +7941,8 @@ struct LocalModules {
     /// Modules (the file root is the empty path) directly defining a
     /// body-ful `fn <owner>`; such a definition shadows a glob import.
     defining: BTreeSet<Vec<String>>,
-    /// The rivals declared `pub`, the only ones a glob import reaches.
+    /// The rivals in named modules declared `pub`. A glob reaches these from
+    /// anywhere, and a private rival only from inside its own module.
     public_rivals: BTreeSet<Vec<String>>,
     /// A `use` mentioning the owner's name that the reader could not parse.
     unreadable_owner_use: bool,
@@ -8030,7 +8079,12 @@ impl LocalModules {
                         let module: Vec<String> =
                             stack.iter().map(|(name, _)| name.clone()).collect();
                         found.defining.insert(module.clone());
-                        if !module.is_empty() {
+                        // The file root is the empty path. A glob reaches its
+                        // private items from every module nested in the file,
+                        // so only a rival in a named module needs `pub`.
+                        if module.is_empty() {
+                            found.rivals.insert(module);
+                        } else {
                             // Importable by a glob from anywhere only as plain
                             // `pub` or `pub(crate)`; any other restriction
                             // (`pub(self)`, `pub(super)`, `pub(in ..)`) is
@@ -8176,6 +8230,14 @@ impl LocalModules {
         Some(scope)
     }
 
+    /// Whether a glob import of `module` at the test brings a rival into
+    /// scope: a public one, or a private one of a module the test is nested
+    /// in, whose private items its descendants see (`use super::*`).
+    fn glob_reaches_rival(&self, module: &[String]) -> bool {
+        self.public_rivals.contains(module)
+            || (self.rivals.contains(module) && self.scope.starts_with(module))
+    }
+
     /// What an explicit import binds `name` to at the test. The test's own
     /// `use` items shadow its module's; two different bindings of one name
     /// (for example in separate nested blocks) are a conflict, which keeps
@@ -8217,7 +8279,7 @@ impl LocalModules {
                 let body_glob_unsettled = self.body_uses.iter().any(|item| {
                     item.glob
                         && !Self::absolute(&self.scope, &item.path, integration_crate)
-                            .is_some_and(|module| self.public_rivals.contains(&module))
+                            .is_some_and(|module| self.glob_reaches_rival(&module))
                 });
                 if body_glob_unsettled {
                     return Binding::Conflict;
@@ -8268,7 +8330,7 @@ impl LocalModules {
         self.body_uses.iter().chain(module_uses).any(|item| {
             item.glob
                 && Self::absolute(&self.scope, &item.path, integration_crate)
-                    .is_some_and(|module| self.public_rivals.contains(&module))
+                    .is_some_and(|module| self.glob_reaches_rival(&module))
         })
     }
 
@@ -8287,7 +8349,9 @@ impl LocalModules {
             return false;
         };
         let Some((first, tail)) = rest.split_first() else {
-            return false;
+            // `super::owner(..)`, `self::owner(..)` or, in an integration
+            // crate, `crate::owner(..)` names the item of that module.
+            return self.rivals.contains(&base);
         };
         if self
             .unreadable_uses

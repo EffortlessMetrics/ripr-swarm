@@ -379,13 +379,18 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335). For a free function, a mention on a
+  `strongly_gripped` from them (#5335). For any function, a mention on a
   line that starts with a plain `//` (with no `*/`, `"` or `\` before the
   mention and no `\` continuation above, which could make the line code
   inside a block doc comment), or on a doc-comment line directly after one
   opening backtick (`` /// See `kb()` ``, `` [`crate::kb()`] ``; a backtick is
   not a Rust token, so such a name is never code, in or out of a doctest),
-  names nothing that can run, and a primitive-type spelling with no call
+  names nothing that can run (#19141 for a free function, #21271 for a method).
+  Docs pulled in with `include_str!` may call any function, except that when
+  every such doc in a file is exactly `include_str!("literal")` and ripr can read
+  the file, its text counts like a source (`#[doc = include_str!("../README.md")]`,
+  #21271): a README that never spells the name calls nothing.
+  For a free function, a primitive-type spelling with no call
   paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
   `f32::MAX`) does not name a function called `f32`; a call in any position
   (`x < f32()`), any turbofish (`f32::<T>`), a spelling with a comment
@@ -399,6 +404,18 @@ what test is missing and why:
   `weak` reach path (#5335). Only a test with no name or file signal relates
   as `seam_callee_call`, and a call whose explicit qualifier names a
   different module than the wrapper's callee does not count as that callee.
+  In diff mode, when every naming of the owner sits in the body of another
+  production function, that function counts as what could run the owner only if
+  something could run it: a chain of such callers that ends in functions no
+  source names, or that only call each other, reads `no` (#21356). The chain
+  is given up, and reach stays `weak`, at a naming anywhere else, at a caller
+  named `main`, run by a foreign trait, with an attribute other than the inert
+  built-ins or with a foreign ABI, at an item declared in a caller's body, at
+  a naming in a macro other than the standard ones that run their arguments in
+  place, and past 32 functions. A `self.name(..)` call in a type that declares
+  its own inherent `name` does not name another type's method. The reach
+  sentence names the functions through which a test can enter. The repo
+  inventory keeps `weak` for such an owner.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?
@@ -507,8 +524,11 @@ crate (`extern crate other as std;`) still refuse.
 `#[macro_use] extern crate std;` or `#[macro_use] extern crate core;` (the
 `no_std` crate's `std` feature gate) is not a macro-binding site either: the
 macros it imports are the standard ones the prelude supplies (#17106). The
-same manifest proof applies, so `alloc`, a Cargo-renamed `core` and any other
-crate keep the refusal. A binding site in an integration test, bench or
+same holds for `#[macro_use] extern crate alloc;`, gated or not, because the
+`alloc` root exports only the standard `vec!` and `format!` (#20652). The
+manifest must prove the root is the standard crate, so a dependency renamed to
+`core` or `alloc`, an `alloc as std` alias and any other crate keep the
+refusal. A binding site in an integration test, bench or
 example root that Cargo's automatic discovery makes a crate stays in that
 crate, as a binary root's does: no crate can depend on such a target, so a
 wrapper macro there cannot rebind an assertion macro in the library's tests.

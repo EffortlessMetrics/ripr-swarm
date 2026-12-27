@@ -48,6 +48,10 @@ The contract is:
   success;
 - configured-off and suppressed evidence cannot block and must remain visible
   in decision metadata when present in inputs;
+- a change that hides its own gap through `ripr.toml` never reads `pass`: the
+  decision names each switched-off changed gap, each changed file that
+  `generated_file_patterns` left out, and a `ripr.toml` the range changes
+  (issue #21216). None of the three blocks;
 - imported runtime mutation calibration is confidence evidence only; the gate
   never runs a mutation tool;
 - when targeted mutation is routed, the evidence packet carries a structured
@@ -242,6 +246,32 @@ Canonical gap identity is semantic evidence identity, not a new policy mode.
 When present it lets reviewed baseline debt survive line movement and ordinary
 refactors without making generated workflows blocking by default.
 
+Rules 2-4 name where a gap is, not what it is. A seam id is minted from the
+file, owner, kind and byte offset, so an edit to the condition at that offset
+keeps the seam id while the missing value changes. When the baseline entry and
+the candidate both carry a canonical gap id and the ids differ, no other rule
+may join them: the candidate is new, and its reason names both ids (issue
+#20364). The rules still join when either side carries no canonical gap id.
+
+One baseline entry covers one gap. Two conditions in one owner can miss the
+same value and share a canonical gap id. When more current gaps carry an id than
+the baseline has entries for it (issue #20365):
+
+- an entry covers the gap with the same seam id first;
+- a remaining entry covers a gap on unchanged code before a gap on a changed
+  line, and a suppressed gap last;
+- when more gaps of one of those kinds remain than entries, none of them is
+  covered, because the baseline cannot say which one was reviewed. Each is new,
+  and its reason states how many gaps share the id and how many entries exist.
+  Those entries do not pass on to a gap of a later kind.
+
+`ripr check` names a Rust gap with a readable `gap:rust:...` id, and
+`ripr baseline create --from-check` records that id. The evaluator derives the
+same id from a guidance card's seam file, owner, kind and expression, records it
+as `check_gap_id`, and treats it as a second spelling of the canonical gap id
+for these rules (issue #20363). `ripr baseline diff` and `ripr baseline update`
+apply the same divergence, one-entry-one-gap and `check_gap_id` rules.
+
 Rule 5 is the legacy fallback selector. It is the least stable identity: a
 stale entry left behind by a source edit, or a genuinely different gap that
 shares the anchor, collides with it. A baseline match that succeeds only via
@@ -341,6 +371,10 @@ Top-level decision derivation order:
 
 The evaluator may return a non-zero exit code only for `blocked` or
 `config_error`.
+
+The PR guidance warning `preview_language_findings_not_projected` is copied
+verbatim into `warnings[]` (#20346), so the status is never `pass`. It is
+warning-only: no candidate is added, changed or blocked because of it.
 
 The Markdown report discloses the one case where `advisory` says nothing about
 findings (#7445): when the mode is `visible-only`, the status is `advisory`,
@@ -579,6 +613,9 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A change that adds a boundary gap and switches its class off in `ripr.toml`
+  exits 0 with status `advisory`, one suppressed decision for the gap and a
+  warning that the range changes `ripr.toml`.
 - Ambiguous mutation calibration does not raise confidence enough to block.
 - Missing optional mutation calibration does not invent runtime confidence.
 - A severe RIPR gap with a safe Rust predicate/operator fact emits a bounded

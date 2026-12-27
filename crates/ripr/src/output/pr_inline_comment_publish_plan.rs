@@ -169,6 +169,14 @@ struct PlanSummary {
     guidance_comments: usize,
     summary_only: usize,
     suppressed: usize,
+    /// Findings `review-comments` left out of its report at the item limit
+    /// (`analysis_scope.cap_omitted_seams`, #20325). Omitted when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    cap_omitted_seams: u64,
+    /// Code points it did not evaluate at all (`unevaluated_seams` plus
+    /// `budget_stopped_seams`). Omitted when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    unevaluated_seams: u64,
     publishable: usize,
     planned_create: usize,
     planned_update: usize,
@@ -178,6 +186,10 @@ struct PlanSummary {
     skipped: usize,
     blocked: usize,
     safe_to_publish: bool,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -301,6 +313,10 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.guidance_comments = comments.len();
     report.summary.summary_only = summary_only.len();
     report.summary.suppressed = suppressed.len();
+    let scope_count = |key: &str| guidance["analysis_scope"][key].as_u64().unwrap_or(0);
+    report.summary.cap_omitted_seams = scope_count("cap_omitted_seams");
+    report.summary.unevaluated_seams =
+        scope_count("unevaluated_seams").saturating_add(scope_count("budget_stopped_seams"));
 
     // Keys this run's guidance names. An existing comment with one of them is
     // matched by key and never taken over by the line fallback below.
@@ -396,9 +412,9 @@ pub(crate) fn build_comment_publish_plan_report(
 /// the comment's key nor its line in any collection, and the disclosed
 /// `analysis_scope` covers the comment's file. That last part is the
 /// baseline's own predicate for reading absence as resolved (#9301), in its
-/// form for a reported gap: seams dropped by the cap, seams withheld because
-/// ripr could not judge them, seams the staged scope or review budget
-/// skipped, a file that was not parsed or not analyzed, and a document with
+/// form for a reported gap: seams dropped by the cap, a seam ripr could not
+/// judge in the function the comment sits in (or one it cannot place outside
+/// that function, #20321), seams the staged scope or review budget skipped, a file that was not parsed or not analyzed, and a document with
 /// no scope disclosure all keep the comment a review-only `delete`. So does
 /// an outdated comment. A seam the run judged and found not actionable is
 /// the fixed gap itself and does not refuse.
@@ -467,6 +483,7 @@ impl<'a> StaleScope<'a> {
             && reported_gap_absence_not_evaluated_reason(
                 &self.analysis_scope,
                 &comment.placement.path,
+                comment.placement.line,
             )
             .is_none()
     }
@@ -984,13 +1001,13 @@ fn existing_comment_at_same_line<'a>(
 /// Upper bound, in UTF-8 bytes, of the body the generated workflow publishes
 /// for `body`. `output::pr_inline_comment_github::compact_body` (once the
 /// workflow's jq, #5409) wraps the full plan body with a bold line
-/// built from the gap title, the first Repair line, and the start or verify
-/// line (disjoint parts of `body`, so at most `body` again), plus fixed text
+/// built from the gap title, the first Repair line, the test facts, and the
+/// start or verify line (disjoint parts of `body`, so at most `body` again), plus fixed text
 /// and the dedupe key.
 fn projected_published_body_bytes(body: &str, dedupe_key: &str) -> usize {
     body.len()
         .saturating_mul(2)
-        .saturating_add(dedupe_key.len())
+        .saturating_add(super::pr_inline_comment_github::encode_marker_key(dedupe_key).len())
         .saturating_add(PUBLISHED_BODY_WRAPPER_BYTES)
 }
 
@@ -1186,6 +1203,7 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             why,
             repair_route.as_deref(),
             repair,
+            &gap_card_test_facts(item, repair),
             if include_verify {
                 NextStep::Verify(verify)
             } else {
@@ -1238,7 +1256,15 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .map(str::trim)
             .filter(|command| !command.is_empty())
             .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
-        return repair_card_body(title, changed, why, Some(route), &repair, next);
+        return repair_card_body(
+            title,
+            changed,
+            why,
+            Some(route),
+            &repair,
+            &seam_card_test_facts(item),
+            next,
+        );
     }
     let reason = string_field(item, "reason")
         .unwrap_or_else(|| "This changed-line guidance needs a bounded repair route.".to_string());
@@ -1248,8 +1274,92 @@ fn card_body(item: &Value, include_verify: bool) -> String {
         &reason,
         None,
         "Regenerate PR guidance from a gap ledger so this comment has a repair route.",
+        &[],
         NextStep::Verify("ripr review-comments --root . --base <base> --head <head>"),
     )
+}
+
+/// Heading of the card section naming where the new test goes (#20324).
+/// `pr_inline_comment_github::compact_body` copies its lines into the visible
+/// part of the comment.
+pub(super) const TEST_TO_ADD: &str = "Test to add";
+
+/// What a seam card's `comments.json` item says about the test to write: the
+/// function, the test file, a related test to follow and the assertion shape
+/// (#20324). A reviewer without ripr installed has only the comment to act
+/// on. Absent facts add no line; nothing is inferred here.
+fn seam_card_test_facts(item: &Value) -> Vec<String> {
+    let text = |pointer: &str| non_blank_at(item, pointer);
+    let mut facts = Vec::new();
+    if let Some(owner) = text("/owner") {
+        // The owner key starts with the seam's file, which the comment
+        // already sits on.
+        let name = text("/seam/file")
+            .and_then(|file| owner.strip_prefix(file))
+            .and_then(|rest| rest.strip_prefix("::"))
+            .filter(|name| !name.is_empty())
+            .unwrap_or(owner);
+        push_fact(&mut facts, "Function", name);
+    }
+    if let Some(file) =
+        text("/suggested_test/recommended_file").filter(|file| *file != "not_applicable")
+    {
+        push_fact(&mut facts, "Test file", file);
+    }
+    push_related_test(&mut facts, item);
+    if let Some(shape) = text("/suggested_test/assertion_shape") {
+        push_fact(&mut facts, "Assertion shape", shape);
+    }
+    facts
+}
+
+/// [`seam_card_test_facts`] for a gap-ledger card. The file comes from the
+/// repair route: `recommended_file` falls back to a test's name there. The
+/// assertion shape is added only when the Repair line does not already say it.
+fn gap_card_test_facts(item: &Value, repair: &str) -> Vec<String> {
+    let mut facts = Vec::new();
+    if let Some(file) = non_blank_at(item, "/repair_card/repair_route/target_file") {
+        push_fact(&mut facts, "Test file", file);
+    }
+    push_related_test(&mut facts, item);
+    if let Some(shape) = non_blank_at(item, "/suggested_test/assertion_shape")
+        .filter(|shape| *shape != repair.trim())
+    {
+        push_fact(&mut facts, "Assertion shape", shape);
+    }
+    facts
+}
+
+fn push_related_test(facts: &mut Vec<String>, item: &Value) {
+    let Some(name) = non_blank_at(item, "/suggested_test/related_test/name") else {
+        return;
+    };
+    let mut fact = format!("- Related test to follow: {}", fact_span(name));
+    if let Some(file) = non_blank_at(item, "/suggested_test/related_test/file") {
+        let line = item
+            .pointer("/suggested_test/related_test/line")
+            .and_then(Value::as_u64)
+            .filter(|line| *line > 0);
+        let place = line.map_or_else(|| file.to_string(), |line| format!("{file}:{line}"));
+        fact.push_str(&format!(" at {}", fact_span(&place)));
+    }
+    facts.push(fact);
+}
+
+fn push_fact(facts: &mut Vec<String>, label: &str, value: &str) {
+    facts.push(format!("- {label}: {}", fact_span(value)));
+}
+
+/// Repository text as one bounded, literal code span on one line.
+fn fact_span(value: &str) -> String {
+    code_span(&bounded_field(value, CODE_FIELD_CHAR_BUDGET))
+}
+
+fn non_blank_at<'a>(item: &'a Value, pointer: &str) -> Option<&'a str> {
+    item.pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// The command a repair card closes with.
@@ -1268,6 +1378,7 @@ fn repair_card_body(
     why: &str,
     repair_route: Option<&str>,
     repair: &str,
+    test_facts: &[String],
     next: NextStep<'_>,
 ) -> String {
     // Every field may carry text from user source; each is bounded before it
@@ -1293,6 +1404,9 @@ fn repair_card_body(
     }
     body.push_str("\n\nRepair:\n");
     body.push_str(&bounded_field(repair.trim(), PROSE_FIELD_CHAR_BUDGET));
+    if !test_facts.is_empty() {
+        body.push_str(&format!("\n\n{TEST_TO_ADD}:\n{}", test_facts.join("\n")));
+    }
     match next {
         NextStep::Verify(verify) => {
             body.push_str("\n\nVerify:\n");

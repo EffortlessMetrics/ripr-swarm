@@ -225,6 +225,27 @@ unresolved, token matching does not confirm the arm either: only a resolved
 selecting call with an exact oracle confirms, and otherwise the finding
 stays below `exposed`.
 
+### A variant another site still yields does not confirm
+
+Where no selector can be compared (a removed arm, a computed scrutinee),
+the token rule is all that is left, and it must not read a variant on the
+arm's result side as the arm's own when the function yields that variant
+somewhere else. For `"" => Unit::Byte,` removed from a function whose other
+return path is `None => (n.len(), Unit::Byte)`, an assertion expecting
+`Unit::Byte` passes on both trees (#20413, found on `hexyl`). So a
+result-side variant that the owner body spells outside the changed arm's
+line is dropped from the arm's tokens; a variant in the arm's pattern is
+kept, and so is a result-side variant no other line of the owner names.
+The search is by name over the owner's code with comments and strings
+masked, so it fails closed: a like-named variant of another enum drops the
+token too.
+
+Known limit: a removed arm that shared its variant with another arm reads
+`weakly_exposed` even when a test's input selected the removed arm
+(`2 => Unit::Byte` removed, `by_int(2) == Unit::Byte` asserted, another arm
+also returning `Unit::Byte`). The removed line has no selector on the new
+side to compare, so the reading stays below `exposed`.
+
 ### An unchanged arm body adds no finding
 
 When only an arm's head changed (`"warning" | "warn" => Ok(Level::Warn)`
@@ -1106,3 +1127,63 @@ assertion execution admission. A parsed equality under `if false`, or another
 unestablished execution path, is not an admitted oracle. This bounded producer
 consumes the shared authority rather than adding a second path evaluator.
 `fixtures/field_match_unexecuted_assertion` and the native API regression pin it.
+
+## The value of a changed arm (#21357)
+
+A one-line arm such as `"m" => Some(1000000),` gives two findings: the arm
+(`match_arm`) and the value it returns (`return_value`, or `error_path` for an
+`Err(..)`). The value is decided by evaluation, not by the arm's reading.
+
+ripr evaluates the function for a test's literal input twice: as it is, and
+with only the finding's line put back (the line it replaced, or no line). The
+value reads `exposed` when an exact `assert_eq!` on that call takes the changed
+arm, expects the new result, and the old result is known to differ.
+
+The function as it was before the whole diff must also be in the closed form
+and be known to return something else for that input. With two arms swapped,
+putting one line back drops an arm that was there all along. ripr reads that
+old function from the diff, so the line that names the function must be one the
+diff keeps, and the return type must be the same. Otherwise the removed lines
+may be another function's. A function the diff adds or moves gives no answer.
+Nor does a diff that removes from the function's file a line that holds a `cfg`
+test (`cfg(..)`, `cfg_attr(..)`, `cfg!`, `cfg_if!`, `cfg_select!`), `mod`, a
+glob import, the function's name anywhere but in a call, or `assert_eq` without
+its `!`: the test may have called another function or macro before.
+
+Closed form. Outside it the value keeps its ordinary reading:
+
+- A free function without type parameters or attribute macros, whose whole body
+  is one `match` on a `&str`, integer, `char` or `bool` parameter, and which
+  returns std's `Option` or `Result`. The arm stands alone on its line, a
+  comment after it aside.
+- Up to the arm that takes the input, every pattern is a literal, `|` of
+  literals or `_`, with no guard and no attribute.
+- The new value is built from literals (integer `+`, `-` and `*` included),
+  `Some`, `None`, `Ok`, `Err`, and a string literal's `to_string()` or
+  `to_owned()`. `into()` is not read: what it makes depends on the type.
+- A `<<` is read when its result fits the narrowest integer of a return type
+  that names only std types (`usize` counts as 32 bits, 128-bit types as 64);
+  in an argument, or under any other type, when it is at most 127.
+- The old value may be unread inside a different variant (`Err(format!(..))`
+  against `Ok(2)`), unless evaluating it may leave the function.
+- No indexed file spells a function, constant or `use .. as` with the name
+  `Some`, `None`, `Ok` or `Err`, imports one of them with any other name than those
+  on std's path to it, or spells a `macro_rules!` or `use .. as` with the name `format`.
+  The same holds for the function's file as it was before the diff.
+- The call names the function directly and reaches it under the RIPR-SPEC-0197
+  free-call rule, and the assertion surely runs.
+- No readable assertion of the function in the same test fails with the new
+  code: `assert_eq!`, `assert_ne!`, or `assert!` of `is_some()`, `is_none()`,
+  `is_ok()` or `is_err()`.
+- The test is one of the related tests the report shows.
+- A diff that removes lines in the function without pairing one with this arm
+  gives no answer.
+
+A glob import of a variant's name that a macro or an unindexed file declares is
+not seen. ripr assumes that the rest of the test passes: a test that fails with
+both versions for a reason not evaluated here can still be credited. So can a
+test whose call reached another function before, when the diff changes that
+import in another file, and a test of a line whose old text no longer builds.
+Number types are taken at their std meaning and with rustc's overflow lints on:
+a crate that redefines `u64`, or allows `overflowing_literals`, can read
+differently.

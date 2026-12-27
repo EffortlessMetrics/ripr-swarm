@@ -421,6 +421,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         package_root: Some(PathBuf::from(".")),
         workspace_root: Some(PathBuf::from(".")),
         framework_hint: Some(TsFramework::Ava),
+        node_test_from_typings_only: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: Some(TsFramework::Ava),
@@ -443,6 +444,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         package_root: None,
         workspace_root: None,
         framework_hint: None,
+        node_test_from_typings_only: false,
         runner_hint: None,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
@@ -841,6 +843,7 @@ fn make_discovery(
         package_root: package_root.map(PathBuf::from),
         workspace_root: package_root.map(PathBuf::from),
         framework_hint,
+        node_test_from_typings_only: false,
         runner_hint,
         test_script_rejects_file_arg: false,
         own_manifest_framework: None,
@@ -1737,6 +1740,7 @@ fn route_discovery(
         package_root: package_root.map(PathBuf::from),
         workspace_root: package_root.map(PathBuf::from),
         framework_hint: own_manifest_framework,
+        node_test_from_typings_only: false,
         runner_hint: Some(TsRunner::Npm),
         test_script_rejects_file_arg: !own_test_script_runs_file,
         own_manifest_framework,
@@ -1981,6 +1985,53 @@ fn own_testing_facts_come_from_the_packages_own_evidence() {
     assert_eq!(discovery.own_manifest_framework, None);
     assert_eq!(discovery.own_config_framework, None);
     assert!(discovery.own_test_script_runs_file);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn node_typings_name_the_runner_only_of_a_file_that_names_node_test() {
+    let root = unique_test_dir("node-typings");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let file = root.join("pkg/src/x.test.ts");
+    let typings = r#""devDependencies":{"@types/node":"^22.0.0"}"#;
+    for (scripts, held_by_typings_only) in [
+        ("", true),
+        (r#","scripts":{"test":"tsc --noEmit"}"#, true),
+        (r#","scripts":{"test":"node --test"}"#, false),
+        (
+            r#","scripts":{"test":"node --import tsx --test test/*.ts"}"#,
+            false,
+        ),
+        (r#","scripts":{"test":"tsx --test"}"#, false),
+        (r#","scripts":{"test":"tsc && node run.mjs"}"#, false),
+    ] {
+        let _ = fs::write(
+            root.join("pkg/package.json"),
+            format!(r#"{{"name":"pkg",{typings}{scripts}}}"#),
+        );
+        let discovery = resolve_package_discovery(&file, &root);
+        assert_eq!(discovery.framework_hint, Some(TsFramework::NodeTest));
+        assert_eq!(
+            discovery.clone().for_test_file(true),
+            discovery,
+            "a file that names node:test keeps the hint: {scripts}"
+        );
+        let other = discovery.clone().for_test_file(false);
+        if held_by_typings_only {
+            assert_eq!(other.framework_hint, None, "{scripts}");
+            assert_eq!(other.confidence, TsPackageConfidence::Low, "{scripts}");
+            assert_eq!(
+                other.limitations,
+                vec![
+                    TsPackageLimitation::FrameworkHintMissing,
+                    TsPackageLimitation::RunnerHintMissing
+                ],
+                "{scripts}"
+            );
+        } else {
+            assert_eq!(other, discovery, "{scripts}");
+        }
+    }
     let _ = fs::remove_dir_all(&root);
 }
 

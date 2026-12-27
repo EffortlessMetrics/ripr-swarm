@@ -1391,14 +1391,26 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
             }
         }
         ast::Item::ExternCrate(item) => {
+            let target = item.name_ref().map(|name| unraw(name.text()));
             let bound = match item.rename() {
                 Some(rename) => rename.name().map(|ident| unraw(ident.text())),
-                None => item.name_ref().map(|name| unraw(name.text())),
+                None => target.clone(),
             };
             if let Some(bound) = bound {
+                // #20440: a plain `extern crate demo;` binds `demo` to the
+                // crate `demo`, as `use demo;` does, so it reads as that
+                // path. A rename (`extern crate other as demo;`), `self`,
+                // or any attribute (`#[macro_use]`) stays opaque.
+                let plain = target.as_deref() == Some(bound.as_str())
+                    && bound != "self"
+                    && item.attrs().next().is_none();
                 scope.imports.push(UseImport {
+                    binding: if plain {
+                        UseBinding::Path(vec![bound.clone()])
+                    } else {
+                        UseBinding::Opaque
+                    },
                     bound,
-                    binding: UseBinding::Opaque,
                     absolute_path: None,
                     conditional: super::source_snapshot::has_cfg_attr(item),
                 });
