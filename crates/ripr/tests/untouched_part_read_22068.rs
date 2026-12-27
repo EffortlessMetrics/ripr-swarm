@@ -70,6 +70,17 @@ index 1111111..2222222 100644
     let mut files = vec![("src/lib.rs", lib)];
     files.extend(other);
     let repo = TempRepo::create(&files, &diff)?;
+    let on_line: Vec<Finding> = check(&repo)?
+        .into_iter()
+        .filter(|finding| finding.probe.location.line == number)
+        .collect();
+    if on_line.is_empty() {
+        return Err(format!("premise: a finding on line {number}"));
+    }
+    Ok(on_line)
+}
+
+fn check(repo: &TempRepo) -> Result<Vec<Finding>, String> {
     let output = check_workspace(CheckInput {
         root: repo.root.clone(),
         base: None,
@@ -79,15 +90,7 @@ index 1111111..2222222 100644
         include_unchanged_tests: true,
         ..CheckInput::default()
     })?;
-    let on_line: Vec<Finding> = output
-        .findings
-        .into_iter()
-        .filter(|finding| finding.probe.location.line == number)
-        .collect();
-    if on_line.is_empty() {
-        return Err(format!("premise: a finding on line {number}"));
-    }
-    Ok(on_line)
+    Ok(output.findings)
 }
 
 const SHAPE: &str = "#[derive(Debug, Clone, PartialEq)]
@@ -178,6 +181,18 @@ fn a_read_of_an_unchanged_part_does_not_confirm_the_change() -> Result<(), Strin
             (
                 shape(CONSTRUCTOR),
                 "assert_eq!(Shape::new(5, 2).grown().with_height(3).height, 3);",
+            ),
+            (
+                shape(CONSTRUCTOR),
+                "let end = Shape::new(5, 2).grown();\n    assert_eq!(vec![end.height], [2]);",
+            ),
+            // The whole body on one line.
+            (
+                shape(CONSTRUCTOR).replace(
+                    "{\n        Shape::new(self.width * 2, self.height)\n    }",
+                    "{ Shape::new(self.width * 2, self.height) }",
+                ),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
             ),
             (shape(several_lines), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
             (shape(early_exit), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
@@ -304,6 +319,77 @@ fn a_result_the_test_carries_elsewhere_keeps_the_credit() -> Result<(), String> 
         .map(|statements| (plain.clone(), statements)),
     );
     expect(true, &rows)
+}
+
+/// ripr cannot credit the second check of each row by itself, so the credit
+/// of the first stands for it.
+#[test]
+fn a_check_ripr_cannot_credit_keeps_the_credit_of_another() -> Result<(), String> {
+    let plain = shape(CONSTRUCTOR);
+    let blind = "let start = Shape::new(5, 2);\n    assert_eq!(start.grown().height, 2);\n    ";
+    let generic =
+        format!("{plain}\npub fn wide<T>(shape: &Shape) -> i64 {{\n    shape.grown().width\n}}\n");
+    let display = format!(
+        "{plain}\nimpl std::fmt::Display for Shape {{\n    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {{\n        write!(out, \"{{}}\", self.grown().width)\n    }}\n}}\n"
+    );
+    let rows = [
+        (&plain, "let wide = start.grown().width;\n    assert_eq!(wide, 10);"),
+        (&plain, "assert!(start.grown().area() == 20);"),
+        (&plain, "let end = start.grown();\n    assert_eq!(end.area(), 20);"),
+        (&plain, "assert_eq!(vec![start.grown().width], [10]);"),
+        (&plain, "assert_eq!(format!(\"{}\", start.grown().width), \"10\");"),
+        (&plain, "let end = start.grown();\n    assert_eq!(format!(\"{end:?}\"), \"Shape { width: 10, height: 2 }\");"),
+        (&plain, "assert_eq!(Some(&start).map(Shape::grown).unwrap().width, 10);"),
+        (&plain, "}\n\n#[test]\nfn widens() {\n    let wide = Shape::new(5, 2).grown().width;\n    assert_eq!(wide, 10);"),
+        (&generic, "assert_eq!(wide::<i64>(&start), 10);"),
+        (&generic, "assert_eq!(Some(&start).map(wide::<i64>), Some(10));"),
+        (&display, "assert_eq!(start.to_string(), \"10\");"),
+    ]
+    .map(|(lib, check)| (lib.clone(), format!("{blind}{check}")));
+    expect(
+        true,
+        &rows
+            .iter()
+            .map(|(lib, statements)| (lib.clone(), statements.as_str()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A deleted line leaves its finding on a line that may hold only a comment.
+#[test]
+fn a_finding_on_a_comment_line_is_read_without_a_crash() -> Result<(), String> {
+    let lib = "pub struct Pair(pub i64, pub i64);
+
+pub fn grown(from: &Pair) -> Pair {
+    // no early return
+
+    Pair(from.0 * 2, from.1)
+}
+";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,4 +4,3 @@
+-    if from.0 == 7 { return Pair(1, from.1); }
+     // no early return
+ 
+     Pair(from.0 * 2, from.1)
+";
+    let suite =
+        "use demo::*;\n\n#[test]\nfn grows() {\n    assert_eq!(grown(&Pair(7, 2)).1, 2);\n}\n";
+    let repo = TempRepo::create(&[("src/lib.rs", lib), ("tests/shapes.rs", suite)], diff)?;
+    let output = check(&repo)?;
+    if output.is_empty() {
+        return Err("premise: a finding for the deleted line".to_string());
+    }
+    if output
+        .iter()
+        .any(|finding| format!("{finding:?}").contains("internal error"))
+    {
+        return Err(format!("the reader crashed: {output:?}"));
+    }
+    Ok(())
 }
 
 /// The old line of each row panics or writes, so a test of another part fails.

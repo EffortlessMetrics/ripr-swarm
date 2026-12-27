@@ -2702,9 +2702,13 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 only_untouched_parts_read: &|test, assertion| {
-                    returned_parts
-                        .as_ref()
-                        .is_some_and(|parts| parts.only_untouched_read_by(test, assertion))
+                    returned_parts.as_ref().is_some_and(|parts| {
+                        parts.only_untouched_read_by(
+                            test,
+                            assertion,
+                            context.related_tests.iter().map(|(test, _)| *test),
+                        )
+                    })
                 },
                 getter_reads_field: &|impl_type, getter, field| {
                     getter_plainly_reads(context.index, impl_type, getter, field)
