@@ -989,10 +989,7 @@ test("dynamic skip", { skip: process.env.CI }, () => {
 "#;
     let dynamic_tests = extract_tests(file, dynamic);
     assert_eq!(dynamic_tests.len(), 1, "{dynamic_tests:?}");
-    assert!(
-        dynamic_tests[0].assertions.is_empty(),
-        "{dynamic_tests:?}"
-    );
+    assert!(dynamic_tests[0].assertions.is_empty(), "{dynamic_tests:?}");
     assert!(
         dynamic_tests[0].conditional_registration.is_some(),
         "{dynamic_tests:?}"

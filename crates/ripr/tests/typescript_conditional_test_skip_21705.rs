@@ -18,7 +18,8 @@ impl Drop for Scratch {
     }
 }
 
-const OWNER: &str = "'use strict';\nfunction f(a) {\n  return a || 400;\n}\nmodule.exports = { f };\n";
+const OWNER: &str =
+    "'use strict';\nfunction f(a) {\n  return a || 400;\n}\nmodule.exports = { f };\n";
 const DIFF: &str = "diff --git a/lib/v.js b/lib/v.js\nindex 1111111..2222222 100644\n--- a/lib/v.js\n+++ b/lib/v.js\n@@ -2,3 +2,3 @@\n function f(a) {\n-  return a || 400;\n+  return a || 422;\n }\n";
 
 fn check(test_body: &str) -> Result<Value, String> {
@@ -50,7 +51,8 @@ fn check(test_body: &str) -> Result<Value, String> {
         &config,
     )
     .map_err(|error| error.to_string())?;
-    serde_json::from_str(&render_check(&report, &OutputFormat::Json)?).map_err(|error| error.to_string())
+    serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())
 }
 
 fn f_finding(json: &Value) -> Result<&Value, String> {

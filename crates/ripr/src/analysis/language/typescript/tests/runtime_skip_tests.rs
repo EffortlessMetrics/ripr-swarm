@@ -161,10 +161,7 @@ describe("suite", { skip: process.platform === "win32" }, () => {
         tests[0].assertions.is_empty(),
         "suite skip option guards inner tests: {tests:?}"
     );
-    assert!(
-        tests[0].conditional_registration.is_some(),
-        "{tests:?}"
-    );
+    assert!(tests[0].conditional_registration.is_some(), "{tests:?}");
 }
 
 #[test]
@@ -175,10 +172,7 @@ fn identifier_and_shorthand_skip_options_stay_indexed_without_credit() {
     ] {
         let tests = extract_tests(Path::new("test/q.test.ts"), source);
         assert_eq!(tests.len(), 1, "{source}: {tests:?}");
-        assert!(
-            tests[0].assertions.is_empty(),
-            "{source}: {tests:?}"
-        );
+        assert!(tests[0].assertions.is_empty(), "{source}: {tests:?}");
         assert!(
             tests[0].conditional_registration.is_some(),
             "{source}: {tests:?}"
@@ -197,10 +191,7 @@ test('default status', { skip: process.platform === 'win32' }, t => {
     let tests = extract_tests(Path::new("test/v.test.js"), source);
     assert_eq!(tests.len(), 1, "{tests:?}");
     assert!(tests[0].assertions.is_empty(), "{tests:?}");
-    assert!(
-        tests[0].conditional_registration.is_some(),
-        "{tests:?}"
-    );
+    assert!(tests[0].conditional_registration.is_some(), "{tests:?}");
     assert!(
         detect_partial_test_extraction(Path::new("test/v.test.js"), source, &tests).is_none(),
         "conditional option skip is indexed, not a partial gap"
@@ -229,10 +220,7 @@ test('default status', t => {
         tests[0].assertions.is_empty(),
         "conditional body skip clears assertions: {tests:?}"
     );
-    assert!(
-        tests[0].conditional_registration.is_some(),
-        "{tests:?}"
-    );
+    assert!(tests[0].conditional_registration.is_some(), "{tests:?}");
 }
 
 #[test]

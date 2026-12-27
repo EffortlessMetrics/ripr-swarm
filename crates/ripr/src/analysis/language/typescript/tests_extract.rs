@@ -5896,11 +5896,7 @@ fn declaration_options_are_active_with_undefined(
         {
             Some(Expression::ObjectExpression(options)) => {
                 options.properties.iter().all(|property| {
-                    declaration_option_property_is_active(
-                        property,
-                        unshadowed_undefined,
-                        true,
-                    )
+                    declaration_option_property_is_active(property, unshadowed_undefined, true)
                 })
             }
             _ => true,
@@ -5943,8 +5939,10 @@ pub(super) fn declaration_option_property_is_active(
         "skip" | "todo" => match &property.value {
             Expression::BooleanLiteral(literal) => !literal.value,
             Expression::StringLiteral(_) => false,
-            Expression::Identifier(ident) => registration_options
-                || (unshadowed_undefined && !property.shorthand && ident.name == "undefined"),
+            Expression::Identifier(ident) => {
+                registration_options
+                    || (unshadowed_undefined && !property.shorthand && ident.name == "undefined")
+            }
             _ => registration_options,
         },
         _ => match &property.value {
@@ -5988,11 +5986,9 @@ pub(super) fn registration_option_skip_condition(
             match &property.value {
                 Expression::BooleanLiteral(literal) if !literal.value => continue,
                 Expression::Identifier(ident)
-                    if !property.shorthand
-                        && ident.name == "undefined"
-                        && unshadowed_undefined =>
+                    if !property.shorthand && ident.name == "undefined" && unshadowed_undefined =>
                 {
-                    continue
+                    continue;
                 }
                 Expression::BooleanLiteral(_) | Expression::StringLiteral(_) => return None,
                 _ => {}
