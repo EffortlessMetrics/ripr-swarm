@@ -118,6 +118,8 @@ Provable matching is defined for this pattern grammar and no other:
   are their `u8` value (`b'a'` is `97`; #18957);
 - integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
   `..=b`, `a..`, `b'a'..=b'z'`);
+- `char` ranges with `char` literal bounds, open or closed on either side
+  (`'a'..='f'`; #20460);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
@@ -472,7 +474,7 @@ Implemented:
 
 Not yet implemented (each reads as not provable):
 
-- char ranges, path-bounded ranges, tuple patterns against any scrutinee
+- path-bounded ranges, tuple patterns against any scrutinee
   other than a tuple of distinct plain parameters, refutable payload
   subpatterns other than literal entries (#17419) and `@`;
 - arguments resolved through an immutable `let` in the test;
@@ -527,6 +529,9 @@ implies but does not spell out:
   cannot, so it does not). An
   unread proc-macro attribute or custom derive may declare a local `Kind`
   whose associated constant a pattern compares by value (#7692).
+  A `#[test]` function without parameters is a test even when it is named
+  like the owner (`fn sign()` for `Cmp::sign`), so its body's macros and
+  attributes are not the owner's (#20458).
   Alternatively, the owner's file
   may bind that name through exactly one import, a top-level `use` without
   a rename, whose module path (`kinds::Kind` after `mod kinds;`,
@@ -596,13 +601,30 @@ implies but does not spell out:
   a known variant is read as one only when the test's file imports it as a
   variant (`use demo::Kind::*`, `use demo::Kind::Beta`) or has no module
   glob other than `use super::*`: `use demo::consts::*` may bring `pub const
-  Beta: Kind = Kind::Alpha` instead. A CamelCase module name (`mod Consts`)
-  is read as a type, a known limit;
+  Beta: Kind = Kind::Alpha` instead. A CamelCase path segment is read as a
+  type unless the workspace index gives that name to a module (#20056):
+  a `mod Consts` declaration, or a rename such as `use crate::other as Stuff`
+  or `extern crate other as Stuff` (a renamed enum with a lowercase name stays
+  an enum). That holds for a glob, for a named import,
+  for the qualifier of an input (`ns::Kind::Beta`), and for an import in the
+  owner's file that may make an arm's name a constant. The answer is by name
+  alone: a workspace with both `enum Kind` and `mod Kind` reads neither as the
+  enum here, which withholds credit from tests that do pass the variant. A
+  module declared outside the indexed files is still read as a type. An
+  explicit import of the variant wins over a glob of such a module;
+- a payload-free pattern written as a path may name a constant too
+  (`ns::Consts::Zed =>`, or an associated `Kind::Zed =>`), which Rust compares
+  by value (#20056). It is not read as a variant when the scrutinee's enum is
+  known and has no variant of that name, or when the segment before the name is
+  a module: a name the workspace gives one, or any lowercase segment other than
+  the scrutinee's type. The constant's value is not resolved, so an arm above
+  the changed one that is written this way withholds credit from a test that
+  does reach the changed arm. A module that re-exports the variants
+  (`kinds::Alpha` with `pub use Kind::*`) loses credit the same way;
 - the module `super` names can bind the input's name too (#19659). A test
   file whose file-root `use super::*` provably names a parent module reads that
   module's own `use` items and `const`/`static` items; a test module inline in
-  the owner's file reads the module enclosing the innermost module holding the
-  glob. The parent is established only when the workspace index records every
+  any file reads the module enclosing the innermost module holding the glob. The parent is established only when the workspace index records every
   provenance edge of the test file as a resolved `mod` edge (`#[path]`
   included), and the scope that holds that `mod` declaration is the parent:
   when it sits inside an inline module (`pub mod outer { mod tests; }`), the
@@ -648,14 +670,17 @@ implies but does not spell out:
   (a `const` or a `use` the direct items do not show), so the name is not
   read as the variant there either; a macro that is only defined, or a
   different macro that is invoked instead, expands nothing of the defined
-  macro and keeps the reading (#20056). The module-glob refusal is
+  macro and keeps the reading (#20056). The same holds for a parent that
+  invokes a macro another workspace file defines (`crate::d!();`), when that
+  macro's rules hold a `const`, `static` or `use`, accept an `item` or `tt`
+  fragment, or invoke another macro that does. A rename of such a macro
+  (`use crate::d as define;`) counts as the macro. The module-glob refusal is
   conservative:
   `use prelude::*` where `prelude` re-exports the variants, or a glob of a
   workspace module that brings nothing of that name, loses credit for a
-  discriminating test. Known limits that keep the earlier reading: a module
-  named like the scrutinee's enum or in CamelCase (`mod Consts`), and a
-  binding a macro generates in a parent that invokes a macro defined
-  elsewhere, whose expansion this reading does not see;
+  discriminating test. A known limit that keeps the
+  earlier reading: a binding generated by a macro that no workspace file
+  defines, whose expansion this reading does not see;
 - an import counts as bringing the name in "as a variant" only when its
   enclosing module or block holds the test, so a `use demo::Kind::*` inside a
   sibling `mod m { .. }` does not exempt `use demo::consts::*` (#19659);
@@ -1127,3 +1152,63 @@ assertion execution admission. A parsed equality under `if false`, or another
 unestablished execution path, is not an admitted oracle. This bounded producer
 consumes the shared authority rather than adding a second path evaluator.
 `fixtures/field_match_unexecuted_assertion` and the native API regression pin it.
+
+## The value of a changed arm (#21357)
+
+A one-line arm such as `"m" => Some(1000000),` gives two findings: the arm
+(`match_arm`) and the value it returns (`return_value`, or `error_path` for an
+`Err(..)`). The value is decided by evaluation, not by the arm's reading.
+
+ripr evaluates the function for a test's literal input twice: as it is, and
+with only the finding's line put back (the line it replaced, or no line). The
+value reads `exposed` when an exact `assert_eq!` on that call takes the changed
+arm, expects the new result, and the old result is known to differ.
+
+The function as it was before the whole diff must also be in the closed form
+and be known to return something else for that input. With two arms swapped,
+putting one line back drops an arm that was there all along. ripr reads that
+old function from the diff, so the line that names the function must be one the
+diff keeps, and the return type must be the same. Otherwise the removed lines
+may be another function's. A function the diff adds or moves gives no answer.
+Nor does a diff that removes from the function's file a line that holds a `cfg`
+test (`cfg(..)`, `cfg_attr(..)`, `cfg!`, `cfg_if!`, `cfg_select!`), `mod`, a
+glob import, the function's name anywhere but in a call, or `assert_eq` without
+its `!`: the test may have called another function or macro before.
+
+Closed form. Outside it the value keeps its ordinary reading:
+
+- A free function without type parameters or attribute macros, whose whole body
+  is one `match` on a `&str`, integer, `char` or `bool` parameter, and which
+  returns std's `Option` or `Result`. The arm stands alone on its line, a
+  comment after it aside.
+- Up to the arm that takes the input, every pattern is a literal, `|` of
+  literals or `_`, with no guard and no attribute.
+- The new value is built from literals (integer `+`, `-` and `*` included),
+  `Some`, `None`, `Ok`, `Err`, and a string literal's `to_string()` or
+  `to_owned()`. `into()` is not read: what it makes depends on the type.
+- A `<<` is read when its result fits the narrowest integer of a return type
+  that names only std types (`usize` counts as 32 bits, 128-bit types as 64);
+  in an argument, or under any other type, when it is at most 127.
+- The old value may be unread inside a different variant (`Err(format!(..))`
+  against `Ok(2)`), unless evaluating it may leave the function.
+- No indexed file spells a function, constant or `use .. as` with the name
+  `Some`, `None`, `Ok` or `Err`, imports one of them with any other name than those
+  on std's path to it, or spells a `macro_rules!` or `use .. as` with the name `format`.
+  The same holds for the function's file as it was before the diff.
+- The call names the function directly and reaches it under the RIPR-SPEC-0197
+  free-call rule, and the assertion surely runs.
+- No readable assertion of the function in the same test fails with the new
+  code: `assert_eq!`, `assert_ne!`, or `assert!` of `is_some()`, `is_none()`,
+  `is_ok()` or `is_err()`.
+- The test is one of the related tests the report shows.
+- A diff that removes lines in the function without pairing one with this arm
+  gives no answer.
+
+A glob import of a variant's name that a macro or an unindexed file declares is
+not seen. ripr assumes that the rest of the test passes: a test that fails with
+both versions for a reason not evaluated here can still be credited. So can a
+test whose call reached another function before, when the diff changes that
+import in another file, and a test of a line whose old text no longer builds.
+Number types are taken at their std meaning and with rustc's overflow lints on:
+a crate that redefines `u64`, or allows `overflowing_literals`, can read
+differently.

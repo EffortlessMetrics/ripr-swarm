@@ -293,6 +293,7 @@ mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
+mod rewritten_owner;
 mod rounding_mode_guard;
 mod row_discriminator;
 #[cfg(test)]
@@ -526,6 +527,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    math_patched_elsewhere: bool,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -542,6 +544,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        math_patched_elsewhere,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -551,6 +554,7 @@ fn changed_owner_line_context<'a>(
         relation_index,
         module_graph.alias_map,
     );
+    context.math_patched_elsewhere = math_patched_elsewhere;
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
     // The classifier reads it only when no test relates the owner: the
@@ -1354,7 +1358,22 @@ impl TypeScriptAdapter {
                 let unselected = if loads_node_test {
                     node_test_selection.unselected(&options.root, relative, &source_cache)
                 } else if loads_vitest {
-                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache, true)
+                } else if !tests.is_empty()
+                    && tests.iter().all(|test| {
+                        test.imports_in_file.iter().all(|import| {
+                            !vitest_config_selection::names_runner_module(&import.source)
+                        })
+                    })
+                {
+                    // A file that loads no runner module is weighed as a
+                    // Vitest globals file.
+                    vitest_config_selection.unselected(
+                        &options.root,
+                        relative,
+                        &source_cache,
+                        false,
+                    )
                 } else {
                     None
                 };
@@ -1549,6 +1568,16 @@ impl TypeScriptAdapter {
             aliases_modeled: options.resolve_tsconfig_paths
                 && alias_load_gap.is_none()
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
+        };
+        // #21469: a file no test names (a setup file, a helper, a module the
+        // owner calls) may replace `Math.floor` for the whole run. Each file
+        // with tests of its own is read where its assertion is.
+        let math_patched_elsewhere = {
+            let with_tests: std::collections::HashSet<&Path> =
+                all_tests.iter().map(|test| test.file.as_path()).collect();
+            source_cache.iter().any(|(file, source)| {
+                !with_tests.contains(file.as_path()) && literal_eval::may_replace_math(source)
+            })
         };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
@@ -2077,6 +2106,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    math_patched_elsewhere,
                                 },
                                 &module_graph,
                             );
@@ -2092,6 +2122,17 @@ impl TypeScriptAdapter {
                                     .count()
                                     == 1;
                             context.changes = changes.clone();
+                            context.several_owner_lines_changed = rewritten_owner::rewritten_body(
+                                owner,
+                                changed
+                                    .added_lines
+                                    .iter()
+                                    .filter(|added| {
+                                        !added.text.trim().is_empty()
+                                            && !added_without_code.contains(&added.line)
+                                    })
+                                    .map(|added| added.line),
+                            );
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,
@@ -2356,6 +2397,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                math_patched_elsewhere,
                             },
                             &module_graph,
                         );

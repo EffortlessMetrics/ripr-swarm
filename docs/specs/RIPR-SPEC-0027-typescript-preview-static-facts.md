@@ -430,7 +430,10 @@ effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
 actionable gap; when the oracle is weak it stays `weakly_exposed`, because the
 missing stronger assertion is actionable on any reach. The missing-evidence line
-names the entries the related tests call (#9290).
+names the entries the related tests call (#9290). An entry exported as
+default is recorded under the name `default` only, so the line names it by the
+file that exports it ("the default export of `src/v3.ts`"), or as the module's default
+export when it is in the owner's own module (#18993).
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or

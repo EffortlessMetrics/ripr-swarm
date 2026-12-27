@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a test on the boundary of a comparison with a computed side (`x + 1 >= 100` at `99`, `2 * x`, `x * x`, `Math.floor(x / 2)`, `x - y`, or a plain `(x)`) is credited when its exact expected value is what only one version of the changed `return` gives; before, only a bare parameter compared with a literal was (#21469). An input away from the boundary earns nothing.

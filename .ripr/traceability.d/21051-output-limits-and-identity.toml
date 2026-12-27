@@ -1,0 +1,73 @@
+# Named limits, their next steps, and the checks that decide which run a report
+# may stand for (#21051). Also what an error-side assertion may prove, and how
+# "no test reaches this" is withdrawn, which
+# stored results may serve a run, and which documents are agent receipts.
+[[extend]]
+id = "RIPR-SPEC-0021"
+tests = [
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::each_reason_wording_names_its_category_alone",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_specialised_route_is_offered_only_for_its_own_category",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_missing_owner_call_is_named_by_how_its_tests_relate",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::only_a_method_call_takes_the_receiver_method_route",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_member_operand_is_one_whole_dotted_name",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_macro_limit_belongs_to_the_stage_that_names_it",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::an_unresolved_outcome_is_named_in_the_limit_and_in_the_reason",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::an_activation_that_no_test_reaches_is_not_a_limit_by_itself",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_seam_with_no_value_to_find_is_not_missing_one",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_repair_start_needs_a_seam_and_keeps_an_underscore",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::a_corpus_identity_needs_every_part",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::only_a_complete_identified_run_covers_the_workspace",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::a_run_without_a_portable_identity_covers_the_workspace_and_says_nothing_about_it",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::records_of_one_gap_are_refused_once_any_names_a_seam",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::a_refusal_route_comes_from_an_entry_that_refuses",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0227"
+tests = [
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::t",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_check_helper_that_may_skip_or_change_the_comparison_is_refused",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_check_helper_keeps_its_credit_beside_unrelated_code",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_check_helper_declared_elsewhere_is_refused",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_table_loop_that_may_skip_its_row_is_refused",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::t",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::only_a_plain_test_that_runs_the_assertion_counts",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_direct_owner_call_passes_only_values",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_condition_names_a_side_only_in_its_plain_forms",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_name_and_a_test_gate_are_read_whole",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::an_owner_with_a_second_reading_is_refused",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::only_a_respelling_of_the_same_try_statement_compares_equal",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_renamed_import_does_not_stand_for_an_assertion_macro",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::only_a_stage_that_rests_on_missing_reach_becomes_unknown",
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::an_activation_that_rests_on_missing_reach_becomes_unknown",
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::the_absent_test_wording_goes_and_other_evidence_stays",
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::each_rewrite_leaves_one_reason_and_keeps_unrelated_ones",
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::a_listed_test_loses_only_the_missing_call_note",
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::a_proc_macro_limit_is_described_once",
+  "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::a_name_clash_lists_each_definition_once_up_to_a_limit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0010"
+tests = [
+  "crates/ripr/src/analysis/seam_cache/key_match_tests.rs::a_stored_result_needs_every_part_of_the_key",
+  "crates/ripr/src/analysis/seam_cache/key_match_tests.rs::stored_file_facts_need_the_same_file_and_content",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/src/output/agent_receipt/identity_tests.rs::a_receipt_needs_each_of_its_parts",
+  "crates/ripr/src/output/agent_receipt/identity_tests.rs::a_receipt_needs_each_input_with_its_digest",
+  "crates/ripr/src/output/agent_receipt/identity_tests.rs::a_receipt_of_another_writer_is_not_read_as_this_one",
+]

@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod identity_swap;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
@@ -649,6 +650,23 @@ fn boundary_evidence_from_test_calls(
             })
         }));
     }
+    // A changed condition the reader cannot take apart into two simple operands.
+    let unplaced_operand = |observed_values: Vec<ValueFact>| PythonBoundaryEvidence {
+        activation: BoundaryActivation::UnplacedOperand,
+        observed_calls: Default::default(),
+        discriminator: None,
+        observed_values,
+        reason: if operators.len() > 1 {
+            format!(
+                "The changed predicate `{condition}` holds {} relational comparisons; static evidence cannot establish which boundary a related test call pins",
+                operators.len()
+            )
+        } else {
+            format!(
+                "The changed predicate `{condition}` compares a computed operand; static evidence cannot establish that a related test call pins its boundary"
+            )
+        },
+    };
     // A changed `!=` comparison is judged on every recognized call, including
     // one that passes nothing and takes the parameter's literal default.
     if observed_values.is_empty() && (!negated || rows.is_empty()) {
@@ -663,9 +681,14 @@ fn boundary_evidence_from_test_calls(
         // call with a readable list display, which the loop-selector and
         // identity rules judge. No recognized call at all (an implicit dunder,
         // a construct-call) keeps it too.
+        // A computed operand (`len(items) > 5`, `sum(items) > 5`) is neither: no
+        // rule judges it, and a readable list does not say what the operand is
+        // once the owner has shortened or filtered it (#20275).
+        let computed_from_a_list =
+            operands.is_none() && rows.iter().any(|row| !row.elements.is_empty());
         let read_some_input = rows.iter().any(|row| {
             let Some((left, right)) = &operands else {
-                return !row.elements.is_empty();
+                return false;
             };
             let resolves = |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
             // A list display counts only when no compared owner parameter (or
@@ -685,6 +708,9 @@ fn boundary_evidence_from_test_calls(
                         .into_iter()
                         .all(|operand| resolves(operand) || !names_parameter(operand)))
         });
+        if !unread_inputs && computed_from_a_list {
+            return Some(unplaced_operand(observed_values));
+        }
         // The quoted call is the first by file and line, so the reason (and
         // every artifact that carries it) is the same on every run.
         if !unread_inputs
@@ -743,23 +769,7 @@ fn boundary_evidence_from_test_calls(
     }
 
     let Some((left, right)) = operands else {
-        let reason = if operators.len() > 1 {
-            format!(
-                "The changed predicate `{condition}` holds {} relational comparisons; static evidence cannot establish which boundary a related test call pins",
-                operators.len()
-            )
-        } else {
-            format!(
-                "The changed predicate `{condition}` compares a computed operand; static evidence cannot establish that a related test call pins its boundary"
-            )
-        };
-        return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::UnplacedOperand,
-            observed_calls: Default::default(),
-            discriminator,
-            observed_values,
-            reason,
-        });
+        return Some(unplaced_operand(observed_values));
     };
 
     let mut observed_calls = ObservedCalls::default();
@@ -847,11 +857,12 @@ fn boundary_evidence_from_test_calls(
                         .any(|parameter| parameter.name == filter.iterable)
             })
     };
+    let returns = discarded_call::ReturnShape::of(owner, owner_source);
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
             // A discarded call is not strong evidence, so its unresolved
             // inputs do not choose the reason (#18243).
-            if discarded_call::result_is_discarded(row, related_candidates) {
+            if discarded_call::result_is_unread(row, related_candidates, returns) {
                 return false;
             }
             let mut operands: Vec<&str> = vec![&left, &right];
@@ -870,7 +881,7 @@ fn boundary_evidence_from_test_calls(
     // not observe (#18243).
     let observed_rows: Vec<&CallRow> = rows
         .iter()
-        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .filter(|row| !discarded_call::result_is_unread(row, related_candidates, returns))
         .collect();
     let moved = (!equality_gate && walk.is_none())
         .then(|| {
@@ -982,7 +993,7 @@ fn boundary_evidence_from_test_calls(
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
         // test does not observe (#18243).
-        if discarded_call::result_is_discarded(row, related_candidates) {
+        if discarded_call::result_is_unread(row, related_candidates, returns) {
             continue;
         }
         let left_candidates = candidates(&left, row);
@@ -2323,7 +2334,7 @@ fn leading_operand_end(text: &str) -> usize {
 }
 
 fn is_operand_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'
+    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'
 }
 
 fn is_simple_operand(operand: &str) -> bool {
@@ -3126,7 +3137,9 @@ fn is_bare_name(text: &str) -> bool {
             part.chars()
                 .next()
                 .is_some_and(|first| first.is_alphabetic() || first == '_')
-                && part.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                && part
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
         && !matches!(text, "True" | "False" | "None")
 }
@@ -3684,7 +3697,7 @@ pub(in crate::analysis::language::python) use constructor_rows::construction_run
 #[cfg(test)]
 mod numeric_coercion_tests;
 
-mod discarded_call;
+pub(super) mod discarded_call;
 
 #[cfg(test)]
 mod literals_equal_tests;
@@ -3845,7 +3858,7 @@ pub(super) fn unresolved_loop_list_boundary(
                     .is_none_or(|extra| extra.name != iterator_name)
                 && iterator_name
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
                 && iterator.trim() == format!("{iterator_name} = iter({})", parameter.name)
                 && try_line.trim() == "try:"
                 && initial.trim() == format!("{right} = next({iterator_name})")

@@ -196,7 +196,7 @@ fn prices() {{
 /// select stays unnamed with its activation unknown.
 #[test]
 fn an_unreadable_mention_beside_a_selecting_call_keeps_the_selection() -> Result<(), String> {
-    let body = "    let saved = price_cents;\n    assert_eq!(price_cents(Size::Medium), 450);\n    assert_eq!(saved(Size::Large), 500);";
+    let body = "    let saved = [price_cents][0];\n    assert_eq!(price_cents(Size::Medium), 450);\n    assert_eq!(saved(Size::Large), 500);";
     let (full, compact, class) = arm_evidence(body, "Size::Medium")?;
     for evidence in [&full, &compact] {
         assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
