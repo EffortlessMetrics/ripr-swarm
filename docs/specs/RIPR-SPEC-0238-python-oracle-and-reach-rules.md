@@ -1851,8 +1851,28 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    most 16), is parsed like the test body, and every definition of a twice
    defined name counts. The method-result credit
    (`strong_oracle_observes_owner_method_result`) uses the same reading
-   (#19495). A helper imported from another module is not followed, and a
-   fixture's own replacement is decided by the fixture rules. A test body that cannot
+   (#19495). A helper imported from another module that the test body calls is
+   not followed. A write under `__class__`, `__code__` or `__getattribute__`
+   counts as a write of every method.
+   Code of the test's own file that runs before the test is read by the same
+   rules, for both credits (#22176): module-level statements and the statements
+   of every class body, module setup hooks, the setup hooks of the test's class
+   and of its bases in that file, autouse fixtures and those the test, a
+   `usefixtures` mark or another such fixture requests, and the same-file
+   functions and same-class methods these call. There, a call of a function of
+   another file may write what it is handed. As a whole statement
+   (`install(Stats, record=fake)`) it withholds when it receives the owner's
+   class, bare, under an alias or named in a string, or spells the method as a
+   keyword or a string. As the whole value of an assignment
+   (`ORIGINAL = install(Stats)`) it withholds only for the class handed bare or
+   under an alias, and not when the callee is named like a class
+   (`Client(Stats)`). `assert...` calls, `print` and `importorskip` write
+   nothing, and an unreadable `setattr` on `self` or `cls` inside a method writes
+   the test class. Not read: a call inside another expression, a function of
+   another file that receives neither the class nor its name, a fixture of a
+   `conftest.py` that replaces the method through a local alias, and what
+   another class's setup leaves behind. Other fixture replacements are decided
+   by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields

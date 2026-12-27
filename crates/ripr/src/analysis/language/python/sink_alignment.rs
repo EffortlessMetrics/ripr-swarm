@@ -2457,7 +2457,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !unit.test.is_some_and(|test| {
                         method_name_token.as_ref().is_some_and(|method| {
                             super::bound_receiver_guard::test_replaces_method(test, method)
-                        })
+                        }) || super::bound_receiver_guard::setup_replaces_method(test, owner)
                     })
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)

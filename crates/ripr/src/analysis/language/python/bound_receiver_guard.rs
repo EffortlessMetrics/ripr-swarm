@@ -44,6 +44,12 @@
 //!    `patch.object(c,\n "add")`, `mocker.patch("pkg.Ledger.add")`), also
 //!    through a `@patch(...)` decorator. An unparsable body withholds.
 
+mod replacing_setup;
+
+pub(super) use replacing_setup::{
+    SetupReplacements, attach_setup_replacements, setup_replaces_method,
+};
+
 use super::effect_alignment::self_attribute_write;
 use super::module_constants::walk_expr;
 use super::related_tests::is_python_identifier_char;
@@ -1159,37 +1165,75 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     let Some((_, body)) = super::sink_alignment::parse_test_function_scope(&test.body_text) else {
         return true;
     };
-    let mut replaced = false;
-    super::module_constants::visit_statements(&body, &mut |statement| match statement {
-        Stmt::Assign(stmt) => {
-            replaced |= stmt
-                .targets
+    let mut replaced = Replaced::default();
+    replaced.read(&body, false);
+    replaced.may_name(method)
+}
+
+/// Writes under these names decide which code runs behind every method of the
+/// object (`s.__class__ = Fake`, `Stats.record.__code__ = ..`).
+const REDIRECTING_NAMES: [&str; 3] = ["__class__", "__code__", "__getattribute__"];
+
+/// The attribute names a piece of code writes on some object.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Replaced {
+    names: BTreeSet<String>,
+    /// A write under a name ripr cannot read.
+    unreadable: bool,
+}
+
+impl Replaced {
+    fn may_name(&self, method: &str) -> bool {
+        self.unreadable
+            || self.names.contains(method)
+            || REDIRECTING_NAMES
                 .iter()
-                .any(|target| target_has_attr(target, method));
-        }
-        Stmt::AugAssign(stmt) => replaced |= target_has_attr(&stmt.target, method),
-        Stmt::AnnAssign(stmt) => replaced |= target_has_attr(&stmt.target, method),
-        _ => {}
-    });
-    super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
-        if let Expr::Call(call) = expr {
-            replaced |= instance_dict_call_writes(call, method);
-        }
-        if let Expr::Call(call) = expr
-            && let Some(callee) = callee_text(&call.func)
-            && names_patch_api(&callee)
-        {
+                .any(|name| self.names.contains(*name))
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.names.extend(other.names.iter().cloned());
+        self.unreadable |= other.unreadable;
+    }
+
+    /// Read `body`. In a method (`in_method`), an unreadable `setattr` on
+    /// `self` or `cls` writes the test class and not the owner's.
+    fn read(&mut self, body: &[Stmt], in_method: bool) {
+        super::module_constants::visit_statements(body, &mut |statement| match statement {
+            Stmt::Assign(stmt) => {
+                for target in &stmt.targets {
+                    self.read_target(target);
+                }
+            }
+            Stmt::AugAssign(stmt) => self.read_target(&stmt.target),
+            Stmt::AnnAssign(stmt) => self.read_target(&stmt.target),
+            _ => {}
+        });
+        super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+            let Expr::Call(call) = expr else {
+                return;
+            };
+            self.read_instance_dict_call(call);
+            let Some(callee) = callee_text(&call.func).filter(|callee| names_patch_api(callee))
+            else {
+                return;
+            };
             // #19495 item 3: `patch.multiple(c, add=...)` names the method as
             // a keyword (other patch keywords such as `patch.dict(d,
             // clear=True)` are options), and `setattr(c, name, f)` hides it
             // behind a name ripr cannot read.
-            let multiple = callee.rsplit('.').next() == Some("multiple");
-            replaced |= (multiple
-                && call
-                    .keywords
-                    .iter()
-                    .any(|keyword| keyword.arg.as_deref() == Some(method)))
-                || unreadable_setattr_name(&callee, &call.args, &call.keywords);
+            if callee.rsplit('.').next() == Some("multiple") {
+                self.names.extend(
+                    call.keywords
+                        .iter()
+                        .filter_map(|keyword| keyword.arg.as_ref())
+                        .map(ToString::to_string),
+                );
+            }
+            let on_test_class = in_method
+                && matches!(call.args.first(), Some(Expr::Name(name)) if matches!(name.id.as_str(), "self" | "cls"));
+            self.unreadable |=
+                !on_test_class && unreadable_setattr_name(&callee, &call.args, &call.keywords);
             for argument in call
                 .args
                 .iter()
@@ -1199,13 +1243,86 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
                     if let Expr::Constant(constant) = inner
                         && let Constant::Str(text) = &constant.value
                     {
-                        replaced |= text.rsplit('.').next() == Some(method);
+                        self.names
+                            .extend(text.rsplit('.').next().map(str::to_string));
                     }
                 });
             }
+        });
+    }
+
+    /// Read a target tree: `<anything>.<name>` as an assigned name, or a write
+    /// of an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under a key
+    /// (#19495 item 3).
+    fn read_target(&mut self, target: &Expr) {
+        match target {
+            Expr::Attribute(attribute) => {
+                self.names.insert(attribute.attr.to_string());
+            }
+            Expr::Subscript(subscript) if is_instance_dict(&subscript.value) => {
+                self.read_key(&subscript.slice);
+            }
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| self.read_target(elt)),
+            Expr::List(list) => list.elts.iter().for_each(|elt| self.read_target(elt)),
+            Expr::Starred(starred) => self.read_target(&starred.value),
+            _ => {}
         }
-    });
-    replaced
+    }
+
+    /// #19495: a write into an instance dict through a call:
+    /// `c.__dict__.update(add=f)`, `vars(c).update({"add": f})`,
+    /// `c.__dict__.setdefault("add", f)`. A `**` keyword, a positional
+    /// argument that is not a dict literal, or a key ripr cannot read may name
+    /// any method.
+    fn read_instance_dict_call(&mut self, call: &ast::ExprCall) {
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            return;
+        };
+        if !is_instance_dict(&attribute.value) {
+            return;
+        }
+        match attribute.attr.as_str() {
+            "update" => {
+                for keyword in &call.keywords {
+                    match &keyword.arg {
+                        Some(name) => {
+                            self.names.insert(name.to_string());
+                        }
+                        None => self.unreadable = true,
+                    }
+                }
+                for argument in &call.args {
+                    let Expr::Dict(dict) = argument else {
+                        self.unreadable = true;
+                        continue;
+                    };
+                    for key in &dict.keys {
+                        match key {
+                            Some(key) => self.read_key(key),
+                            None => self.unreadable = true,
+                        }
+                    }
+                }
+            }
+            "setdefault" => {
+                if let Some(key) = call.args.first() {
+                    self.read_key(key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn read_key(&mut self, key: &Expr) {
+        match key {
+            Expr::Constant(constant) => {
+                if let Constant::Str(text) = &constant.value {
+                    self.names.insert(text.clone());
+                }
+            }
+            _ => self.unreadable = true,
+        }
+    }
 }
 
 // Test-with-function comparisons made while attaching helpers, so a test can
@@ -1391,64 +1508,6 @@ fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword
 fn names_patch_api(text: &str) -> bool {
     text.split(|ch: char| !is_python_identifier_char(ch))
         .any(|word| matches!(word, "setattr" | "__setattr__" | "patch" | "monkeypatch"))
-}
-
-/// Whether the target tree holds `<anything>.<method>` as an assigned name,
-/// or writes an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under the
-/// method's name or a key ripr cannot read (#19495 item 3).
-fn target_has_attr(target: &Expr, method: &str) -> bool {
-    match target {
-        Expr::Attribute(attribute) => attribute.attr.as_str() == method,
-        Expr::Subscript(subscript) if is_instance_dict(&subscript.value) => {
-            match subscript.slice.as_ref() {
-                Expr::Constant(constant) => match &constant.value {
-                    Constant::Str(key) => key.as_str() == method,
-                    _ => false,
-                },
-                _ => true,
-            }
-        }
-        Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| target_has_attr(elt, method)),
-        Expr::List(list) => list.elts.iter().any(|elt| target_has_attr(elt, method)),
-        Expr::Starred(starred) => target_has_attr(&starred.value, method),
-        _ => false,
-    }
-}
-
-/// #19495: whether `call` writes the method into an instance dict through a
-/// call: `c.__dict__.update(add=f)`, `vars(c).update({"add": f})`,
-/// `c.__dict__.setdefault("add", f)`. A `**` keyword, a positional argument
-/// that is not a dict literal, or a key ripr cannot read may name the method.
-fn instance_dict_call_writes(call: &ast::ExprCall, method: &str) -> bool {
-    let Expr::Attribute(attribute) = call.func.as_ref() else {
-        return false;
-    };
-    if !is_instance_dict(&attribute.value) {
-        return false;
-    }
-    let key_may_name = |key: &Expr| match key {
-        Expr::Constant(constant) => match &constant.value {
-            Constant::Str(text) => text.as_str() == method,
-            _ => false,
-        },
-        _ => true,
-    };
-    match attribute.attr.as_str() {
-        "update" => {
-            call.keywords
-                .iter()
-                .any(|keyword| keyword.arg.as_deref().is_none_or(|name| name == method))
-                || call.args.iter().any(|argument| match argument {
-                    Expr::Dict(dict) => dict
-                        .keys
-                        .iter()
-                        .any(|key| key.as_ref().is_none_or(key_may_name)),
-                    _ => true,
-                })
-        }
-        "setdefault" => call.args.first().is_some_and(key_may_name),
-        _ => false,
-    }
 }
 
 /// Whether `expr` reads an object's attribute dict: `<x>.__dict__` or

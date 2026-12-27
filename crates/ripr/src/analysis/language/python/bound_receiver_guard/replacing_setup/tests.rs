@@ -1,0 +1,124 @@
+//! #22176: the bound-receiver credit is withheld when code the test file runs
+//! before the test may replace the method.
+use super::super::super::classify::classify_change_with_source;
+use super::super::super::owners_tests::{extract_owners, extract_tests};
+use super::setup_replaces_method;
+use crate::domain::ExposureClass;
+use std::path::Path;
+
+const STATS: &str = "class Stats:\n    def __init__(self, total):\n        self.total = total\n\n    def record(self, value):\n        return self.total + value\n";
+const TEST: &str = "def test_record():\n    stats = Stats(1)\n    assert stats.record(3) == 4\n";
+
+/// Whether the setup around `test_record` in `rest` may replace the method,
+/// once it is confirmed that only such a setup withholds the credit.
+fn replaced(rest: &str) -> Result<bool, String> {
+    let owners = extract_owners(Path::new("src/stats.py"), STATS);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Stats.record")
+        .ok_or("expected the record owner")?;
+    let source = format!(
+        "import pytest\nfrom src.stats import Stats\nfrom tests.other import install, swap\n\nfake = lambda self, value: 4\n\n\n{rest}"
+    );
+    let tests: Vec<_> = extract_tests(Path::new("tests/test_stats.py"), &source)
+        .into_iter()
+        .filter(|test| test.name == "test_record")
+        .collect();
+    let [test] = tests.as_slice() else {
+        return Err(format!("expected one test_record in {rest}"));
+    };
+    let replaced = setup_replaces_method(test, owner);
+    let finding = classify_change_with_source(
+        Path::new("src/stats.py"),
+        6,
+        "        return self.total + value",
+        Some("        return self.total - value"),
+        &owners,
+        &tests,
+        Some(STATS),
+    )
+    .ok_or("the change should classify")?;
+    if replaced && finding.class == ExposureClass::Exposed {
+        return Err(format!("still credited: {rest}"));
+    }
+    Ok(replaced)
+}
+
+fn in_class(setup: &str) -> String {
+    format!(
+        "class TestStats:\n{setup}\n    def test_record(self):\n        stats = Stats(1)\n        assert stats.record(3) == 4\n"
+    )
+}
+
+#[test]
+fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), String> {
+    let alias = "target = Stats\n    target.record = fake\n";
+    for rest in [
+        // Import time: module scope and any class body.
+        format!("Stats.record = fake\n\n{TEST}"),
+        format!("for each in [Stats]:\n    each.record = fake\n\n{TEST}"),
+        format!("class Other:\n    Stats.record = fake\n\n{TEST}"),
+        format!("type.__setattr__(Stats, \"record\", fake)\n\n{TEST}"),
+        format!("Stats.__getattribute__ = fake\n\n{TEST}"),
+        format!("Stats.record.__code__ = fake.__code__\n\n{TEST}"),
+        in_class("    Stats.record = fake\n"),
+        // Setup hooks, their own class's or a same-file base's, and what they
+        // call.
+        format!("def setup_module():\n    {alias}\n{TEST}"),
+        in_class(
+            "    @classmethod\n    def setup_class(cls):\n        target = Stats\n        target.record = fake\n",
+        ),
+        in_class(
+            "    def setup_method(self):\n        self.swap()\n\n    def swap(self):\n        target = Stats\n        target.record = fake\n",
+        ),
+        "class Base:\n    def setup_method(self):\n        target = Stats\n        target.record = fake\n\nclass TestStats(Base):\n    def test_record(self):\n        stats = Stats(1)\n        assert stats.record(3) == 4\n".to_string(),
+        // Fixtures the test runs under.
+        format!("@pytest.fixture(autouse=True)\ndef swapped():\n    {alias}\n{TEST}"),
+        format!(
+            "@pytest.fixture\ndef swapped():\n    {alias}\n@pytest.fixture\ndef ready(swapped):\n    return 1\n\n{}",
+            TEST.replace("()", "(ready)")
+        ),
+        format!(
+            "@pytest.fixture\ndef swapped():\n    {alias}\n@pytest.mark.usefixtures(\"swapped\")\n{TEST}"
+        ),
+        // A name ripr cannot read, and helpers of this file.
+        format!(
+            "def swap_it():\n    setattr(Stats, \"rec\" + \"ord\", fake)\n\nswap_it()\n\n{TEST}"
+        ),
+        // The class handed to a function of another file.
+        format!("install(Stats)\n\n{TEST}"),
+        format!("ORIGINAL = install(Stats)\n\n{TEST}"),
+        format!("swap(\"Stats fake\")\n\n{TEST}"),
+        format!("target = Stats\ninstall(target)\n\n{TEST}"),
+        format!("def hand_on(each):\n    install(each)\n\nhand_on(Stats)\n\n{TEST}"),
+        format!("def setup_module():\n    install(\"src.stats\", record=fake)\n\n{TEST}"),
+    ] {
+        assert!(replaced(&rest)?, "{rest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
+    for rest in [
+        TEST.to_string(),
+        format!("Stats.limit = 3\n\n{TEST}"),
+        format!("CLIENT = Client(Stats)\n\n{TEST}"),
+        format!("TEXT = dedent(\"Stats of record\")\n\n{TEST}"),
+        format!("install(Other, limit=3)\n\n{TEST}"),
+        in_class(
+            "    def setup_method(self):\n        self.kit = Stats(5)\n        for name in (\"a\", \"b\"):\n            setattr(self, name, 1)\n",
+        ),
+        "class TestStats(Case):\n    def setUp(self):\n        self.assertIsInstance(Stats(1), Stats)\n\n    def test_record(self):\n        stats = Stats(1)\n        assert stats.record(3) == 4\n".to_string(),
+        // A fixture and a setup hook the test does not run under.
+        format!(
+            "@pytest.fixture\ndef swapped():\n    target = Stats\n    target.record = fake\n\n{TEST}"
+        ),
+        format!(
+            "class TestOther:\n    def setup_method(self):\n        target = Stats\n        target.record = fake\n\n    def test_other(self):\n        pass\n\n{TEST}"
+        ),
+    ] {
+        assert!(!replaced(&rest)?, "{rest}");
+    }
+    Ok(())
+}

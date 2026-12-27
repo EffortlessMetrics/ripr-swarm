@@ -31,7 +31,8 @@
 //!
 //! Not read: a same-file helper that performs the substitution for the test,
 //! and a module-level rebinding of an imported class. Those keep the earlier
-//! reading.
+//! reading here; `bound_receiver_guard.rs` withholds a method's credit for both
+//! (#19495, #22176).
 
 use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, strongest_rank};
 use super::sink_alignment::CreditedAssertion;

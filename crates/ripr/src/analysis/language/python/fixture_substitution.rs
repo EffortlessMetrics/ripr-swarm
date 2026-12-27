@@ -50,10 +50,10 @@ use std::path::{Path, PathBuf};
 
 /// Names a `usefixtures` mark with a non-literal argument may request: every
 /// substituting fixture in scope is then reachable.
-const ANY_FIXTURE: &str = "*";
+pub(super) const ANY_FIXTURE: &str = "*";
 
 /// Setup hooks a class runs around each test (`unittest` and xunit styles).
-const CLASS_SETUP_HOOKS: [&str; 8] = [
+pub(super) const CLASS_SETUP_HOOKS: [&str; 8] = [
     "setUp",
     "setUpClass",
     "asyncSetUp",
@@ -65,7 +65,7 @@ const CLASS_SETUP_HOOKS: [&str; 8] = [
 ];
 
 /// Setup hooks a module runs around its tests.
-const MODULE_SETUP_HOOKS: [&str; 5] = [
+pub(super) const MODULE_SETUP_HOOKS: [&str; 5] = [
     "setup_module",
     "setUpModule",
     "setup_function",
@@ -441,7 +441,7 @@ fn read_function(
     }
 }
 
-fn parameter_names(args: &rustpython_parser::ast::Arguments) -> Vec<String> {
+pub(super) fn parameter_names(args: &rustpython_parser::ast::Arguments) -> Vec<String> {
     args.posonlyargs
         .iter()
         .chain(args.args.iter())
@@ -459,7 +459,7 @@ fn decorators_text(source: &str, decorators: &[Expr]) -> String {
         .join("\n")
 }
 
-fn fixture_decorator<'a>(decorators: &'a [Expr], aliases: &[String]) -> Option<&'a Expr> {
+pub(super) fn fixture_decorator<'a>(decorators: &'a [Expr], aliases: &[String]) -> Option<&'a Expr> {
     decorators.iter().find(|decorator| {
         decorator_names(std::slice::from_ref(*decorator))
             .iter()
@@ -471,7 +471,7 @@ fn is_fixture_decorator_name(name: &str, aliases: &[String]) -> bool {
     name == "fixture" || name.ends_with(".fixture") || aliases.iter().any(|alias| alias == name)
 }
 
-fn fixture_aliases(imports: &[PythonImport]) -> Vec<String> {
+pub(super) fn fixture_aliases(imports: &[PythonImport]) -> Vec<String> {
     imports
         .iter()
         .filter(|import| {
@@ -483,7 +483,7 @@ fn fixture_aliases(imports: &[PythonImport]) -> Vec<String> {
 }
 
 /// The literal `name="x"` keyword of a fixture decorator.
-fn renamed_to(decorator: &Expr) -> Option<String> {
+pub(super) fn renamed_to(decorator: &Expr) -> Option<String> {
     let Expr::Call(call) = decorator else {
         return None;
     };
@@ -515,7 +515,7 @@ fn usefixtures_names(decorators: &[Expr], source: &str) -> Vec<String> {
     names
 }
 
-fn usefixtures_names_in_text(text: &str) -> Vec<String> {
+pub(super) fn usefixtures_names_in_text(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("usefixtures(") {

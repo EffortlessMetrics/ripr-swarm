@@ -858,6 +858,10 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// Names the code of the test's own file that runs before the test may
+    /// replace (#22176, `bound_receiver_guard/replacing_setup.rs`).
+    #[serde(default)]
+    pub(super) setup_replacements: Arc<super::bound_receiver_guard::SetupReplacements>,
     /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
     // Always recomputed from the workspace after loading per-file facts.
     #[serde(skip)]
@@ -991,6 +995,7 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        setup_replacements: Arc::default(),
         builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
