@@ -244,13 +244,14 @@ Fix: create the directory or pass an existing path with `--root`
 ### The root is a subdirectory of the crate
 
 ```text
-Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.
+has no Cargo.toml of its own, so the path-dependency graph is unavailable: code and tests outside this directory were not analyzed
 ```
 
 The command still exits `0`; the screen reads
 `limitations below (analysis incomplete)`.
 
 `--root` must point at the directory that holds `Cargo.toml`, not at `src`.
+The same message ends with the `ripr check --root` command to run instead.
 When you run `ripr` without `--root` from inside a crate, it finds the
 nearest `Cargo.toml` on its own.
 

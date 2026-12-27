@@ -10,6 +10,8 @@
 
 #[path = "same_line_call_inputs.rs"]
 mod same_line_call_inputs;
+#[path = "same_name_in_two_packages.rs"]
+mod same_name_in_two_packages;
 #[path = "sarif_uri_identity.rs"]
 mod sarif_uri_identity;
 #[path = "scanner_path_states.rs"]
@@ -72,6 +74,8 @@ mod terminal_styling_inert;
 mod test_file_macro_crate_path;
 #[path = "test_file_type_call_identity.rs"]
 mod test_file_type_call_identity;
+#[path = "tested_private_helper_reach_21668.rs"]
+mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "trait_owner_rival_receiver.rs"]

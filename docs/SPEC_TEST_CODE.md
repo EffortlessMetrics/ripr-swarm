@@ -44,9 +44,13 @@ references. A pass does not mean every test is registered: the checker does not
 enumerate newly added test symbols. Keep tests that explain a meaningful
 behavior in the appropriate spec mapping during review; a helper or test that
 does not bear on an authored behavior need not receive a spurious entry.
-Registered `file::symbol` suffixes are currently advisory, not proof that the
-symbol exists, has a test role, ran, or establishes the behavior. Exact symbol
-and role verification belongs to #2345.
+A Rust `tests` reference with a `file::symbol` suffix must name a function that
+is declared in that file or in its own test module. The check reads
+declarations only. It does not show that the function has a test role, ran, or
+establishes the behavior; that belongs to #2345. Suffixes in other fields stay
+advisory. References that were already unresolved when the check began are
+listed in `policy/traceability-unresolved-tests.txt` and stay advisory. Repair
+a reference and remove its line; do not add lines to that file.
 
 To register fixtures that already declare their owning spec, run
 `cargo xtask specs fixture-links RIPR-SPEC-0090` with the relevant ID. It prints
