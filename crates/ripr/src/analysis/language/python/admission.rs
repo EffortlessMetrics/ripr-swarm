@@ -2614,18 +2614,12 @@ pub(super) fn module_helper_callees(
                             Stmt::FunctionDef(function)
                                 if !function.name.as_str().starts_with("test") =>
                             {
-                                out.insert(
-                                    function.name.to_string(),
-                                    callees_of(&function.body),
-                                );
+                                out.insert(function.name.to_string(), callees_of(&function.body));
                             }
                             Stmt::AsyncFunctionDef(function)
                                 if !function.name.as_str().starts_with("test") =>
                             {
-                                out.insert(
-                                    function.name.to_string(),
-                                    callees_of(&function.body),
-                                );
+                                out.insert(function.name.to_string(), callees_of(&function.body));
                             }
                             _ => {}
                         }
