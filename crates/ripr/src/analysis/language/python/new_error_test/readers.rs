@@ -33,7 +33,6 @@ pub(super) struct Target<'a> {
     pub(super) name: &'a str,
     /// The first line of its `def`.
     pub(super) line: usize,
-    pub(super) method: bool,
 }
 
 /// Whether some test may already check that a call of `owner` raises.
@@ -112,6 +111,7 @@ fn changes_how_tests_run(file: &Path, source: &str) -> bool {
         || source.contains("pytest_runtest_")
         || source.contains("pytest_pyfunc_call")
         || mentions_identifier(source, "__dict__")
+        || mentions_identifier(source, "__getattribute__")
         || [
             "globals",
             "vars",
@@ -154,7 +154,10 @@ fn arguments_of<'a>(source: &'a str, word: &'a str) -> impl Iterator<Item = &'a 
         if before.is_some_and(|ch| ch == '_' || ch.is_alphanumeric()) {
             return None;
         }
-        source.get(at + word.len()..)?.strip_prefix('(')
+        source
+            .get(at + word.len()..)?
+            .trim_start()
+            .strip_prefix('(')
     })
 }
 
@@ -224,7 +227,8 @@ fn starts_python(path: &Path) -> bool {
     std::fs::File::open(path)
         .and_then(|file| file.take(80).read_to_end(&mut start))
         .map_or(true, |_| {
-            start.starts_with(b"#!") && String::from_utf8_lossy(&start).contains("python")
+            let line = String::from_utf8_lossy(&start);
+            line.starts_with("#!") && (line.contains("python") || line.contains("uv run"))
         })
 }
 
@@ -232,7 +236,7 @@ pub(super) fn is_test_source(file: &Path) -> bool {
     is_test_file(file) || file.ends_with("conftest.py")
 }
 
-pub(super) fn names_exception_check(text: &str) -> bool {
+fn names_exception_check(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
         "raise",
@@ -344,7 +348,7 @@ impl<'a> Module<'a> {
             let read = is_docstring(stmt)
                 || self.only_imports(stmt, name)
                     && self.uses(stmt, name) == imported(stmt, name)
-                    && (owner.method || name != owner.name || imports_from(stmt, owner));
+                    && (name != owner.name || imports_from(stmt, owner));
             return read.then_some(None);
         };
         let own_name = function.name.as_str();
@@ -366,44 +370,39 @@ impl<'a> Module<'a> {
             };
             return (count(&text, name) == 1 + examples
                 && !text.contains("Traceback")
-                && (owner.method || needs_an_argument(function)))
+                && needs_an_argument(function))
             .then_some(None);
         }
         // Another function of the same name that does not use it. A second one
         // in production may be the one the package exports.
         if own_name == name && self.uses(stmt, name) == 1 {
-            let rival =
-                name == owner.name && !self.test_file && place.class.is_none() && !owner.method;
+            let rival = name == owner.name && !self.test_file && place.class.is_none();
             return (!rival).then_some(None);
         }
         let dunder = own_name.starts_with("__");
         let decorated = if self.test_file {
             !function.decorator_list.iter().all(pytest_decorator)
         } else {
-            !function.decorator_list.iter().all(|decorator| {
-                matches!(decorator, Expr::Name(name)
-                    if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
-            })
+            !function.decorator_list.is_empty()
         };
-        // A base class may call a method it declares under another name.
-        let framework_class = place.class.is_some_and(|class| {
-            if self.test_file {
-                !class.decorator_list.iter().all(pytest_decorator)
-                    || !class.keywords.is_empty()
-                    || !class
-                        .bases
-                        .iter()
-                        .all(|base| refers_to(base, "object") || refers_to(base, "TestCase"))
-            } else {
-                !plain_class(class)
-            }
+        // A library may call a method that nothing in the workspace names
+        // (`csv.writer(value)` calls `value.write`), and a base class may call
+        // one it declares under another name. pytest calls those of a test
+        // class.
+        let called_unseen = place.class.is_some_and(|class| {
+            let bases = |name| class.bases.iter().all(|base| refers_to(base, name));
+            !self.test_file
+                || !class.decorator_list.iter().all(pytest_decorator)
+                || !class.keywords.is_empty()
+                || !(class.name.starts_with("Test") && bases("object")
+                    || !class.bases.is_empty() && bases("TestCase"))
         });
         // A console script calls such a function without a name in Python.
         let entry = !self.test_file && place.class.is_none() && !needs_an_argument(function);
         if dunder
             || entry
             || decorated
-            || framework_class
+            || called_unseen
             || self.test_file && names_exception_check(&self.lines(stmt))
         {
             return None;
@@ -667,14 +666,4 @@ fn pytest_decorator(decorator: &Expr) -> bool {
         }
         _ => false,
     }
-}
-
-/// A class nothing but its own code decides the behavior of.
-pub(super) fn plain_class(class: &ast::StmtClassDef) -> bool {
-    class.decorator_list.is_empty()
-        && class.keywords.is_empty()
-        && class
-            .bases
-            .iter()
-            .all(|base| matches!(base, Expr::Name(name) if name.id.as_str() == "object"))
 }

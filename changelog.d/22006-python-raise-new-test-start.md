@@ -1,6 +1,6 @@
 <!-- section: Added -->
-- Editing the type or message of a Python `raise` that no test checks now gets
-  a guided repair. `ripr check` asks for a new test beside a related one, with
+- Editing the type or message of a `raise` in a Python function that no test
+  checks now gets a guided repair; methods do not yet. `ripr check` asks for a new test beside a related one, with
   the exact `pytest.raises(..., match=...)` to write, and prints the `ripr
   agent repair` command. It starts only where the old code raised something
   that check would not accept, and where ripr can read every use of the

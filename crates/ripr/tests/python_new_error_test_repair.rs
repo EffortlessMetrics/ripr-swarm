@@ -271,22 +271,7 @@ fn a_changed_raise_no_test_checks_closes_with_the_new_test() -> Result<(), Strin
 }
 
 #[test]
-fn a_method_and_a_project_exception_close_with_the_new_test() -> Result<(), String> {
-    let method = |statement: &str| {
-        format!(
-            "class Box:\n    def area(self, w):\n        if w < 0:\n            {statement}\n        return w * 2\n"
-        )
-    };
-    closes(
-        "method",
-        &Case {
-            base: method(OLD),
-            head: method(NEW),
-            tests: "from shop.core import Box\n\n\ndef test_box():\n    assert Box().area(2) == 4\n",
-            ..Case::default()
-        },
-        "def test_box_below_zero():\n    ASSERTION\n        Box().area(-1)\n",
-    )?;
+fn a_project_exception_closes_with_the_new_test() -> Result<(), String> {
     let class = "class SizeError(Exception):\n    \"\"\"A size that cannot be.\"\"\"\n\n\n";
     closes(
         "project exception",
@@ -767,6 +752,11 @@ fn no_start_when_the_way_to_the_raise_changed() -> Result<(), String> {
             guarded(OLD),
             guarded(NEW).replace("w < 0", "w < 1"),
         ),
+        (
+            "a changed table of allowed values",
+            guarded(OLD).replace("w < 0", "w not in (\n        \"m\",\n        \"in\",\n    )"),
+            guarded(NEW).replace("w < 0", "w not in (\n        \"m\",\n    )"),
+        ),
         ("a raise for another Python", version(OLD), version(NEW)),
         (
             "a helper that raised the same error before",
@@ -959,6 +949,44 @@ fn no_start_when_something_else_runs_the_function() -> Result<(), String> {
                 ),
                 ("shop/fast.py", "def area(w, h):\n    return w * h\n"),
             ],
+            ..Case::default()
+        },
+    )
+}
+
+/// `csv.writer(value)` calls `value.write`, and no Python file names the call.
+#[test]
+fn no_start_when_a_library_may_call_the_way_in() -> Result<(), String> {
+    let buffer = |statement: &str| {
+        format!(
+            "class Buffer:\n    def write(self, text):\n        if len(text) > 3:\n            {statement}\n        return len(text)\n"
+        )
+    };
+    let exported = "import csv\n\nimport pytest\nfrom shop.core import Buffer\n\n\ndef test_write():\n    assert Buffer().write(\"abc\") == 3\n\n\ndef test_long():\n    with pytest.raises(TypeError):\n        csv.writer(Buffer()).writerow([\"abcdef\"])\n";
+    refuses(
+        "the function is a method",
+        &Case {
+            base: buffer(OLD),
+            head: buffer(NEW),
+            tests: exported,
+            ..Case::default()
+        },
+    )?;
+    let sink = "from shop.core import area\n\n\nclass Sink:\n    def write(self, text):\n        return area(3 - len(text), 1)\n";
+    let low = "import csv\n\nimport pytest\nfrom shop.sink import Sink\n\n\ndef test_long():\n    with pytest.raises(TypeError):\n        csv.writer(Sink()).writerow([\"abcdef\"])\n";
+    refuses(
+        "a method calls the function",
+        &Case {
+            extra: &[("shop/sink.py", sink), ("tests/test_sink.py", low)],
+            ..Case::default()
+        },
+    )?;
+    let fake = "from shop.core import area\n\n\nclass Sink:\n    def write(self, text):\n        return area(3 - len(text), 1)\n";
+    let uses_fake = "import csv\n\nimport pytest\nfrom fakes import Sink\n\n\ndef test_long():\n    with pytest.raises(TypeError):\n        csv.writer(Sink()).writerow([\"abcdef\"])\n";
+    refuses(
+        "a method of a class the tests define calls the function",
+        &Case {
+            extra: &[("tests/fakes.py", fake), ("tests/test_sink.py", uses_fake)],
             ..Case::default()
         },
     )

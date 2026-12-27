@@ -713,9 +713,10 @@ finding only when all of these hold:
   plain and at least four characters long, and the class shows it to a caller
   (a builtin that keeps its message, or a project class whose body is empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
-  function that takes an argument or as a method of a class with no base, and
-  has no decorator but `staticmethod` or `classmethod`; the statement is not
-  in a `with`, a `try` body or a `finally`;
+  function of a module that takes an argument, and the statement is not in a
+  `with`, a `try` body or a `finally`. A method refuses: a library may call it
+  where no Python file names the call, as `csv.writer(value)` calls
+  `value.write`;
 - the check fails on the code before the edit. In production Python the
   edit changes only an existing `raise`, a text it reads from a local and an
   added import, so an input that reaches
@@ -726,12 +727,12 @@ finding only when all of these hold:
   may have raised the same error for that input;
 - no test ripr can read checks it already. Every use of the owner, and of each
   function that uses it, is a plain call outside `try`, `with`, `lambda` and
-  nested definitions, in an undecorated function that takes an argument, is
-  not a dunder method, and whose class has no base. In a test file that
-  function may take no argument, names no exception check, carries only
-  `pytest` marks, and its class may extend `TestCase`. A name passed as a
-  value, listed in a table, written in a string or called at import time
-  refuses. One value passes: the `benchmark(area, 2, 3)` of pytest-benchmark;
+  nested definitions, in an undecorated module function that takes an
+  argument. In a test file that function may take no argument, names no
+  exception check, carries only `pytest` marks, and may be a method of a
+  `Test` class or a `TestCase`. A name passed as a value, listed in a table,
+  written in a string or called when production code is imported refuses. One
+  value passes: the `benchmark(area, 2, 3)` of pytest-benchmark;
 - nothing in the workspace finds functions by a computed name (`getattr` with
   a name that is not a literal, `dir`, `vars`), marks a test `xfail` or hooks
   how pytest runs one;
@@ -739,8 +740,9 @@ finding only when all of these hold:
   (generated, vendored, ignored or excluded) is no test and does not name the
   owner, and none is a script without `.py`.
 
-Two things stay outside this rule. A check in a file that is not Python, such
-as a doctest in a README, is not seen. And ripr refuses a raise that visibly
+Three things stay outside this rule. A check in a file that is not Python,
+such as a doctest in a README, is not seen. A module the edit deletes, or a
+name an added import replaces, is not compared with the old code. And ripr refuses a raise that visibly
 cannot run (after a statement that always leaves or an `assert`, under a
 constant, version or platform test, or under a test that already left), but
 does not prove that some input reaches it.

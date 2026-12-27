@@ -34,9 +34,10 @@ use super::{PythonFramework, PythonOwner, PythonTest, normalized_path};
 use crate::analysis::diff::ChangedFile;
 use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily};
 pub(super) use readers::UnnamedUses;
-use readers::{Target, exception_check_may_exist, is_test_source, plain_class};
+use readers::{Target, exception_check_may_exist, is_test_source};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 const ACTION: &str = "suggested_repair_action: ";
@@ -172,7 +173,6 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
                 file: &raise.owner.file,
                 name: &raise.owner.name,
                 line: raise.owner.start_line,
-                method: raise.owner.qualified_name != raise.owner.name,
             },
             raise.root,
             raise.sources,
@@ -205,16 +205,15 @@ fn named_check(missing: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether the changed line is a `raise` that ends a call of the function: a
-/// plain function or a method of a top-level class of its own, defined once,
-/// no wrapper that could change what leaves it, and no `try` body, `with` or
+/// function of the module (a library may call a method without a name in the
+/// workspace, as `print(..., file=)` calls `write`), defined once, no wrapper
+/// that could change what leaves it, and no `try` body, `with` or
 /// `finally` around the raise that could stop it.
 fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
     let owner = raise.owner;
     if owner.name.starts_with("__")
-        || !owner
-            .decorators
-            .iter()
-            .all(|name| matches!(name.as_str(), "staticmethod" | "classmethod"))
+        || owner.qualified_name != owner.name
+        || !owner.decorators.is_empty()
     {
         return false;
     }
@@ -222,35 +221,18 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
         return false;
     };
     let text = SourceText::new(source);
-    let function_in = |body: &[Stmt]| {
-        let mut named = body.iter().filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(function) if function.name.as_str() == owner.name => Some(function),
-            _ => None,
-        });
-        let function = named.next()?;
-        (named.next().is_none() && line_for_range_start(&text, function.range) == owner.start_line)
-            .then(|| function.body.clone())
+    let mut named = module.body.iter().filter_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => Some(function),
+        _ => None,
+    });
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return false;
     };
-    let body = if module
-        .body
-        .iter()
-        .any(|stmt| line_for_range_start(&text, stmt.range()) == owner.start_line)
-    {
-        if bound_again(&module.body, &owner.name) {
-            return false;
-        }
-        function_in(&module.body)
-    } else {
-        module.body.iter().find_map(|stmt| match stmt {
-            Stmt::ClassDef(class) if plain_class(class) => function_in(&class.body),
-            _ => None,
-        })
-    };
-    body.is_some_and(|body| {
-        !deferred_body(&body)
-            && !ends_in_a_call(&body, &text, raise)
-            && raise_is_open(&body, &text, raise.line, &mut Vec::new()) == Some(true)
-    })
+    line_for_range_start(&text, function.range) == owner.start_line
+        && !bound_again(&module.body, &owner.name)
+        && !deferred_body(&function.body)
+        && !ends_in_a_call(&function.body, &text, raise)
+        && raise_is_open(&function.body, &text, raise.line, &mut Vec::new()) == Some(true)
 }
 
 /// Whether the module binds `name` in another way than one `def`: an import
@@ -532,7 +514,7 @@ fn fails_before_the_edit(
     let Some(old_text) = raise.old_text else {
         return false;
     };
-    if !only_the_raise_changed(raise, old_text) {
+    if !only_the_raise_changed(raise, source, old_text) {
         return false;
     }
     let Some(old_class) = raised_type_name(old_text) else {
@@ -558,8 +540,9 @@ fn fails_before_the_edit(
 /// changed condition, a raise that was not there or a changed helper sends
 /// inputs to the raise that met something else before: Python's own error, or
 /// the helper's, with the same message.
-fn only_the_raise_changed(raise: &ChangedRaise<'_>, old_text: &str) -> bool {
+fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str) -> bool {
     let within = raise.owner.start_line..=raise.owner.end_line;
+    let messages = message_lines(raise, source, old_text);
     let text_line = |text: &str| {
         let text = text.trim_start_matches(['f', 'r', 'u']);
         text.starts_with(['"', '\'']) && text.ends_with(['"', '\'', ',', ')'])
@@ -592,15 +575,54 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, old_text: &str) -> bool {
                     && added
                     && (text.starts_with("import ") || text.starts_with("from "));
             }
-            text == ")"
-                || text.starts_with("raise ")
-                || text_line(text)
-                || text.split_once(" = ").is_some_and(|(name, value)| {
-                    (mentions_identifier(raise.text, name) || mentions_identifier(old_text, name))
-                        && (value == "(" || text_line(value))
-                })
+            messages.iter().any(|lines| lines.contains(&at))
+                && (text == ")"
+                    || text.starts_with("raise ")
+                    || text_line(text)
+                    || text.split_once(" = ").is_some_and(|(name, value)| {
+                        (mentions_identifier(raise.text, name)
+                            || mentions_identifier(old_text, name))
+                            && (value == "(" || text_line(value))
+                    }))
         })
     })
+}
+
+/// The lines of each `raise`, and of each text bound to a name the changed
+/// one reads. The line after each counts too: a line removed from the end of
+/// the statement stands there. A string elsewhere may be part of a condition.
+fn message_lines(
+    raise: &ChangedRaise<'_>,
+    source: &str,
+    old_text: &str,
+) -> Vec<RangeInclusive<usize>> {
+    let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
+        return Vec::new();
+    };
+    let text = SourceText::new(source);
+    let mut lines = Vec::new();
+    visit_statements(&module.body, &mut |stmt| {
+        let message = match stmt {
+            Stmt::Raise(_) => true,
+            Stmt::Assign(assign) => {
+                let is_text = match assign.value.as_ref() {
+                    Expr::Constant(constant) => matches!(constant.value, Constant::Str(_)),
+                    Expr::JoinedStr(_) => true,
+                    _ => false,
+                };
+                is_text
+                    && matches!(assign.targets.as_slice(), [Expr::Name(name)]
+                        if mentions_identifier(raise.text, &name.id)
+                            || mentions_identifier(old_text, &name.id))
+            }
+            _ => false,
+        };
+        if message {
+            let range = stmt.range();
+            lines.push(line_for_range_start(&text, range)..=line_for_range_end(&text, range) + 1);
+        }
+    });
+    lines
 }
 
 /// The text a one-line raise gives its exception, when every argument is a
