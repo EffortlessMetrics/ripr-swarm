@@ -1343,15 +1343,25 @@ fn skipped_describe_registrations_are_not_a_partial_extraction() {
     }
 }
 
+/// The tests that keep an assertion, by name.
+fn credited_names(tests: &[TypeScriptTest]) -> Vec<&str> {
+    tests
+        .iter()
+        .filter(|test| !test.assertions.is_empty())
+        .map(|test| test.local_name.as_str())
+        .collect()
+}
+
 /// RIPR-SPEC-0243 rule 17 (#9497): a `node:test` callback that calls
 /// `t.skip()` / `t.todo()` ends skipped or todo however its assertions would
 /// have gone, so it registers no discriminator. Negative: the same body
 /// without the call, a `skip` on another receiver, and a callback with no
-/// context parameter stay extracted.
+/// context parameter keep their assertion.
 #[test]
-fn context_skip_and_todo_withdraw_the_test_but_other_receivers_do_not() {
+fn context_skip_and_todo_take_the_credit_but_other_receivers_do_not() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("skips", (t) => {
     t.skip("not ready");
     assert.equal(price(150), 130);
@@ -1377,7 +1387,7 @@ test("no context", () => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(
         names,
         ["plain", "other receiver", "longer name", "no context"],
@@ -1386,9 +1396,10 @@ test("no context", () => {
 }
 
 #[test]
-fn context_skip_in_a_comment_string_or_nested_subtest_does_not_withdraw_the_test() {
+fn context_skip_in_a_comment_string_or_nested_subtest_keeps_the_credit() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("comment", (t) => {
     // t.skip() when CI
     assert.equal(price(150), 130);
@@ -1411,7 +1422,7 @@ test("real skip", (t) => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["comment", "string", "parent"], "{tests:?}");
 }
 
@@ -1419,9 +1430,10 @@ test("real skip", (t) => {
 /// (`t["skip"]`) and an optional chain (`t?.skip()`) end the test like
 /// `t.skip()`. A name known only at run time is not read.
 #[test]
-fn context_skip_through_literal_or_optional_access_withdraws_the_test() {
+fn context_skip_through_literal_or_optional_access_takes_the_credit() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("computed", (t) => {
     t["skip"]("x");
     assert.equal(price(150), 130);
@@ -1436,7 +1448,7 @@ test("dynamic", (t) => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["dynamic"], "{tests:?}");
 }
 
@@ -1444,6 +1456,7 @@ test("dynamic", (t) => {
 fn bare_parameter_callbacks_attribute_a_nested_subtest_skip_to_the_subtest() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("async parent", async t => {
     await t.test("sub", t => {
         t.skip();
@@ -1462,7 +1475,7 @@ test("own skip", async t => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["async parent", "plain parent"], "{tests:?}");
 }
 
@@ -2234,6 +2247,7 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "`${eval('t.equal = () => true')}`; t.equal(value(), 1); t.end();",
         "with ({ t: { equal() {} } }) { t.equal(value(), 1); } t.end();",
         "expect(value()).toBe(1); t.end();",
+        "t.skip(); t.equal(value(), 1); t.end();",
     ] {
         let source = format!("const {{ test }} = require('tap'); test('x', t => {{ {body} }});");
         let tests = extract_tests(Path::new("test.cjs"), &source);
@@ -2245,7 +2259,6 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "test.each([1])('x', t => { t.equal(value(), 1); t.end(); });",
         "test('x', { skip: true }, t => { t.equal(value(), 1); t.end(); });",
         "test('x', { todo: true }, t => { t.equal(value(), 1); t.end(); });",
-        "test('x', t => { t.skip(); t.equal(value(), 1); t.end(); });",
     ] {
         let source = format!("const {{ test }} = require('tap'); {registration}");
         assert!(

@@ -16,7 +16,7 @@ fn credited(source: &str) -> (usize, usize) {
 }
 
 #[test]
-fn a_skip_reached_through_the_test_context_withdraws_the_test() {
+fn a_skip_reached_through_the_test_context_keeps_reach_without_credit() {
     for (parameters, body) in [
         ("{ skip: bail }", "bail();"),
         ("{ skip }", "skip();"),
@@ -26,9 +26,11 @@ fn a_skip_reached_through_the_test_context_withdraws_the_test() {
         ("ctx", "const { skip: bail } = ctx; if (slow) { bail(); }"),
         ("ctx", "const bail = ctx.skip; bail();"),
         ("ctx", "ctx.skip();"),
+        ("{ skip }", "if (slow) skip();"),
+        ("ctx", "if (slow) { ctx.skip(); }"),
     ] {
         let source = format!("it('t', ({parameters}) => {{ {body} {CHECK} }});");
-        assert_eq!(credited(&source), (0, 0), "{source}");
+        assert_eq!(credited(&source), (1, 0), "{source}");
     }
 }
 
@@ -54,6 +56,8 @@ fn a_runner_skip_in_the_body_keeps_reach_without_credit() {
         format!("it('t', function () {{ if (slow) {{ this.skip(); }} {CHECK} }});"),
         format!("it('t', function () {{ run(() => {{ this.skip(); }}); {CHECK} }});"),
         format!("function body() {{ this.skip(); {CHECK} }}\nit('t', body);"),
+        format!("function body(t) {{ t.skip(); {CHECK} }}\nit('t', body);"),
+        format!("it('t', ({{ skip }}) => {{ {CHECK} skip(); }});"),
         format!("test('t', () => {{ test.skip(); {CHECK} }});"),
         format!("test('t', () => {{ test.fixme(slow, 'later'); {CHECK} }});"),
     ] {
@@ -70,6 +74,10 @@ fn a_skipping_setup_hook_takes_the_credit_of_its_suite_only() {
         "beforeAll(function () { this.skip(); });",
         "before(function () { if (slow) { this.skip(); } });",
         "test.beforeEach((ctx) => { ctx.skip(); });",
+        "beforeEach(skipAll);\nfunction skipAll(ctx) { ctx.skip(); }",
+        "const skipAll = (ctx) => ctx.skip();\nbeforeEach(skipAll);",
+        "function skipAll() { this.skip(); }\nbefore(skipAll);",
+        "afterEach((ctx) => { ctx.skip(); });",
     ] {
         for source in [
             format!("{hook}\n{inside}"),
@@ -83,7 +91,12 @@ fn a_skipping_setup_hook_takes_the_credit_of_its_suite_only() {
     }
     for hook in [
         "beforeEach((ctx) => { ctx.x = 1; });",
-        "afterEach((ctx) => { ctx.skip(); });",
+        "afterEach(function () { this.skip(); });",
+        "afterAll((ctx) => { ctx.skip(); });",
+        "const router = make();\nrouter.before((req) => req.skip());",
+        "function setup(run) { run({ skip() {} }); }\nsetup((job) => job.skip());",
+        "import { before } from './router';\nbefore((req) => req.skip());",
+        "beforeEach(prepare);\nfunction prepare(ctx) { ctx.x = 1; }",
     ] {
         let source = format!("{hook}\n{inside}");
         assert_eq!(credited(&source), (1, 1), "{source}");
@@ -101,6 +114,11 @@ fn a_table_that_may_hold_no_row_supplies_no_oracle() {
         format!("const none: string[] = [];\nit.each([...none]){row}"),
         format!("const none: string[] = [];\nit.each(none.map((x) => x)){row}"),
         format!("it.each(Object.entries({{}})){row}"),
+        format!("const rows = [];\nit.each(\n  rows,\n){row}"),
+        format!("const rows = [] as T;\nit.each(rows as T){row}"),
+        format!("const rows = [];\nit.each(rows!){row}"),
+        format!("const rows = [];\nit.each(rows.sort()){row}"),
+        format!("const table = {{}};\nit.each(Object.entries(table)){row}"),
         format!("describe('s', () => {{ const rows = []; it.each(rows){row} }});"),
         format!(
             "const rows = [];\ndescribe.each(rows)('s', () => {{ it('t', () => {{ {CHECK} }}); }});"
@@ -113,6 +131,11 @@ fn a_table_that_may_hold_no_row_supplies_no_oracle() {
         format!("const rows = ['a'].map((x) => x);\nit.each(rows){row}"),
         format!("const rows: string[] = [];\nrows.push('a');\nit.each(rows){row}"),
         format!("let rows: string[] = [];\nrows = load();\nit.each(rows){row}"),
+        format!("const none = [];\nconst rows = [...none];\nrows.push('a');\nit.each(rows){row}"),
+        format!(
+            "const none = [];\nconst rows = none.map(up);\nrows.push('a');\nit.each(rows){row}"
+        ),
+        format!("let rows = all.filter(small);\nrows = load();\nit.each(rows){row}"),
         format!("const none = [];\nit.each(['a', ...none]){row}"),
         format!("const rows = load();\nit.each(rows){row}"),
         format!(

@@ -1401,8 +1401,23 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     // skip it on every pass, so each later registration in this list is
     // indexed for reach without credit.
     let first_exit = statements.iter().position(may_exit_early);
-    // #21749: a setup hook that calls a skip ends every test of this list.
-    let skipping_hook = super::runtime_skip::skipping_hook(statements);
+    // #21749: a hook that calls a skip ends every test of this list.
+    scope
+        .skipping_functions
+        .push(super::runtime_skip::declared_skipping_functions(statements));
+    let skipping_hook =
+        super::runtime_skip::skipping_hook(statements, &scope.skipping_functions, &|hook| {
+            scope
+                .levels
+                .iter()
+                .flatten()
+                .any(|(name, _, phase)| name == hook && *phase == Phase::Declaration)
+                || imports.iter().any(|import| {
+                    import.local == hook
+                        && !TEST_RUNNER_MODULES.contains(&import.source.as_str())
+                        && import.source != "mocha"
+                })
+        });
     if let Some(guard) = skipping_hook {
         scope.guards.push(guard.to_string());
     }
@@ -1752,14 +1767,13 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                         )
                     })
                     .or_else(|| {
-                        let skips =
-                            call.arguments
-                                .iter()
-                                .any(|argument| super::runtime_skip::skip_calls(argument).runner)
-                                || referenced_callback_function(call, &functions, source)
-                                    .is_some_and(|function| {
-                                        super::runtime_skip::function_skip_calls(function).runner
-                                    });
+                        let skips = call
+                            .arguments
+                            .iter()
+                            .any(|argument| super::runtime_skip::skip_calls(argument).any())
+                            || referenced_callback_function(call, &functions, source).is_some_and(
+                                |function| super::runtime_skip::function_skip_calls(function).any(),
+                            );
                         skips.then(|| super::runtime_skip::SKIPPED_IN_BODY.to_string())
                     });
             }
@@ -1832,6 +1846,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         scope.guards.pop();
     }
     scope.rowless_tables.pop();
+    scope.skipping_functions.pop();
     scope.tables.pop();
     scope.iterables.pop();
     scope.registration_levels.pop();
@@ -2024,6 +2039,9 @@ pub(crate) struct TestScope {
     /// Per statement list being walked: the names it declares, and whether
     /// each is a parameter table that may hold no row (#21749).
     rowless_tables: Vec<Vec<(String, bool)>>,
+    /// Per statement list being walked: the functions it declares, and whether
+    /// each calls a skip when a runner calls it (#21749).
+    skipping_functions: Vec<Vec<(String, bool)>>,
 }
 
 /// One binding a scope-level statement makes, and when it runs.
@@ -4970,10 +4988,16 @@ fn test_name_and_assertions_from_registration(
     // `node:test` / AVA-style contexts end a running test as skipped or todo
     // when the body calls `t.skip()` / `t.todo()` (RIPR-SPEC-0243 rule 17):
     // the run passes however the later assertions would have gone, so the
-    // test registers no discriminator. Textual and fail-closed: any call of
-    // those methods on the callback's first parameter withdraws the test,
-    // exactly like a `.skip` registration.
-    if let Some(context) = test_callback_receiver_name(callback)
+    // test registers no discriminator. A call the syntax tree shows keeps the
+    // test indexed without credit (#21749, `runtime_skip`), so that no repair
+    // offers an assertion the test already makes. This textual check
+    // withdraws the test for a callback that reader does not see
+    // (`Deno.test({ fn(t) { .. } })`).
+    if !call
+        .arguments
+        .iter()
+        .any(|argument| super::runtime_skip::skip_calls(argument).context)
+        && let Some(context) = test_callback_receiver_name(callback)
         && body_calls_context_skip(
             source
                 .get(call.span.start as usize..call.span.end as usize)
@@ -4981,11 +5005,6 @@ fn test_name_and_assertions_from_registration(
             &context,
         )
     {
-        return None;
-    }
-    // #21749: the same calls through a destructured `({ skip })` parameter or
-    // a name the body gives the context's `skip`.
-    if super::runtime_skip::skip_calls(callback).context {
         return None;
     }
     // A first parameter named like an imported assertion binding

@@ -3116,18 +3116,22 @@ may also be written with a cast (`{ skip: true } as any`). Fixtures
 
 Amended 2026-12-26 (#21749): the same calls count under another spelling. A
 context destructured in the parameter (`({ skip }) =>`, `({ skip: bail }) =>`)
-or in the body (`const { skip } = ctx`, `const bail = ctx.skip`) withdraws the
-test when the name is called, and so do `t['skip']()` and `t?.skip()`. Four more
-shapes keep the test for reach, but its
-assertions give no credit, as for a registration under a condition:
+or in the body (`const { skip } = ctx`, `const bail = ctx.skip`) counts when the
+name is called, and so do `t['skip']()` and `t?.skip()`. The test is no longer
+withdrawn: it stays indexed for reach and its assertions give no credit, as for
+a registration under a condition. ripr then sees the assertion and does not
+offer it again as a repair. This covers the calls above and:
 
 - mocha's `this.skip()` in the callback, or in an arrow function inside it, and
   Playwright's `test.skip()`, `test.skip(condition)` and `test.fixme()` in a
   running test;
 - any of these calls in a `before`, `beforeAll`, `beforeEach`, `setup` or
-  `suiteSetup` hook, for every test of that suite and its nested suites,
-  wherever the hook is written; a hook of a sibling suite and an `after` hook
-  change nothing;
+  `suiteSetup` hook, and a context skip in `afterEach`, for every test of that
+  suite and its nested suites, wherever the hook is written. The hook is a bare
+  name the file does not declare or import from another module, or a member of
+  `test`, `it`, `describe`, `suite` or `mocha`; its callback may be a function
+  the file names. A hook of a sibling suite, `after` and `afterAll` change
+  nothing;
 - `.each(table)` or `.for(table)` where the table is, or names in the same
   file, an empty array or object literal that the file never fills or hands on,
   or the result of `.filter(..)`; `map`, `slice`, `sort`, `reverse`, `flat`,
@@ -3135,8 +3139,8 @@ assertions give no credit, as for a registration under a condition:
 - a suite registered by `describe.each` over such a table.
 
 A conditional skip withholds the credit too: whether it is taken is not read. A
-table imported from another file, returned by a call, or filled by `push` keeps
-its reading. Fixtures `typescript_setup_hook_skips_suite` and
+table imported from another file, returned by a call, filled by `push`,
+`unshift`, `splice` or an index, or assigned again keeps its reading. Fixtures `typescript_setup_hook_skips_suite` and
 `typescript_setup_hook_runs_suite_control`.
 
 **Rule 18. A returned expression that agrees on every asserted input is

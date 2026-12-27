@@ -13,7 +13,8 @@ use oxc_ast::ast::{Argument, BindingPattern, CallExpression, FormalParameters};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 
-/// The condition text a test that calls `this.skip()` is indexed under.
+/// The condition text a test whose body calls a skip is indexed under. The
+/// test stays indexed: its assertion exists, so no repair may offer it again.
 pub(super) const SKIPPED_IN_BODY: &str = "no `skip()` call in the test body";
 /// The condition text a test below a skipping setup hook is indexed under.
 const SKIPPED_IN_HOOK: &str = "no `skip()` call in a setup hook";
@@ -28,7 +29,7 @@ pub(super) struct SkipCalls {
 }
 
 impl SkipCalls {
-    fn any(self) -> bool {
+    pub(super) fn any(self) -> bool {
         self.context || self.runner
     }
 }
@@ -36,22 +37,17 @@ impl SkipCalls {
 /// The skip calls of a test or hook callback written at the registration.
 pub(super) fn skip_calls(callback: &Argument<'_>) -> SkipCalls {
     match callback {
-        Argument::ArrowFunctionExpression(arrow) => {
-            // An arrow has the surrounding `this`, never the test's.
-            read_body(&arrow.params, false, |reader| {
-                reader.visit_function_body(&arrow.body)
-            })
-        }
-        Argument::FunctionExpression(function) => {
-            let Some(body) = &function.body else {
-                return SkipCalls::default();
-            };
-            read_body(&function.params, true, |reader| {
-                reader.visit_function_body(body)
-            })
-        }
+        Argument::ArrowFunctionExpression(arrow) => arrow_skip_calls(arrow),
+        Argument::FunctionExpression(function) => function_skip_calls(function),
         _ => SkipCalls::default(),
     }
+}
+
+fn arrow_skip_calls(arrow: &oxc_ast::ast::ArrowFunctionExpression<'_>) -> SkipCalls {
+    // An arrow has the surrounding `this`, never the test's.
+    read_body(&arrow.params, false, |reader| {
+        reader.visit_function_body(&arrow.body)
+    })
 }
 
 /// The skip calls of a function a registration names (`it('x', body)`).
@@ -131,8 +127,7 @@ impl SkipReader {
         )
     }
 
-    /// The receiver of `receiver.skip` or
-    /// `receiver['skip']`.
+    /// The receiver of `receiver.skip` or `receiver['skip']`.
     fn skip_member<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
         let (object, name) = match expression.get_inner_expression() {
             Expression::StaticMemberExpression(member) => {
@@ -258,10 +253,55 @@ impl<'a> Visit<'a> for SkipReader {
     }
 }
 
-/// The condition text for the tests of a statement list one of whose setup
-/// hooks calls a skip, or `None`. The hook runs before each test of the list
-/// and of its nested suites, wherever it is written.
-pub(super) fn skipping_hook(statements: &[Statement<'_>]) -> Option<&'static str> {
+/// The functions a statement list declares, by name, with whether each calls
+/// a skip when a runner calls it.
+pub(super) fn declared_skipping_functions(statements: &[Statement<'_>]) -> Vec<(String, bool)> {
+    let mut level = Vec::new();
+    for statement in statements {
+        match statement {
+            Statement::FunctionDeclaration(function) => {
+                if let Some(name) = &function.id {
+                    level.push((name.name.to_string(), function_skip_calls(function).any()));
+                }
+            }
+            Statement::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    let BindingPattern::BindingIdentifier(name) = &declarator.id else {
+                        continue;
+                    };
+                    let skips = match declarator
+                        .init
+                        .as_ref()
+                        .map(Expression::get_inner_expression)
+                    {
+                        Some(Expression::ArrowFunctionExpression(arrow)) => arrow_skip_calls(arrow),
+                        Some(Expression::FunctionExpression(function)) => {
+                            function_skip_calls(function)
+                        }
+                        _ => SkipCalls::default(),
+                    };
+                    level.push((name.name.to_string(), skips.any()));
+                }
+            }
+            _ => {}
+        }
+    }
+    level
+}
+
+/// Objects whose hook members register runner hooks (`test.beforeEach`).
+const HOOK_ROOTS: [&str; 5] = ["test", "it", "describe", "suite", "mocha"];
+
+/// The condition text for the tests of a statement list one of whose hooks
+/// calls a skip, or `None`. The hook runs around each test of the list and of
+/// its nested suites, wherever it is written. `not_a_hook` names the bindings
+/// the file gives another meaning (`import { before } from './router'`);
+/// `functions` holds [`declared_skipping_functions`] of the visible lists.
+pub(super) fn skipping_hook(
+    statements: &[Statement<'_>],
+    functions: &[Vec<(String, bool)>],
+    not_a_hook: &dyn Fn(&str) -> bool,
+) -> Option<&'static str> {
     statements
         .iter()
         .any(|statement| {
@@ -272,21 +312,34 @@ pub(super) fn skipping_hook(statements: &[Statement<'_>]) -> Option<&'static str
                 return false;
             };
             let hook = match &call.callee {
-                Expression::Identifier(name) => name.name.as_str(),
+                Expression::Identifier(name) if !not_a_hook(name.name.as_str()) => {
+                    name.name.as_str()
+                }
                 Expression::StaticMemberExpression(member)
-                    if matches!(&member.object, Expression::Identifier(_)) =>
+                    if matches!(
+                        &member.object,
+                        Expression::Identifier(root) if HOOK_ROOTS.contains(&root.name.as_str())
+                    ) =>
                 {
                     member.property.name.as_str()
                 }
                 _ => return false,
             };
-            matches!(
+            // Vitest reports a test as skipped when an `afterEach` hook skips
+            // its context, whatever the test's assertions did.
+            if !matches!(
                 hook,
-                "before" | "beforeAll" | "beforeEach" | "setup" | "suiteSetup"
-            ) && call
-                .arguments
-                .iter()
-                .any(|argument| skip_calls(argument).any())
+                "before" | "beforeAll" | "beforeEach" | "setup" | "suiteSetup" | "afterEach"
+            ) {
+                return false;
+            }
+            call.arguments.iter().any(|argument| match argument {
+                Argument::Identifier(name) => lookup(&[], functions, name.name.as_str()),
+                argument => {
+                    let calls = skip_calls(argument);
+                    calls.context || (calls.runner && hook != "afterEach")
+                }
+            })
         })
         .then_some(SKIPPED_IN_HOOK)
 }
@@ -316,7 +369,8 @@ pub(super) fn declared_empty_tables(
                 let known = |wanted: &str| lookup(&level, outer, wanted);
                 match table_rows(init, &known) {
                     Rows::Present => false,
-                    Rows::Unproven => true,
+                    // Rows added later are rows, whatever the first value held.
+                    Rows::Unproven => !filled(source, name.name.as_str()),
                     // A literal the file fills or hands on is not empty for
                     // certain: `rows.push(..)`, `fill(rows)`, `rows = load()`.
                     Rows::Empty => never_filled(source, name.name.as_str()),
@@ -417,27 +471,69 @@ fn table_rows(table: &Expression<'_>, known_rowless: &dyn Fn(&str) -> bool) -> R
     }
 }
 
-/// Whether the file names `name` only where it declares it, as the whole table
-/// of `.each(name)` / `.for(name)`, or to copy it.
+/// What stands before and after each use of `name` as a whole word.
+fn uses<'t>(masked: &'t str, name: &'t str) -> impl Iterator<Item = (&'t str, &'t str)> {
+    let part = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
+    masked.match_indices(name).filter_map(move |(at, _)| {
+        let before = masked.get(..at)?;
+        let after = masked.get(at + name.len()..)?;
+        (!before.ends_with(part) && !after.starts_with(part)).then_some((before.trim_end(), after))
+    })
+}
+
+/// Whether the file names `name` only where it declares it and where it reads
+/// it: as the table of `.each(name)` / `.for(name)`, or to copy or sort it.
 fn never_filled(source: &str, name: &str) -> bool {
     let masked = tests_extract::mask_comments_and_strings_text(source);
-    let part = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
-    let mut others = 0usize;
-    for (at, _) in masked.match_indices(name) {
-        let before = masked.get(..at).unwrap_or_default();
-        let after = masked.get(at + name.len()..).unwrap_or_default();
-        if before.ends_with(part) || after.starts_with(part) {
-            continue;
-        }
-        let head = before.trim_end();
-        let as_table = (head.ends_with(".each(") || head.ends_with(".for("))
-            && after.trim_start().starts_with(')');
-        // A copy leaves the table as it is.
-        let as_copy = head.ends_with("...")
-            || [".map(", ".filter(", ".slice(", ".length"]
+    let others = uses(&masked, name)
+        .filter(|(head, after)| {
+            let argument = [
+                ".each(",
+                ".for(",
+                "Object.entries(",
+                "Object.keys(",
+                "Object.values(",
+            ]
+            .iter()
+            .any(|call| head.ends_with(call));
+            // `rows`, `rows,`, `rows!` and `rows as T` hand the table over.
+            let whole = !after.trim_start().starts_with(['.', '[', '?']);
+            let copied = head.ends_with("...")
+                || [
+                    ".map(",
+                    ".filter(",
+                    ".slice(",
+                    ".sort(",
+                    ".toSorted(",
+                    ".reverse(",
+                    ".toReversed(",
+                    ".flat(",
+                    ".flatMap(",
+                    ".entries(",
+                    ".length",
+                ]
                 .iter()
                 .any(|read| after.starts_with(read));
-        others += usize::from(!as_table && !as_copy);
-    }
+            !(copied || argument && whole)
+        })
+        .count();
     others == 1
+}
+
+/// Whether the file adds a row to the table `name` or gives it another value.
+fn filled(source: &str, name: &str) -> bool {
+    let masked = tests_extract::mask_comments_and_strings_text(source);
+    uses(&masked, name).any(|(head, after)| {
+        let declared = ["const", "let", "var"]
+            .iter()
+            .any(|word| head.ends_with(word));
+        let assigned = after
+            .trim_start()
+            .strip_prefix('=')
+            .is_some_and(|rest| !rest.starts_with(['=', '>']));
+        [".push(", ".unshift(", ".splice(", "["]
+            .iter()
+            .any(|write| after.starts_with(write))
+            || (assigned && !declared)
+    })
 }
