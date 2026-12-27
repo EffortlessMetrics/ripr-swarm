@@ -39,6 +39,9 @@ mod artifact_mode_precedence;
 #[path = "cli_smoke/baseline_path_values.rs"]
 mod baseline_path_values;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/baseline_whole_check.rs"]
+mod baseline_whole_check;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/binary_alias_authority.rs"]
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
@@ -39363,6 +39366,7 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
 /// A named device (`/dev/zero`) is refused before any read as not a regular
 /// file (#19227); a source that still streams hits the shared input limit.
 /// Either way the command ends with exit 2 instead of reading forever.
+#[cfg(unix)]
 fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -39377,6 +39381,7 @@ fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     );
 }
 
+#[cfg(unix)]
 const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
 
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`

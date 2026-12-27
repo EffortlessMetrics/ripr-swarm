@@ -54,10 +54,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "active_cfg_ignore",
+        // #21248: active in every test build, so it reads as `#[ignore]`.
         attributes: "#[cfg_attr(test, ignore)]",
         body: r#"assert!(matches!(parse("bad"), Err(Fault::Bad)));"#,
-        matches: [StaticUnknown, StaticUnknown],
-        equality: [StaticUnknown, StaticUnknown],
+        matches: [ReachableUnrevealed, ReachableUnrevealed],
+        equality: [ReachableUnrevealed, ReachableUnrevealed],
     },
     Case {
         name: "inactive_cfg_ignore",

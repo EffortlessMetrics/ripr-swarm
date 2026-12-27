@@ -12,15 +12,15 @@
   "findings": [
     {
       "id": "probe:src_check.py:python_preview:v1-11825c93",
-      "canonical_gap_id": "gap:python:src/check.py:check:predicate_boundary:predicate:msg=negative_value_must_be_at_most_zero",
+      "canonical_gap_id": "gap:python:src/check.py:check:exception_path:error_path:msg=negative_value_must_be_at_most_zero",
       "canonical_gap_group_size": 1,
       "canonical_gap": {
-        "id": "gap:python:src/check.py:check:predicate_boundary:predicate:msg=negative_value_must_be_at_most_zero",
+        "id": "gap:python:src/check.py:check:exception_path:error_path:msg=negative_value_must_be_at_most_zero",
         "language": "python",
         "file": "src/check.py",
         "owner": "check",
-        "behavior_kind": "predicate_boundary",
-        "probe_kind": "predicate",
+        "behavior_kind": "exception_path",
+        "probe_kind": "error_path",
         "normalized_discriminator": "msg=negative_value_must_be_at_most_zero"
 
       },
@@ -35,7 +35,7 @@
       "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_check.py:python_preview:v1-11825c93",
-        "family": "predicate",
+        "family": "error_path",
         "delta": "control",
         "file": "src/check.py",
         "line": 3,
@@ -105,17 +105,17 @@
       "python_repair_card": {
         "card_version": "python_repair_card.v1",
         "source": "check_python_preview",
-        "canonical_gap_id": "gap:python:src/check.py:check:predicate_boundary:predicate:msg=negative_value_must_be_at_most_zero",
+        "canonical_gap_id": "gap:python:src/check.py:check:exception_path:error_path:msg=negative_value_must_be_at_most_zero",
         "language": "python",
         "language_status": "preview",
         "authority_boundary": "preview_advisory_only",
         "repair_action": "strengthen_existing_test",
         "changed_owner": "check",
-        "changed_behavior": "predicate_boundary changed at src/check.py:3: `msg = \"negative value: must be at most zero\"`",
+        "changed_behavior": "exception_path changed at src/check.py:3: `msg = \"negative value: must be at most zero\"`",
         "current_test_evidence": "tests/test_check.py:6 test_negative_is_rejected currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"negative value\")",
         "missing_discriminator": "message \"negative value: must be at most zero\"",
-        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `message \"negative value: must be at most zero\"`.",
-        "suggested_assertion": "Assert the owner result or effect at the boundary `message \"negative value: must be at most zero\"`.",
+        "recommended_test_shape": "Strengthen the existing pytest exception assertion for `message \"negative value: must be at most zero\"`.",
+        "suggested_assertion": "with pytest.raises(<expected exception>): ...",
         "suggested_location": {
           "test_file": "tests/test_check.py",
           "test_name": "test_negative_is_rejected",
@@ -136,8 +136,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `message \"negative value: must be at most zero\"`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `message \"negative value: must be at most zero\"`.",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `message \"negative value: must be at most zero\"`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `message \"negative value: must be at most zero\"`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

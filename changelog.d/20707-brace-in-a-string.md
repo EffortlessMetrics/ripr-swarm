@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a brace inside a string no longer credits an equality with a changed write that neither side can show. `assert_eq!(s.name(), "{buf}")` after `s.add(7)`, where `name` returns a constant, reads `weakly_exposed`, and so does `format!("{}", s)` when the `Display` of `s` prints only another field. Where ripr cannot follow both values back to literals, the reading is unchanged (#20707).

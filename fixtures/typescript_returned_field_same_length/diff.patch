@@ -1,0 +1,8 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,3 +1,3 @@
+ export function make() {
+-  return { label: 'yes', n: 1 };
++  return { label: 'yep', n: 1 };
+ }

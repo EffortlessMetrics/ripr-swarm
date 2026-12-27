@@ -1,6 +1,7 @@
 //! Whether a name in an authored function's body only ever means a local of
-//! that body (#14552): a `let` binding, a closure or function parameter, or
-//! a nested `fn`, read block by block from the parsed tree.
+//! that body (#14552): a `let` binding, a closure or function parameter, a
+//! `for`, match-arm or `if let` / `while let` pattern (#3727), or a nested
+//! `fn`, read block by block from the parsed tree.
 //!
 //! Line-based shadow facts treat a `let` as binding to the end of the
 //! function, so they cannot tell `{ let dt = |x| x; } dt(1)` (the outer call
@@ -23,15 +24,16 @@ use ra_ap_syntax::{
 /// (#14552). The innermost scope decides each mention, as Rust resolves it:
 /// a block's own items, then the `let` statements before the mention's
 /// statement in that block, then an enclosing closure's or function's
-/// parameters. A `let` does not bind inside its own initializer, and a
-/// binding does not reach past the end of its block.
+/// parameters, `for` pattern, match-arm pattern or `if let` / `while let`
+/// pattern. A `let` does not bind inside its own initializer, a pattern does
+/// not reach the `for` iterator, the `match` scrutinee or the `else` branch,
+/// and no binding reaches past the end of its scope.
 ///
 /// `false` (the caller keeps its prior reading) when there is no mention; a
 /// mention is qualified (`a::name`) or sits in a `use`; a block on the way
 /// holds an import, glob or non-`fn` item that may bind the name, or an item
 /// or `let` of the name under an attribute; a mention reaches a `mod`,
 /// `impl` or `trait` boundary, or a nested `fn` boundary, without a binding;
-/// the name is bound by any other pattern (a `match` arm, `if let`, `for`);
 /// or a mention sits inside a macro whose expansion may add bindings (any
 /// macro other than a bare std expression macro, or such a macro when the
 /// file chain may redefine it, which `ancestors` settles as for
@@ -264,6 +266,8 @@ fn bound_by_a_local(start: &SyntaxNode, name: &str) -> bool {
                 && function
                     .param_list()
                     .is_some_and(|params| params_bind(&params, name));
+        } else if pattern_scope_binds(&up, &current, name) {
+            return true;
         } else if ast::Module::can_cast(up.kind())
             || ast::Impl::can_cast(up.kind())
             || ast::Trait::can_cast(up.kind())
@@ -274,6 +278,58 @@ fn bound_by_a_local(start: &SyntaxNode, name: &str) -> bool {
         current = up;
     }
     false
+}
+
+/// Whether `up` is a construct whose pattern binds `name` over its child
+/// `current`: a `for` body, a match arm's guard or value, the block of an
+/// `if let` / `while let`, or what follows a `let` in a `&&` chain.
+fn pattern_scope_binds(up: &SyntaxNode, current: &SyntaxNode, name: &str) -> bool {
+    let is_current = |node: Option<&SyntaxNode>| node == Some(current);
+    // `if let` chains and match guards hold their `let`s under `&&`.
+    let lets_bind = |condition: Option<ast::Expr>| {
+        condition.is_some_and(|condition| {
+            condition
+                .syntax()
+                .descendants()
+                .filter_map(ast::LetExpr::cast)
+                .filter_map(|binding| binding.pat())
+                .any(|pattern| pattern_binds(pattern.syntax(), name))
+        })
+    };
+    if let Some(looped) = ast::ForExpr::cast(up.clone()) {
+        let body = ast::HasLoopBody::loop_body(&looped);
+        return is_current(body.as_ref().map(|block| block.syntax()))
+            && looped
+                .pat()
+                .is_some_and(|pattern| pattern_binds(pattern.syntax(), name));
+    }
+    if let Some(looped) = ast::WhileExpr::cast(up.clone()) {
+        let body = ast::HasLoopBody::loop_body(&looped);
+        return is_current(body.as_ref().map(|block| block.syntax()))
+            && lets_bind(looped.condition());
+    }
+    if let Some(branch) = ast::IfExpr::cast(up.clone()) {
+        return is_current(branch.then_branch().as_ref().map(|block| block.syntax()))
+            && lets_bind(branch.condition());
+    }
+    if let Some(arm) = ast::MatchArm::cast(up.clone()) {
+        let guard = arm.guard();
+        if ast::MatchGuard::can_cast(current.kind()) {
+            return arm
+                .pat()
+                .is_some_and(|pattern| pattern_binds(pattern.syntax(), name));
+        }
+        return is_current(arm.expr().as_ref().map(|expr| expr.syntax()))
+            && (arm
+                .pat()
+                .is_some_and(|pattern| pattern_binds(pattern.syntax(), name))
+                || lets_bind(guard.and_then(|guard| guard.condition())));
+    }
+    ast::BinExpr::cast(up.clone()).is_some_and(|chain| {
+        chain.op_kind() == Some(ast::BinaryOp::LogicOp(ast::LogicOp::And))
+            && is_current(chain.rhs().as_ref().map(|expr| expr.syntax()))
+            && lets_bind(chain.lhs())
+    })
 }
 
 /// How the block of `list` binds `name` for a mention inside its child
