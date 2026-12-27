@@ -299,8 +299,7 @@ fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
         ),
         // What is around the ternary drops the difference.
         (
-            "def words(value):\n    return min(\n        CHECK,\n        \"3\",\n    )\n"
-                .to_owned(),
+            "def words(value):\n    return min(\n        CHECK\n        , \"3\")\n".to_owned(),
             (
                 "'5' if 0 <= value < 10 else '9'",
                 "'5' if 0 <= value <= 10 else '9'",
