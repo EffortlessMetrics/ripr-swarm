@@ -1,4 +1,9 @@
-use super::{Mention, declared_constant, mentions, use_renames};
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
+
+use super::{
+    Mention, bare_err_const_name, declared_constant, expected_depends_only_on_item, mentions,
+    owner_call_expression, use_renames,
+};
 
 fn mention(qualifier: Option<&str>, name: &str, called: bool, is_macro: bool) -> Mention {
     Mention {
@@ -33,6 +38,31 @@ fn renames_are_read_from_use_statements_only() {
     );
     assert_eq!(renames.get("F").map(String::as_str), Some("a::E"));
     assert_eq!(renames.len(), 2);
+}
+
+#[test]
+fn bare_err_const_name_reads_a_single_constant() {
+    assert_eq!(bare_err_const_name("Err(MSG)").as_deref(), Some("MSG"));
+    assert_eq!(
+        bare_err_const_name("Err::<i32, &'static str>(MSG)").as_deref(),
+        Some("MSG")
+    );
+    assert_eq!(bare_err_const_name("Err(Error::Big)"), None);
+}
+
+#[test]
+fn expected_depends_only_on_item_ignores_other_names() {
+    assert!(expected_depends_only_on_item("MSG", "Err(MSG)"));
+    assert!(!expected_depends_only_on_item("MSG", "Err(Error::Big)"));
+}
+
+#[test]
+fn owner_call_expression_finds_the_call() {
+    assert_eq!(
+        owner_call_expression("parse(10)", "parse").as_deref(),
+        Some("parse(10)")
+    );
+    assert_eq!(owner_call_expression("parse(10) + 1", "parse"), None);
 }
 
 #[test]

@@ -26,8 +26,8 @@ enum Key {
     Associated(String, String),
     /// A default `fn` or `const` of any trait.
     TraitDefault(String),
-    /// The traits `Type` implements.
-    Implements(String),
+    /// One trait `Type` implements (`PartialEq`, `From`, ..).
+    Implements(String, String),
     /// A private `use` name.
     PrivateImport(String),
 }
@@ -115,11 +115,27 @@ impl MovedDeclarations {
             || [
                 Key::Associated(ty.to_string(), name.to_string()),
                 Key::TraitDefault(name.to_string()),
-                Key::Implements(ty.to_string()),
             ]
             .iter()
             .any(|key| self.keys.contains(key))
+            || self.equality_impl_moved(ty)
     }
+
+    /// Whether the diff changes an `impl` that can alter `==` on `ty`
+    /// (`PartialEq`, `Eq`, `Debug`, `Display`).
+    fn equality_impl_moved(&self, ty: &str) -> bool {
+        self.keys.iter().any(|key| {
+            matches!(key, Key::Implements(implemented, trait_path) if implemented == ty && equality_affecting_trait(trait_path))
+        })
+    }
+}
+
+/// Traits whose edited `impl` may change compared text for an exact error check.
+fn equality_affecting_trait(trait_path: &str) -> bool {
+    let compact: String = trait_path.chars().filter(|c| !c.is_whitespace()).collect();
+    ["PartialEq", "Eq", "Debug", "Display"]
+        .iter()
+        .any(|name| compact.contains(name))
 }
 
 fn clean_root(source: &str) -> Option<ast::SourceFile> {
@@ -169,10 +185,11 @@ fn collect(items: impl Iterator<Item = ast::Item>, found: &mut Declarations) {
                     continue;
                 };
                 if let Some(implemented) = item.trait_() {
+                    let trait_path = tokens(implemented.syntax()).join(" ");
                     insert(
                         found,
-                        Key::Implements(ty.clone()),
-                        tokens(implemented.syntax()).join(" "),
+                        Key::Implements(ty.clone(), trait_path),
+                        tokens(item.syntax()).join(" "),
                     );
                 }
                 let key = |name| Key::Associated(ty.clone(), name);

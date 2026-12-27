@@ -2234,6 +2234,24 @@ impl ClosedChange {
     /// passes on one version and fails on the other. `false` is "no
     /// evidence": an argument or the pinned value outside the subset, an
     /// unevaluated `Err(..)` payload, or versions that agree.
+    /// Whether `call`'s literal arguments reach `Ok(..)` on one version and
+    /// `Err(..)` on the other. "No evidence" answers `false`.
+    pub(super) fn ok_err_discriminant_flips(&self, name: &str, call: &str) -> bool {
+        let Some(arguments) = self.after.call_arguments(call, name) else {
+            return false;
+        };
+        let Some((_, before)) = self.before.run_with_exit(&arguments) else {
+            return false;
+        };
+        let Some((_, after)) = self.after.run_with_exit(&arguments) else {
+            return false;
+        };
+        matches!(
+            (&before, &after),
+            (Outcome::Ok(_), Outcome::Err) | (Outcome::Err, Outcome::Ok(_))
+        )
+    }
+
     pub(super) fn pin_discriminates(&self, name: &str, call: &str, expected: &str) -> bool {
         // #19534 residual: an owner with any rebuilt parameter runs on the
         // call's literal contents (rebuilt where its `let`s spell), not
