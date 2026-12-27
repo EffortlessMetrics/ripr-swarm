@@ -11725,7 +11725,7 @@ fn classify_resolved_owner_once(
     let mut guard_observer = None;
     if let Some(guard) = guard {
         for (index, (row, projected)) in row_evidence.iter_mut().zip(&mut related).enumerate() {
-            let observer = guard.observer(row.candidate, owner, alias_map, workspace_root);
+            let observer = guard.observer(row.candidate);
             if predicate_guard.is_some() {
                 row.activation = if observer.is_some() {
                     TypeScriptPredicateActivation::Witnessed

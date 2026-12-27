@@ -3,19 +3,20 @@
 //! from the unchanged fall-through. The suggested input is only an example.
 
 use super::*;
+
+mod assertions;
+mod bindings;
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Facts shared by the added guard and its separately classified return.
-/// Key parsed checks by their actual and expected source expressions.
-/// Row order can change under per-finding filters and mock scoping.
 #[derive(Default)]
 pub(in super::super) struct Guard {
     sites: BTreeMap<usize, Site>,
     pub(super) example: Option<(String, i64)>,
-    checks: BTreeMap<(String, String), CheckedCall>,
+    observations: BTreeMap<assertions::TestKey, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +33,8 @@ pub(in super::super) struct Changes {
     added: BTreeSet<usize>,
     removed: BTreeSet<usize>,
     originals: BTreeMap<String, (String, String)>,
+    setup: assertions::Setup,
+    alternate: Option<(bindings::Binding, bindings::Binding)>,
 }
 
 /// Only blank lines and whole-line comments can be removed without
@@ -52,7 +55,7 @@ impl Changes {
         source: &str,
         paired: impl Fn(usize) -> bool,
     ) -> Option<Self> {
-        let headers: BTreeSet<_> = changed
+        let mut headers: BTreeSet<_> = changed
             .added_lines
             .iter()
             .filter(|row| row.text.contains("if") && !paired(row.line))
@@ -69,13 +72,45 @@ impl Changes {
         if added.len() == source.lines().count() {
             return None;
         }
+        // A one-line guard can gain braces while its threshold moves.
+        // Alignment can pair the old line with the new return, leaving the
+        // header unpaired. Read the old if in this replacement block only.
+        let previous = comment_whitespace_only::reconstruct_old_source(
+            source,
+            &changed.added_lines,
+            &changed.removed_lines,
+        )
+        .and_then(|old| inspect_module(&changed.path, &old, BTreeSet::new()));
+        if let Some(old) = &previous {
+            for (run, replaced) in changed.uneven_replacement_blocks() {
+                if replaced
+                    .iter()
+                    .any(|row| old.condition_lines.contains(&row.line))
+                {
+                    for line in run {
+                        headers.remove(&line);
+                    }
+                }
+            }
+        }
+        if headers.is_empty() {
+            return None;
+        }
         let current = inspect_module(&changed.path, source, headers)?;
         if current.sites.is_empty() {
             return None;
         }
+        let (old_exports, old_binding) = previous
+            .map(|old| (old.exports, old.binding))
+            .unwrap_or_default();
+        let alternate = current
+            .binding
+            .zip(old_binding)
+            .filter(|(new, old)| new.same(old));
         let originals = current
             .exports
-            .and_then(|new| unchanged_bindings(changed, source, new))
+            .zip(old_exports)
+            .map(|(new, old)| unchanged_bindings(new, old))
             .unwrap_or_default();
         let removed = changed
             .removed_lines
@@ -88,6 +123,8 @@ impl Changes {
             added,
             removed,
             originals,
+            setup: assertions::Setup::default(),
+            alternate,
         })
     }
 }
@@ -96,32 +133,22 @@ impl Changes {
 /// export list or a sibling assignment can redirect it even when the
 /// function body itself changed only by the insertion. Parse each module
 /// once per file and share the verified prior expressions between sites.
-fn unchanged_bindings(
-    changed: &ChangedFile,
-    current: &str,
-    new: Exports,
-) -> Option<BTreeMap<String, (String, String)>> {
-    let previous = comment_whitespace_only::reconstruct_old_source(
-        current,
-        &changed.added_lines,
-        &changed.removed_lines,
-    )?;
-    let mut old = inspect_module(&changed.path, &previous, BTreeSet::new())?.exports?;
-    Some(
-        new.into_iter()
-            .filter_map(|(name, (default, source))| {
-                let (was_default, previous) = old.remove(&name)?;
-                (default == was_default).then_some((name, (source, previous)))
-            })
-            .collect(),
-    )
+fn unchanged_bindings(new: Exports, mut old: Exports) -> BTreeMap<String, (String, String)> {
+    new.into_iter()
+        .filter_map(|(name, (default, source))| {
+            let (was_default, previous) = old.remove(&name)?;
+            (default == was_default).then_some((name, (source, previous)))
+        })
+        .collect()
 }
 
 type Exports = BTreeMap<String, (bool, String)>;
 
 struct Module {
+    condition_lines: BTreeSet<usize>,
     sites: BTreeMap<usize, Site>,
     exports: Option<Exports>,
+    binding: Option<bindings::Binding>,
 }
 
 // Locate exits on the whole module AST. A class or object method need
@@ -135,19 +162,18 @@ fn inspect_module(file: &Path, module: &str, headers: BTreeSet<usize>) -> Option
         let mut sites = Sites {
             source: SourceText::new(module),
             headers,
+            parameters: Vec::new(),
+            condition_lines: BTreeSet::new(),
             inside_guard: false,
             returns: 0,
             sites: BTreeMap::new(),
         };
-        if !sites.headers.is_empty() {
-            sites.visit_program(&parsed.program);
-            if sites.sites.is_empty() {
-                return None;
-            }
-        }
+        sites.visit_program(&parsed.program);
         Some(Module {
+            condition_lines: sites.condition_lines,
             sites: sites.sites,
             exports: direct_exports(file, module, &parsed.program),
+            binding: bindings::single(&parsed.program, module),
         })
     })
     .ok()
@@ -193,13 +219,32 @@ fn direct_exports(
     Some(exports)
 }
 
-#[derive(Default)]
-struct Comparison(bool);
+/// Lengths, fields and indexed reads already have independent evidence.
+/// Only a comparison on a plain formal belongs to this rule. A nonliteral
+/// bound or a compound condition can refute credit but cannot prove it.
+struct Comparison<'p> {
+    parameters: &'p [String],
+    found: bool,
+}
 
-impl<'a> Visit<'a> for Comparison {
+impl<'a> Visit<'a> for Comparison<'_> {
     fn visit_binary_expression(&mut self, expr: &BinaryExpression<'a>) {
-        if expr.operator.is_compare() {
-            self.0 = true;
+        let parameter = |operand: &Expression<'_>| {
+            matches!(operand.get_inner_expression(), Expression::Identifier(id)
+                if self.parameters.iter().any(|name| name == id.name.as_str()))
+        };
+        if expr.operator.is_compare()
+            && (parameter(&expr.left) || parameter(&expr.right))
+            && !matches!(
+                expr.left.get_inner_expression(),
+                Expression::StringLiteral(_)
+            )
+            && !matches!(
+                expr.right.get_inner_expression(),
+                Expression::StringLiteral(_)
+            )
+        {
+            self.found = true;
         } else {
             walk::walk_binary_expression(self, expr);
         }
@@ -211,6 +256,8 @@ impl<'a> Visit<'a> for Comparison {
 struct Sites<'s> {
     source: SourceText<'s>,
     headers: BTreeSet<usize>,
+    condition_lines: BTreeSet<usize>,
+    parameters: Vec<String>,
     inside_guard: bool,
     returns: usize,
     sites: BTreeMap<usize, Site>,
@@ -221,10 +268,28 @@ impl Sites<'_> {
         self.source.line_for_offset(pos as usize)
     }
 
-    fn nested(&mut self, walk: impl FnOnce(&mut Self)) {
+    fn nested(
+        &mut self,
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        walk: impl FnOnce(&mut Self),
+    ) {
         let outer = (self.inside_guard, self.returns);
+        let previous = std::mem::take(&mut self.parameters);
+        if !self.headers.is_empty() {
+            self.parameters = params
+                .items
+                .iter()
+                .filter_map(|param| {
+                    let BindingPattern::BindingIdentifier(id) = &param.pattern else {
+                        return None;
+                    };
+                    Some(id.name.to_string())
+                })
+                .collect();
+        }
         self.inside_guard = false;
         walk(self);
+        self.parameters = previous;
         (self.inside_guard, self.returns) = outer;
     }
 }
@@ -232,16 +297,21 @@ impl Sites<'_> {
 impl<'a> Visit<'a> for Sites<'_> {
     fn visit_if_statement(&mut self, branch: &oxc_ast::ast::IfStatement<'a>) {
         let first = self.line(branch.span.start);
-        let mut comparison = Comparison::default();
+        self.condition_lines.insert(first);
+        let mut comparison = Comparison {
+            parameters: &self.parameters,
+            found: false,
+        };
         if self.headers.contains(&first) {
             comparison.visit_expression(&branch.test);
         }
         let outer = self.inside_guard;
         let prior_returns = self.returns;
-        self.inside_guard |= comparison.0;
+        let found = comparison.found;
+        self.inside_guard |= found;
         walk::walk_if_statement(self, branch);
         self.inside_guard = outer;
-        if comparison.0 && self.returns > prior_returns {
+        if found && self.returns > prior_returns {
             for line in first..=self.line(branch.test.span().end) {
                 self.sites.insert(line, Site::Predicate);
             }
@@ -261,14 +331,18 @@ impl<'a> Visit<'a> for Sites<'_> {
     }
 
     fn visit_function(&mut self, function: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
-        self.nested(|v| walk::walk_function(v, function, flags));
+        self.nested(&function.params, |v| {
+            walk::walk_function(v, function, flags)
+        });
     }
 
     fn visit_arrow_function_expression(
         &mut self,
         arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
     ) {
-        self.nested(|v| walk::walk_arrow_function_expression(v, arrow));
+        self.nested(&arrow.params, |v| {
+            walk::walk_arrow_function_expression(v, arrow)
+        });
     }
 }
 
@@ -361,27 +435,6 @@ fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a s
     Some(raw)
 }
 
-/// Keep a parsed scalar even for a grouped matcher operand. It can rule
-/// out a duplicate suggestion without changing oracle admission (#7647).
-fn exact_pair(check: &TypeScriptAssertion) -> Option<(String, String)> {
-    if check.oracle_kind != OracleKind::ExactValue
-        || check.oracle_strength != OracleStrength::Strong
-        || !matches!(check.matcher.as_str(), "toBe" | "toEqual" | "toStrictEqual")
-        || check.mock_payload.is_some()
-        || check.error_payload.is_some()
-    {
-        return None;
-    }
-    Some((
-        check.observed_expression.clone()?,
-        check
-            .expected_value_or_variant
-            .as_ref()
-            .or(check.dynamic_expected_text.as_ref())?
-            .clone(),
-    ))
-}
-
 /// Evaluate the parsed Number literal, including grouping, erased
 /// TypeScript annotations and unary signs. No string coercion.
 fn scalar(expr: &Expression<'_>) -> Option<f64> {
@@ -403,180 +456,17 @@ fn scalar(expr: &Expression<'_>) -> Option<f64> {
     safe(value.value).then_some(sign * value.value)
 }
 
-struct CheckedCall {
-    local: String,
-    member: Option<String>,
-    input: f64,
-    expected: f64,
-    old: f64,
-    new: f64,
-}
-
-impl CheckedCall {
-    fn parse(
-        file: &Path,
-        arena: &oxc_allocator::Allocator,
-        (actual, expected): &(String, String),
-        results: &impl Fn(f64) -> Option<(f64, f64)>,
-    ) -> Option<Self> {
-        let expr = Parser::new(arena, actual, source_type_for(file))
-            .parse_expression()
-            .ok()?;
-        let Expression::CallExpression(call) = expr.without_parentheses() else {
-            return None;
-        };
-        let [arg] = call.arguments.as_slice() else {
-            return None;
-        };
-        if call.optional {
-            return None;
-        }
-        let (local, member) = match call.callee.without_parentheses() {
-            Expression::Identifier(local) => (local, None),
-            Expression::StaticMemberExpression(member) if !member.optional => {
-                let Expression::Identifier(local) = member.object.without_parentheses() else {
-                    return None;
-                };
-                (local, Some(member.property.name.to_string()))
-            }
-            _ => return None,
-        };
-        let input = scalar(arg.as_expression()?)?;
-        let expected_expr = Parser::new(arena, expected, source_type_for(file))
-            .parse_expression()
-            .ok()?;
-        let expected = scalar(&expected_expr)?;
-        let (old, new) = results(input)?;
-        Some(Self {
-            local: local.name.to_string(),
-            member,
-            input,
-            expected,
-            old,
-            new,
-        })
-    }
-
-    /// A namespace member can already be present in the proposed edit.
-    /// Its mere presence does not grant observation credit.
-    fn imported_from(
-        &self,
-        test: &TypeScriptTest,
-        owner: &TypeScriptOwner,
-        alias_map: Option<&TsAliasMap>,
-        workspace_root: &Path,
-    ) -> bool {
-        let export = if owner.exported_as_default {
-            "default"
-        } else {
-            &owner.name
-        };
-        test.imports_in_file.iter().any(|import| {
-            import.local == self.local
-                && match &self.member {
-                    Some(name) => import.namespace && name == export,
-                    None => import.imported.as_deref() == Some(export),
-                }
-                && related_tests::import_source_matches_owner(
-                    import,
-                    &test.file,
-                    owner,
-                    alias_map,
-                    Some(workspace_root),
-                )
-        })
-    }
-
-    fn matches(&self, value: f64) -> bool {
-        self.expected.to_bits() == value.to_bits()
-    }
-}
-
-/// The assertion extractor also reports nested and conditional assertions.
-/// Require the callback itself to consist of the same direct checks in
-/// source order. A catch, loop, shadowing declaration or promise chain
-/// cannot supply evidence by containing a matching assertion.
-fn direct_checks(test: &TypeScriptTest) -> bool {
-    let checks = test
-        .assertions
-        .iter()
-        .map(|check| {
-            (
-                check.matcher.clone(),
-                check.observed_expression.clone(),
-                check.expected_value_or_variant.clone(),
-            )
-        })
-        .collect::<Vec<_>>();
-    parse_on_worker(&test.file, &test.body_text, move |file, text, allocator| {
-        let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
-        let [registration] = parsed.program.body.as_slice() else {
-            return false;
-        };
-        let Some(body) = helper_inline::test_callback_body(registration) else {
-            return false;
-        };
-        parsed.errors.is_empty()
-            && body.len() == checks.len()
-            && body
-                .iter()
-                .zip(checks)
-                .all(|(statement, (matcher, observed, expected))| {
-                    let Some((actual, value)) =
-                        getter_query_guard::assertion(statement, &[&matcher])
-                    else {
-                        return false;
-                    };
-                    observed.as_deref() == Some(actual.span().source_text(text))
-                        && expected.as_deref() == Some(value.span().source_text(text))
-                })
-    })
-    .unwrap_or(false)
-}
-
 impl Guard {
     pub(super) fn observer<'a>(
         &self,
         candidate: TypeScriptRelatedCandidate<'a>,
-        owner: &TypeScriptOwner,
-        alias_map: Option<&TsAliasMap>,
-        workspace_root: Option<&Path>,
     ) -> Option<&'a TypeScriptAssertion> {
-        let test = candidate.test;
-        if self.checks.is_empty()
-            || candidate.owner_path() != TypeScriptOwnerPathDisposition::TrustedOwnerPath
-            || !candidate.relation.uses_oracle()
-            || test.assertion_admission != TypeScriptAssertionAdmission::Recognized
-            || !test.mocks_in_file.is_empty()
-        {
+        // Per-finding candidate filters can change the row order and trust.
+        if self.observations.is_empty() || !assertions::trusted(candidate) {
             return None;
         }
-        // A named default declaration creates a local function name, not
-        // a second named export for tests to import.
-        let names = if owner.exported_as_default {
-            related_tests::default_import_locals(test, owner, alias_map, workspace_root, true)
-        } else {
-            named_import_owner_locals(test, owner, alias_map, workspace_root)
-        };
-        for check in &test.assertions {
-            let call = self.checks.get(&exact_pair(check)?)?;
-            if check.has_dynamic_matcher_arg
-                || call.member.is_some()
-                || !names.contains(&call.local.as_str())
-                || !(call.matches(call.old) || call.matches(call.new))
-            {
-                // A preceding check failing on both sides blocks later checks.
-                return None;
-            }
-            if !call.old.partial_cmp(&call.new)?.is_eq() {
-                return direct_checks(test).then_some(check);
-            }
-            if !call.matches(call.old) || !call.matches(call.new) {
-                // A sign-only zero change is not credited (#16325).
-                return None;
-            }
-        }
-        None
+        let index = self.observations.get(&assertions::key(candidate.test))?;
+        candidate.test.assertions.get(*index)
     }
 
     /// A missing aligned old line can also mean an ambiguous replacement.
@@ -584,7 +474,8 @@ impl Guard {
     /// verify every added line against the module post-image.
     pub(in super::super) fn read(
         owner: &TypeScriptOwner,
-        changes: &Changes,
+        changes: &mut Changes,
+        sources: &std::collections::HashMap<String, &String>,
         candidates: &[TypeScriptRelatedCandidate<'_>],
         alias_map: Option<&TsAliasMap>,
         workspace_root: &Path,
@@ -615,28 +506,54 @@ impl Guard {
             && end < owner.end_line
             && changes.removed.range(range).next().is_none()
             && added.count() == end - start + 1;
-        let Some((source, previous)) = changes.originals.get(&owner.name).filter(|(current, _)| {
+        let direct = changes.originals.get(&owner.name).filter(|(current, _)| {
             isolated && owner.source_text.as_deref() == Some(current.as_str())
-        }) else {
+        });
+        let (source, previous, base, target) = if let Some((current, previous)) = direct {
+            (current, previous.clone(), owner.source_start_line(), None)
+        } else if let Some((current, previous)) = changes
+            .alternate
+            .as_ref()
+            .filter(|(now, _)| isolated && now.matches(owner))
+        {
+            (
+                &current.text,
+                previous.text.clone(),
+                current.line,
+                Some(&current.target),
+            )
+        } else {
             return Some(Self {
                 sites,
                 ..Self::default()
             });
         };
-        let previous = previous.clone();
-        let base = owner.source_start_line();
-        let inputs: BTreeSet<_> = candidates
+        let primary = target.is_none();
+        let tests = candidates
             .iter()
-            .flat_map(|candidate| &candidate.test.assertions)
-            .filter_map(exact_pair)
-            .collect();
-        let mut proof = parse_on_worker(&owner.file, source, move |file, source, allocator| {
+            .map(|candidate| {
+                changes.setup.read(
+                    *candidate,
+                    sources,
+                    owner,
+                    target,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+            .collect::<Vec<_>>();
+        let inputs = tests
+            .iter()
+            .flatten()
+            .flat_map(assertions::Checks::inputs)
+            .collect::<BTreeSet<_>>();
+        let proof = parse_on_worker(&owner.file, source, move |file, source, allocator| {
             let expr = Parser::new(allocator, source, source_type_for(file))
                 .parse_expression()
                 .ok()?;
             let (params, body, sync) = match &expr {
-                Expression::FunctionExpression(f) => {
-                    (&f.params, f.body.as_ref()?, !f.r#async && !f.generator)
+                Expression::FunctionExpression(f) if !f.generator => {
+                    (&f.params, f.body.as_ref()?, !f.r#async)
                 }
                 Expression::ArrowFunctionExpression(f) => (&f.params, &f.body, !f.r#async),
                 _ => return None,
@@ -644,6 +561,7 @@ impl Guard {
             let text = SourceText::new(source);
             let line = |pos: u32| base + text.line_for_offset(pos as usize) - 1;
             let [
+                prefix @ ..,
                 Statement::IfStatement(branch),
                 Statement::ReturnStatement(tail),
             ] = body.statements.as_slice()
@@ -654,14 +572,24 @@ impl Guard {
             if line(branch.span.end) > end
                 || line(tail.span.start) <= end
                 || branch.alternate.is_some()
-                || !sync
+                || line(branch.span.start) < start
                 || params.rest.is_some()
             {
                 return None;
             }
-            let [param] = params.items.as_slice() else {
+            let names = params
+                .items
+                .iter()
+                .map(|param| {
+                    let BindingPattern::BindingIdentifier(id) = &param.pattern else {
+                        return None;
+                    };
+                    param.initializer.is_none().then_some(id.name.as_str())
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
                 return None;
-            };
+            }
             let ret = match &branch.consequent {
                 Statement::ReturnStatement(ret) => ret,
                 Statement::BlockStatement(block) => match block.body.as_slice() {
@@ -691,7 +619,7 @@ impl Guard {
                 Expression::ArrowFunctionExpression(f) => Some(&*f.body),
                 _ => None,
             };
-            let Some([Statement::ReturnStatement(original)]) =
+            let Some([prior @ .., Statement::ReturnStatement(original)]) =
                 old_body.map(|body| body.statements.as_slice())
             else {
                 return None;
@@ -704,67 +632,98 @@ impl Guard {
             {
                 return None;
             }
-            let (BindingPattern::BindingIdentifier(id), Some(before), Some(after)) = (
-                &param.pattern,
-                original.argument.as_ref(),
-                ret.argument.as_ref(),
-            ) else {
-                return None;
+            let before = original.argument.as_ref()?;
+            let before = match (prior, prefix) {
+                ([], []) => before,
+                ([Statement::VariableDeclaration(old)], [Statement::VariableDeclaration(new)])
+                    if old.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                        && old.span.source_text(&previous) == new.span.source_text(source) =>
+                {
+                    let [binding] = old.declarations.as_slice() else {
+                        return None;
+                    };
+                    let BindingPattern::BindingIdentifier(id) = &binding.id else {
+                        return None;
+                    };
+                    if !before.is_specific_id(id.name.as_str()) || names.contains(&id.name.as_str())
+                    {
+                        return None;
+                    }
+                    binding.init.as_ref()?
+                }
+                _ => return None,
             };
-            if param.initializer.is_some() || !pure(before, 0) || !pure(after, 0) {
+            let after = ret.argument.as_ref()?;
+            if !pure(before, 0) || !pure(after, 0) {
                 return None;
             }
-            let name = id.name.as_str();
-            let raw = bound(&branch.test, name, source)?;
-            let mut result = Guard::default();
-            let results = |input: f64| {
+            let (name, raw) = names
+                .iter()
+                .find_map(|name| Some((name, bound(&branch.test, name, source)?)))?;
+            let primary = primary && sync && names.len() == 1 && prefix.is_empty();
+            let mut example = None;
+            let results = |inputs: &[u64]| {
                 let (old, new) =
-                    literal_eval::guarded_results(&branch.test, before, after, name, input)?;
+                    literal_eval::guarded_results(&branch.test, before, after, &names, inputs)?;
                 (safe(old) && safe(new)).then_some((old, new))
             };
             // Search at most two integers either side. The condition itself
             // rules out non-entering values. Actual calls are independent of
             // this finite search and the integer-only packet format.
-            if let Some(n) = boundary_input::integer_literal(raw) {
-                result.example = [0, -1, 1, -2, 2]
+            if primary && let Some(n) = boundary_input::integer_literal(raw) {
+                example = [0, -1, 1, -2, 2]
                     .into_iter()
                     .filter_map(|offset| n.checked_add(offset))
                     .filter(|n| boundary_input::is_safe_number_integer(*n))
                     .find(|n| {
-                        results(*n as f64).is_some_and(|(old, new)| {
+                        results(&[(*n as f64).to_bits()]).is_some_and(|(old, new)| {
                             old.partial_cmp(&new).is_some_and(|cmp| !cmp.is_eq())
                         })
                     })
                     .map(|n| (format!("{name} == {n}"), n));
             }
-            for pair in inputs {
-                if let Some(call) = CheckedCall::parse(file, allocator, &pair, &results) {
-                    result.checks.insert(pair, call);
-                }
-            }
-            Some(result)
+            let pairs = inputs
+                .into_iter()
+                .filter_map(|bits| {
+                    let pair = results(&bits)?;
+                    Some((bits, pair))
+                })
+                .collect::<BTreeMap<_, _>>();
+            Some((example, pairs, primary, sync))
         })
         .ok()
-        .flatten()
-        .unwrap_or_default();
-        // An exact check can already contain the example even when a
-        // namespace call or surrounding control flow prevents confirming
-        // execution. Do not offer a packet asking to repeat that check.
-        if let Some((_, example)) = &proof.example
-            && candidates.iter().any(|candidate| {
-                let test = candidate.test;
-                test.assertions
-                    .iter()
-                    .filter_map(exact_pair)
-                    .filter_map(|pair| proof.checks.get(&pair))
-                    .any(|call| {
-                        call.input.to_bits() == (*example as f64).to_bits()
-                            && call.imported_from(test, owner, alias_map, workspace_root)
-                    })
-            })
-        {
-            proof.example = None;
+        .flatten();
+        let mut guard = Self {
+            sites,
+            ..Self::default()
+        };
+        if let Some((example, pairs, primary, sync)) = proof {
+            guard.example = example;
+            for (candidate, row) in candidates.iter().zip(tests) {
+                // A visible indirect check or an unresolved argument may
+                // already cover this call. A packet must be able to edit
+                // the actual input, not just repeat expect(result).
+                if let Some((_, example)) = guard.example
+                    && !row.as_ref().is_some_and(|r| r.misses(example))
+                {
+                    guard.example = None;
+                }
+                if let Some(index) = row.and_then(|r| r.observer(&pairs, sync)) {
+                    if primary {
+                        guard
+                            .observations
+                            .insert(assertions::key(candidate.test), index);
+                    } else {
+                        // A verified split outside the direct unary shape
+                        // lets the existing return classifier stand. It
+                        // cannot promote the predicate or supply a packet.
+                        guard
+                            .sites
+                            .retain(|_, site| matches!(site, Site::Predicate));
+                    }
+                }
+            }
         }
-        Some(Self { sites, ..proof })
+        Some(guard)
     }
 }

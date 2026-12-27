@@ -754,10 +754,17 @@ pub(super) fn guarded_results(
     test: &Expression<'_>,
     before: &Expression<'_>,
     after: &Expression<'_>,
-    parameter: &str,
-    input: f64,
+    parameters: &[&str],
+    inputs: &[u64],
 ) -> Option<(f64, f64)> {
-    let env = vec![(parameter.to_owned(), Val::Num(input))];
+    if parameters.len() != inputs.len() {
+        return None;
+    }
+    let env = parameters
+        .iter()
+        .zip(inputs)
+        .map(|(name, bits)| ((*name).to_owned(), Val::Num(f64::from_bits(*bits))))
+        .collect();
     let Val::Num(old) = evaluate(before, &env, 0)? else {
         return None;
     };

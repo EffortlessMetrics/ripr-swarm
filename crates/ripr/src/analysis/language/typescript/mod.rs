@@ -1887,7 +1887,7 @@ impl TypeScriptAdapter {
                 .filter(|facts| facts.parse_error.is_none())?;
                 Some((source.lines().collect::<Vec<_>>(), facts))
             });
-            let guard_changes = ast_probe_facts.as_ref().and_then(|_| {
+            let mut guard_changes = ast_probe_facts.as_ref().and_then(|_| {
                 let source = source_by_normalized.get(&changed_norm)?;
                 classifier::added_guard::Changes::new(changed, source, |line| {
                     counterparts
@@ -2039,10 +2039,11 @@ impl TypeScriptAdapter {
                                 },
                                 &module_graph,
                             );
-                            context.added_guard = guard_changes.as_ref().and_then(|changes| {
+                            context.added_guard = guard_changes.as_mut().and_then(|changes| {
                                 classifier::added_guard::Guard::read(
                                     owner,
                                     changes,
+                                    &source_by_normalized,
                                     &context.related_candidates,
                                     alias_map_ref,
                                     &options.root,

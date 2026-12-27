@@ -663,24 +663,33 @@ the guard. It suggests an input only if the two returns give distinct
 finite results in the safe range. An unsupported expression, another
 possible exit or equal results on all samples supply no example.
 
-For observation the adapter checks the actual literal input independently.
-A strong `toBe`, `toEqual` or `toStrictEqual` on a directly imported
-call must check the entire result against a numeric literal matching
-exactly one version. The callback must contain direct checks in execution
-order. Earlier checks must pass on both versions to credit a later one.
-Opposite signed zeros alone never count. The guard and its separate
-return share that requirement. A nested return or method can rule out
-credit without supplying a witness. An exact check already comparing
-the suggested call with a numeric literal rules out a duplicate example,
-even when its execution is uncertain or the value matches neither result.
-Grouping, unary signs and erased type annotations preserve a numeric
-input. A grouped matcher operand can rule out a duplicate but stays
-unresolved for observation (#7647). A check against a different imported
-function cannot fill that gap. Preview repair still requires the
-existing module and packet checks and leaves the expected value to the
-test author. For a validated packet, compact agent explain
-keeps the missing check even if the related test already uses an exact
-matcher on another input. Existing comparison edits keep their own rules.
+The adapter evaluates the asserted input separately. A strong
+`toBe`, `toEqual` or `toStrictEqual` on a directly imported call must
+check the entire result against a numeric literal matching exactly one
+version. The callback can first store a numeric input or the whole call
+in a plain `const`. Bindings stay local to that callback. The checks
+must run in order. Earlier checks must pass on both versions to credit
+a later one. A setup hook that can skip the test or fail first leaves
+observation unresolved. Opposite signed zeros alone never count.
+
+The predicate and the separate return must each have evidence. A
+nested exit can rule out credit without supplying a witness. For a
+simple method, a separate export list, an awaited async function,
+multiple arguments or a local holding the old return, a verified split
+can preserve the return's existing evidence. It supplies no new
+predicate credit or repair. Comparisons of lengths, indexed reads and
+fields keep their own rules. A guard that gains braces while its
+threshold moves still edits an existing comparison.
+
+A ready repair must target the call at the missing input. An
+unresolved argument, indirect check or stored result cannot justify
+asking for another check of that value. Grouping, unary signs and
+erased type annotations preserve a numeric input. A grouped matcher
+operand stays unresolved (#7647). A check of another imported function
+cannot fill this gap. Preview repair still requires the existing
+module and packet checks and leaves the expected value to the test
+author. For a validated packet, compact agent explain keeps the missing
+check even if the related test uses an exact matcher at another input.
 `crates/ripr/tests/typescript_related_test_reports/added_guard.rs` checks both paths.
 
 A constant-only edit (#18978) keeps the operator and the non-constant side of

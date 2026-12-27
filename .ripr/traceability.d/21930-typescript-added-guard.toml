@@ -21,6 +21,12 @@ tests = [
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_unconfirmed_existing_check_is_not_a_missing_example",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::grouping_and_signs_preserve_the_checked_numeric_value",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_check_of_another_import_does_not_supply_this_example",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_stored_result_and_a_constant_input_are_scoped_to_their_own_check",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_unresolved_test_cannot_be_asked_to_repeat_its_assertion",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_existing_comparison_can_also_gain_braces",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_array_length_guard_keeps_its_own_witness",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::setup_can_prevent_an_otherwise_direct_observation",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::preserving_an_existing_return_observation_still_requires_a_split",
 ]
 fixtures = [
   "fixtures/typescript_added_guard_same_result",
@@ -29,6 +35,8 @@ fixtures = [
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
   "crates/ripr/src/analysis/language/typescript/classifier/added_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/added_guard/assertions.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/added_guard/bindings.rs",
   "crates/ripr/src/analysis/language/typescript/getter_query_guard.rs",
   "crates/ripr/src/analysis/language/typescript/literal_eval.rs",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
