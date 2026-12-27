@@ -27,8 +27,8 @@ pub(super) fn owner_call_left_unread(
     observed: &[&str],
     lines: &[usize],
 ) -> bool {
-    let code = ts_mask_keeping_byte_offsets(source);
-    if code.len() != source.len() || code.chars().any(is_wide_space) {
+    let code = code_with_ascii_spaces(source);
+    if code.len() != source.len() {
         return true;
     }
     let imports = import_spans(&code);
@@ -47,17 +47,30 @@ pub(super) fn owner_call_left_unread(
     })
 }
 
-/// White space in JavaScript that `identifier_offsets` takes for a letter, so
-/// a name beside it goes unseen.
-fn is_wide_space(c: char) -> bool {
-    !c.is_ascii() && (c.is_whitespace() || c == '\u{feff}')
+/// `source` with literals and comments masked and every byte in its place.
+/// `identifier_offsets` takes a non-ASCII byte for a letter, so a no-break or
+/// ideographic space beside a name becomes ASCII spaces of the same width.
+fn code_with_ascii_spaces(source: &str) -> String {
+    let code = ts_mask_keeping_byte_offsets(source);
+    if code.is_ascii() {
+        return code;
+    }
+    let mut spaced = String::with_capacity(code.len());
+    for c in code.chars() {
+        if !c.is_ascii() && (c.is_whitespace() || c == '\u{feff}') {
+            spaced.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        } else {
+            spaced.push(c);
+        }
+    }
+    spaced
 }
 
 /// `true` when one of the `expected` sides reads a value that the file binds
 /// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
 /// moves with the edit.
 pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &[&str]) -> bool {
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     for name in distinct(names) {
         for at in identifier_offsets(&code, name) {

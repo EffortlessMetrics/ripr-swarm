@@ -400,9 +400,9 @@ fn other_letters_and_line_ends_keep_the_reading() -> Result<(), String> {
 }
 
 /// #22251: a no-break space beside the owner's name does not hide a check
-/// ripr did not read, and the same space inside a comment hides nothing.
+/// ripr did not read, and wide spaces elsewhere leave the reading as it was.
 #[test]
-fn a_wide_space_in_code_keeps_the_class() -> Result<(), String> {
+fn a_wide_space_reads_as_a_space() -> Result<(), String> {
     let unread = |space: &str| {
         file(&format!(
             "import {{ f }} from \"./m\";\nconst verify = expect;\nit(\"\u{e9}\", () => {{ expect(f(0)).toBe(0); verify({space}f(3)).toBe(9); }});\n"
@@ -417,11 +417,22 @@ fn a_wide_space_in_code_keeps_the_class() -> Result<(), String> {
         ],
         "exposed",
     )?;
-    let commented = file(
-        "import { f } from \"./m\";\n// a\u{a0}b\nit(\"c\", () => { expect(f(0)).toBe(0); });\n",
-    );
+    let read = |above: &str, space: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\n{above}\nit(\"c\", () => {{ expect({space}f(0)).toBe(0); }});\n"
+        ))
+    };
     assert_class(
-        &[("a no-break space in a comment", &FACTOR, commented)],
+        &[
+            ("in a comment", &FACTOR, read("// a\u{a0}b", "")),
+            (
+                "in a regular expression",
+                &FACTOR,
+                read("const r = [/a\u{a0}b/, `t`];", ""),
+            ),
+            ("in other code", &FACTOR, read("const\u{3000}r = 1;", "")),
+            ("beside a call it reads", &FACTOR, read("", "\u{a0}")),
+        ],
         "weakly_exposed",
     )
 }
