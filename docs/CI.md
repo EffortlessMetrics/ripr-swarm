@@ -1637,7 +1637,12 @@ frozen inventory and runs both golden and live CLI user-text checks (#17709).
 Advisory artifacts remain non-blocking and release packaging stays separate.
 The docs gate job may run for 90 minutes: a merge group restores no cache and
 `precommit` builds with one cargo job on the hosted runner, and the earlier 45
-minute limit cancelled a docs-only entry during Clippy (#19791).
+minute limit cancelled a docs-only entry during Clippy (#19791). Before its
+test builds the job adds the test shards' 8 GiB swap file: five merge-group
+runs on 2026-12-25 lost their runner in the step that compiles the `ripr`
+library unit tests for a `docs/CI.md` change (four with exit 143 during that
+compile, one with lost communication and no log), and running out of memory
+is the likely cause, though no log recorded memory use (#19956).
 
 The docs gate freezes the fetched protected-main commit, event base and
 checked-out integration before selecting work (#14488, #14644). One shared
@@ -1920,7 +1925,7 @@ RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STR
 
 The workflow prepares the diagnostic adapter and locked fixtures before these
 steps. The ordinary build serves fixtures that request `target/debug/ripr`.
-The adapter runs `cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info`.
+The adapter runs `cargo llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path lcov.info`.
 The four analyzer-spawning xtask harnesses select its instrumented normal
 binary through `RIPR_TEST_BINARY`.
 

@@ -767,6 +767,23 @@ wrong credits.
    unrelated `let (want, _) = (12, 0);` keeps the pin. Residual, shared with
    the bare call on main: an item `const` or `static` initialized from a
    `const fn` owner (`const W: u32 = crate::weight(4);`) is not followed.
+   A local that only stands for a function is read as that function (#21498):
+   with `let f = Meter::cost;`, each `f(..)` of the test reads as
+   `Meter::cost(..)` and the binding as absent, for every rule of this spec.
+   The `let` must be a plain, untyped, unattributed statement of the test's
+   outermost block that binds a path without generic arguments and with a
+   lowercase last segment. Nothing else in the test may bind that name or the
+   path's first segment, no `use` may mention that segment, and the test may
+   hold no other item and no glob import. Every later mention must be a call
+   in code or in the arguments of a standard expression macro
+   (`assert_eq!`, `matches!`, `vec!`, `format!` and the like). If any of this
+   fails, the test keeps its own text. So does a test with a production function
+   after it in the file, because that function's seam id and stub go by its
+   byte place: any function outside the test code when the test is in a test
+   module, and a function with a visibility when it is not (a private one below
+   a test in a test file is a helper). Lines keep their numbers. ripr stores
+   the source as it reads it, so a comparison with the file on disk reads the
+   disk text the same way first.
    A sync free function returning a primitive scalar may also be pinned through
    `let f: fn(..) -> Scalar = owner_path; assert_eq!(f(args), literal)`
    (#9478), with either operand order. The shared local-alias reader requires

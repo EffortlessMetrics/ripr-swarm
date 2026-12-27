@@ -1861,13 +1861,14 @@ fn gap_row(
         (None, true) => format!("missing={}|", field(&missing)),
         (None, false) => String::new(),
     };
+    let expression = crate::output::flow_sink_line::wrapped_python_preview(finding)
+        .unwrap_or(&finding.probe.expression);
     format!(
         "{}|{}|{}|{}test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
-            finding,
-            &finding.probe.expression
+            finding, expression
         ))),
         gap,
         test,
