@@ -328,7 +328,7 @@ impl ReExportIndex {
         let mut class_heritage = Vec::new();
         let mut prototype_writing_modules: HashSet<String> = HashSet::new();
         let mut rebound_classes: HashSet<(String, String)> = HashSet::new();
-        let mut built: HashMap<String, Option<String>> = HashMap::new();
+        let mut settled: HashMap<String, String> = HashMap::new();
         for file in workspace_files {
             let module = normalized_module_path(file);
             let path = normalized_path(file);
@@ -366,12 +366,10 @@ impl ReExportIndex {
                 continue;
             };
             file_facts.each_target(|target| {
-                let tied = built
+                let settled = settled
                     .entry(target.clone())
-                    .or_insert_with_key(|module| source_of_build_module(workspace_root, module));
-                if let Some(source) = tied {
-                    target.clone_from(source);
-                }
+                    .or_insert_with_key(|target| settled_export_target(workspace_root, target));
+                target.clone_from(settled);
             });
             for (key, value) in file_facts.entries {
                 entries.entry(key).or_insert_with(|| value);
@@ -9986,26 +9984,27 @@ pub(crate) fn normalized_relative_import_module(
 }
 
 /// Where a module's own `export ... from` points, for facts that are kept
-/// across runs: build output stays named as written, and
-/// [`source_of_build_module`] ties it when a run reads the facts.
+/// across runs: the module, a NUL and the extension it was written with.
+/// [`settled_export_target`] reads it back in each run.
 pub(super) fn export_target_module(
     importer: &Path,
     source: &str,
     alias_map: Option<&TsAliasMap>,
     root: &Path,
 ) -> Option<String> {
-    normalized_relative_import_module_uncached(importer, source, alias_map, Some(root), false)
+    let resolved =
+        normalized_relative_import_module_uncached(importer, source, alias_map, Some(root), false)?;
+    let extension = &source[strip_typescript_module_extension(source).len()..];
+    Some(format!("{resolved}\0{extension}"))
 }
 
-/// The source of the build output `module`, whose extension is not known.
-fn source_of_build_module(root: &Path, module: &str) -> Option<String> {
-    let mut spellings = ["", ".mjs", ".cjs"].iter();
-    spellings.find_map(|extension| {
-        match build_output_at(root, &format!("{module}{extension}"), module).1 {
-            BuildOutput::Source(source) if !module.starts_with('/') => Some(source),
-            _ => None,
-        }
-    })
+/// The module `target` names now, build output tied to its source.
+fn settled_export_target(root: &Path, target: &str) -> String {
+    let (module, extension) = target.split_once('\0').unwrap_or((target, ""));
+    match build_output_at(root, &format!("{module}{extension}"), module).1 {
+        BuildOutput::Source(source) if !module.starts_with('/') => source,
+        _ => module.to_string(),
+    }
 }
 
 fn normalized_relative_import_module_uncached(

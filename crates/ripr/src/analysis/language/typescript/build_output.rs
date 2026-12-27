@@ -638,9 +638,8 @@ fn shared_directory(left: &str, right: &str) -> String {
 }
 
 fn is_typescript_source(path: &str) -> bool {
-    [".ts", ".tsx", ".mts", ".cts"]
-        .iter()
-        .any(|extension| path.ends_with(extension))
+    let mut extensions = [".ts", ".tsx", ".mts", ".cts"].iter();
+    extensions.any(|extension| path.ends_with(extension))
         && !super::discovery::is_typescript_declaration_file(Path::new(path))
 }
 
@@ -764,10 +763,7 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<boo
             (stem, &["tsx"], &["jsx"])
         } else if let Some(stem) = rest.strip_suffix(".js") {
             (stem, &["ts", "tsx"], &["js", "jsx"])
-        } else if [".ts", ".tsx", ".mts", ".cts"]
-            .iter()
-            .any(|extension| rest.ends_with(extension))
-        {
+        } else if is_typescript_source(rest) || rest.ends_with(".d.ts") {
             // The compiler never emits TypeScript sources.
             return BuildOutput::Unmapped(UnmappedCause::NoSource);
         } else {
