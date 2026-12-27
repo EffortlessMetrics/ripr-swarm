@@ -57,6 +57,7 @@ mod actionability_proptest_tests;
 mod added_alternative_guard;
 #[cfg(test)]
 mod added_alternative_guard_tests;
+mod added_guard_witness;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -155,6 +156,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod one_value_check;
 mod passed_closure_guard;
 mod pending_promise_guard;
 mod push_argument_guard;
@@ -164,6 +166,7 @@ mod returned_member_effect;
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
+mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
@@ -2006,6 +2009,8 @@ impl TypeScriptAdapter {
                 .filter(|facts| facts.parse_error.is_none())?;
                 Some((source.lines().collect::<Vec<_>>(), facts))
             });
+            // #12459: both versions of the file, rebuilt at most once.
+            let mut changed_module = None;
             // #14097: the wrapped signature of a new owner, read once per
             // changed file. A header line whose removed counterpart looks
             // like it is a changed signature, so it does not count as added
@@ -2208,6 +2213,15 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
+                            context.changed_module = changed_module
+                                .get_or_insert_with(|| {
+                                    added_guard_witness::ChangedModule::with_added_guard(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        changed,
+                                    )
+                                    .map(std::sync::Arc::new)
+                                })
+                                .clone();
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
                             context.changed_paths = changed_files
