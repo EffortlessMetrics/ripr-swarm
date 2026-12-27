@@ -752,7 +752,7 @@ pub(crate) fn render_human_triage(
                     {
                         let blocker = super::sections::name_finding_language(finding, blocker);
                         out.push_str(&format!(
-                            "  Safe next action: {blocker}; run the related tests with only this line as it was before, then as it is now: if one fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                            "  Safe next action: {blocker}; run the related tests with only this line, and any name it needs, as it was before, then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
                         ));
                     }
                     // An unresolved expected value (a named TypeScript limitation)
