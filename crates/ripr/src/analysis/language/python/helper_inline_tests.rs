@@ -268,9 +268,9 @@ fn given_a_helper_that_is_not_a_plain_function_then_it_stays_unknown() {
 }
 
 #[test]
-fn given_a_call_that_does_not_own_its_lines_then_it_stays_unknown() {
+fn given_two_calls_on_one_line_then_both_are_read() {
     let source = test_source(HELPER, "    check_pass(50, True); check_pass(49, False)\n");
-    assert_eq!(assertion_count(&source), 0);
+    assert_eq!(assertion_count(&source), 2);
 }
 
 #[test]

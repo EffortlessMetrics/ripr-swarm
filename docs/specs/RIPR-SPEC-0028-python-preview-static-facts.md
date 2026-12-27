@@ -3111,34 +3111,42 @@ spellings run the same code. All of these must hold; otherwise the call reads as
 before:
 
 - the helper is an undecorated, synchronous `def` of the module, or a method of
-  the test's class called on `self`, with no `*args` or `**kwargs` and only
-  literal defaults. Its class has no decorator but `pytest.mark`. The file
+  the test's class called on the test's own `self`, with no `*args` or `**kwargs` and only
+  literal defaults. Its class is the only one of its name and has no decorator
+  but `pytest.mark`. The file
   defines the name once, and mentions it otherwise only in direct calls,
   comments and docstrings;
 - the helper's body, after an optional docstring, only binds plain names, each
   once and none a parameter, asserts, or calls something as a statement, with at
   least one assertion or call of another helper. It holds no `lambda`,
   comprehension, f-string, walrus, `await` or `yield`; an assert message that is
-  not a plain name or literal is left out. A name read once, first, by the next
-  statement is replaced by its value (`assert total(0) == False`). Another name
-  stays its own statement, only when the test does not spell that name;
+  not a plain name or literal is left out. A name read once, first, by the
+  assert or call that follows is replaced by its value
+  (`assert total(0) == False`). Another name stays its own statement, for one
+  call per test, only when neither the test spells that name nor a helper of the
+  file reads it from the module;
 - the file does not use `globals(`, `exec(`, `eval(`, `__dict__`, a star import,
   `__getattr__` or `__getattribute__`, or a `setattr` whose target name is not a
   string;
 - the call is a whole statement of a `test*` function or method, nested blocks
-  included, alone on its lines but for a comment. The test holds no `match` and
+  included. A call of several lines is alone on them but for a comment. The test
+  holds no `match` and
   binds no name that the helper reads from the module;
-- each argument stands where it means the same: a literal, a plain name or an
-  attribute of an imported or module-level name (`Color.RED`) anywhere; a list,
-  tuple, dict, set or new object of a class named with a capital letter only for
-  a parameter read at most once; any other call or attribute, at most one per
-  call, only for a parameter read once before the helper runs anything.
+- each argument stands where it means the same. A literal can stand anywhere.
+  Any other argument can raise, so the helper must read its parameter: a plain
+  name (that no function declares `global`) or a capitalized attribute of an
+  imported or module-level class or module (`Color.RED`) any number of times; a
+  list, tuple, dict, set or new object of such a capitalized class once; any
+  other call or attribute, at most one per call, once and before the helper runs
+  anything. Inside a `with` or `try` block, which may handle the error, every
+  call and attribute falls under that last rule.
 
-A helper that calls nothing of its own, such as `assert obj.writes == want`,
-takes literal arguments only: `helper_assertions` (#9419, #9711) reads its other
-calls and also asks whether the object still holds what the test ran. A helper
-that calls another is read through up to three calls. A rewrite that does not
-parse is discarded and the original source is read.
+A helper that calls nothing but builtins and assertions, such as
+`assert obj.writes == want`, takes literal arguments only: `helper_assertions`
+(#9419, #9711) reads its other calls and also asks whether the object still
+holds what the test ran. A helper that calls another is read through up to three
+calls. A rewrite that does not parse is discarded and the original source is
+read.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.

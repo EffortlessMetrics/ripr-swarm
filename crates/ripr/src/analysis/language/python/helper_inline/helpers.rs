@@ -7,29 +7,40 @@
 //! binds a name once (`out = total(size)`), asserts, or calls something as a
 //! statement.
 //!
-//! A name bound for the next statement alone is folded into it, so the assert
+//! A name bound for the next assert or call alone is folded into it, so it
 //! reads `assert total(0) == False`; a name read more than once is kept as its
 //! own statement, when the test does not spell it.
 //!
 //! An argument takes the place of its parameter only when that runs the same
-//! code: a literal or a plain name anywhere; a list, dict, set or new object of
-//! a named class only for a parameter that is read at most once; and any other
-//! call or attribute only for a parameter that is read once, before anything
-//! the helper runs.
+//! code. A literal can stand anywhere. Anything else can raise, so its
+//! parameter must be read: a plain name any number of times, a list, tuple,
+//! dict, set or new object of a capitalized class once, and any other call or
+//! attribute once and before anything the helper runs.
 //!
 //! A helper that runs no code of its own, such as
 //! `assert obj.writes == want`, only looks at what the test built. It takes
 //! literals alone here: `helper_assertions` reads its other calls, and also
 //! asks whether the object it looks at still holds what the test ran.
 
-use super::{any_expr, is_string, on_one_line, span, word_char, words};
-use crate::analysis::language::python::module_constants::{visit_statements, walk_expr};
+use super::{any_expr, is_string, on_one_line, span, word_char};
+use crate::analysis::language::python::module_constants::{
+    collect_global_declarations, visit_statements, walk_expr,
+};
 use rustpython_parser::ast::{self, Expr, Stmt};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The class a helper belongs to (`None` for a function) and its name.
-pub(super) type HelperScope = (Option<String>, String);
+type HelperScope = (Option<String>, String);
+
+/// The helpers of one file.
+pub(super) struct Helpers {
+    by_scope: BTreeMap<HelperScope, Helper>,
+    /// Names the module imports or defines as a class.
+    fixed_roots: BTreeSet<String>,
+    /// Names some function declares `global`: a call may bind them again.
+    global: BTreeSet<String>,
+}
 
 pub(super) struct Helper {
     parameters: Vec<Parameter>,
@@ -40,9 +51,17 @@ pub(super) struct Helper {
     pub(super) introduces: BTreeSet<String>,
     /// Whether the helper calls anything but builtins and assertions.
     runs: bool,
-    /// Names the module imports or defines as a class: an attribute of one
-    /// reads the same whenever it is read.
-    fixed_roots: BTreeSet<String>,
+    /// Whether it calls something named like a helper of the file.
+    pub(super) calls_helpers: bool,
+}
+
+/// Where in a test a helper call stands.
+pub(super) struct Place<'a> {
+    pub(super) source: &'a str,
+    /// Names the test binds.
+    pub(super) bound: &'a BTreeSet<String>,
+    /// Whether a `with` or `try` around the call may handle what it raises.
+    pub(super) guarded: bool,
 }
 
 struct Parameter {
@@ -62,22 +81,10 @@ enum Piece {
     Local(String),
 }
 
-/// The helper a call names: a bare name, or a method of `class` on `self`.
-pub(super) fn helper_named_by(call: &ast::ExprCall, class: Option<&str>) -> Option<HelperScope> {
-    match &*call.func {
-        Expr::Name(name) => Some((None, name.id.to_string())),
-        Expr::Attribute(attribute) => {
-            let class = class?;
-            matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self")
-                .then(|| (Some(class.to_string()), attribute.attr.to_string()))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> BTreeMap<HelperScope, Helper> {
+pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     let mut fixed_roots = BTreeSet::new();
     let mut candidates: Vec<(HelperScope, &ast::StmtFunctionDef)> = Vec::new();
+    let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
     for stmt in body {
         match stmt {
             Stmt::Import(import) => {
@@ -91,6 +98,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> BTreeMap<HelperSco
             }
             Stmt::ClassDef(class) => {
                 fixed_roots.insert(class.name.to_string());
+                *classes.entry(class.name.as_str()).or_default() += 1;
                 if !class.decorator_list.iter().all(is_pytest_mark) {
                     continue;
                 }
@@ -110,23 +118,41 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> BTreeMap<HelperSco
         .collect();
     let mut known = fixed_roots.clone();
     known.extend(defined.iter().map(ToString::to_string));
-    let mut prose: Option<Vec<(usize, usize)>> = None;
-    let mut helpers = BTreeMap::new();
+    let mut by_scope = BTreeMap::new();
     for (scope, function) in &candidates {
-        if scope.1.starts_with("test") || !function.decorator_list.is_empty() {
+        // Two classes of one name are two objects a `self` may be.
+        let twice = scope
+            .0
+            .as_deref()
+            .is_some_and(|class| classes.get(class) != Some(&1));
+        if twice || scope.1.starts_with("test") || !function.decorator_list.is_empty() {
             continue;
         }
         let method = scope.0.is_some();
-        let Some(helper) = read_helper(source, function, method, &defined, &fixed_roots, &known)
-        else {
-            continue;
-        };
-        let prose = prose.get_or_insert_with(|| docstrings(body));
-        if defined_once_and_only_called(source, prose, scope) {
-            helpers.insert(scope.clone(), helper);
+        if let Some(helper) = read_helper(source, function, method, &defined, &known) {
+            by_scope.insert(scope.clone(), helper);
         }
     }
-    helpers
+    if !by_scope.is_empty() {
+        let mentions = Mentions::read(source, body, &by_scope);
+        by_scope.retain(|scope, _| mentions.defined_once_and_only_called(source, scope));
+    }
+    // A binding that a helper writes into a test must not be a name that
+    // another helper's code reads from the module there.
+    let read: BTreeSet<String> = by_scope
+        .values()
+        .flat_map(|helper| helper.reads.iter().cloned())
+        .collect();
+    by_scope.retain(|_, helper| helper.introduces.is_disjoint(&read));
+    let mut global = Vec::new();
+    if !by_scope.is_empty() {
+        collect_global_declarations(body, &mut global);
+    }
+    Helpers {
+        by_scope,
+        fixed_roots,
+        global: global.into_iter().collect(),
+    }
 }
 
 /// `@pytest.mark.NAME`, called or not: it leaves the class as it is.
@@ -141,57 +167,75 @@ fn is_pytest_mark(decorator: &Expr) -> bool {
                 && matches!(&*marks.value, Expr::Name(root) if root.id.as_str() == "pytest")))
 }
 
-/// The byte spans of strings that are whole statements.
-fn docstrings(body: &[Stmt]) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    visit_statements(body, &mut |stmt| {
-        if is_docstring(stmt) {
-            spans.push(span(stmt));
-        }
-    });
-    spans
-}
-
 fn is_docstring(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Expr(expr) if is_string(&expr.value))
 }
 
-/// Whether the file spells the helper's name only in its one `def`, in direct
-/// calls, and in comments and docstrings. Any other mention may rebind it.
-fn defined_once_and_only_called(
-    source: &str,
-    docstrings: &[(usize, usize)],
-    (class, name): &HelperScope,
-) -> bool {
-    let mut definitions = 0;
-    for at in words(source, name) {
-        if docstrings
-            .iter()
-            .any(|(start, end)| *start <= at && at < *end)
-            || in_comment(source, at)
-        {
-            continue;
+/// Where the file spells each helper's name outside comments and docstrings.
+struct Mentions(BTreeMap<String, Vec<usize>>);
+
+impl Mentions {
+    fn read(source: &str, body: &[Stmt], helpers: &BTreeMap<HelperScope, Helper>) -> Self {
+        let mut found: BTreeMap<String, Vec<usize>> = helpers
+            .keys()
+            .map(|(_, name)| (name.clone(), Vec::new()))
+            .collect();
+        let mut docstrings = Vec::new();
+        visit_statements(body, &mut |stmt| {
+            if is_docstring(stmt) {
+                docstrings.push(span(stmt));
+            }
+        });
+        docstrings.sort_unstable();
+        let mut at = 0;
+        for word in source.split(|ch: char| !word_char(ch)) {
+            if let Some(places) = found.get_mut(word) {
+                let before = docstrings.partition_point(|(start, _)| *start <= at);
+                let prose = before
+                    .checked_sub(1)
+                    .and_then(|index| docstrings.get(index))
+                    .is_some_and(|(_, end)| at < *end);
+                if !prose && !in_comment(source, at) {
+                    places.push(at);
+                }
+            }
+            at += word.len();
+            at += source
+                .get(at..)
+                .and_then(|rest| rest.chars().next())
+                .map_or(0, char::len_utf8);
         }
-        let head = source[..at].trim_end();
-        let follows = |keyword: &str| {
-            head.strip_suffix(keyword)
-                .is_some_and(|rest| !rest.ends_with(word_char))
-        };
-        if follows("def") {
-            definitions += 1;
-            continue;
-        }
-        let called = source[at + name.len()..].trim_start().starts_with('(');
-        // A method is reached through an object only.
-        if !called
-            || follows("class")
-            || head.ends_with('@')
-            || (class.is_some() && !head.ends_with('.'))
-        {
-            return false;
-        }
+        Self(found)
     }
-    definitions == 1
+
+    /// Whether the file spells the helper's name only in its one `def` and in
+    /// direct calls. Any other mention may bind it again.
+    fn defined_once_and_only_called(&self, source: &str, (class, name): &HelperScope) -> bool {
+        let mut definitions = 0;
+        for &at in self.0.get(name).into_iter().flatten() {
+            let head = source[..at].trim_end();
+            let follows = |keyword: &str| {
+                head.strip_suffix(keyword)
+                    .is_some_and(|rest| !rest.ends_with(word_char))
+            };
+            if follows("def") {
+                definitions += 1;
+                continue;
+            }
+            let called = source[at + name.len()..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with('(');
+            // A method is reached through an object only.
+            if !called
+                || follows("class")
+                || head.ends_with('@')
+                || (class.is_some() && !head.ends_with('.'))
+            {
+                return false;
+            }
+        }
+        definitions == 1
+    }
 }
 
 /// Whether byte `at` lies in a `#` comment. A quote before the `#` leaves it
@@ -208,7 +252,6 @@ fn read_helper(
     function: &ast::StmtFunctionDef,
     method: bool,
     defined: &BTreeSet<&str>,
-    fixed_roots: &BTreeSet<String>,
     known: &BTreeSet<String>,
 ) -> Option<Helper> {
     let args = &function.args;
@@ -267,7 +310,7 @@ fn read_helper(
         reads: body.reads,
         runs: body.runs,
         introduces: body.introduces,
-        fixed_roots: fixed_roots.clone(),
+        calls_helpers: body.calls_helpers,
         parameters,
     })
 }
@@ -303,7 +346,9 @@ struct Read<'a> {
     binds: Option<&'a str>,
     /// What the statement evaluates first: the value bound, asserted or run.
     expr: &'a Expr,
+    /// Whether it asserts, or calls what may.
     asserts: bool,
+    calls_helper: bool,
 }
 
 struct Body {
@@ -311,6 +356,7 @@ struct Body {
     reads: BTreeSet<String>,
     introduces: BTreeSet<String>,
     runs: bool,
+    calls_helpers: bool,
 }
 
 impl Reader<'_> {
@@ -354,18 +400,23 @@ impl Reader<'_> {
             statements,
             reads: self.module_names(body),
             introduces,
+            calls_helpers: reads.iter().any(|read| read.calls_helper),
             runs: reads.iter().any(|read| self.runs(read.expr)),
         })
     }
 
-    /// Whether `expr` calls a function of the file or an import, or a method.
+    /// Whether `expr` calls a function of the file, an import or a parameter, or
+    /// a method.
     fn runs(&self, expr: &Expr) -> bool {
         any_expr(expr, |inner| {
             let Expr::Call(call) = inner else {
                 return false;
             };
             match &*call.func {
-                Expr::Name(name) => self.known.contains(name.id.as_str()),
+                Expr::Name(name) => {
+                    self.known.contains(name.id.as_str())
+                        || self.parameter(name.id.as_str()).is_some()
+                }
                 Expr::Attribute(method) => !method.attr.starts_with("assert"),
                 _ => true,
             }
@@ -403,6 +454,7 @@ impl Reader<'_> {
                 binds: Some(name),
                 expr: value,
                 asserts: false,
+                calls_helper: false,
             });
         }
         match stmt {
@@ -423,6 +475,7 @@ impl Reader<'_> {
                     binds: None,
                     expr: &assertion.test,
                     asserts: true,
+                    calls_helper: false,
                 })
             }
             Stmt::Expr(statement) => {
@@ -434,11 +487,13 @@ impl Reader<'_> {
                     Expr::Attribute(attribute) => attribute.attr.as_str(),
                     _ => return None,
                 };
+                let calls_helper = self.defined.contains(callee);
                 Some(Read {
                     pieces: self.pieces(&statement.value)?,
                     binds: None,
                     expr: &statement.value,
-                    asserts: callee.starts_with("assert") || self.defined.contains(callee),
+                    asserts: callee.starts_with("assert") || calls_helper,
+                    calls_helper,
                 })
             }
             _ => None,
@@ -504,7 +559,8 @@ impl Reader<'_> {
 
     /// Whether `name` is read once in the helper, by the statement at `next`
     /// and before anything else that statement runs: then its value can stand
-    /// in its place.
+    /// in its place. Only one that asserts or runs takes a value in: a chain of
+    /// bindings stays spelled out, as its reader knows it.
     fn folds(&self, name: &str, reads: &[Read], next: usize) -> bool {
         let mentions = |read: &Read| {
             read.pieces
@@ -514,10 +570,11 @@ impl Reader<'_> {
         };
         reads.iter().map(mentions).sum::<usize>() == 1
             && reads.get(next).is_some_and(|next| {
-                any_expr(next.expr, |inner| {
-                    matches!(inner, Expr::Name(local) if local.id.as_str() == name)
-                        && runs_first(next.expr, span(inner).0)
-                })
+                next.binds.is_none()
+                    && any_expr(next.expr, |inner| {
+                        matches!(inner, Expr::Name(local) if local.id.as_str() == name)
+                            && runs_first(next.expr, span(inner).0)
+                    })
             })
     }
 }
@@ -599,73 +656,111 @@ fn runs_first(expr: &Expr, at: usize) -> bool {
     first
 }
 
-/// How an argument may be placed.
+/// How an argument may be placed. One that is not a literal can raise, so its
+/// parameter must be read.
 enum Argument {
+    /// Anywhere, any number of times, or left out.
+    Literal(String),
     /// Anywhere, any number of times.
-    Anywhere(String),
-    /// Once at most: each evaluation gives a new object.
+    Steady(String),
+    /// Exactly once: each evaluation gives a new object.
     Once(String),
     /// Exactly once, before anything the helper runs.
     First(String),
 }
 
-impl Helper {
+impl Argument {
+    fn text(&self) -> &str {
+        match self {
+            Self::Literal(text) | Self::Steady(text) | Self::Once(text) | Self::First(text) => text,
+        }
+    }
+
+    /// Whether it can stand at `uses`, each `true` when the helper runs
+    /// nothing before it.
+    fn fits(&self, uses: &[bool]) -> bool {
+        match self {
+            Self::Literal(_) => true,
+            Self::Steady(_) => !uses.is_empty(),
+            Self::Once(_) => uses.len() == 1,
+            Self::First(_) => uses == [true],
+        }
+    }
+}
+
+impl Helpers {
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_scope.is_empty()
+    }
+
+    /// The helper a call names: a function, or a method of `class` on `self`.
+    pub(super) fn named_by(&self, call: &ast::ExprCall, class: Option<&str>) -> Option<&Helper> {
+        let scope = match &*call.func {
+            Expr::Name(name) => (None, name.id.to_string()),
+            Expr::Attribute(attribute) if matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self") => {
+                (Some(class?.to_string()), attribute.attr.to_string())
+            }
+            _ => return None,
+        };
+        self.by_scope.get(&scope)
+    }
+
     /// The helper's statements for this call, `;`-joined.
     pub(super) fn statements(
         &self,
-        source: &str,
+        helper: &Helper,
         call: &ast::ExprCall,
-        bound: &BTreeSet<String>,
+        place: &Place,
     ) -> Option<String> {
         // A name the helper reads from the module must mean the same in the
         // test.
-        if self.reads.iter().any(|name| bound.contains(name)) {
+        if !helper.reads.is_disjoint(place.bound) {
             return None;
         }
-        let arguments = self.arguments(source, call, bound)?;
-        for (index, argument) in arguments.iter().enumerate() {
-            let uses: Vec<bool> = self
-                .statements
-                .iter()
-                .flatten()
-                .filter_map(|piece| match piece {
-                    Piece::Parameter { index: read, first } if *read == index => Some(*first),
-                    _ => None,
-                })
-                .collect();
-            let fits = match argument {
-                Argument::Anywhere(_) => true,
-                Argument::Once(_) => uses.len() <= 1,
-                Argument::First(_) => uses == [true],
-            };
-            if !fits {
-                return None;
+        let arguments = self.arguments(helper, call, place)?;
+        let mut uses: Vec<Vec<bool>> = vec![Vec::new(); arguments.len()];
+        for piece in helper.statements.iter().flatten() {
+            if let Piece::Parameter { index, first } = piece {
+                uses.get_mut(*index)?.push(*first);
             }
         }
+        if !arguments
+            .iter()
+            .zip(&uses)
+            .all(|(argument, uses)| argument.fits(uses))
+        {
+            return None;
+        }
         let mut written = Vec::new();
-        for pieces in &self.statements {
+        for pieces in &helper.statements {
             let mut text = String::new();
-            for (position, piece) in pieces.iter().enumerate() {
-                let index = match piece {
-                    Piece::Text(part) | Piece::Local(part) => {
-                        text.push_str(part);
-                        continue;
-                    }
-                    Piece::Parameter { index, .. } => *index,
+            // A number that awaits what follows it: `5.bit_length()` is not a
+            // method call.
+            let mut number: Option<&str> = None;
+            for piece in pieces {
+                let part = match piece {
+                    Piece::Text(part) | Piece::Local(part) => part.as_str(),
+                    Piece::Parameter { index, .. } => arguments.get(*index)?.text(),
                 };
-                let (Argument::Anywhere(argument)
-                | Argument::Once(argument)
-                | Argument::First(argument)) = arguments.get(index)?;
-                // `5.bit_length()` is not a method call on a number.
-                let member = argument.starts_with(|ch: char| ch.is_ascii_digit())
-                    && matches!(pieces.get(position + 1), Some(Piece::Text(next))
-                        if next.trim_start().starts_with('.'));
-                if member {
-                    text.push_str(&format!("({argument})"));
+                if part.is_empty() {
+                    continue;
+                }
+                if let Some(number) = number.take() {
+                    if part.trim_start().starts_with('.') {
+                        text.push_str(&format!("({number})"));
+                    } else {
+                        text.push_str(number);
+                    }
+                }
+                if matches!(piece, Piece::Parameter { .. })
+                    && part.starts_with(|ch: char| ch.is_ascii_digit() || ch == '.')
+                {
+                    number = Some(part);
                 } else {
-                    text.push_str(argument);
+                    text.push_str(part);
                 }
             }
+            text.push_str(number.unwrap_or_default());
             written.push(text);
         }
         Some(written.join("; "))
@@ -674,13 +769,13 @@ impl Helper {
     /// One argument per parameter, in parameter order.
     fn arguments(
         &self,
-        source: &str,
+        helper: &Helper,
         call: &ast::ExprCall,
-        bound: &BTreeSet<String>,
+        place: &Place,
     ) -> Option<Vec<Argument>> {
-        let mut given: Vec<Option<Argument>> = self.parameters.iter().map(|_| None).collect();
-        let positional = self
-            .parameters
+        let parameters = &helper.parameters;
+        let mut given: Vec<Option<Argument>> = parameters.iter().map(|_| None).collect();
+        let positional = parameters
             .iter()
             .filter(|parameter| !parameter.keyword_only)
             .count();
@@ -688,19 +783,18 @@ impl Helper {
             return None;
         }
         for (slot, value) in given.iter_mut().zip(&call.args) {
-            *slot = Some(self.argument(source, value, bound)?);
+            *slot = Some(self.argument(helper, value, place)?);
         }
         for keyword in &call.keywords {
             let name = keyword.arg.as_ref()?;
-            let index = self
-                .parameters
+            let index = parameters
                 .iter()
                 .position(|parameter| parameter.name == name.as_str())?;
             let slot = given.get_mut(index)?;
             if slot.is_some() {
                 return None;
             }
-            *slot = Some(self.argument(source, &keyword.value, bound)?);
+            *slot = Some(self.argument(helper, &keyword.value, place)?);
         }
         // Two arguments that run something keep an order that the helper's
         // reads may not have.
@@ -713,29 +807,34 @@ impl Helper {
         }
         given
             .into_iter()
-            .zip(&self.parameters)
+            .zip(parameters)
             .map(|(argument, parameter)| {
-                argument.or_else(|| parameter.default.clone().map(Argument::Anywhere))
+                argument.or_else(|| parameter.default.clone().map(Argument::Literal))
             })
             .collect()
     }
 
-    fn argument(&self, source: &str, expr: &Expr, bound: &BTreeSet<String>) -> Option<Argument> {
+    fn argument(&self, helper: &Helper, expr: &Expr, place: &Place) -> Option<Argument> {
         if is_fixed_literal(expr) {
-            return Some(Argument::Anywhere(literal_text(source, expr)?));
+            return Some(Argument::Literal(literal_text(place.source, expr)?));
         }
-        if !self.runs {
+        if !helper.runs {
             return None;
         }
         let (start, end) = span(expr);
-        let text = on_one_line(source.get(start..end)?).map(Cow::into_owned)?;
-        if matches!(expr, Expr::Name(_)) || self.is_fixed_attribute(expr, bound) {
-            return Some(Argument::Anywhere(text));
-        }
+        let text = on_one_line(place.source.get(start..end)?).map(Cow::into_owned)?;
+        // What reading `inner` can see change: a name some call may bind
+        // again, any call, or an attribute. A capitalized attribute or class
+        // is taken to stay, but where an error is handled, not to exist.
+        let changes = |inner: &Expr| match inner {
+            Expr::Name(name) => self.global.contains(name.id.as_str()),
+            Expr::Attribute(_) => place.guarded || !self.is_capitalized(inner, place),
+            Expr::Call(call) => place.guarded || !self.is_capitalized(&call.func, place),
+            _ => false,
+        };
         let mut runs = false;
         let unread = any_expr(expr, |inner| {
-            runs |= matches!(inner, Expr::Call(call) if !self.builds_a_value(call, bound))
-                || (matches!(inner, Expr::Attribute(_)) && !self.is_fixed_attribute(inner, bound));
+            runs |= changes(inner);
             !matches!(
                 inner,
                 Expr::Name(_)
@@ -755,44 +854,30 @@ impl Helper {
         }
         Some(if runs {
             Argument::First(text)
+        } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_)) {
+            Argument::Steady(text)
         } else {
             Argument::Once(text)
         })
     }
 
-    /// `Token("NAME", 1)`: a call of a class, by its capitalized name, that the
-    /// module imports or defines. It is taken to build the same value before
-    /// and after what the helper runs.
-    fn builds_a_value(&self, call: &ast::ExprCall, bound: &BTreeSet<String>) -> bool {
-        let name = match &*call.func {
-            Expr::Name(name) => {
-                let known = self.fixed_roots.contains(name.id.as_str())
-                    && !bound.contains(name.id.as_str());
-                if !known {
-                    return false;
-                }
-                name.id.as_str()
-            }
-            Expr::Attribute(class) if self.is_fixed_attribute(&call.func, bound) => {
-                class.attr.as_str()
-            }
+    /// `Token`, `Color.RED` or `web.Request`: a name with a capital letter that
+    /// the module imports or defines as a class, or that is reached from one,
+    /// and that the test does not bind.
+    fn is_capitalized(&self, expr: &Expr, place: &Place) -> bool {
+        let name = match expr {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
             _ => return false,
         };
-        name.starts_with(char::is_uppercase)
-    }
-
-    /// `Color.RED`: an attribute of a name that the module imports or defines
-    /// as a class, and the test does not bind.
-    fn is_fixed_attribute(&self, expr: &Expr, bound: &BTreeSet<String>) -> bool {
-        let Expr::Attribute(attribute) = expr else {
-            return false;
-        };
-        match &*attribute.value {
-            Expr::Name(root) => {
-                self.fixed_roots.contains(root.id.as_str()) && !bound.contains(root.id.as_str())
-            }
-            inner => self.is_fixed_attribute(inner, bound),
+        let mut root = expr;
+        while let Expr::Attribute(attribute) = root {
+            root = &attribute.value;
         }
+        name.starts_with(char::is_uppercase)
+            && matches!(root, Expr::Name(root)
+                if self.fixed_roots.contains(root.id.as_str())
+                    && !place.bound.contains(root.id.as_str()))
     }
 }
 

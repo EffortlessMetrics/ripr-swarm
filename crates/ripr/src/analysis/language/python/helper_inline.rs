@@ -26,10 +26,10 @@ mod helpers;
 
 use super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::source_facts::parse_module_result;
-use helpers::{Helper, HelperScope, collect_helpers, helper_named_by};
+use helpers::{Helpers, Place, collect_helpers};
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// A helper that calls a helper is read one call further per pass.
@@ -38,21 +38,30 @@ const PASSES: usize = 3;
 /// The source with each provable helper call of a test replaced by what the
 /// helper runs, or `None` when nothing qualifies.
 pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<String> {
-    let mut rewritten = inline_once(source, body)?;
+    let mut pass = inline_once(source, body)?;
     for _ in 1..PASSES {
-        let Ok(Mod::Module(module)) = parse_module_result(Path::new("inlined.py"), &rewritten)
+        if !pass.calls_helpers {
+            break;
+        }
+        let Ok(Mod::Module(module)) = parse_module_result(Path::new("inlined.py"), &pass.source)
         else {
             break;
         };
-        let Some(next) = inline_once(&rewritten, &module.body) else {
+        let Some(next) = inline_once(&pass.source, &module.body) else {
             break;
         };
-        rewritten = next;
+        pass = next;
     }
-    Some(finish(source, rewritten))
+    Some(finish(source, pass.source))
 }
 
-fn inline_once(source: &str, body: &[Stmt]) -> Option<String> {
+struct Pass {
+    source: String,
+    /// Whether the code written into a test may itself call a helper.
+    calls_helpers: bool,
+}
+
+fn inline_once(source: &str, body: &[Stmt]) -> Option<Pass> {
     if file_rebinds_dynamically(source, body) {
         return None;
     }
@@ -64,13 +73,8 @@ fn inline_once(source: &str, body: &[Stmt]) -> Option<String> {
     for stmt in body {
         if let Stmt::ClassDef(class) = stmt {
             for member in &class.body {
-                inline_test(
-                    source,
-                    &helpers,
-                    Some(class.name.as_str()),
-                    member,
-                    &mut edits,
-                );
+                let name = Some(class.name.as_str());
+                inline_test(source, &helpers, name, member, &mut edits);
             }
         } else {
             inline_test(source, &helpers, None, stmt, &mut edits);
@@ -79,12 +83,20 @@ fn inline_once(source: &str, body: &[Stmt]) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
-    let mut rewritten = source.to_string();
-    edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
-    for edit in edits {
-        rewritten.replace_range(edit.start..edit.end, &edit.text);
+    let calls_helpers = edits.iter().any(|edit| edit.calls_helpers);
+    edits.sort_by_key(|edit| edit.start);
+    let mut rewritten = String::with_capacity(source.len());
+    let mut from = 0;
+    for edit in &edits {
+        rewritten.push_str(source.get(from..edit.start)?);
+        rewritten.push_str(&edit.text);
+        from = edit.end;
     }
-    Some(rewritten)
+    rewritten.push_str(source.get(from..)?);
+    Some(Pass {
+        source: rewritten,
+        calls_helpers,
+    })
 }
 
 /// Test-only seam: a source carrying the marker gets a rewrite that cannot
@@ -133,7 +145,7 @@ fn file_rebinds_dynamically(source: &str, body: &[Stmt]) -> bool {
                 Expr::Attribute(attribute) => attribute.attr.as_str(),
                 _ => return,
             };
-            unread |= callee == "setattr" && !call.args.iter().take(2).any(is_string);
+            unread |= callee.contains("setattr") && !call.args.iter().take(2).any(is_string);
         });
     });
     unread
@@ -153,78 +165,94 @@ struct Edit {
     start: usize,
     end: usize,
     text: String,
-}
-
-/// What a test function binds and spells, for placing a helper's code in it.
-struct TestScope<'a> {
-    text: &'a str,
-    bound: BTreeSet<String>,
-    /// Helper locals already written into this test by this pass.
-    introduced: BTreeSet<String>,
+    calls_helpers: bool,
 }
 
 fn inline_test(
     source: &str,
-    helpers: &BTreeMap<HelperScope, Helper>,
+    helpers: &Helpers,
     class: Option<&str>,
     function: &Stmt,
     edits: &mut Vec<Edit>,
 ) {
-    let (name, args, body) = match function {
-        Stmt::FunctionDef(test) => (&test.name, &test.args, &test.body),
-        Stmt::AsyncFunctionDef(test) => (&test.name, &test.args, &test.body),
+    let (name, args, body, decorators) = match function {
+        Stmt::FunctionDef(test) => (&test.name, &test.args, &test.body, &test.decorator_list),
+        Stmt::AsyncFunctionDef(test) => (&test.name, &test.args, &test.body, &test.decorator_list),
         _ => return,
     };
     if !name.as_str().starts_with("test") {
         return;
     }
-    let Some(bound) = names_bound_in(args, body) else {
+    let Some(assigned) = names_bound_by(body) else {
         return;
     };
-    let (start, end) = span(function);
-    let mut scope = TestScope {
-        text: source.get(start..end).unwrap_or_default(),
-        bound,
-        introduced: BTreeSet::new(),
-    };
-    visit_own_statements(body, &mut |statement| {
-        if let Some(edit) = statement_edit(source, helpers, class, &mut scope, statement) {
-            edits.push(edit);
-        }
+    // `self` is the object of this class only as a method's first parameter.
+    let class = class.filter(|_| {
+        args.posonlyargs.is_empty()
+            && args
+                .args
+                .first()
+                .is_some_and(|receiver| receiver.def.arg.as_str() == "self")
+            && !assigned.contains("self")
+            && !decorators.iter().any(|decorator| {
+                matches!(decorator, Expr::Name(name)
+                    if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
+            })
     });
-}
-
-/// A statement that is one helper call, replaced by the helper's statements.
-fn statement_edit(
-    source: &str,
-    helpers: &BTreeMap<HelperScope, Helper>,
-    class: Option<&str>,
-    scope: &mut TestScope,
-    statement: &Stmt,
-) -> Option<Edit> {
-    let Stmt::Expr(expr) = statement else {
-        return None;
-    };
-    let Expr::Call(call) = &*expr.value else {
-        return None;
-    };
-    let helper = helpers.get(&helper_named_by(call, class)?)?;
-    let (start, end) = span(statement);
-    // The statement must be alone on its lines: a `;`-joined sibling or a
-    // one-line suite keeps its own text.
-    if !statement_owns_its_lines(source, start, end)
-        || helper
-            .introduces
-            .iter()
-            .any(|local| scope.introduced.contains(local) || contains_word(scope.text, local))
-    {
-        return None;
-    }
-    let mut text = helper.statements(source, call, &scope.bound)?;
-    let lines = source[start..end].matches('\n').count();
-    text.push_str(&"\n".repeat(lines));
-    scope.introduced.extend(helper.introduces.iter().cloned());
-    Some(Edit { start, end, text })
+    let bound = assigned.into_iter().chain(parameter_names(args)).collect();
+    let (start, end) = span(function);
+    let spelled: BTreeSet<&str> = source
+        .get(start..end)
+        .unwrap_or_default()
+        .split(|ch: char| !word_char(ch))
+        .collect();
+    let mut guarded: Vec<(usize, usize)> = Vec::new();
+    // Helper locals already written into this test by this pass.
+    let mut introduced: BTreeSet<&str> = BTreeSet::new();
+    visit_own_statements(body, &mut |statement| {
+        if matches!(
+            statement,
+            Stmt::With(_) | Stmt::AsyncWith(_) | Stmt::Try(_) | Stmt::TryStar(_)
+        ) {
+            guarded.push(span(statement));
+        }
+        let Stmt::Expr(expr) = statement else { return };
+        let Expr::Call(call) = &*expr.value else {
+            return;
+        };
+        let Some(helper) = helpers.named_by(call, class) else {
+            return;
+        };
+        let (start, end) = span(statement);
+        let lines = source[start..end].matches('\n').count();
+        // The lines of a call that spans several follow it, so it must be
+        // alone on them.
+        if (lines > 0 && !statement_owns_its_lines(source, start, end))
+            || helper.introduces.iter().any(|local| {
+                introduced.contains(local.as_str()) || spelled.contains(local.as_str())
+            })
+        {
+            return;
+        }
+        let place = Place {
+            source,
+            bound: &bound,
+            guarded: guarded
+                .iter()
+                .any(|(from, to)| *from <= start && end <= *to),
+        };
+        let Some(mut text) = helpers.statements(helper, call, &place) else {
+            return;
+        };
+        text.push_str(&"\n".repeat(lines));
+        introduced.extend(helper.introduces.iter().map(String::as_str));
+        edits.push(Edit {
+            start,
+            end,
+            text,
+            calls_helpers: helper.calls_helpers,
+        });
+    });
 }
 
 /// The statements of a function's own scope, nested blocks included and
@@ -247,18 +275,20 @@ fn visit_own_statements(body: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
     });
 }
 
-/// Every name a function may bind, its parameters included and nested scopes
-/// counted as its own. `None` when a `match` binds names this does not read.
-fn names_bound_in(args: &ast::Arguments, body: &[Stmt]) -> Option<BTreeSet<String>> {
-    let mut names: BTreeSet<String> = args
-        .posonlyargs
+fn parameter_names(args: &ast::Arguments) -> impl Iterator<Item = String> + '_ {
+    args.posonlyargs
         .iter()
         .chain(&args.args)
         .chain(&args.kwonlyargs)
         .map(|arg| arg.def.arg.to_string())
         .chain(args.vararg.iter().map(|arg| arg.arg.to_string()))
         .chain(args.kwarg.iter().map(|arg| arg.arg.to_string()))
-        .collect();
+}
+
+/// Every name a function's body may bind, nested scopes counted as its own.
+/// `None` when a `match` binds names this does not read.
+fn names_bound_by(body: &[Stmt]) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
     let mut readable = true;
     visit_statements(body, &mut |stmt| {
         match stmt {
@@ -324,19 +354,6 @@ fn on_one_line(text: &str) -> Option<Cow<'_, str>> {
 
 fn word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
-}
-
-fn contains_word(text: &str, word: &str) -> bool {
-    words(text, word).next().is_some()
-}
-
-/// The start of each whole-word `word` in `text`.
-fn words<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
-    text.match_indices(word).filter_map(move |(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + word.len()..].chars().next();
-        (!before.is_some_and(word_char) && !after.is_some_and(word_char)).then_some(at)
-    })
 }
 
 /// Whether `expr`, itself included, holds an expression that `matches`.

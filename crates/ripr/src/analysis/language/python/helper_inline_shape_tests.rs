@@ -243,3 +243,129 @@ fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
         ),
     ])
 }
+
+/// A binding that one helper leaves in the test must not reach the code of
+/// another: the module's `size` is 5 here, and `total(5)` is what runs.
+#[test]
+fn a_kept_binding_does_not_capture_a_name_of_another_helper() -> Result<(), String> {
+    let first = "def first():\n    size = 0\n    assert size == 0\n    assert size < 1\n";
+    let second = "def second(want):\n    assert total(size) == want\n";
+    let helpers = format!("size = 5\n\n\n{first}\n\n{second}");
+    check(&[
+        (
+            &helpers,
+            "def test_total():\n    first()\n    second(False)\n",
+            "first()|assert total(size) == False",
+        ),
+        (
+            &helpers,
+            "def test_total():\n    second(False)\n    first()\n",
+            "assert total(size) == False|first()",
+        ),
+    ])
+}
+
+/// An argument is evaluated before the helper runs, so one that may raise is
+/// neither moved behind an assert nor dropped where the test expects it to.
+#[test]
+fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
+    let late = "def verify(size, item):\n    assert total(size) == False\n    assert item.n == 1\n";
+    let unread = "def verify(size, item):\n    assert total(size) == False\n";
+    let raises = "def test_total():\n    with raises(ValueError):\n        verify(0, Item(-1))\n";
+    check(&[
+        (late, raises, "with raises(ValueError):|verify(0, Item(-1))"),
+        (
+            late,
+            "def test_total():\n    with raises(ValueError):\n        verify(0, [Item(-1)])\n",
+            "with raises(ValueError):|verify(0, [Item(-1)])",
+        ),
+        (
+            late,
+            "def test_total():\n    verify(0, Item(1))\n",
+            "assert total(0) == False; assert Item(1).n == 1",
+        ),
+        (
+            unread,
+            "def test_total():\n    verify(0, Item(1))\n",
+            "verify(0, Item(1))",
+        ),
+        (
+            unread,
+            "def test_total():\n    verify(0, missing)\n",
+            "verify(0, missing)",
+        ),
+        // `reset()` binds the module's `state` again.
+        (
+            "state = 0\n\n\ndef reset():\n    global state\n    state = 1\n\n\ndef verify(size):\n    reset()\n    assert total(size)\n",
+            "def test_total():\n    verify(state)\n",
+            "verify(state)",
+        ),
+    ])
+}
+
+/// `self.verify` is the class's own method only while `self` is its object.
+#[test]
+fn a_method_helper_needs_its_own_object() -> Result<(), String> {
+    let class = "class TestTotal:\n    def verify(self, size, want):\n        assert total(size) == want\n\n";
+    let test = |lines: &str| format!("{class}{lines}");
+    let kept = "self.verify(0, False)";
+    check(&[
+        (
+            "",
+            &test(
+                "    def test_total(self):\n        self = Mock()\n        self.verify(0, False)\n",
+            ),
+            "self = Mock()|self.verify(0, False)",
+        ),
+        (
+            "",
+            &test("    @staticmethod\n    def test_total(self):\n        self.verify(0, False)\n"),
+            kept,
+        ),
+        (
+            &format!("{class}\n"),
+            "class TestTotal(Quiet):\n    def test_total(self):\n        self.verify(0, False)\n",
+            kept,
+        ),
+        (
+            "",
+            &test(
+                "    def setup_method(self):\n        object.__setattr__(self, NAME, print)\n\n    def test_total(self):\n        self.verify(0, False)\n",
+            ),
+            kept,
+        ),
+    ])
+}
+
+#[test]
+fn a_helper_of_several_calls_and_a_folded_number_are_written_whole() -> Result<(), String> {
+    check(&[
+        (
+            &format!("{PLAIN}\n\ndef outer():\n    verify(5, False)\n    verify(0, False)\n"),
+            "def test_total():\n    outer()\n",
+            "assert total(5) == False; assert total(0) == False",
+        ),
+        (
+            "def verify(size, want):\n    out = size\n    assert out.bit_length() == want\n    assert total(size)\n",
+            "def test_total():\n    verify(5, 3)\n",
+            "assert (5).bit_length() == 3; assert total(5)",
+        ),
+        (
+            "def verify(run, size, want):\n    assert run(size) == want\n",
+            "def test_total():\n    verify(total, 0, False)\n",
+            "assert total(0) == False",
+        ),
+        // A chain of bindings keeps all but its last.
+        (
+            "def verify(size, want):\n    out = total(size)\n    text = out[0]\n    assert text == want\n",
+            "def test_total():\n    verify(0, 'a')\n",
+            "out = total(0); assert out[0] == 'a'",
+        ),
+        // The next line's parenthesis is not this name's call.
+        (
+            &format!("{PLAIN}\n\nfrom other import verify\n(1)\n"),
+            "def test_total():\n    verify(0, False)\n",
+            "verify(0, False)",
+        ),
+    ])
+}

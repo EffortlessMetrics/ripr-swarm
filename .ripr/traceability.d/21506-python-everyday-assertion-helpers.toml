@@ -6,6 +6,10 @@ tests = [
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_name_bound_for_the_next_statement_is_folded_into_it",
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_helper_is_read_through_another_helper_and_a_class",
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_call_whose_meaning_would_change_stays_as_written",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_kept_binding_does_not_capture_a_name_of_another_helper",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_argument_that_may_raise_keeps_its_place",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_method_helper_needs_its_own_object",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_helper_of_several_calls_and_a_folded_number_are_written_whole",
 ]
 fixtures = [
   "fixtures/python_assertion_helper_saved_result_exposed",

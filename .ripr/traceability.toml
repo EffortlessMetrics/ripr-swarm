@@ -4783,7 +4783,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/helper_inline_tests.rs::given_the_literals_then_the_rewrite_is_exactly_the_substituted_asserts",
   "crates/ripr/src/analysis/language/python/helper_inline_tests.rs::given_dynamic_name_binding_in_the_file_then_nothing_is_inlined",
   "crates/ripr/src/analysis/language/python/helper_inline_tests.rs::given_a_helper_that_is_not_a_plain_function_then_it_stays_unknown",
-  "crates/ripr/src/analysis/language/python/helper_inline_tests.rs::given_a_call_that_does_not_own_its_lines_then_it_stays_unknown",
+  "crates/ripr/src/analysis/language/python/helper_inline_tests.rs::given_two_calls_on_one_line_then_both_are_read",
   "crates/ripr/src/analysis/language/python/helper_inline_tests.rs::given_an_assert_the_substitution_cannot_prove_then_it_stays_unknown",
   "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_multiline_f_string_replacement_field_then_a_call_inside_it_is_kept",
   "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_text_outside_an_f_string_field_then_a_call_shaped_mention_stays_hidden",
