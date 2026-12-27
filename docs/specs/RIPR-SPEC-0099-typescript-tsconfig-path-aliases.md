@@ -461,8 +461,8 @@ import that no source file answers names the directory's `index`.
   script they run by name. In them a command ripr does not know, a script file
   included, can write anywhere. A bundler, a copy, a redirect or a `tsc` on
   another config counts where its options say it writes, or anywhere when they
-  do not. A script nothing runs counts only when its text names the place or it
-  runs a library bundler. A development server (`vite`, `webpack serve`) writes
+  do not. A script nothing runs counts only when its text names the place, or it
+  runs a library bundler or a file that calls a bundler with an output path. A development server (`vite`, `webpack serve`) writes
   nothing.
 - A package below the workspace root is read through its own `tsconfig.json`
   and `package.json`.

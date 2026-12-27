@@ -67,6 +67,9 @@ const OUTPUTLESS_SUBCOMMANDS: &str =
 const OTHER_PACKAGE_OPTIONS: &str = "--cwd --dir --filter --prefix --recursive --workspace \
     --workspaces -C -F -r -w -ws";
 
+/// How a bundling script file says where it writes.
+const OUTPUT_OPTIONS: [&str; 4] = ["outfile", "outdir", "outDir", "output"];
+
 /// Files a test does not run as code.
 const DATA_EXTENSIONS: &str = "css graphql html json md png scss svg txt wasm yaml yml";
 
@@ -167,11 +170,12 @@ impl BuildScripts {
                             (false, Reach::Anywhere)
                         }
                         // A bundling script counts though nothing runs it.
-                        Effect::Unknown(Some(file)) if !is_build && script.contains("bundle") => {
+                        Effect::Unknown(Some(file)) if !is_build => {
                             named_bundle = script_text(workspace, &join(directory, &file))
                                 .is_some_and(|text| {
                                     names_any(&text, &BUNDLERS.map(|tool| tool.0))
                                         && names_any(&text, &super::BUILD_DIRS)
+                                        && names_any(&text, &OUTPUT_OPTIONS)
                                 });
                             (false, Reach::Anywhere)
                         }
@@ -352,7 +356,7 @@ fn effects(
         } else {
             target
         };
-        let logs = target.starts_with('&') || target.starts_with("/dev/");
+        let logs = matches!(target, "&1" | "&2") || target.starts_with("/dev/");
         if !words[at].starts_with('2') && !logs {
             found.push(writes(literal(target).map_or(Reach::Anywhere, Reach::File)));
         }
@@ -388,7 +392,7 @@ fn effects(
         let own = words.split(|word| *word == "--").next().unwrap_or(words);
         if own.iter().enumerate().any(|(at, word)| {
             let option = word.split('=').next().unwrap_or(word);
-            listed(OTHER_PACKAGE_OPTIONS, option) && (option.len() > 2 || at + 1 < own.len())
+            listed(OTHER_PACKAGE_OPTIONS, option) && (word.len() > 2 || at + 1 < own.len())
         }) {
             found.push(Effect::Unknown(None));
             return found;

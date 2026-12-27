@@ -70,7 +70,7 @@ fn check_scripts(table: &str) -> Result<(), String> {
              ; package.json = {{\"scripts\":{{{scripts}}}}} \
              ; types.json = {{\"compilerOptions\":{{\"outDir\":\"types\"}}}} \
              ; other.json = {{\"compilerOptions\":{{\"outDir\":\"dist\"}}}} \
-             ; bundle.mjs = import {{ build }} from 'esbuild'; build('dist')\n"
+             ; bundle.mjs = import {{ build }} from 'esbuild'; build({{ outfile: 'dist/index.js' }})\n"
         ));
     }
     check(&rows)
@@ -145,11 +145,11 @@ fn a_layout_is_refused_when_another_step_can_write_the_file() -> Result<(), Stri
         INFERRED | OtherBuild build | "build":"tsc && cp -rt dist hand/."
         INFERRED | OtherBuild build | "build":"tsc && esbuild a.ts --outfile=\"dist/index.js\""
         INFERRED | OtherBuild build | "build":"tsc && npm run build --workspaces"
-        INFERRED | OtherBuild build | "build":"tsc && pnpm --filter=web build"
+        INFERRED | OtherBuild build | "build":"tsc && npm run build -w=web"
         INFERRED | OtherBuild build | "build":"tsc && ./scripts/test"
         INFERRED | OtherBuild build | "build":"tsc && bun build a.ts --outfile=dist/index.js"
         INFERRED | OtherBuild build | "build":"tsc && node make.mjs --test"
-        INFERRED | OtherBuild bundle | "build":"tsc","bundle":"node bundle.mjs"
+        INFERRED | OtherBuild package | "build":"tsc","package":"node bundle.mjs"
         INFERRED | OtherBuild test | "build":"tsc","test":"node bundle.mjs && node --test"
         INFERRED | OtherBuild build | "build":"rollup -c","typecheck":"tsc"
         INFERRED | OtherBuild build | "build":"cd packages/a && tsc"
