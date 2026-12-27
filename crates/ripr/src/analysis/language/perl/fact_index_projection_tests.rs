@@ -70,7 +70,7 @@ fn historical_projection_debug(findings: &[crate::domain::Finding]) -> String {
 /// differ only by these lines (#17207). A `Some` value, and a same-named line
 /// owned by another struct (for example `Finding.static_limit_kind`, which
 /// predates the recording), stay observable.
-const LATER_ABSENT_FIELDS: [(&str, &str); 4] = [
+const LATER_ABSENT_FIELDS: [(&str, &str); 5] = [
     // #14965 (#15702): a producer-owned category on each stage.
     ("StageEvidence", "static_limit_kind: None,"),
     // #15420 (#16015): the old condition of a whole old line.
@@ -79,6 +79,8 @@ const LATER_ABSENT_FIELDS: [(&str, &str); 4] = [
     ("Finding", "superseded_alignment_reason: None,"),
     // #15335 (#16531): the old-file line of a removal finding.
     ("Finding", "base_line: None,"),
+    // #18014: the old path of a removal finding in a renamed file.
+    ("Finding", "base_file: None,"),
 ];
 
 // Ignore later default metadata while retaining the original projection bytes.
@@ -595,6 +597,7 @@ fn historical_projection_keeps_set_later_fields_observable() -> Result<(), Strin
             &finding.ripr.reveal.discriminate,
         ];
         finding.base_line.is_none()
+            && finding.base_file.is_none()
             && finding.superseded_alignment_reason.is_none()
             && finding.probe.before_condition.is_none()
             && stages.iter().all(|stage| stage.static_limit_kind.is_none())
@@ -603,6 +606,7 @@ fn historical_projection_keeps_set_later_fields_observable() -> Result<(), Strin
     assert!(baseline.contains("static_limit_kind: None,"));
     for field in [
         "base_line",
+        "base_file",
         "superseded_alignment_reason",
         "before_condition",
         "static_limit_kind",
@@ -611,6 +615,7 @@ fn historical_projection_keeps_set_later_fields_observable() -> Result<(), Strin
         let target = changed.first_mut().ok_or("expected a finding")?;
         match field {
             "base_line" => target.base_line = Some(first.probe.location.line),
+            "base_file" => target.base_file = Some(first.probe.location.file.clone()),
             "superseded_alignment_reason" => {
                 target.superseded_alignment_reason = Some("replaced".to_string())
             }
