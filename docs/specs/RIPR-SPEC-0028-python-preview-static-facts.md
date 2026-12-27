@@ -2078,7 +2078,8 @@ Such rows are not taken for every call when another test runs the owner in a
 way they do not show (#21949): a caller that a test with a strong assertion calls,
 a test helper module that such a test uses, a test that names the owner without
 calling it there (`run = pick`), or a setup hook, a fixture or other code outside
-the test functions that names the owner. A changed line the rows never reach then keeps the oracle's verdict.
+the test functions that names the owner. A changed line the rows never reach then
+keeps the oracle's verdict.
 When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in

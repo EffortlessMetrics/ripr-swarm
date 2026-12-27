@@ -775,6 +775,13 @@ fn a_table_is_not_every_call_beside_a_helper_imported_by_its_bare_name() -> Resu
             "weakly_exposed",
         ),
         (
+            "a source module that never calls the function",
+            "from label import tag",
+            "def test_tag():\n    assert tag() == \"tag\"\n",
+            vec![("label.py", "def tag():\n    return \"tag\"\n")],
+            "weakly_exposed",
+        ),
+        (
             "not in the tree",
             "import helpers",
             by_module,
@@ -789,6 +796,33 @@ fn a_table_is_not_every_call_beside_a_helper_imported_by_its_bare_name() -> Resu
             "        return \"large\"",
             &tests,
             &files,
+        )?;
+        assert_eq!(class(&found), expected, "{name}");
+    }
+    Ok(())
+}
+
+/// The function's own module, imported by its bare name from the project root,
+/// is not test support: the input that tells the two divisors apart is still
+/// missing. A module beside the tests that shadows a standard one is.
+#[test]
+fn the_functions_own_module_is_no_helper_for_a_changed_divisor() -> Result<(), String> {
+    let source = "def pick(days):\n    return round(days / 30.4)\n";
+    let tests = "import math\n\n\ndef test_pick():\n    assert pick(31) == 1\n";
+    for (name, others, expected) in [
+        ("no helper", &[][..], "weakly_exposed"),
+        (
+            "a shadowed module",
+            &[("tests/math.py", "VALUE = 1\n")][..],
+            "exposed",
+        ),
+    ] {
+        let found = finding_beside(
+            source,
+            "    return round(days / 30.5)",
+            "    return round(days / 30.4)",
+            tests,
+            others,
         )?;
         assert_eq!(class(&found), expected, "{name}");
     }
