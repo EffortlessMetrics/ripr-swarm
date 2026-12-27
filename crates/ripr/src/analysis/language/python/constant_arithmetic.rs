@@ -380,9 +380,11 @@ pub(super) fn owner_paths_enumerated(
 /// - the callable-form `raises` (`pytest.raises(TypeError, months, "a")`),
 ///   whose call the rows hold;
 /// - a call of another function of the owner's module that cannot lead back to
-///   the owner (`ModuleReach`), which no test hands on as a value either, so a file may test several functions;
-/// - no test of another file binds the owner or its module, or imports a module
-///   that leads to it (`unread_test_may_reach_owner`).
+///   the owner (`ModuleReach`), so a file may test several functions; one that
+///   can is refused as a value too (`apply(cap, 9)`);
+/// - no test of another file binds the owner, its module or a name of it that
+///   may lead to the owner, or imports a module that leads to it
+///   (`unread_test_may_reach_owner`).
 pub(super) fn owner_calls_all_read(
     owner: &PythonOwner,
     owner_source: Option<&str>,

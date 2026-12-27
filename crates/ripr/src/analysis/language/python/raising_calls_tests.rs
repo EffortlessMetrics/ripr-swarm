@@ -343,7 +343,7 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
 #[test]
 fn a_function_that_leads_to_the_owner_keeps_credit_as_a_value() -> Result<(), String> {
     let owner = format!(
-        "\"\"\"Sizes, and limit.\"\"\"\n{GUARDED}\n\ndef other(size):\n    return size_of(size, 5)\n\n\ndef run(step, size):\n    return step(size)\n\n\nLIMIT = 4\n"
+        "\"\"\"size_of keeps to LIMIT.\"\"\"\n__all__ = ['size_of', 'other', 'LIMIT']\n\n\n{GUARDED}\n\ndef other(size):\n    return size_of(size, 5)\n\n\ndef run(step, size):\n    return step(size)\n\n\nLIMIT = 4\n"
     );
     let raises = "    with pytest.raises(TypeError):\n        size_of('a', 5)\n";
     for (more, class) in [

@@ -94,10 +94,12 @@ bind:
   ahead of it would let the call reach the line. A call is set aside only when
   the tests give the owner no input the rows do not show, and every related
   call, whatever its assertion, is excluded or raises first: a helper, an alias, a
-  fixture or `map(clamp, ...)` in the test file keeps the existing verdict, and
-  so does a test in another file that imports the owner's module or one whose
-  module-level imports lead to it. A path in another file that no such import
-  shows (an import inside a function, a fixture of another `conftest.py`, an
+  fixture, `map(clamp, ...)` or `apply(cap, 9)`, where `cap` calls the owner,
+  in the test file keeps the existing verdict, and so does a test in another
+  file that imports the owner's module itself, a name of it that may lead to
+  the owner, or a module whose module-level imports lead to it. A path in
+  another file that no such import shows (an import inside a function or a
+  `try`, a fixture of another `conftest.py`, an
   inherited test method, `pytest.importorskip`) is not seen: the finding then
   reads as it does without the raising call, as every reading of this rule does
   (#22016).
