@@ -235,7 +235,8 @@ fn a_patched_owner_asserted_through_its_stand_in_is_not_credited() -> Result<(),
     Ok(())
 }
 
-const OWNER: &str = "def tax_for(amount, region):\n    return amount * 3\n";
+const OWNER: &str =
+    "def tax_for(amount, region):\n    return amount * 3\n    return rate_for(region)\n";
 const MOCK_TEST: &str = "def test_tax_for_with_mock(monkeypatch):\n    monkeypatch.setattr(\"src.subject.rate_for\", lambda r: other(r))\n    assert tax_for(10, \"x\") == 30\n";
 const PLAIN_TEST: &str = "def test_tax_for_plain():\n    assert tax_for(10, \"x\") == 30\n";
 
@@ -363,7 +364,7 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
         "    base = amount * 3\n    obj = base\n    [a] = obj\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    x = (*(obj),)\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    for item in [] or obj:\n        pass\n    return rate_for(region)\n",
-        "    base = amount * 3\n    obj = base\n    raise obj\n",
+        "    base = amount * 3\n    obj = base\n    raise obj\n    return rate_for(region)\n",
         // Unpacking, `yield from`, star, `with` and `await` run protocols.
         "    base = amount * 3\n    obj = base\n    a, b = obj\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    yield from obj\n",
@@ -476,6 +477,7 @@ fn callee_patch_limit(
         owner,
         super::approx_band::PythonBandSource {
             text: source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,

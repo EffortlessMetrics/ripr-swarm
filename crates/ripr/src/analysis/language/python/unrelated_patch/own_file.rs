@@ -4,9 +4,13 @@
 //! another file and `surcharge` calls `config.rate`. The owner's file never
 //! names `config`, so comparing names cannot see that. This read credits an
 //! owner only when nothing in it, or in the functions of its file that it
-//! names, can leave the file: a call must be of such a function or of a
-//! builtin. An attribute, an imported name, a decorator, a `with`, a nested
-//! definition and any other shape refuse.
+//! names, can leave the file: a call must be of such a function, of a
+//! builtin or of a method the built-in values have. Any other attribute, an
+//! imported name, a decorator, a `with`, a nested definition and any other
+//! shape refuse.
+//!
+//! The names those functions read are then every module attribute a patch
+//! could change under the owner (#21999).
 //!
 //! Builtins and operators also run code a value brings along: `map(fs, [x])`
 //! calls `fs`, and `t[x]` calls `t.__getitem__`. So every value must start as
@@ -69,18 +73,114 @@ const BUILTINS: &[&str] = &[
     "zip",
 ];
 
-/// Whether `owner`, a function at the top level of `source`, runs only code
-/// written in `source` and builtins, on values the file itself writes. A test
-/// file that assigns one of the file's names from outside refuses.
-pub(super) fn stays_in_own_file(owner: &PythonOwner, source: &str, test: &PythonTest) -> bool {
+/// Methods of strings, numbers and the built-in containers that run no code
+/// but that of their arguments. `format`, `format_map` and `encode` are left
+/// out: a format field can walk attributes and a codec can be registered.
+const VALUE_METHODS: &[&str] = &[
+    "add",
+    "append",
+    "capitalize",
+    "casefold",
+    "copy",
+    "count",
+    "difference",
+    "discard",
+    "endswith",
+    "extend",
+    "find",
+    "get",
+    "index",
+    "insert",
+    "intersection",
+    "is_integer",
+    "isalnum",
+    "isalpha",
+    "isdecimal",
+    "isdigit",
+    "isidentifier",
+    "islower",
+    "isnumeric",
+    "isspace",
+    "istitle",
+    "isupper",
+    "items",
+    "join",
+    "keys",
+    "ljust",
+    "lower",
+    "lstrip",
+    "partition",
+    "pop",
+    "remove",
+    "removeprefix",
+    "removesuffix",
+    "replace",
+    "rfind",
+    "rindex",
+    "rjust",
+    "rpartition",
+    "rsplit",
+    "rstrip",
+    "setdefault",
+    "sort",
+    "split",
+    "splitlines",
+    "startswith",
+    "strip",
+    "swapcase",
+    "title",
+    "union",
+    "update",
+    "upper",
+    "values",
+    "zfill",
+];
+
+/// Every name that `owner` and the functions it runs read, before and after
+/// the edit. `None` when any of them may run code outside its file, or when
+/// the version before the edit is not known.
+pub(super) fn names_run(
+    owner: &PythonOwner,
+    source: &str,
+    old_source: Option<&str>,
+    test: &PythonTest,
+) -> Option<BTreeSet<String>> {
+    let mut names = names_read(owner, source, test)?;
+    if !names.contains(&owner.name) {
+        return None;
+    }
+    names.extend(names_read(owner, old_source?, test)?);
+    Some(names)
+}
+
+/// The names `owner`, a function at the top level of `source`, and the
+/// functions it runs read, when they run only code written in `source` and
+/// builtins, on values the file itself writes. Empty when `source` binds
+/// nothing by the owner's name. A test file that assigns one of the file's
+/// names from outside refuses.
+fn names_read(owner: &PythonOwner, source: &str, test: &PythonTest) -> Option<BTreeSet<String>> {
     let Ok(ast::Mod::Module(module)) = parse_module_result(&owner.file, source) else {
-        return false;
+        return None;
     };
     let assigned = &test.constant_rebinding.attributes;
-    File::read(&module.body).is_some_and(|file| {
-        !assigned.iter().any(|name| file.bound.contains_key(name))
-            && file.function_stays(&owner.name, &mut BTreeSet::new())
+    let file = File::read(&module.body)?;
+    let mut run = Run::default();
+    if !file.bound.contains_key(&owner.name) {
+        return Some(run.names);
+    }
+    (!assigned.iter().any(|name| file.bound.contains_key(name))
+        && file.function_stays(&owner.name, &mut run))
+    .then(|| {
+        run.names.append(&mut run.functions);
+        run.names
     })
+}
+
+/// What a walk from the owner has met.
+#[derive(Default)]
+struct Run {
+    functions: BTreeSet<String>,
+    names: BTreeSet<String>,
 }
 
 /// Whether the test's body calls `owner` by its name, and only with literals:
@@ -231,8 +331,8 @@ impl<'a> File<'a> {
         (!opaque).then_some(file)
     }
 
-    fn function_stays(&self, name: &str, seen: &mut BTreeSet<String>) -> bool {
-        if !seen.insert(name.to_owned()) {
+    fn function_stays(&self, name: &str, run: &mut Run) -> bool {
+        if !run.functions.insert(name.to_owned()) {
             return true;
         }
         let Some(function) = self.functions.get(name) else {
@@ -276,38 +376,36 @@ impl<'a> File<'a> {
             }
             exprs.push(expr.clone());
         });
-        stays
-            && exprs
-                .iter()
-                .all(|expr| self.expr_stays(expr, &locals, seen))
+        stays && exprs.iter().all(|expr| self.expr_stays(expr, &locals, run))
     }
 
     /// Whether this one node keeps to the file; the walk visits its parts.
-    fn expr_stays(
-        &self,
-        expr: &Expr,
-        locals: &BTreeSet<String>,
-        seen: &mut BTreeSet<String>,
-    ) -> bool {
+    fn expr_stays(&self, expr: &Expr, locals: &BTreeSet<String>, run: &mut Run) -> bool {
         match expr {
             Expr::Call(call) => match call.func.as_ref() {
                 Expr::Name(func) => {
                     let name = func.id.as_str();
                     self.functions.contains_key(name) || self.is_builtin(name)
                 }
+                // The walk reads the method's name and its receiver next.
+                Expr::Attribute(_) => true,
                 _ => false,
             },
             Expr::Name(node) if node.ctx == ExprContext::Load => {
                 let name = node.id.as_str();
+                run.names.insert(name.to_owned());
                 if self.functions.contains_key(name) {
-                    return self.function_stays(name, seen);
+                    return self.function_stays(name, run);
                 }
                 locals.contains(name)
                     || (self.constants.contains(name) && self.bound.get(name) == Some(&1))
                     || self.is_builtin(name)
             }
             Expr::Lambda(node) => defaults(&node.args).all(is_literal),
-            Expr::Attribute(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
+            Expr::Attribute(node) => {
+                node.ctx == ExprContext::Load && VALUE_METHODS.contains(&node.attr.as_str())
+            }
+            Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
             _ => true,
         }
     }

@@ -67,6 +67,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod chained_comparison;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -317,14 +318,28 @@ pub(super) fn python_boundary_evidence(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
-    let mut evidence = boundary_evidence_from_test_calls(
-        line_text,
-        old_line_text,
-        owner,
-        owner_source,
-        related_candidates,
-        focus,
-    )?;
+    let read = |moved_end| {
+        boundary_evidence_from_test_calls(
+            line_text,
+            old_line_text,
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+            moved_end,
+        )
+    };
+    let mut evidence = read(None)?;
+    // One end of a range check moved: a call shown to sit on that end is a
+    // witness. Any other answer keeps the reading above (#21999).
+    if evidence.activation == BoundaryActivation::UnplacedOperand
+        && let Some(moved_end) =
+            old_line_text.and_then(|old| chained_comparison::MovedEnd::read(old, line_text))
+        && let Some(placed) = read(Some(&moved_end))
+            .filter(|placed| placed.activation == BoundaryActivation::Observed)
+    {
+        evidence = placed;
+    }
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
     // file calling it back) can meet the boundary with an argument no test
@@ -359,6 +374,7 @@ fn boundary_evidence_from_test_calls(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    moved_end: Option<&chained_comparison::MovedEnd>,
 ) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
     if let Some(source) = owner_source
@@ -401,7 +417,7 @@ fn boundary_evidence_from_test_calls(
     let operands = match operators.as_slice() {
         [(start, len)] if equality_gate => comparison_operands(&condition, *start, *len),
         [(start, len)] => simple_comparison_operands(&condition, *start, *len),
-        _ => None,
+        _ => moved_end.map(chained_comparison::MovedEnd::operands),
     };
     // The comparison itself changed (`n == 11` -> `n == 10`, `tag[:4] !=
     // "musl"` -> `tag[:3] != "mus"`): a call is a witness only when the old
@@ -534,6 +550,8 @@ fn boundary_evidence_from_test_calls(
             }))
         .then_some(walk)
     });
+    // Parameters of a range check that only `int(..)` or `float(..)` rebinds.
+    let mut coerced: Vec<String> = Vec::new();
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
@@ -550,6 +568,11 @@ fn boundary_evidence_from_test_calls(
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
+            .chain(
+                moved_end
+                    .iter()
+                    .flat_map(|moved_end| moved_end.operand_pairs()),
+            )
         {
             let small_bound = static_operand(other, &constants)
                 .and_then(|value| value.parse::<f64>().ok())
@@ -560,6 +583,12 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|parameter| parameter.name == operand)
                 && name_rebound_in_owner(source, owner, operand)
+                && !(moved_end.is_some()
+                    && chained_comparison::integer_kept_by_rebinding(source, owner, operand)
+                    && {
+                        coerced.push(operand.to_owned());
+                        true
+                    })
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
                 && (split_off_boundary
@@ -963,12 +992,17 @@ fn boundary_evidence_from_test_calls(
         }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
-        let placed_new = left_candidates.iter().find_map(|left_value| {
-            right_candidates
-                .iter()
-                .find(|right_value| literals_equal(left_value, right_value) == Some(true))
-                .map(|right_value| (left_value, right_value))
-        });
+        let on_moved_end =
+            moved_end.is_none_or(|moved_end| moved_end.placed_by(row, &constants, &coerced));
+        let placed_new = left_candidates
+            .iter()
+            .filter(|_| on_moved_end)
+            .find_map(|left_value| {
+                right_candidates
+                    .iter()
+                    .find(|right_value| literals_equal(left_value, right_value) == Some(true))
+                    .map(|right_value| (left_value, right_value))
+            });
         let old_values = old_equality_operands
             .as_ref()
             .and_then(|(old_left, old_right)| {

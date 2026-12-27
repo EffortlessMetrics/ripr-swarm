@@ -1,0 +1,272 @@
+//! #21999: a test that patches another function says nothing about the changed
+//! one, and a test on the moved end of a range check notices the move.
+
+#![cfg(feature = "lang-python")]
+
+use ripr::app::check_workspace_with_config;
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, Mode, OutputFormat, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `CHECK` is the changed line; `suffix` is run by the changed function and
+/// `greet` is not.
+const MODULE: &str = "def greet():\n    return \"hi\"\n\n\ndef suffix():\n    return \"th\"\n\n\ndef words(value, low=0, high=10):\n    CHECK\n        return str(value)\n    return str(value) + suffix()\n";
+const PLAIN: (&str, &str) = ("if not value < 10:", "if not value <= 10:");
+const RANGE: (&str, &str) = ("if not 0 <= value < 10:", "if not 0 <= value <= 10:");
+
+/// The class and limit of the one finding for `edit` under `tests`.
+fn read(module: &str, edit: (&str, &str), tests: &[&str]) -> Result<(String, String), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-py-patch-of-another-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    let root = &scratch.0;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| error.to_string())
+    };
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    write("ripr.toml", "[languages]\nenabled = ['python']\n")?;
+    write("demo.py", &module.replace("CHECK", edit.1))?;
+    for (index, body) in tests.iter().enumerate() {
+        write(
+            &format!("tests/test_{index}.py"),
+            &format!("import demo\nimport pytest\nfrom unittest.mock import patch\n\n\n{body}"),
+        )?;
+    }
+    let at = module
+        .lines()
+        .position(|line| line.trim() == "CHECK")
+        .ok_or("premise: the module has the changed line")?
+        + 1;
+    write(
+        "change.diff",
+        &format!(
+            "diff --git a/demo.py b/demo.py\n--- a/demo.py\n+++ b/demo.py\n@@ -{at} +{at} @@\n-    {}\n+    {}\n",
+            edit.0, edit.1
+        ),
+    )?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: root.clone(),
+            diff_file: Some(root.join("change.diff")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let findings = json["findings"].as_array().ok_or("missing findings")?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("premise: one finding, got {json}"));
+    };
+    let text = |key: &str| finding[key].as_str().unwrap_or_default().to_owned();
+    Ok((text("classification"), text("static_limit_kind")))
+}
+
+fn expect(
+    module: &str,
+    edit: (&str, &str),
+    tests: &[&str],
+    class: &str,
+    limit: &str,
+) -> Result<(), String> {
+    let found = read(module, edit, tests)?;
+    if found == (class.to_owned(), limit.to_owned()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected {class} {limit:?}, got {found:?} for {edit:?} {tests:#?}"
+        ))
+    }
+}
+
+const ON_THE_END: &str = "def test_words():\n    assert demo.words(10) == \"10\"\n";
+
+#[test]
+fn a_test_that_patches_another_function_still_checks_the_changed_one() -> Result<(), String> {
+    for patch in [
+        "monkeypatch.setattr(demo, \"greet\", lambda: \"yo\")",
+        "monkeypatch.setattr(\"demo.greet\", lambda: \"yo\")",
+        "patch.object(demo, \"greet\", return_value=\"yo\").start()",
+        "patch(\"demo.greet\", return_value=\"yo\").start()",
+    ] {
+        let on = format!(
+            "def test_greet(monkeypatch):\n    {patch}\n    assert demo.words(10) == \"10\"\n"
+        );
+        let off = on.replace("words(10) == \"10\"", "words(1) == \"1th\"");
+        for edit in [PLAIN, RANGE] {
+            expect(MODULE, edit, &[&on], "exposed", "")?;
+            // It is read like any other test, so an input off the boundary
+            // is a gap and no longer an analysis limit.
+            expect(MODULE, edit, &[&off], "weakly_exposed", "")?;
+            expect(MODULE, edit, &[ON_THE_END, &off], "exposed", "")?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_patches_what_the_changed_function_runs_is_not_credited() -> Result<(), String> {
+    for name in ["words", "suffix", "str"] {
+        for patch in [
+            format!("monkeypatch.setattr(demo, \"{name}\", lambda *a: \"10\", raising=False)"),
+            format!("monkeypatch.setattr(\"demo.{name}\", lambda *a: \"10\", raising=False)"),
+            format!("patch.object(demo, \"{name}\", lambda *a: \"10\", create=True).start()"),
+            format!("patch(\"demo.{name}\", lambda *a: \"10\", create=True).start()"),
+        ] {
+            let test = format!(
+                "def test_words(monkeypatch):\n    {patch}\n    assert demo.words(10) == \"10\"\n"
+            );
+            for edit in [PLAIN, RANGE] {
+                let (class, _) = read(MODULE, edit, &[&test])?;
+                if class == "exposed" {
+                    return Err(format!("credited {edit:?} for {test}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_call_on_the_moved_end_notices_a_moved_range() -> Result<(), String> {
+    let test = |call: &str, result: &str| {
+        format!("def test_words():\n    assert demo.words({call}) == \"{result}\"\n")
+    };
+    for (edit, call, result, class) in [
+        (RANGE, "10", "10", "exposed"),
+        (RANGE, "9", "9th", "weakly_exposed"),
+        (RANGE, "11", "11", "weakly_exposed"),
+        (RANGE, "0", "0th", "weakly_exposed"),
+        (
+            ("if not 0 <= value < 10:", "if not 0 < value < 10:"),
+            "0",
+            "0th",
+            "exposed",
+        ),
+        (
+            ("if not 0 <= value < 10:", "if not 0 < value < 10:"),
+            "10",
+            "10",
+            "weakly_exposed",
+        ),
+        (
+            (
+                "if not low <= value < high:",
+                "if not low <= value <= high:",
+            ),
+            "10",
+            "10",
+            "exposed",
+        ),
+        (
+            (
+                "if not low <= value < high:",
+                "if not low <= value <= high:",
+            ),
+            "4, high=4",
+            "4",
+            "exposed",
+        ),
+        // On the moved end, but the other end already decided.
+        (
+            (
+                "if not low <= value < high:",
+                "if not low <= value <= high:",
+            ),
+            "10, 11",
+            "10",
+            "weakly_exposed",
+        ),
+        (
+            (
+                "if not 0 <= value and value < 10:",
+                "if not 0 <= value and value <= 10:",
+            ),
+            "10",
+            "10th",
+            "weakly_exposed",
+        ),
+        (
+            (
+                "if 0 <= value and value < 10:",
+                "if 0 <= value and value <= 10:",
+            ),
+            "10",
+            "10th",
+            "exposed",
+        ),
+        (
+            (
+                "if 0 <= value or value < 10:",
+                "if 0 <= value or value <= 10:",
+            ),
+            "10",
+            "10",
+            "weakly_exposed",
+        ),
+    ] {
+        expect(MODULE, edit, &[&test(call, result)], class, "")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_converted_argument_keeps_its_place_and_any_other_rebinding_does_not() -> Result<(), String> {
+    let module = |step: &str| MODULE.replace("    CHECK\n", &format!("{step}    CHECK\n"));
+    let converted =
+        "    try:\n        value = int(value)\n    except ValueError:\n        return \"\"\n";
+    expect(&module(converted), RANGE, &[ON_THE_END], "exposed", "")?;
+    // A text or a fraction is not known to be 10 at the comparison.
+    for call in ["\"10\"", "10.5"] {
+        let test = format!("def test_words():\n    assert demo.words({call}) == \"10\"\n");
+        expect(&module(converted), RANGE, &[&test], "weakly_exposed", "")?;
+    }
+    for step in [
+        "    value = value - 1\n",
+        "    value -= 1\n",
+        "    value = int(value) - 1\n",
+    ] {
+        expect(&module(step), RANGE, &[ON_THE_END], "weakly_exposed", "")?;
+    }
+    Ok(())
+}
+
+/// The old line ran the patched function, which answers here what the new line
+/// answers: both versions pass.
+#[test]
+fn a_patch_that_hides_the_edit_is_not_credited() -> Result<(), String> {
+    let module = "def suffix():\n    return \"st\"\n\n\ndef words(value):\n    if value:\n    CHECK\n    return \"\"\n";
+    let edit = ("    return suffix()", "    return \"th\"");
+    let test = |name: &str| {
+        format!(
+            "def test_words(monkeypatch):\n    monkeypatch.setattr(demo, \"{name}\", lambda: \"th\", raising=False)\n    assert demo.words(1) == \"th\"\n"
+        )
+    };
+    expect(module, edit, &[&test("other")], "exposed", "")?;
+    expect(
+        module,
+        edit,
+        &[&test("suffix")],
+        "static_unknown",
+        "mocked_module",
+    )
+}

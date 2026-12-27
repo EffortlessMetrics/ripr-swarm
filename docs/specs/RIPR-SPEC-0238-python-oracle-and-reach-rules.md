@@ -2068,6 +2068,16 @@ mutant calibrates the rule; ripr reports only the static shape.
     unconditional `return`, `raise`, `break`, `continue` or test-framework
     skip or fail. Any other condition is not evaluated, so a branch that
     may run keeps its call (#19737, `python_dead_branch_boundary_row`).
+    When one end of a range check moves between its inclusive and exclusive
+    form (`0 <= n < 10` -> `0 <= n <= 10`, or the same comparisons joined by
+    `and`, under any number of `not`), a call is on the boundary when that
+    comparison's operands are equal and every other comparison holds: the two
+    versions then answer differently. Operands are bare names and numbers.
+    A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
+    integer a call passes. This reading only credits: with no such call the
+    line keeps the answer that several comparisons leave the missed boundary
+    unknown, and so does any other edit of the condition (`or`, a moved
+    number, two changed operators) (#21999).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the

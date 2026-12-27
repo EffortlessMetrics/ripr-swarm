@@ -84,6 +84,7 @@ fn limit_in(
         owner,
         super::approx_band::PythonBandSource {
             text: &owner_source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,

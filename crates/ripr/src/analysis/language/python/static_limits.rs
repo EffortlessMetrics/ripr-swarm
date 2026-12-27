@@ -409,7 +409,12 @@ pub(super) fn static_limit_for_focused_change(
             ) => {}
             // A patch of a name the owner cannot reach substitutes
             // nothing the test pins for this owner (#9098).
-            None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
+            None if unrelated_literal_patch(
+                candidate.test,
+                owner,
+                owner_source,
+                source.old_text,
+            ) => {}
             None => mocked = true,
         }
     }
