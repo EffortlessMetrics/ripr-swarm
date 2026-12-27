@@ -17,6 +17,7 @@ use crate::domain::{
     RelatedTest, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
     StaticLimitKind, StopReason, Summary, SymbolId, ValueContext,
 };
+use crate::output::next_step::reconcile_next_step;
 use crate::output::suppressions::SuppressionKind;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -3387,7 +3388,7 @@ fn sarif_lowers_infection_unknown_without_established_reach_to_note() -> Result<
 #[test]
 fn sarif_inlines_not_credited_reason_in_message_and_action() -> Result<(), String> {
     use crate::domain::{ExposureClass, ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_NOT_CREDITED_PREFIX};
-    use crate::output::next_step::{reconcile_next_step, self_contained_next_step};
+    use crate::output::next_step::self_contained_next_step;
     const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
     const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
     let mut output = sample_output();

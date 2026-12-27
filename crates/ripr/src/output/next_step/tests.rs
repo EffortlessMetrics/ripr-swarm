@@ -656,3 +656,38 @@ fn self_contained_next_step_leaves_unrelated_findings_unchanged() {
         reconcile_next_step(&finding)
     );
 }
+
+#[test]
+fn self_contained_next_step_keeps_colon_inside_refusal_reason() {
+    const ALWAYS_FAILING_STEP: &str = "ripr did not credit the `assert_eq!` in t at tests/t.rs:3; the \"not credited\" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right.";
+    const REASON: &str = "the test holds `panic!(\"setup: missing fixture\")` before the assertion, so it fails on every run";
+    let mut finding = not_credited_refusal_finding();
+    finding.recommended_next_step = Some(ALWAYS_FAILING_STEP.to_string());
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in t at tests/t.rs:3: {REASON}")
+    )];
+    let step = self_contained_next_step(&finding);
+    assert!(step.contains("setup: missing fixture"), "{step}");
+    assert!(step.contains("panic!"), "{step}");
+    assert!(!step.contains("note says why"), "{step}");
+    assert!(
+        !step.contains(".."),
+        "must not double the sentence-ending period: {step}"
+    );
+}
+
+#[test]
+fn self_contained_next_step_trims_trailing_period_before_inlining() {
+    const REASON: &str = "the assertion is inside an ignored test.";
+    let mut finding = not_credited_refusal_finding();
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in fees at src/lib.rs:10: {REASON}")
+    )];
+    let step = self_contained_next_step(&finding);
+    assert!(step.contains("; the assertion is inside an ignored test."), "{step}");
+    assert!(!step.contains("test.."), "{step}");
+}

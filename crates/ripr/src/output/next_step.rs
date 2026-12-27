@@ -10,7 +10,7 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
-use crate::domain::{ExposureClass, Finding};
+use crate::domain::{ExposureClass, Finding, ASSERTION_NOT_CREDITED_PREFIX};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
 use crate::output::preview_actionability::preview_actionability_for;
 
@@ -37,19 +37,40 @@ fn inline_not_credited_note_reference(step: String, finding: &Finding) -> String
     }
     let referrer_with_period = format!("; {NOT_CREDITED_NOTE_REFERRER}.");
     let referrer_without_period = format!("; {NOT_CREDITED_NOTE_REFERRER}");
-    let Some(reason) = crate::domain::assertion_not_credited_reason(&finding.evidence) else {
+    let Some(collapsed) = not_credited_reason_for_machine_surfaces(&finding.evidence) else {
         return step
             .replace(&referrer_with_period, ".")
             .replace(&referrer_without_period, "");
     };
-    let collapsed = reason.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return step
             .replace(&referrer_with_period, ".")
             .replace(&referrer_without_period, "");
     }
-    step.replace(&referrer_with_period, &format!("; {collapsed}."))
+    let replacement = format!("; {collapsed}.");
+    step.replace(&referrer_with_period, &replacement)
         .replace(&referrer_without_period, &format!("; {collapsed}"))
+}
+
+/// Full refusal reason for machine surfaces (#21856).
+///
+/// Classifier evidence is `{PREFIX}{location}: {reason}` where `location`
+/// ends with `path:line` (no space after `:`). Split on the first `": "`
+/// so a reason that contains `": "` (for example inside `panic!("a: b")`) is
+/// not truncated the way [`crate::domain::assertion_not_credited_reason`]'s
+/// last-split read-back is.
+fn not_credited_reason_for_machine_surfaces(evidence: &[String]) -> Option<String> {
+    let entry = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(ASSERTION_NOT_CREDITED_PREFIX))?;
+    let entry = entry.trim();
+    let (_, reason) = entry.split_once(": ")?;
+    let collapsed = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = collapsed.trim_end_matches('.').trim();
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.to_string())
 }
 
 /// Return the reconciled next-step string for `finding`.
