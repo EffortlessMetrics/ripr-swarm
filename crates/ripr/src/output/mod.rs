@@ -89,6 +89,7 @@ pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
 pub(crate) mod refusal;
 pub(crate) mod related_test_miss;
+pub(crate) mod related_test_window;
 pub(crate) mod render;
 pub(crate) mod repo_exposure;
 #[cfg(test)]

@@ -15,6 +15,7 @@ use crate::analysis::language::python::module_constants::{
 };
 use crate::analysis::language::python::sink_alignment::pattern_binds_name;
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 /// What an inserted body changes that a test can read.
@@ -25,6 +26,9 @@ pub(super) struct Shown {
     /// Attributes left changed on an object the caller may hold
     /// (`self.total = 0`), which only a test that reads one of them sees.
     pub(super) attributes: BTreeSet<String>,
+    /// An assertion the body adds, or one that reads a changed value. It shows
+    /// when it does not hold.
+    pub(super) asserts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +45,8 @@ struct Flow<'a> {
     source: &'a str,
     /// The function's own names: a method called on one of them changes it.
     own: &'a BTreeSet<String>,
+    /// An assertion the body adds, or one that reads a changed value.
+    asserts: &'a Cell<bool>,
     changed: BTreeSet<Place>,
     /// Changed on a path that has left the function. Only an attribute of it
     /// can still show, or what a `finally` reads.
@@ -97,9 +103,11 @@ pub(super) fn shown(
     body: &[Stmt],
     after: &[After<'_>],
 ) -> Shown {
+    let asserts = Cell::new(false);
     let mut flow = Flow {
         source,
         own,
+        asserts: &asserts,
         changed: BTreeSet::new(),
         left: BTreeSet::new(),
         caught: BTreeSet::new(),
@@ -120,6 +128,7 @@ pub(super) fn shown(
     Shown {
         result: flow.result,
         attributes,
+        asserts: asserts.get(),
     }
 }
 
@@ -379,7 +388,8 @@ impl Flow<'_> {
                 return;
             }
             match stmt {
-                Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_) => self.result = true,
+                Stmt::Return(_) | Stmt::Raise(_) => self.result = true,
+                Stmt::Assert(_) => self.asserts.set(true),
                 Stmt::Assign(assign) => {
                     for target in &assign.targets {
                         self.bind(target, true);
@@ -519,6 +529,11 @@ impl Flow<'_> {
                 Stmt::AugAssign(assign) => {
                     if self.reads_expr(&assign.value) || self.reads_key(&assign.target) {
                         self.bind(&assign.target, true);
+                    }
+                }
+                Stmt::Assert(_) => {
+                    if self.reads_all(std::slice::from_ref(stmt)) {
+                        self.asserts.set(true);
                     }
                 }
                 Stmt::Delete(delete) => {

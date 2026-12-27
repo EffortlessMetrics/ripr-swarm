@@ -2,31 +2,19 @@
 //! strict (`if v < 0:`), #21929.
 //!
 //! The boundary value of a strict comparison does not enter the new arm: with
-//! `if v < 0: return 0` inserted, `f(0)` runs the code it ran before, so a
-//! test at `v == 0` passes on both versions. The input that tells the versions
-//! apart is one the new condition accepts, `v == -1`. This names such an input
-//! and credits only a call that has one.
+//! `if v < 0: return 0` inserted, a test at `v == 0` passes on both versions.
+//! This names an input that enters it (`v == -1`) and credits only a call that
+//! has one.
 //!
-//! The reading engages when the arm is all new: the header and its body are
-//! added with no old counterpart in a function that was there before, no old
-//! code was replaced by them, and a following `elif` is all old or all new
-//! (`inserted_guard_lines`). A guard wrapped around old code, or one that
-//! spells out an old conditional expression, is not such an arm. The input at
-//! its boundary may skip code that used to run.
+//! The reading engages when the arm is all new (`inserted_guard_lines`). At the
+//! boundary of a guard wrapped around old code, or of one that spells out an
+//! old conditional expression, the new version may skip code that used to run.
+//! An inclusive comparison (`<=`, `>=`) keeps the equality rule.
 //!
-//! An inclusive comparison (`<=`, `>=`) keeps the equality rule: its boundary
-//! value enters the arm.
-//!
-//! A call is a witness when all of this is read:
-//! - the whole condition holds for its arguments;
-//! - every condition decided before the header lets the call get there. A
-//!   check that only raises is passed by a call whose result a test reads;
-//! - the body can show in what the test reads: it returns, raises, changes
-//!   something the function goes on to use, or stores an attribute the test
-//!   asserts on. A body that only logs leaves the result alone;
-//! - the new code does not return the value the old code returned, where both
-//!   can be computed (`if n < 1: return 0` above `return n * 2` for `n == 0`).
-//!   Two results that are not both computed are taken to differ.
+//! A call is a witness when the whole condition holds for its arguments, every
+//! condition decided before the header lets it get there, the body can show in
+//! what the test reads (`flow`), and the new code does not return the value the
+//! old code returned. RIPR-SPEC-0028 states the rule and its limits.
 
 mod flow;
 
@@ -681,6 +669,24 @@ impl Shown {
         };
         self.result
             || calling_tests(row, related).any(|test| {
+                // `with pytest.raises(AssertionError):` on or above the call.
+                let line = |at: Option<usize>| test.body_text.lines().nth(at?);
+                let expects = |line: &str| {
+                    line.trim_start().starts_with("with ")
+                        && line.contains("aises")
+                        && ["AssertionError", "Exception"]
+                            .iter()
+                            .any(|name| line.contains(name))
+                };
+                let at = row.line.checked_sub(test.line);
+                let above = line(at.and_then(|at| at.checked_sub(1)));
+                if self.asserts
+                    && (line(at).is_some_and(expects)
+                        || above
+                            .is_some_and(|line| expects(line) && line.trim_end().ends_with(':')))
+                {
+                    return true;
+                }
                 // Brackets an assertion leaves open carry it to the next line.
                 let mut open = 0;
                 test.body_text
