@@ -2457,6 +2457,35 @@ test can pass on the same version. The reader supports bounded integers,
 booleans, printable ASCII strings and simple f-strings over those values. A row
 with an unreadable return or assertion cannot establish a witness (#18448).
 
+In any other function, a comparison whose operator alone changes (`n <= 1` to
+`n == 1`, `level == "minor"` to `level >= "minor"`) reads `weakly_exposed` when
+every related call gives both comparisons the same answer (#20411). The missing
+input is the side on which they differ, `n < 1` here. The comparison may be an
+`if`, `elif` or `while` condition or a returned value, alone or as one term of
+an `and`, `or` or `not`. Its operands are literals, module constants or
+parameters that the function never binds again, so a call decides the answer
+wherever the line runs. The rule only withholds credit. An input that tells the
+operators apart, an argument it cannot read, a decorated or recursive function
+and another caller of the function leave the finding to the other rules. A
+change that differs at equality alone (`<` to `<=`) stays with the boundary
+rule above. So does an edit that also changes the statement (`elif` to `if`), and
+a comparison with a constant that another module may write (`demo.LIMIT = 2`).
+
+The calls of the tests are taken for every call only when no file of the
+workspace uses the function in a way the caller walk does not follow. Such a use
+is the function as a value (`REG = {"f": f}`, `map(f, ns)`, `def run(n, fn=f)`), an
+import under another name, a call at import time, in a class body or one of its
+methods, in a decorated function, or in a nested function or `lambda`. In a test
+file it is the function as a value (`parametrize("g", [f])`, `G = f`), a test
+method that pytest does not collect in its own file, which a subclass elsewhere may
+inherit, and a call in a file that holds no test (`tests/util.py`), whose helpers
+the tests of other files call. In both it is the function fetched by its name as text
+(`getattr(core, "f")`, `globals()["f"]`) or from `import_module(...)`; a name put
+together from parts is not seen. An import counts only where it may give this
+function: not one from a module that defines or takes another function of the same
+name, nor one from outside the workspace. A test file that imports the function
+under another name is read under that name too.
+
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
 finding class is `static_unknown`, a typed stop reason is emitted, and no
@@ -3940,6 +3969,67 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
+## Module-Level Route-Client Amendment (#20397)
+
+A test module that builds its client at module level
+(`client = TestClient(app)`, the layout of FastAPI's documentation)
+identifies the application the same way a client built in the test or in a
+fixture does: the same pair of the client's application name and its import
+is read against the route's decorator receiver, the factory and router
+inclusion aliases included, so a client over another application stays a
+rival. The reading applies only when all of the following hold:
+
+- the statement is a top-level `NAME = TestClient(APP)` (or an annotated
+  assignment) whose class is `TestClient` imported under that name from
+  `fastapi.testclient` or `starlette.testclient`, or `AsyncClient` from
+  `httpx` over an application, by an absolute import (a relative
+  `from .fastapi.testclient import TestClient` is a package-local module);
+- `NAME`, the class and `APP` (or its no-argument factory) are each bound
+  once in the module, the class by a top-level `from` import and `APP` by the
+  import the pair is read against;
+- every other spelling of `NAME` in the file is `NAME.<request method>(`, so
+  a second or conditional binding, `global` write, `del`, attribute write,
+  parameter, local shadow, alias or argument refuses it;
+- every other spelling of `APP` in the file is a client construction's
+  argument or `APP.dependency_overrides`;
+- the class is not spelled with an attribute (`TestClient.get = fake`);
+- the module's bindings are enumerable (no star import or dynamic namespace
+  writer such as `setattr` or `patch`) and no attribute named `NAME` or
+  `APP` is assigned by the file or onto it by another workspace file;
+- no replacement field of an f-string in the file names `NAME`, the class or
+  `APP` (a field is code the spelling scan does not read);
+- `APP`'s import is not repeated under a second name;
+- no other workspace file imports the test module, at top level, inside a
+  function or block, or by text (`import_module("...")`, `__import__`; a
+  name that is not a literal counts as any module): such a file holds the
+  client object and can change it without naming an attribute. A star import
+  counts for its source module only;
+- no fixture the test names as a parameter, and no autouse fixture in its
+  module, its conftest chain or a module they import, may patch the client or
+  the application (the route-client fixture rule of #19385), and every
+  conftest on the chain was read.
+
+The context-manager form (`with TestClient(app) as client:`) at module level
+is not read, and a client imported from another module is not followed. A
+write to the application made outside the test module and its fixtures (a
+statement of a conftest or another module) is not seen, as for a client built
+in the test body. A fixture reached only through `usefixtures` or through
+another fixture's request is not read either, the same as for a
+fixture-built client. The repository scan attaches no fixture definitions,
+so it reads no module-level client.
+
+Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_application`,
+`route_identity_tests.rs::a_replaceable_module_level_client_stays_unidentified`,
+`route_identity_tests.rs::a_test_that_shadows_the_module_client_stays_unidentified`,
+`route_identity_tests.rs::a_fixture_that_can_patch_the_module_client_withholds_it`,
+`route_identity_tests.rs::a_module_level_client_does_not_widen_the_path_or_verb`,
+`route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`,
+`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`,
+`route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified`,
+`route_identity_tests.rs::a_relative_import_of_the_client_class_stays_unidentified`
+and
+`repo_module_identity_tests.rs::given_module_level_route_client_when_repo_mode_then_not_exposed`.
 
 ## String Method Chain Amendment (#17798)
 

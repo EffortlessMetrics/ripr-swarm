@@ -8,8 +8,9 @@
 //! - the owner is `impl Display for T { fn fmt }` whose body only selects, by
 //!   `match` and `if`, one `write!(f, "..", ..)` or `f.write_str("..")`, or
 //!   the literal that a tail writer prints from a `let`;
-//! - the test formats, whole, the `Err` value of a direct call of a free
-//!   function declared beside that `impl` that returns `Result<_, T>`;
+//! - the test formats, whole, the `Err` value of a call that runs a workspace
+//!   function returning `Result<_, T>`: a free one declared beside that
+//!   `impl`, or one that [`raised`] follows by name;
 //! - the asserted text can be written by the changed line and by no other
 //!   writer of the new `fmt`, and by no writer at all of the old `fmt` (or the
 //!   other way round, for a test that still expects the old text).
@@ -20,6 +21,11 @@
 //! for any other pin. Anything else yields `None`, and the finding keeps its
 //! ordinary reading.
 
+mod names;
+mod raised;
+
+use self::names::Builds;
+use self::raised::Raised;
 use super::gap_admission::is_ignored;
 use super::owner_pin::{
     OwnerPinSyntax, declaring_file_rebinds, file_aliases_type, file_renames_to, globs_outside_std,
@@ -76,7 +82,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         return None;
     }
     let facts = find_file_facts(index, &owner.file)?;
-    if facts.used_lexical_fallback || !super::attributes_inert(&facts.source) {
+    if facts.used_lexical_fallback || !attributes_keep_items(&facts.source) {
         return None;
     }
     let base = verified_base_owner(
@@ -88,7 +94,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         owner.start_line,
         owner.end_line,
     )?;
-    if base.cfg_gated {
+    // A `to_string` of the type that this diff removes answered the old pin.
+    if changed
+        .removed_lines
+        .iter()
+        .any(|line| line.text.contains("fn to_string"))
+    {
         return None;
     }
     let new = writers(&base.new_text, base.new_first_line)?;
@@ -113,28 +124,21 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
 
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
-    let (error_type, scope) = display_impl(&file, owner, &facts.source)?;
-    // The checks after this one read the whole workspace.
-    let producers = producers(&error_type, &scope, owner, index);
-    if producers.is_empty() {
+    let (error_type, display) = display_impl(&file, owner, &facts.source)?;
+    if macro_binding_candidates(&file).may_bind("write") {
         return None;
     }
-    if macro_binding_candidates(&file).may_bind("write") || workspace_defines_write(index) {
-        return None;
-    }
-    // A macro in the item list, or in a module that the list globs, could
-    // declare the module's own `Result`.
-    let macro_items = scope.children().any(|item| {
-        ast::MacroCall::can_cast(item.kind())
-            || (ast::Use::can_cast(item.kind()) && globs_outside_std(&item.text().to_string()))
-    });
-    if declaring_file_rebinds(&facts.source, "Result", false, index)
-        || type_declared_in_workspace("Result", index)
-        || (macro_items && syntax.macro_may_declare("Result", index))
-        || !to_string_is_display(&error_type, index)
-    {
-        return None;
-    }
+    let scope = display.syntax().parent()?;
+    let producers = if base.cfg_gated {
+        Vec::new()
+    } else {
+        producers(&error_type, &scope, owner, index)
+    };
+    // These read the whole workspace, so only once a text matches.
+    let workspace_admits = std::cell::OnceCell::new();
+    let result_is_standard = std::cell::OnceCell::new();
+    let mut returns = std::collections::BTreeMap::new();
+    let mut builds = Builds::default();
 
     let mut found: Option<DisplayTextFlow> = None;
     let mut tests = Vec::new();
@@ -152,8 +156,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         };
         for oracle in &test.assertions {
             let Some(PinnedText {
-                producer,
-                qualifier,
+                raised,
                 text,
                 by_format,
             }) = body.pinned_error_text(oracle)
@@ -174,16 +177,32 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
             } else {
                 continue;
             };
-            let Some(function) = producers.iter().find(|function| function.name == producer) else {
-                continue;
-            };
-            if !targeted_free_call_reaches_owner(
-                test,
-                function,
-                qualifier.as_deref(),
-                index,
-                syntax,
-            ) || !syntax.admits_tier_return_assertion(test, oracle, index)
+            if !*workspace_admits.get_or_init(|| {
+                !workspace_defines_write(index) && to_string_is_display(&error_type, index)
+            }) {
+                return None;
+            }
+            let beside = raised.call().is_some_and(|(name, qualifier)| {
+                producers
+                    .iter()
+                    .find(|function| function.name == name)
+                    .is_some_and(|function| {
+                        *result_is_standard.get_or_init(|| {
+                            result_is_standard_beside(&scope, &facts.source, index, syntax)
+                        }) && targeted_free_call_reaches_owner(
+                            test,
+                            function,
+                            qualifier.as_deref(),
+                            index,
+                            syntax,
+                        )
+                    })
+            });
+            if !(beside
+                || *returns
+                    .entry((&test.file, test.start_line, raised.clone()))
+                    .or_insert_with(|| raised.returns(test, &display, &owner.file, index, &mut builds)))
+                || !syntax.admits_tier_return_assertion(test, oracle, index)
                 // Reads the whole test file, so it comes last.
                 || (by_format
                     && !*std_format
@@ -199,7 +218,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     file: test.file.clone(),
                     line: test.start_line,
                     assertion: oracle.text.clone(),
-                    producer,
+                    producer: raised.spelled(),
                     error_type: error_type.clone(),
                     text,
                     expects_new,
@@ -209,6 +228,39 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         }
     }
     Some((found?, tests))
+}
+
+/// Whether no attribute of `source` can rewrite an item: a proc macro could
+/// return other text. A `cfg_attr` counts when all it adds is inert, such as
+/// `#[cfg_attr(docsrs, doc(cfg(feature = "std")))]`.
+fn attributes_keep_items(source: &str) -> bool {
+    super::attributes_inert(source)
+        || parse_clean_source_file(source).is_some_and(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::Attr::cast)
+                .all(|attr| names::is_inert(&attr))
+        })
+}
+
+/// Whether `Result<_, _>` in the item list of the `impl` is the standard one.
+fn result_is_standard_beside(
+    scope: &SyntaxNode,
+    source: &str,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    // A macro in the item list, or in a module that the list globs, could
+    // declare the module's own `Result`.
+    let macro_items = scope.children().any(|item| {
+        ast::MacroCall::can_cast(item.kind())
+            || (ast::Use::can_cast(item.kind()) && globs_outside_std(&item.text().to_string()))
+    });
+    !declaring_file_rebinds(source, "Result", false, index)
+        && !type_declared_in_workspace("Result", index)
+        && !(macro_items && syntax.macro_may_declare("Result", index))
 }
 
 /// One `write!(f, "..", ..)` or `f.write_str("..")` the body may end in.
@@ -591,13 +643,12 @@ fn fixed_text(format: &str) -> Option<Vec<String>> {
     Some(fixed)
 }
 
-/// The self type `impl Display for T` spells as one bare name, and the item
-/// list that holds the `impl`: the module whose names it reads.
+/// The self type `impl Display for T` spells as one bare name, and the `impl`.
 fn display_impl(
     file: &ast::SourceFile,
     owner: &FunctionSummary,
     source: &str,
-) -> Option<(String, SyntaxNode)> {
+) -> Option<(String, ast::Impl)> {
     let mut impls = file
         .syntax()
         .descendants()
@@ -621,7 +672,7 @@ fn display_impl(
     };
     let name = path.syntax().text().to_string();
     let bare = path.path()?.as_single_name_ref()?.text() == name.as_str();
-    bare.then_some((name, item.syntax().parent()?))
+    bare.then_some((name, item))
 }
 
 fn line_at(source: &str, node: &SyntaxNode) -> Option<usize> {
@@ -645,6 +696,10 @@ fn to_string_is_display(error_type: &str, index: &RustIndex) -> bool {
                 return false;
             }
         }
+    }
+    // The one on the type may name it differently than the `Display` impl does.
+    if indexed > 0 && !names_its_own_type(error_type, index) {
+        return false;
     }
     let mut declared = 0;
     for facts in index.files().values() {
@@ -675,8 +730,45 @@ fn names_its_own_type(name: &str, index: &RustIndex) -> bool {
     type_declared_in_workspace(name, index)
         && !index.files().values().any(|facts| {
             facts.source.contains(name)
-                && (file_aliases_type(&facts.source, name) || file_renames_to(&facts.source, name))
+                && ((file_aliases_type(&facts.source, name)
+                    && file_aliases_type(&without_associated_types(&facts.source, name), name))
+                    || file_renames_to(&facts.source, name))
         })
+}
+
+/// `source` without its associated types `name` (`type Error = ..;` in an
+/// `impl`), which no bare name reaches.
+fn without_associated_types(source: &str, name: &str) -> String {
+    let mut rest = source.to_string();
+    let Some(file) = parse_clean_source_file(source) else {
+        return rest;
+    };
+    let mut associated: Vec<_> = file
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::AssocItemList::cast)
+        .flat_map(|list| list.assoc_items())
+        .filter(|item| {
+            matches!(item, ast::AssocItem::TypeAlias(alias)
+                if alias.name().is_some_and(|own| own.text() == name))
+        })
+        .map(|item| std::ops::Range::<usize>::from(item.syntax().text_range()))
+        .collect();
+    // One may hold another, in a block of its type; the outer list comes first.
+    associated.sort_by_key(|range| range.start);
+    let mut end = 0;
+    associated.retain(|range| {
+        let outermost = range.start >= end;
+        if outermost {
+            end = range.end;
+        }
+        outermost
+    });
+    for range in associated.into_iter().rev() {
+        rest.replace_range(range, "");
+    }
+    rest
 }
 
 /// A `macro_rules! write` in a file that declares the owner's module is in
@@ -815,9 +907,8 @@ fn plain_test_attribute(attr: &str) -> bool {
 
 /// What `assert_eq!(<error>.to_string(), "text")` pins.
 struct PinnedText {
-    /// The function whose error it is, and its path qualifier.
-    producer: String,
-    qualifier: Option<String>,
+    /// The call whose error it is.
+    raised: Raised,
     /// The whole expected text.
     text: String,
     /// The error is printed by a `format!` whose binding is not read yet.
@@ -871,27 +962,13 @@ impl TestBody {
             formatted = self.sole_binding(&name, false)?;
         }
         let value = formatted_value(&formatted)?;
-        let call = match bare_name(&value) {
+        let raised = match bare_name(&value) {
             // Any other error put in a `mut` binding has the same type.
             Some(name) => error_call(&self.sole_binding(&name, true)?)?,
             None => error_call(&value)?,
         };
-        let ast::Expr::PathExpr(callee) = call.expr()? else {
-            return None;
-        };
-        let path = callee.path()?;
-        if path
-            .syntax()
-            .descendants()
-            .any(|node| ast::GenericArgList::can_cast(node.kind()))
-        {
-            return None;
-        }
         Some(PinnedText {
-            producer: path.segment()?.name_ref()?.text().to_string(),
-            qualifier: path
-                .qualifier()
-                .map(|qualifier| qualifier.syntax().text().to_string()),
+            raised: Raised::read(&raised)?,
             text,
             by_format: matches!(formatted, ast::Expr::MacroExpr(_)),
         })
@@ -903,6 +980,18 @@ impl TestBody {
         let Some(list) = self.function.body().and_then(|body| body.stmt_list()) else {
             return false;
         };
+        // `#![cfg(..)]` at the top of the body gates the whole test.
+        let gated = list
+            .syntax()
+            .children()
+            .filter_map(ast::Attr::cast)
+            .any(|attr| {
+                let text = names::spelled(&attr);
+                (text.starts_with("cfg(") && text != "cfg(test)") || !names::is_inert(&attr)
+            });
+        if gated {
+            return false;
+        }
         let matching = |expr: Option<ast::Expr>| {
             matches!(&expr, Some(ast::Expr::MacroExpr(call))
                 if compact(&call.syntax().text().to_string()) == wanted)
@@ -1061,15 +1150,15 @@ fn format_is_std(file: &std::path::Path, index: &RustIndex) -> bool {
         .is_some_and(|source| !macro_binding_candidates(&source.tree()).may_bind("format"))
 }
 
-/// The call whose `Err` value `expr` is: `f(..).unwrap_err()`,
+/// The expression whose `Err` value `expr` is: `f(..).unwrap_err()`,
 /// `f(..).expect_err("..")`, `f(..).err().unwrap()`.
-fn error_call(expr: &ast::Expr) -> Option<ast::CallExpr> {
+fn error_call(expr: &ast::Expr) -> Option<ast::Expr> {
     let ast::Expr::MethodCallExpr(outer) = expr else {
         return None;
     };
     let receiver = outer.receiver()?;
-    let result = match outer.name_ref()?.text().to_string().as_str() {
-        "unwrap_err" | "expect_err" => receiver,
+    match outer.name_ref()?.text().to_string().as_str() {
+        "unwrap_err" | "expect_err" => Some(receiver),
         "unwrap" | "expect" => {
             let ast::Expr::MethodCallExpr(error) = receiver else {
                 return None;
@@ -1077,12 +1166,8 @@ fn error_call(expr: &ast::Expr) -> Option<ast::CallExpr> {
             if error.name_ref()?.text() != "err" {
                 return None;
             }
-            error.receiver()?
+            error.receiver()
         }
-        _ => return None,
-    };
-    match result {
-        ast::Expr::CallExpr(call) => Some(call),
         _ => None,
     }
 }

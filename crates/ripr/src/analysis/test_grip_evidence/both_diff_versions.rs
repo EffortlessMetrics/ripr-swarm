@@ -3,7 +3,8 @@
 //! (#11738).
 
 use super::{
-    ExactValueVerdict, FunctionSummary, RustIndex, TestSummary, assertion_verdict_for_test,
+    ExactValueVerdict, FunctionSummary, OracleFact, RustIndex, TestSummary,
+    assertion_verdict_for_test,
 };
 
 /// The diff-mode whole-test contradiction (#10980). A related test carries
@@ -32,12 +33,19 @@ use super::{
 /// a copy and a fresh read of the whole baseline body; that body differs
 /// for every changed line, so no memo could share it, and one long function
 /// with many changed lines paid its length once per changed line and test.
+///
+/// `runs` says whether a row's reading is established (#21553). A row that
+/// never runs (`if false { .. }`), or whose macro another item may rebind
+/// (#5431, RIPR-SPEC-0240), fails on no version: it neither stands for the
+/// failure of one nor hides the failure of another row. Two different rows
+/// may show the two failures.
 pub(in crate::analysis) fn test_fails_on_both_diff_versions(
     test: &TestSummary,
     owner: &FunctionSummary,
     before: Option<&str>,
     after: Option<&str>,
     index: &RustIndex,
+    runs: impl Fn(&OracleFact) -> bool,
 ) -> bool {
     let (Some(before), Some(after)) = (before, after) else {
         return false;
@@ -50,7 +58,7 @@ pub(in crate::analysis) fn test_fails_on_both_diff_versions(
             matches!(
                 assertion_verdict_for_test(Some(owner), &oracle.text, test, index),
                 ExactValueVerdict::Contradicted { .. }
-            )
+            ) && runs(oracle)
         })
     };
     if !contradicts(owner) {

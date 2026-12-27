@@ -2580,8 +2580,8 @@ For a CI-first user, the useful output is the artifact packet:
 CI prepares the before side of the repair loop only. There is no test edit
 between two snapshots of one CI checkout, so the workflow writes no after
 snapshot, verify JSON, agent receipt, or targeted-test outcome. The
-`ripr agent repair --root . --seam-id <seam-id> --phase before` command the
-summary leads with starts the repair where the test edit happens; the
+`ripr repair <seam-id> --root .` command the summary gives as its next step
+starts the repair where the test edit happens; the
 `ripr continue ... --attempt` command it prints runs verify and writes the
 receipt. The summary labels the low-level verify and receipt commands as steps
 that run after the test edit.
@@ -2672,6 +2672,14 @@ for example `human`, `json`, `sarif` or `github` for file annotations), `base`
 and `cache`. An empty `base` uses the pull request base branch on
 `pull_request` events, the bases above on other events, and ripr's own
 default-branch detection where the event names no default branch.
+`working-directory` (default `.`) is the directory of the repository to check,
+relative to the workspace: set it to the `path:` given to `actions/checkout`.
+The base is picked and fetched there and `ripr check` runs there; without it a
+checkout made with `path:` fails, because the workspace itself is not a
+repository (#20398). It must be the repository root: from a folder inside the
+checkout ripr sees only the changes and tests under that folder (a Cargo
+workspace member loses the tests that live in a sibling crate), and a
+`ripr.toml` `analysis.base_ref` at the root is not read by the base step.
 `cache` (default `true`) restores and saves ripr's analysis cache under the
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file

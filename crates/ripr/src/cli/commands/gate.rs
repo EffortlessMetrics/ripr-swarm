@@ -9,7 +9,7 @@
 use crate::cli::CommandError;
 use crate::cli::commands_options::GateOptions;
 use crate::cli::help;
-use crate::cli::parse::{default_output_under_root, expect_value, reconcile_root};
+use crate::cli::parse::{default_output_under_root, expect_value, reconcile_root, reconcile_value};
 use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::output;
 use std::io::IsTerminal;
@@ -199,23 +199,23 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
             }
             "--repo-exposure" => {
                 i += 1;
-                repo_exposure = Some(non_empty_path_arg(args, i, "--repo-exposure", command)?);
+                super::set_single_path(&mut repo_exposure, args, i, "--repo-exposure", command)?;
             }
             "--pr-guidance" => {
                 i += 1;
-                pr_guidance = Some(non_empty_path_arg(args, i, "--pr-guidance", command)?);
+                super::set_single_path(&mut pr_guidance, args, i, "--pr-guidance", command)?;
             }
             "--gap-ledger" => {
                 i += 1;
-                gap_ledger = Some(non_empty_path_arg(args, i, "--gap-ledger", command)?);
+                super::set_single_path(&mut gap_ledger, args, i, "--gap-ledger", command)?;
             }
             "--sarif-policy" => {
                 i += 1;
-                sarif_policy = Some(non_empty_path_arg(args, i, "--sarif-policy", command)?);
+                super::set_single_path(&mut sarif_policy, args, i, "--sarif-policy", command)?;
             }
             "--labels-json" => {
                 i += 1;
-                labels_json = Some(non_empty_path_arg(args, i, "--labels-json", command)?);
+                super::set_single_path(&mut labels_json, args, i, "--labels-json", command)?;
             }
             "--label" => {
                 i += 1;
@@ -223,43 +223,55 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
             }
             "--agent-verify" => {
                 i += 1;
-                agent_verify = Some(non_empty_path_arg(args, i, "--agent-verify", command)?);
+                super::set_single_path(&mut agent_verify, args, i, "--agent-verify", command)?;
             }
             "--agent-receipt" => {
                 i += 1;
-                agent_receipt = Some(non_empty_path_arg(args, i, "--agent-receipt", command)?);
+                super::set_single_path(&mut agent_receipt, args, i, "--agent-receipt", command)?;
             }
             "--recommendation-calibration" => {
                 i += 1;
-                recommendation_calibration = Some(non_empty_path_arg(
+                super::set_single_path(
+                    &mut recommendation_calibration,
                     args,
                     i,
                     "--recommendation-calibration",
                     command,
-                )?);
+                )?;
             }
             "--mutation-calibration" => {
                 i += 1;
-                mutation_calibration = Some(non_empty_path_arg(
+                super::set_single_path(
+                    &mut mutation_calibration,
                     args,
                     i,
                     "--mutation-calibration",
                     command,
-                )?);
+                )?;
             }
             "--baseline" => {
                 i += 1;
-                baseline = Some(non_empty_path_arg(args, i, "--baseline", command)?);
+                super::set_single_path(&mut baseline, args, i, "--baseline", command)?;
             }
             "--exception-policy" => {
                 i += 1;
-                exception_policy =
-                    Some(non_empty_path_arg(args, i, "--exception-policy", command)?);
+                super::set_single_path(
+                    &mut exception_policy,
+                    args,
+                    i,
+                    "--exception-policy",
+                    command,
+                )?;
             }
             "--acknowledgements" => {
                 i += 1;
-                acknowledgements =
-                    Some(non_empty_path_arg(args, i, "--acknowledgements", command)?);
+                super::set_single_path(
+                    &mut acknowledgements,
+                    args,
+                    i,
+                    "--acknowledgements",
+                    command,
+                )?;
             }
             "--mode" => {
                 i += 1;
@@ -277,11 +289,11 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
             }
             "--out" => {
                 i += 1;
-                out = Some(non_empty_path_arg(args, i, "--out", command)?);
+                super::set_single_path(&mut out, args, i, "--out", command)?;
             }
             "--out-md" => {
                 i += 1;
-                out_md = Some(non_empty_path_arg(args, i, "--out-md", command)?);
+                super::set_single_path(&mut out_md, args, i, "--out-md", command)?;
             }
             other => return Err(unknown_argument(command, other)),
         }
@@ -517,18 +529,25 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
     let mut head = None;
     let mut mode = None;
     let mut guidance_out = None;
+    let mut suppression_policy: Option<String> = None;
 
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
+            // #21621: the range and the guidance path are inputs, so a
+            // repeat with a different value is refused, not last-wins.
             "--base" => {
                 i += 1;
-                base = Some(non_empty_string_arg(args, i, flag, "gate check")?);
+                let value = non_empty_string_arg(args, i, flag, "gate check")?;
+                reconcile_value(base.as_deref(), flag, &value, "gate check")?;
+                base = Some(value);
             }
             "--head" => {
                 i += 1;
-                head = Some(non_empty_string_arg(args, i, flag, "gate check")?);
+                let value = non_empty_string_arg(args, i, flag, "gate check")?;
+                reconcile_value(head.as_deref(), flag, &value, "gate check")?;
+                head = Some(value);
             }
             "--timeout-ms" => {
                 i += 1;
@@ -540,13 +559,16 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
             }
             "--guidance-out" => {
                 i += 1;
-                guidance_out = Some(non_empty_path_arg(args, i, flag, "gate check")?);
+                let value = non_empty_path_arg(args, i, flag, "gate check")?;
+                super::set_single_path_value(&mut guidance_out, value, flag, "gate check")?;
             }
             // #13895: the suppression policy belongs to the producer, so a
             // suppressed seam reaches the gate as non-blocking.
             "--suppression-policy" => {
                 i += 1;
                 let value = non_empty_string_arg(args, i, flag, "gate check")?;
+                reconcile_value(suppression_policy.as_deref(), flag, &value, "gate check")?;
+                suppression_policy = Some(value.clone());
                 review_args.extend([flag.to_string(), value]);
             }
             "--mode" => {
