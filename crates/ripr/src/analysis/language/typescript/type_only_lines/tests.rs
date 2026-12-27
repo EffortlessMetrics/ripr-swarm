@@ -1,10 +1,14 @@
-use super::{TypeOnlyLines, type_only_lines};
-use crate::analysis::diff::ChangedLine;
-use std::path::Path;
+use super::super::deleted_lines_tests::analyze;
+use super::{Side, TypeOnlyLines};
+use crate::analysis::diff::{ChangedFile, ChangedLine};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// The lines of `source` that hold only a type, trimmed.
 fn type_only(source: &str) -> Vec<&str> {
-    let lines = type_only_lines(Path::new("src/options.ts"), source).unwrap_or_default();
+    let lines = Side::read(Path::new("src/options.ts"), source)
+        .map(|side| side.type_only)
+        .unwrap_or_default();
     source
         .lines()
         .enumerate()
@@ -74,13 +78,14 @@ fn only_type_changed(old: &str, line: usize, text: &str) -> bool {
     };
     let before = std::mem::replace(slot, text);
     let new = lines.join("\n") + "\n";
-    TypeOnlyLines::read(
-        Path::new("src/options.ts"),
-        &new,
-        &changed(text),
-        &changed(before),
-    )
-    .is_some_and(|read| read.only_a_type_changed(line, line))
+    let changed = ChangedFile {
+        path: PathBuf::from("src/options.ts"),
+        added_lines: changed(text),
+        removed_lines: changed(before),
+    };
+    let counterparts = changed.aligned_counterparts();
+    TypeOnlyLines::read(&changed, &new, &counterparts, |_| true, BTreeSet::new)
+        .is_some_and(|read| read.only_a_type_changed(line, line))
 }
 
 #[test]
@@ -93,4 +98,122 @@ fn an_edit_counts_as_a_type_change_only_when_both_versions_are_types() {
     assert!(!only_type_changed(value, 2, "  low: 2 as number,"));
     // A file that does not parse keeps its findings.
     assert!(!only_type_changed(keys, 3, "  'key' | ("));
+}
+
+/// The new-side lines `ripr check` reports for `lines`, a diff of a tested file.
+fn reported(label: &str, lines: &[&str]) -> Result<Vec<usize>, String> {
+    let findings = analyze(label, lines)?;
+    Ok(findings
+        .iter()
+        .map(|finding| finding.probe.location.line)
+        .collect())
+}
+
+/// The closing line of the type held a default or a merge. It went away with
+/// the type edit, and a lone `},` gets no finding, so the type's line keeps
+/// the only one.
+#[test]
+fn a_type_edit_keeps_the_only_finding_of_code_removed_beside_it() -> Result<(), String> {
+    for (label, close_before, close_after, expected) in [
+        ("default", "-  } = { cap: 100 },", "+  },", 5),
+        ("comment", "-  } = { cap: 100 },", "+  }, // no default", 5),
+        // This closing line has a finding of its own.
+        ("own", "-  } | undefined = LIMITS,", "+  } | undefined,", 6),
+    ] {
+        let lines = [
+            " export function cappedTotal(",
+            "   items: number[],",
+            "   options: {",
+            "     cap?: number",
+            "-    note?: number",
+            close_before,
+            "+    note?: string",
+            close_after,
+            " ) {",
+            "   return items.length + (options?.cap ?? 0);",
+            " }",
+        ];
+        assert_eq!(reported(label, &lines)?, vec![expected], "{label}");
+    }
+    // The same when the closing line pairs with nothing.
+    let uneven = [
+        " export function cappedTotal(items: number[]) {",
+        "   const options = LIMITS as {",
+        "     cap?: number",
+        "-    note?: number",
+        "-  } && { cap: 100 };",
+        "+    note?: string",
+        "+    more?: string",
+        "+    most?: string",
+        "+  };",
+        "   return items.length + (options?.cap ?? 0);",
+        " }",
+    ];
+    assert!(reported("uneven", &uneven)?.contains(&4));
+    Ok(())
+}
+
+#[test]
+fn a_type_edit_gets_no_finding_when_no_code_went_away() -> Result<(), String> {
+    for (label, lines, expected) in [
+        (
+            "close",
+            vec![
+                " export function cappedTotal(",
+                "   items: number[],",
+                "   options: {",
+                "-    cap?: number",
+                "-  }",
+                "+    cap?: number | null",
+                "+  }, // the limits",
+                " ) {",
+                "   return items.length + (options?.cap ?? 0);",
+                " }",
+            ],
+            vec![],
+        ),
+        // The value beside the type has a finding of its own.
+        (
+            "probed",
+            vec![
+                " export function cappedTotal(items: number[]) {",
+                "   const options = LIMITS as {",
+                "-    cap?: number",
+                "-  };",
+                "-  return items.length + (options?.cap ?? 0);",
+                "+    cap?: number | null",
+                "+  };",
+                "+  return items.length + (options?.cap ?? 1);",
+                " }",
+            ],
+            vec![5],
+        ),
+        // The default that went away belongs to another function.
+        (
+            "elsewhere",
+            vec![
+                " export function cappedTotal(",
+                "   items: number[],",
+                "   options: {",
+                "-    cap?: number",
+                "+    cap?: number | null",
+                "   },",
+                " ) {",
+                "   return items.length + (options?.cap ?? 0);",
+                " }",
+                " export function other(",
+                "   options: {",
+                "     cap?: number",
+                "-  } = {},",
+                "+  },",
+                " ) {",
+                "   return options;",
+                " }",
+            ],
+            vec![],
+        ),
+    ] {
+        assert_eq!(reported(label, &lines)?, expected, "{label}");
+    }
+    Ok(())
 }

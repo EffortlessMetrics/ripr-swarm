@@ -1919,11 +1919,31 @@ impl TypeScriptAdapter {
                 if counterparts.get(&added.line).is_some_and(|removed| {
                     type_lines
                         .get_or_insert_with(|| {
+                            let source = source_by_normalized.get(&changed_norm)?;
+                            let is_private = |line: usize| {
+                                inside_private_member_boundary(&private_boundaries, line)
+                            };
                             type_only_lines::TypeOnlyLines::read(
-                                &changed.path,
-                                source_by_normalized.get(&changed_norm)?,
-                                &changed.added_lines,
-                                &changed.removed_lines,
+                                changed,
+                                source,
+                                &counterparts,
+                                |line| {
+                                    !is_private(line.line)
+                                        && is_probe_candidate(line.line, &line.text)
+                                        && (enum_member_lines.contains_key(&line.line)
+                                            || owner_plan
+                                                .owner_index_and_ref_for_line(line.line)
+                                                .is_some())
+                                },
+                                || {
+                                    deleted_lines::recorded_removed_lines(
+                                        changed,
+                                        &counterparts,
+                                        Some(source.as_str()),
+                                        &all_owners,
+                                        is_private,
+                                    )
+                                },
                             )
                         })
                         .as_ref()

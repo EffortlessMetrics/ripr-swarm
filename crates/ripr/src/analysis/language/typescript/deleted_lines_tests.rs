@@ -48,7 +48,7 @@ fn diff_and_source(lines: &[&str]) -> Result<(String, String), String> {
 
 /// Runs the adapter over the diff in a mocha package and returns every
 /// finding.
-fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
+pub(super) fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
     let (diff, source) = diff_and_source(lines)?;
     let root = super::tests::ts_unique_tempdir(label)?;
     let write =
