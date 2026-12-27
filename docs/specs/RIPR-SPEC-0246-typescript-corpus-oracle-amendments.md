@@ -744,8 +744,11 @@ beside `expect(useSidebar().sidebar.value).toBe(true)` passes with
 - the test file names the owner only in its imports and its test callbacks,
   imports nothing else from the project, and mocks no Vue module.
 
-A second call of the same function counts as a later read, because it may
-start from the written value. The rule fails open: a watcher, an alias, a
+A returned function shows the ref unless all it does with it is `=` to
+`name.value`: a second call of `toggle` counts as a later read, because it may
+start from the written value, and a call of `close` that sets `false` does not.
+The advice names the ref when it is returned, else a `computed`, else a
+function. The rule fails open: a watcher, an alias, a
 `ref(argument)`, a write whose value calls something, a member used inside a
 callback, and a helper all keep the ladder result.
 

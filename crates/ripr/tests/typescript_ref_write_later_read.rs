@@ -182,6 +182,30 @@ export function useCount(log: string[]) {
 const COUNT_WRITE: &str = "    count.value = next\n";
 const COUNT_EDIT: &str = "";
 
+const DIALOG: &str = r#"import { ref } from 'vue'
+
+export function useDialog() {
+  const isOpen = ref('no')
+  const count = ref(0)
+  function close() {
+    isOpen.value = 'no'
+  }
+  function open() {
+    isOpen.value = 'yes'
+    count.value++
+  }
+  return { isOpen, count, close, open }
+}
+"#;
+
+const OPEN_WRITE: &str = "    isOpen.value = 'yes'\n";
+
+fn dialog_test(body: &str) -> String {
+    format!(
+        "import {{ expect, test }} from 'vitest'\nimport {{ useDialog }} from '../src/m'\n\ntest('starts closed', () => {{\n  expect(useDialog().isOpen.value).toBe('no')\n}})\n\ntest('counts', () => {{\n  const {{ count, close, open }} = useDialog()\n{body}  expect(count.value).toBe(1)\n}})\n"
+    )
+}
+
 fn sidebar_test(body: &str) -> String {
     format!(
         "import {{ expect, test }} from 'vitest'\nimport {{ useSidebar }} from '../src/m'\n\ntest('reads the query', () => {{\n  expect(useSidebar({{ value: 'true' }}).sidebar.value).toBe(true)\n}})\n\n{body}"
@@ -253,6 +277,13 @@ fn a_write_no_test_reads_afterwards_is_not_observed() -> Result<(), String> {
                     "  const { count, bump } = useCount(log)\n  expect(count.value).toBe(0)\n  bump()\n",
                 ),
             ),
+            row(
+                "a function that only overwrites the ref shows nothing",
+                DIALOG,
+                OPEN_WRITE,
+                "",
+                dialog_test("  open()\n  close()\n"),
+            ),
         ],
         "weakly_exposed",
     )
@@ -300,6 +331,16 @@ fn a_test_that_may_read_the_ref_afterwards_keeps_its_credit() -> Result<(), Stri
                 toggle_test(
                     "  const { sidebar } = useSidebar({ value: '' })\n  sidebar.value = true\n  expect(sidebar.value).toBe(true)\n",
                 ),
+            ),
+            row(
+                "a function that reads the ref before it overwrites it",
+                &DIALOG.replace(
+                    "    isOpen.value = 'no'\n",
+                    "    if (isOpen.value === 'yes') count.value--\n    isOpen.value = 'no'\n",
+                ),
+                OPEN_WRITE,
+                "",
+                dialog_test("  open()\n  close()\n  open()\n"),
             ),
             count(
                 "read after the call",
@@ -362,14 +403,32 @@ fn a_test_that_may_read_the_ref_afterwards_keeps_its_credit() -> Result<(), Stri
 
 #[test]
 fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String> {
-    let finding = finding(SIDEBAR, TOGGLE_WRITE, "", &toggle_test(TOGGLES_ONLY))?;
-    let missing = finding["missing"].to_string();
-    for part in [
-        "only writes `sidebar`",
-        "Assert `sidebar` after the call to `toggle`.",
+    for (owner, write, test, parts) in [
+        (
+            SIDEBAR,
+            TOGGLE_WRITE,
+            toggle_test(TOGGLES_ONLY),
+            [
+                "only writes `sidebar`",
+                "Assert `sidebar` after the call to `toggle`.",
+            ],
+        ),
+        // `close` sorts first, and shows nothing.
+        (
+            DIALOG,
+            OPEN_WRITE,
+            dialog_test("  open()\n"),
+            [
+                "only writes `isOpen`. No",
+                "Assert `isOpen` after the call to `open`.",
+            ],
+        ),
     ] {
-        if !missing.contains(part) {
-            return Err(format!("missing `{part}`: {missing}"));
+        let missing = finding(owner, write, "", &test)?["missing"].to_string();
+        for part in parts {
+            if !missing.contains(part) {
+                return Err(format!("missing `{part}`: {missing}"));
+            }
         }
     }
     Ok(())

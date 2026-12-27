@@ -97,6 +97,8 @@ enum UseKind {
 struct NameUse {
     name: String,
     kind: UseKind,
+    /// `name.value = ..` with `=` alone, which reads nothing from the ref.
+    overwrites: bool,
     at: u32,
     /// End of the statement the use sits in.
     until: u32,
@@ -121,6 +123,7 @@ impl OwnerUses {
         self.uses.push(NameUse {
             name: name.name.to_string(),
             kind,
+            overwrites: false,
             at: name.span.start,
             until: self.until.unwrap_or(name.span.end),
             functions: self.functions,
@@ -164,6 +167,9 @@ impl<'a> Visit<'a> for OwnerUses {
             && let Some(name) = ref_value(member)
         {
             self.push(name, UseKind::Assign);
+            if let Some(found) = self.uses.last_mut() {
+                found.overwrites = assignment.operator.is_assign();
+            }
             self.visit_expression(&assignment.right);
         } else {
             walk::walk_assignment_expression(self, assignment);
@@ -444,12 +450,31 @@ pub(super) fn later_read<'p>(
             .map(|(key, _)| key.clone())
             .collect()
     };
+    // A function that only overwrites the refs shows nothing of the write.
+    let shows = |name: &str| {
+        shown.contains(name)
+            && !unit(name).is_some_and(|unit| {
+                matches!(unit.value, UnitValue::Function)
+                    && uses
+                        .within(unit.span)
+                        .filter(|found| shown.contains(&found.name))
+                        .all(|found| found.overwrites && is_ref(&found.name))
+            })
+    };
     let scope = LaterRead {
-        shown: keys_of(&|name| shown.contains(name)),
+        shown: keys_of(&shows),
         calls: keys_of(&|name| runs.contains_key(name)),
         assigns: keys_of(&|name| setters.contains(name)),
     };
-    let readable = scope.shown.iter().find(|key| !scope.calls.contains(*key))?;
+    // The ref itself reads best, then a `computed`, then a function.
+    let readable = keyed
+        .iter()
+        .filter(|(key, _)| scope.shown.contains(key) && !scope.calls.contains(key))
+        .min_by_key(|(key, name)| {
+            let function = unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
+            (name != target, function, key)
+        })
+        .map(|(key, _)| key)?;
     let runner = scope.calls.iter().next()?;
     Some(EffectScope::LaterRead {
         name: target.to_string(),
