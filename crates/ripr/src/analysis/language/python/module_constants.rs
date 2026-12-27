@@ -873,6 +873,10 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The attribute stores around the test (`attribute_store.rs`, #20401).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) around_stores: super::attribute_store::AroundStores,
     /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
     // Always recomputed from the workspace after loading per-file facts.
     #[serde(skip)]
@@ -1018,6 +1022,7 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        around_stores: Default::default(),
         builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
