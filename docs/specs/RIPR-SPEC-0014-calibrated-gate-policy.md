@@ -134,6 +134,10 @@ or unknown confidence. They must not invent evidence. Missing required inputs
 for a configured mode should produce `config_error` with a repair command in
 the Markdown output.
 
+An exception policy's `status` is `active` (the default) or `final`. Any
+other value is a load error, so a misspelled `final` cannot load as a ledger
+without final enforcement (#21197).
+
 Only `--pr-guidance` and `--gap-ledger` feed gate candidates. `--repo-exposure`
 is advisory context, never a gate candidate source, so `gate evaluate` refuses
 an invocation that supplies `--repo-exposure`, with or without `--baseline`,
@@ -188,6 +192,13 @@ opt-in.
 
 Future acknowledgement labels may be configurable, but every configured label
 must be explicit in the decision report.
+
+The labels JSON is an array of labels, or an object with a `labels` array.
+Each label is a string, or an object with a string `name` (the shape
+`gh pr view --json labels` and the GitHub API write). A document or entry in
+any other shape adds a warning to the decision, repeated on stderr, and
+contributes no label; it never acknowledges a candidate. A blank label is
+dropped, as a blank `--label` is (#21198).
 
 `ripr-waive` does not override `visible-only` into blocking behavior. `full-ci`
 or an equivalent future exhaustive label may opt into stricter modes only when

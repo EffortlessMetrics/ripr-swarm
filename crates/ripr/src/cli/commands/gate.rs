@@ -110,6 +110,13 @@ fn evaluate_and_write(
         let rest = unavailable.strip_prefix("optional ").unwrap_or(unavailable);
         let (field, detail) = rest.split_once(' ').unwrap_or((rest, ""));
         let flag = format!("--{}", field.replace('_', "-"));
+        if !unavailable.contains(" is unavailable: ") {
+            // #21198: a labels file that parsed but was not read as labels.
+            eprintln!(
+                "ripr gate: {flag} {detail}. Write the labels as a JSON array, or an object with a `labels` array, of strings or objects with a string `name`, then rerun"
+            );
+            continue;
+        }
         eprintln!(
             "ripr gate: {flag} {detail}; the decision was evaluated without it. Pass a readable file of the kind {flag} names, or drop the flag"
         );
@@ -123,8 +130,14 @@ fn evaluate_and_write(
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
+    // #21204: seams the review cap left out got no decision. Say so here as
+    // well as in the report, so an exit-0 run is not silent about them.
+    let cap_notice = output::gate::gate_decision_cap_omission_notice(&report);
     if output::gate::gate_decision_should_fail(&report) {
         let detail = output::gate::gate_decision_inline_detail(&report);
+        if let Some(notice) = cap_notice.as_deref().filter(|n| !detail.contains(*n)) {
+            eprintln!("ripr gate: {notice}");
+        }
         let message = format!(
             "ripr gate decision is {}{}; see {} for the full report",
             output::gate::gate_decision_status(&report),
@@ -138,6 +151,9 @@ fn evaluate_and_write(
             output::gate::gate_decision_status(&report),
             message,
         ));
+    }
+    if let Some(notice) = cap_notice {
+        eprintln!("ripr gate: {notice}");
     }
     Ok(())
 }

@@ -191,6 +191,18 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
         return Ok(());
     }
     ensure_report_output_contained(cwd)?;
+    ensure_output_tree_contained(cwd, path)
+}
+
+/// Judge only the ancestry of one `path` a command is about to write, resolved
+/// against `base`. For commands whose output directory the caller can move:
+/// a link at an unrelated default directory does not block them, as
+/// [`ensure_relative_output_contained_in`] would. An absolute path is the
+/// caller's explicit choice.
+pub(crate) fn ensure_output_tree_contained(base: &Path, path: &Path) -> Result<(), String> {
+    if path.is_absolute() {
+        return Ok(());
+    }
     // #17514: ripr's fixed in-repository output trees (`.ripr/` for
     // `baseline create`'s default `.ripr/gate-baseline.json` and the
     // documented `--out-jsonl` ledgers, and anything deeper than the
@@ -207,7 +219,7 @@ pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Re
     if first.is_some_and(|part| {
         matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
     }) {
-        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+        ensure_path_within_root(base, &base.join(path), "ripr output")?;
     }
     Ok(())
 }
