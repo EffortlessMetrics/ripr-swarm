@@ -420,6 +420,35 @@ fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String
             "def test_total():\n    size = 0\n    with self.subTest():\n        verify(size, [size])\n",
             "size = 0|with self.subTest():|assert total(size) == False; assert [size]",
         ),
+        // `enum` is the test's own name, unbound at the call; without the later
+        // line it is the module's.
+        (
+            helper,
+            "def test_total():\n    with raises(Exception):\n        verify(0, enum)\n    enum = 2\n",
+            "with raises(Exception):|verify(0, enum)|enum = 2",
+        ),
+        (
+            helper,
+            "def test_total():\n    with raises(Exception):\n        verify(0, enum)\n",
+            "with raises(Exception):|assert total(0) == False; assert enum",
+        ),
+        // The first item may handle what `two()` raises.
+        (
+            helper,
+            "def test_total():\n    with one(), two() as key:\n        pass\n    with raises(Exception):\n        verify(0, key)\n",
+            "with one(), two() as key:|pass|with raises(Exception):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    with one(), two() as key:\n        verify(0, key)\n",
+            "with one(), two() as key:|assert total(0) == False; assert key",
+        ),
+        // The module's `self` is not the object of the test.
+        (
+            "self = 0\n\n\ndef verify():\n    assert total(self) == 1\n",
+            "class TestTotal:\n    def test_total(self):\n        verify()\n",
+            "verify()",
+        ),
         // The message is built for a failed assert only.
         (
             "def verify(size, extra):\n    assert total(size) == False, extra\n",

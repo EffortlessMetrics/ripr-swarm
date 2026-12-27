@@ -470,6 +470,7 @@ fn read_helper(
         source,
         parameters: &parameters,
         locals: &locals,
+        method,
         defined,
         known,
     };
@@ -504,6 +505,8 @@ struct Reader<'a> {
     source: &'a str,
     parameters: &'a [Parameter],
     locals: &'a BTreeSet<String>,
+    /// Whether `self` is the helper's own object rather than a module name.
+    method: bool,
     defined: &'a BTreeSet<&'a str>,
     /// Every name the module imports or defines.
     known: &'a BTreeSet<String>,
@@ -597,7 +600,7 @@ impl Reader<'_> {
         let mut names = BTreeSet::new();
         let mut read = |expr: &Expr| {
             if let Expr::Name(name) = expr
-                && name.id.as_str() != "self"
+                && !(self.method && name.id.as_str() == "self")
                 && !self.locals.contains(name.id.as_str())
                 && self.parameter(name.id.as_str()).is_none()
             {
@@ -1071,10 +1074,13 @@ impl Helpers {
             Expr::Name(name) => {
                 let name = name.id.as_str();
                 self.global.contains(name)
+                    // A name the test binds later is unbound here, whatever
+                    // the module calls by it.
                     || (place.guarded
-                        && (place.late.contains(name) || !place.bound.contains(name))
-                        && !self.assigned.contains(name)
-                        && !self.fixed_roots.contains(name))
+                        && (place.late.contains(name)
+                            || !(place.bound.contains(name)
+                                || self.assigned.contains(name)
+                                || self.fixed_roots.contains(name))))
             }
             Expr::Dict(dict) => {
                 dict.keys.iter().any(Option::is_none)

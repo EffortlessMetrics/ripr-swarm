@@ -109,6 +109,10 @@ fn a_call_joined_to_a_strong_assertion_is_not_observed_by_it() -> Result<(), Str
             "out = order(100); assert out == 800; assert order(6000) == 6000",
             ExposureClass::Exposed,
         ),
+        (
+            "out: int = order(7000); assert out == 7000; assert order(6000) == 6000",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         for body in [body.to_string(), body.replace("; ", "\n    ")] {
             let test = format!("from shop import order\n\n\ndef test_order():\n    {body}\n");

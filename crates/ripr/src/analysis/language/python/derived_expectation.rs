@@ -981,14 +981,13 @@ impl FileBindings {
     /// named after the class that runs it, so the method that writes the body
     /// is found by where it stands in this file.
     fn inherited_locals(&self, source: &str, test: &PythonTest) -> Vec<&Bindings> {
-        let line_start: usize = source
-            .split_inclusive('\n')
-            .take(test.line.saturating_sub(1))
-            .map(str::len)
-            .sum();
-        let line = source.get(line_start..).unwrap_or_default();
-        let start = line_start + (line.len() - line.trim_start().len());
-        let body = start..start + test.body_text.len();
+        // By lines: `source` may hold a helper's statements where the test
+        // keeps the call, which changes offsets but no line number.
+        let first = test.line.saturating_sub(1);
+        let mut lines = source.split_inclusive('\n').map(str::len);
+        let start: usize = lines.by_ref().take(first).sum();
+        let length: usize = lines.take(test.body_text.lines().count()).sum();
+        let body = start..start + length;
         self.locals
             .iter()
             .filter(|(qualified, locals)| {

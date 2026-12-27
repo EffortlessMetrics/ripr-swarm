@@ -1211,3 +1211,35 @@ fn an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace() {
         [("TestHere.test_total".to_string(), true, true)]
     );
 }
+
+/// The inherited test keeps `self.check(...)` where its file, read for its own
+/// tests, holds the helper's longer statements. The local below that call is
+/// still found, so `f(5) == f(5)` earns nothing.
+#[test]
+fn a_local_below_a_kept_helper_call_is_read_for_the_inherited_test() -> Result<(), String> {
+    let consumer = "import unittest\nfrom tests.base_test import Checks\n\n\nclass TestC(Checks, unittest.TestCase):\n    pass\n";
+    for (want, exposed) in [("f(5)", false), ("7", true)] {
+        let mixin = format!(
+            "from pkg.core import f\n\n\nclass Checks:\n    def check(self, value, other):\n        self.assertIsInstance(value, int, \"a message that makes this statement long\")\n        self.assertIsInstance(other, int, \"a message that makes this statement long\")\n\n    def test_total(self):\n        self.check(1, 2)\n        want = {want}\n        self.assertEqual(f(5), want)\n"
+        );
+        let finding = analyze_one_line(
+            "inherited-local-below-helper",
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/core.py", "def f(n):\n    return n + 2\n"),
+                ("tests/__init__.py", ""),
+                ("tests/base_test.py", &mixin),
+                ("tests/test_c.py", consumer),
+            ],
+            "pkg/core.py",
+            2,
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{want}: {:?}",
+            finding.class
+        );
+    }
+    Ok(())
+}

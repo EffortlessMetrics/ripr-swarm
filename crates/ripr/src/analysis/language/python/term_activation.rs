@@ -758,6 +758,7 @@ fn joined_call_observation(
         }
         // An assertion on the same line stands after the binding it reads.
         [Stmt::Assign(assign)] => bound_owner_result(assign, owner, test, strong, line - 1),
+        [Stmt::AnnAssign(assign)] => annotated_owner_result(assign, owner, test, strong, line - 1),
         _ => CallObservation::Unclear,
     }
 }
@@ -824,12 +825,7 @@ fn classify_body_call(
             }
         }
         Stmt::Assign(assign) => bound_owner_result(assign, owner, test, strong, row.line),
-        Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
-            (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
-                later_strong_assertion_reads(strong, row.line, name.id.as_str())
-            }
-            _ => CallObservation::Unclear,
-        },
+        Stmt::AnnAssign(assign) => annotated_owner_result(assign, owner, test, strong, row.line),
         _ => CallObservation::Unclear,
     })
 }
@@ -875,6 +871,21 @@ fn bound_owner_result(
         return CallObservation::Unclear;
     }
     later_strong_assertion_reads(strong, row_line, name.id.as_str())
+}
+
+fn annotated_owner_result(
+    assign: &ast::StmtAnnAssign,
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    row_line: usize,
+) -> CallObservation {
+    match (assign.target.as_ref(), assign.value.as_deref()) {
+        (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
+            later_strong_assertion_reads(strong, row_line, name.id.as_str())
+        }
+        _ => CallObservation::Unclear,
+    }
 }
 
 fn later_strong_assertion_reads(

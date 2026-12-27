@@ -250,6 +250,10 @@ fn inline_test(
             let within = match statement {
                 Stmt::For(stmt) => block(&stmt.body),
                 Stmt::AsyncFor(stmt) => block(&stmt.body),
+                // An earlier item may handle what a later one raises, and the
+                // code after the block then runs without its name.
+                Stmt::With(stmt) if stmt.items.len() > 1 => block(&stmt.body),
+                Stmt::AsyncWith(stmt) if stmt.items.len() > 1 => block(&stmt.body),
                 _ => blocks.iter().rev().find(|block| holds(block, at)).copied(),
             };
             for target in targets_of(statement) {
