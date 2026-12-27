@@ -291,7 +291,10 @@ that ineligibility and remains the sole packet-readiness authority.
   A result held in a local (`const r = area(2, 3); expect(r).toBe(1)`, #22152,
   #22166) is judged by the call that the analysis side states in
   `typescript_oracle_local_call`, by all the rules above. `expect(r)` stays the
-  shape only while that call is not shown to miss the comparison. A boundary
+  shape only where that call is shown to meet the missing check. An input that
+  is not read (a text beside other arguments, a fraction, a member, a spread or
+  a name) may miss it, and `expect(r)` would then repeat the test's own
+  assertion, so the packet fails closed. A boundary
   call is derived from it (`expect(area(10, 3))`) only where
   `typescript_repair_file_binding` says the packet's test file binds the name
   to the owner once and, for another test of the file, the call holds only
@@ -312,7 +315,7 @@ that ineligibility and remains the sole packet-readiness authority.
 - **G-I. Room for one more assertion (#22152).** Outside `ErrorPath`, in the
   test the packet targets, an assertion that is itself returned (`return expect(area(2, 3)).toBe(1);`), or
   a test that states its number of assertions (`expect.assertions(1)`, also in a
-  `beforeEach` around it, or `t.plan(1)` where the assertion is one of `t`'s
+  `beforeEach` around it or in a function of the file that either calls by name, or `t.plan(1)` where the assertion is one of `t`'s
   own), fails the packet closed: a line added after the first never
   runs, and in the second it turns the test red. The analysis side states this in
   `typescript_oracle_second_check`. `expect.hasAssertions()`, and a block inside

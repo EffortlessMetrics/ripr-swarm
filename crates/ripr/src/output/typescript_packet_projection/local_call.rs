@@ -6,11 +6,13 @@
 //! judged against the missing check as if the assertion held the call itself.
 
 use super::{
-    ObservedOwnerValue, TargetAssertionShape, TypeScriptBoundaryInputFact,
-    TypeScriptBoundaryParametersFact, argument_equals_none, call_callee_is_owner,
-    observed_owner_value, parse_static_call_expression, proof_row, single_evidence_value,
-    split_static_comparison, typescript_boundary_keyword_fact,
-    typescript_target_assertion_shape_with_boundary_facts, value_preserving_core,
+    BoundaryReach, ObservedOwnerValue, StaticBoundary, TargetAssertionShape,
+    TypeScriptBoundaryInputFact, TypeScriptBoundaryParametersFact, argument_equals_none,
+    call_callee_is_owner, call_positions_are_stable, observed_owner_value,
+    parse_static_call_expression, parse_static_comparison, parse_static_literal,
+    single_evidence_value, split_static_comparison, static_argument_reaches_boundary,
+    typescript_boundary_keyword_fact, typescript_target_assertion_shape_with_boundary_facts,
+    value_preserving_core,
 };
 use crate::domain::{Finding, RelatedTest};
 
@@ -24,7 +26,8 @@ pub(super) struct BoundaryFacts<'a> {
 
 /// The shape for an assertion on a plain local, whose own reading `shape` is
 /// `expect(local)`. It stands only when the call behind the local is known and
-/// is not shown to miss the missing check. `callable` is the name the packet's
+/// is shown to meet the missing check: any other `expect(local)` may be the
+/// assertion the test already makes. `callable` is the name the packet's
 /// test may call; a derived call of any other name is only a placeholder.
 /// `own_test` says that this test is the one that holds the local.
 pub(super) fn judge_local_call(
@@ -35,11 +38,11 @@ pub(super) fn judge_local_call(
     owner: Option<&str>,
 ) -> TargetAssertionShape {
     let discriminator = facts.discriminator;
-    if !matches!(shape, TargetAssertionShape::Observed { .. })
-        || split_static_comparison(discriminator).is_none()
-    {
+    let Some((operand, ..)) = split_static_comparison(discriminator)
+        .filter(|_| matches!(shape, TargetAssertionShape::Observed { .. }))
+    else {
         return shape;
-    }
+    };
     let placeholder = |callee: &str| {
         format!("expect({callee}(/* boundary input for {discriminator} */)).toBe(expected)")
     };
@@ -67,6 +70,14 @@ pub(super) fn judge_local_call(
     );
     let judged = refuse_keyword_miss(facts, judged, call, Some(callee));
     match judged {
+        TargetAssertionShape::Observed { .. } if !meets_missing_check(facts, call) => {
+            TargetAssertionShape::UnboundOperand {
+                shape: placeholder(callee),
+                observed_call: stated.to_string(),
+                discriminator: discriminator.to_string(),
+                operand: operand.to_string(),
+            }
+        }
         TargetAssertionShape::Observed { .. } if own_test => shape,
         // The packet's test is another one, which has no such local.
         TargetAssertionShape::Observed { .. } if Some(callee) == callable => {
@@ -105,6 +116,33 @@ pub(super) fn judge_local_call(
         }
         refused => refused,
     }
+}
+
+/// Whether the literal inputs of `call` meet the missing check. A text, a
+/// fraction, a spread, a name or a member of an argument may miss it.
+fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
+    let Some(call) = parse_static_call_expression(call) else {
+        return false;
+    };
+    if let Some((index, values)) = typescript_boundary_keyword_fact(facts.finding) {
+        return call_positions_are_stable(&call)
+            && call.args.get(index).is_some_and(|argument| {
+                let argument = argument.trim();
+                values.iter().any(|value| {
+                    argument == *value
+                        || parse_static_literal(argument)
+                            .is_some_and(|literal| parse_static_literal(value) == Some(literal))
+                })
+            });
+    }
+    parse_static_comparison(facts.discriminator, facts.parameters).is_some_and(|comparison| {
+        match static_argument_reaches_boundary(&call, &comparison, facts.parameters) {
+            BoundaryReach::Hits => true,
+            // One of the arguments is the constant itself.
+            BoundaryReach::Undecided => matches!(comparison.boundary, StaticBoundary::Constant(_)),
+            _ => false,
+        }
+    })
 }
 
 /// #21888: a complete packet would ask for `ser("a")` where the missing check
@@ -153,6 +191,18 @@ pub(super) fn no_room_for_a_second_check(
     if finding.probe.family == crate::domain::ProbeFamily::ErrorPath {
         return None;
     }
+    // The lines of the target's own row, as `proof_row` reads a reference: up
+    // to the next test of the file. Read once, because a file may state one
+    // reason per test.
+    let path = |file: &std::path::Path| file.to_string_lossy().replace('\\', "/");
+    let file = path(&target.file);
+    let next = finding
+        .related_tests
+        .iter()
+        .filter(|row| row.line > target.line && path(&row.file) == file)
+        .map(|row| row.line)
+        .min()
+        .unwrap_or(usize::MAX);
     let reason = finding
         .evidence
         .iter()
@@ -161,7 +211,11 @@ pub(super) fn no_room_for_a_second_check(
                 .split_once(' ')
         })
         .find(|(_, reference)| {
-            proof_row(finding, reference).is_some_and(|row| std::ptr::eq(row, target))
+            reference.rsplit_once(':').is_some_and(|(at, line)| {
+                line.parse::<usize>()
+                    .is_ok_and(|line| (target.line..next).contains(&line))
+                    && at.replace('\\', "/") == file
+            })
         })?
         .0;
     let why = match reason {

@@ -154,11 +154,48 @@ fn a_keyword_boundary_reads_the_call_behind_the_local() -> Result<(), String> {
         )
     };
     assert_eq!(keyword("ser('c')")?, None);
-    // A name may hold one of the two values.
-    assert_eq!(
-        keyword("ser(process.env.NAME)")?,
-        Some("expect(r).toBe(expected)".to_string())
-    );
+    // A name may miss both values.
+    assert_eq!(keyword("ser(process.env.NAME)")?, None);
+    Ok(())
+}
+
+/// ripr cannot tell what these inputs do at the boundary, so `expect(r)` may be
+/// the check the test already makes.
+#[test]
+fn an_input_that_is_not_read_does_not_repeat_the_check() -> Result<(), String> {
+    for (parameter, old, new, setup, call) in [
+        ("w: string", "w === 'a'", "w === 'z'", "", "area('b', 3)"),
+        ("w: number", "w < 0.5", "w <= 0.5", "", "area(0.1, 3)"),
+        (
+            "w: string",
+            "w.length < 10",
+            "w.length <= 10",
+            "",
+            "area('ab', 3)",
+        ),
+        (
+            "o: { w: number }",
+            "o.w < 10",
+            "o.w <= 10",
+            "",
+            "area({ w: 2 }, 3)",
+        ),
+        (
+            "w: number",
+            "w < 10",
+            "w <= 10",
+            "const a = [2, 3] as const; ",
+            "area(...a)",
+        ),
+    ] {
+        let shape = ready_shape(
+            &format!("export function area({parameter}, h: number): number {{"),
+            &format!("if ({old}) {{"),
+            &format!("if ({new}) {{"),
+            &format!("{IMPORT}it('a', () => {{ {setup}const r = {call}; expect(r).toBe(1); }});\n"),
+        )?;
+        assert_eq!(shape, None, "{new} {call}");
+    }
     Ok(())
 }
 
@@ -231,6 +268,9 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it.each([[2, 1]])('a %s', (w, e) => {\n  return expect(\n    area(w, 3),\n  ).toBe(e);\n});",
         "function suite(n) {\n  it(n, () => {\n    const r = area(2, 3);\n    return expect(r).toBe(1);\n  });\n}\nsuite('a');",
         "function suite(n) {\n  beforeEach(() => { expect.assertions(1); });\n  it(n, () => {\n    const r = area(2, 3);\n    expect(r).toBe(1);\n  });\n}\nsuite('a');",
+        "const setup = () => expect.assertions(1);\nit('a', () => { setup(); expect(area(2, 3)).toBe(1); });",
+        "const setup = () => expect.assertions(1);\nit('a', () => { setup(); const r = area(2, 3); expect(r).toBe(1); });",
+        "function count() { expect.assertions(1); }\nconst setup = () => { count(); };\nbeforeEach(() => setup());\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "function count() { expect.assertions(1); }\nbeforeEach(count);\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {
@@ -247,6 +287,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it('a', () => { const t = { plan: (n: number) => n }; t.plan(1); expect(area(2, 3)).toBe(1); });",
         "describe('x', () => { beforeEach(() => { expect.assertions(1); }); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const e\u{301} = { plan: (n: number) => n }; e\u{301}.plan(1); expect(area(2, 3)).toBe(1); });",
+        "const setup = () => expect.assertions(1);\nit('b', () => { setup(); expect(1).toBe(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "it('a', () => { expect.hasAssertions(); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { return Promise.resolve().then(() => { expect(area(2, 3)).toBe(1); }); });",
     ] {

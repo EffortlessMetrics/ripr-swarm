@@ -4011,7 +4011,8 @@ JSON fields:
   A result held in a local (#22152): `const r = area(2, 3); expect(r)` is
   judged by the call `r` holds. Where that call misses the boundary, the
   shape is the boundary call (`expect(area(10, 3)).toBe(expected)`) or the packet
-  fails closed; it also does where the call is not known. It also
+  fails closed; it also does where the call, or what its input does at the
+  boundary, is not known. It also
   fails closed, except for a changed `throw`, when the related assertion is
   returned or the test, or a `beforeEach` that may run for it, states a number of
   assertions.

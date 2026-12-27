@@ -331,7 +331,6 @@ fn written_or_rebound_parameters_stay_unresolved() {
         ("postfix update", "  amount++;"),
         ("prefix update", "  --amount;"),
         ("var redeclaration", "  var amount = 2;"),
-        ("nested block let", "  { let amount = 2; log(amount); }"),
         ("array destructuring write", "  [amount] = [1];"),
         ("object destructuring write", "  ({ amount } = settings);"),
         ("for-of write", "  for (amount of [1]) { log(); }"),

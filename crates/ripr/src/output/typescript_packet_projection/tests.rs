@@ -2386,8 +2386,8 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
 }
 
 /// #22152, #22166: `const r = login(...); expect(r)` is judged by the call the
-/// local holds. `expect(r)` is repeated only for a call that is not shown to
-/// miss the missing check, and a new call is written only where the packet's
+/// local holds. `expect(r)` is repeated only for a call that is shown to meet
+/// the missing check, and a new call is written only where the packet's
 /// test certainly names the owner.
 #[test]
 fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
@@ -2467,6 +2467,43 @@ fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
             kept(),
             true,
         ),
+        // The input is not shown to meet the missing check.
+        (
+            Some("login('b', 3)"),
+            "n == 'z'",
+            vec![BOUND],
+            placeholder("n == 'z'"),
+            false,
+        ),
+        (
+            Some("login(0.1, 3)"),
+            "n == 0.5",
+            vec![BOUND],
+            placeholder("n == 0.5"),
+            false,
+        ),
+        (
+            Some("login(...a)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("login(process.env.NAME)"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            placeholder("n == null"),
+            false,
+        ),
+        (Some("login('z')"), "n == 'z'", vec![BOUND], kept(), true),
+        (
+            Some("login(LIMIT)"),
+            "n == LIMIT",
+            vec![BOUND],
+            kept(),
+            true,
+        ),
         // The local holds something other than the owner's result.
         (
             None,
@@ -2509,7 +2546,7 @@ fn a_test_without_room_for_one_more_check_gets_no_complete_packet() -> Result<()
     for (reason, says) in [
         ("returned", "returns its assertion"),
         ("counted", "states how many assertions it makes"),
-        ("hook_counted", "`beforeEach` states how many"),
+        ("hook_counted", "`beforeEach` that states how many"),
     ] {
         let mut finding = complete_finding();
         assert!(

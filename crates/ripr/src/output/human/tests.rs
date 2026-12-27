@@ -5665,6 +5665,7 @@ fn typescript_preview_finding(complete_packet: bool) -> Finding {
         finding.evidence.extend(
             [
                 "typescript_oracle_local_call: applyDiscount(100, 100)",
+                "typescript_oracle_evidence_ref: tests/discount.test.ts:5",
                 "typescript_boundary_parameters: parameter=amount;index=0;operand=threshold;operand_index=1",
             ]
             .map(str::to_string),

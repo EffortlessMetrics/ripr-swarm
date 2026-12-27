@@ -162,7 +162,8 @@ fn one_line(text: &str) -> Option<String> {
 /// `counted` when the test states how many assertions it makes
 /// (`expect.assertions(1)`, or `t.plan(1)` where the check is one of `t`'s own),
 /// `hook_counted` when a `beforeEach` around it does, or any
-/// one of the file for a check without a place of its own. `expect.hasAssertions()`
+/// one of the file for a check without a place of its own. A test or a hook also
+/// counts through a function of the file that it calls by name. `expect.hasAssertions()`
 /// only asks for one. Each entry names its index in `checks`.
 pub(super) fn second_checks(
     checks: &[(&TypeScriptTest, &TypeScriptAssertion)],
@@ -175,8 +176,8 @@ pub(super) fn second_checks(
     let mut found = Vec::new();
     for (path, indexes) in by_file {
         let source = sources.and_then(|files| files.get(path));
-        let hooks = source
-            .is_some_and(|source| source.contains("beforeEach") && source.contains("assertions"));
+        // The count may stand in a hook or in a helper outside of the test.
+        let counted_in_file = source.is_some_and(|source| source.contains("assertions"));
         let mut placed = Vec::new();
         let mut unplaced = Vec::new();
         for index in indexes {
@@ -185,7 +186,7 @@ pub(super) fn second_checks(
                 .iter()
                 .any(|word| test.body_text.contains(word));
             match assertion.observed_start {
-                Some(at) if hooks || counts => placed.push((index, at)),
+                Some(at) if counted_in_file || counts => placed.push((index, at)),
                 Some(_) => {}
                 // A table row, and a check in or behind text that the test
                 // reader rewrote, know their line in the test only.
@@ -193,7 +194,7 @@ pub(super) fn second_checks(
                     let reason = counts.then(|| reason_in_body(test, assertion)).flatten();
                     match reason {
                         Some(reason) => found.push((index, reason)),
-                        None if hooks => unplaced.push(index),
+                        None if counted_in_file => unplaced.push(index),
                         None => {}
                     }
                 }
@@ -207,6 +208,7 @@ pub(super) fn second_checks(
                 let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
                 let mut counts = Counts::default();
                 counts.visit_program(&parsed.program);
+                counts.follow_helpers();
                 let mut read: Vec<_> = placed
                     .into_iter()
                     .filter_map(|(index, at)| {
@@ -268,6 +270,8 @@ struct Counts<'a> {
     /// What a `beforeEach` runs, with the function around the hook.
     hooks: Vec<(Option<Span>, Hook<'a>)>,
     named: Vec<(&'a str, Span)>,
+    /// The function that calls a function by its plain name, with that name.
+    helpers: Vec<(Span, &'a str)>,
     /// Where each call and its first argument start.
     calls: Vec<(u32, u32)>,
 }
@@ -278,6 +282,32 @@ enum Hook<'a> {
 }
 
 impl<'a> Counts<'a> {
+    /// A function that calls a counting function counts too:
+    /// `const setup = () => expect.assertions(1);` and `setup();` in a test.
+    fn follow_helpers(&mut self) {
+        let mut names: HashMap<Span, Vec<&'a str>> = HashMap::new();
+        for (name, span) in &self.named {
+            names.entry(*span).or_default().push(name);
+        }
+        let mut callers: HashMap<&'a str, Vec<Span>> = HashMap::new();
+        for (caller, name) in &self.helpers {
+            callers.entry(name).or_default().push(*caller);
+        }
+        let mut counting: HashSet<Span> = self.expected.iter().copied().collect();
+        let mut open = std::mem::take(&mut self.expected);
+        while let Some(span) = open.pop() {
+            self.expected.push(span);
+            // Each name is followed once.
+            for name in names.remove(&span).unwrap_or_default() {
+                for caller in callers.remove(name).unwrap_or_default() {
+                    if counting.insert(caller) {
+                        open.push(caller);
+                    }
+                }
+            }
+        }
+    }
+
     fn reason(&self, place: &Place<'a>) -> Option<&'static str> {
         if place.returned {
             return Some("returned");
@@ -349,6 +379,10 @@ impl<'a> Visit<'a> for Counts<'a> {
                 );
             self.hooks
                 .extend(hook.map(|hook| (self.functions.last().copied(), hook)));
+        } else if let Expression::Identifier(id) = callee
+            && let Some(function) = self.functions.last()
+        {
+            self.helpers.push((*function, id.name.as_str()));
         } else if let Expression::StaticMemberExpression(access) = callee
             && let Some(function) = self.functions.last()
         {
