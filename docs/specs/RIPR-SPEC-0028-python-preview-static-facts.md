@@ -3380,7 +3380,9 @@ or that a fixture serves, since that code may pass an input too. So does a test
 in another file that imports the owner's module as a whole or with `*`, or any
 module whose imports lead to it, since a method or a table there may call the owner. A path
 that no plain import shows (an import under a module-level `try`,
-`pytest.importorskip`, a subprocess) is not seen (#22016). A class of the module
+`pytest.importorskip`, a subprocess) is not seen (#22016). Nor is
+an alias of the owner inside a test-support file (#22149). A module's own
+`__getattr__` that leads back to the owner keeps the reading. A class of the module
 hides nothing when it is only defined and no test names it (#22099): it has no
 base but `object` or a plain exception, and no decorator but `dataclass`. Where
 nothing in the module but the owner leads to the owner, its classes and
