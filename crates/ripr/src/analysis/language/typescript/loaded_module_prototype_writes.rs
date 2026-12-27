@@ -47,7 +47,7 @@
 //! run, but what the test observes is the wrapper's result.
 
 use super::owners::extract_imports_for_test_file;
-use super::parse::parse_on_worker;
+use super::parse::{is_worker_failure, parse_on_worker};
 use super::paths::{is_relative_specifier, normalized_path};
 use super::setup_file_mocks::{join_normalized, module_file_candidates, parent_dir};
 use super::source_type_for;
@@ -59,13 +59,17 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Relative-load hops followed from a test file.
 const MAX_LOAD_HOPS: usize = 4;
 /// Files visited per test file: what it loads, directly or not.
 const MAX_LOADED_FILES: usize = 256;
+
+/// Fewest files worth one more reading thread.
+const MIN_FILES_PER_WORKER: usize = 8;
 
 /// What one module loads and which imported prototypes it writes.
 #[derive(Clone, Default)]
@@ -74,6 +78,34 @@ struct ModuleFacts {
     loads: Vec<String>,
     /// Member names written on the prototype of an imported binding.
     prototype_writes: BTreeSet<String>,
+}
+
+/// One module's facts with its loads resolved to the files they name.
+#[derive(Default)]
+struct ResolvedFacts {
+    /// Positions in [`Snapshot::files`], in load order. A load that names no
+    /// file of the snapshot is left out.
+    loads: Vec<usize>,
+    prototype_writes: BTreeSet<String>,
+}
+
+/// The files this analysis read, and the facts of those asked about so far.
+/// Each file is read and its loads resolved at most once per analysis.
+struct Snapshot<'a> {
+    /// Normalized path and source.
+    files: Vec<(&'a str, &'a str)>,
+    positions: HashMap<&'a str, usize>,
+    facts: Vec<Option<ResolvedFacts>>,
+}
+
+/// The load search of one test file. All searches advance one hop at a time,
+/// so the files a hop needs are known together and can be read in parallel.
+struct LoadSearch {
+    /// The file's tests, as a range of the test list.
+    tests: std::ops::Range<usize>,
+    seen: HashSet<usize>,
+    frontier: Vec<usize>,
+    written: BTreeSet<String>,
 }
 
 /// Add the prototype members a loaded module replaces to each test's
@@ -94,42 +126,50 @@ pub(crate) fn apply_loaded_module_prototype_writes(
         .iter()
         .map(|(path, source)| (normalized_path(path), source))
         .collect();
-    let mut facts: HashMap<String, ModuleFacts> = HashMap::new();
-    let mut writers = false;
-    for (file, source) in &by_normalized {
-        if may_write_prototype(source) {
-            let found = module_facts(file, source);
-            writers |= !found.prototype_writes.is_empty();
-            facts.insert(file.clone(), found);
-        }
-    }
-    if !writers {
+    let mut snapshot = Snapshot::new(&by_normalized);
+    let candidates: Vec<usize> = (0..snapshot.files.len())
+        .filter(|&file| may_write_prototype(snapshot.files[file].1))
+        .collect();
+    let workers = super::fact_prefetch::workers();
+    snapshot.read(&candidates, workers);
+    if !candidates
+        .iter()
+        .any(|&file| !snapshot.prototype_writes(file).is_empty())
+    {
         return;
     }
     // Tests of one file are contiguous and share one list.
+    let mut searches = Vec::new();
     let mut start = 0;
     while start < tests.len() {
-        let file = tests[start].file.clone();
+        let file = &tests[start].file;
         let end = tests[start..]
             .iter()
-            .position(|test| test.file != file)
+            .position(|test| test.file != *file)
             .map_or(tests.len(), |offset| start + offset);
-        let test_file = normalized_path(&file);
-        let written = loaded_prototype_writes(&by_normalized, &mut facts, &test_file);
-        let mut merged: Vec<String> = tests[start].member_replacements_in_file.to_vec();
+        // A test file outside the snapshot has no source, so it loads nothing.
+        if let Some(position) = snapshot.position(&normalized_path(file)) {
+            searches.push(LoadSearch::new(start..end, position));
+        }
+        start = end;
+    }
+    find_loaded_prototype_writes(&mut snapshot, &mut searches, workers);
+    for search in searches {
+        let mut merged: Vec<String> = tests[search.tests.start]
+            .member_replacements_in_file
+            .to_vec();
         let before = merged.len();
-        for name in written {
+        for name in search.written {
             if !merged.contains(&name) {
                 merged.push(name);
             }
         }
         if merged.len() != before {
             let shared: Shared<String> = merged.into();
-            for test in &mut tests[start..end] {
+            for test in &mut tests[search.tests] {
                 test.member_replacements_in_file = shared.clone();
             }
         }
-        start = end;
     }
 }
 
@@ -142,76 +182,179 @@ fn may_load(source: &str) -> bool {
     source.contains("import") || source.contains("require") || source.contains("from")
 }
 
-/// Prototype member names written by the modules `test_file` loads, within
-/// the hop and file bounds. The test file's own writes are already in its
-/// extraction facts and are not repeated.
-fn loaded_prototype_writes(
-    sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, ModuleFacts>,
-    test_file: &str,
-) -> BTreeSet<String> {
-    let mut written = BTreeSet::new();
-    let mut seen: BTreeSet<String> = BTreeSet::from([test_file.to_string()]);
-    let mut frontier = vec![test_file.to_string()];
-    for hop in 0..=MAX_LOAD_HOPS {
+impl LoadSearch {
+    fn new(tests: std::ops::Range<usize>, test_file: usize) -> Self {
+        Self {
+            tests,
+            seen: HashSet::from([test_file]),
+            frontier: vec![test_file],
+            written: BTreeSet::new(),
+        }
+    }
+
+    /// Read one hop: collect the frontier's writes, then move to the files it
+    /// loads. The test file's own writes are already in its extraction facts
+    /// and are not repeated.
+    fn advance(&mut self, snapshot: &Snapshot<'_>, hop: usize) {
         let mut next = Vec::new();
-        for file in frontier {
-            let found = facts_for(sources, facts, &file);
+        for file in std::mem::take(&mut self.frontier) {
             if hop > 0 {
-                written.extend(found.prototype_writes.iter().cloned());
+                self.written
+                    .extend(snapshot.prototype_writes(file).iter().cloned());
             }
             if hop == MAX_LOAD_HOPS {
                 continue;
             }
-            let dir = parent_dir(&file);
-            for specifier in &found.loads {
-                if seen.len() >= MAX_LOADED_FILES {
+            for &loaded in snapshot.loads(file) {
+                if self.seen.len() >= MAX_LOADED_FILES {
                     break;
                 }
-                if let Some(loaded) = join_normalized(dir, specifier)
-                    .and_then(|path| resolve_in_snapshot(sources, &path))
-                    && seen.insert(loaded.clone())
-                {
+                if self.seen.insert(loaded) {
                     next.push(loaded);
                 }
             }
         }
-        frontier = next;
+        self.frontier = next;
     }
-    written
 }
 
-/// The source of this analysis that a module path names. A file that is only
-/// on disk (untracked, or refused by the read budget) names nothing.
-fn resolve_in_snapshot(sources: &HashMap<String, &String>, path: &str) -> Option<String> {
-    module_file_candidates(path)
-        .into_iter()
-        .find(|candidate| sources.contains_key(candidate))
-}
-
-/// The facts of `file`, read once per analysis from the sources this
-/// analysis holds.
-fn facts_for(
-    sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, ModuleFacts>,
-    file: &str,
-) -> ModuleFacts {
-    if let Some(found) = facts.get(file) {
-        return found.clone();
+/// Fill each search's `written` with the prototype member names written by
+/// the modules its test file loads, within the hop and file bounds.
+fn find_loaded_prototype_writes(
+    snapshot: &mut Snapshot<'_>,
+    searches: &mut [LoadSearch],
+    workers: usize,
+) {
+    for hop in 0..=MAX_LOAD_HOPS {
+        let needed: BTreeSet<usize> = searches
+            .iter()
+            .flat_map(|search| search.frontier.iter().copied())
+            .filter(|&file| snapshot.facts[file].is_none())
+            // Only writes count on the last hop. Files that spell `prototype`
+            // are read already; another needs a `\u` escape to name it.
+            .filter(|&file| hop < MAX_LOAD_HOPS || snapshot.files[file].1.contains("\\u"))
+            .collect();
+        snapshot.read(&needed.into_iter().collect::<Vec<_>>(), workers);
+        for search in &mut *searches {
+            search.advance(snapshot, hop);
+        }
     }
-    let found = sources
-        .get(file)
-        .map(|source| module_facts(file, source))
-        .unwrap_or_default();
-    facts.insert(file.to_string(), found.clone());
-    found
 }
 
-/// Loads and imported-prototype writes of one module. Empty when it cannot
-/// be parsed.
-fn module_facts(file: &str, source: &str) -> ModuleFacts {
+impl<'a> Snapshot<'a> {
+    fn new(by_normalized: &'a HashMap<String, &'a String>) -> Self {
+        let files: Vec<(&str, &str)> = by_normalized
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str()))
+            .collect();
+        Self {
+            positions: files
+                .iter()
+                .enumerate()
+                .map(|(position, (path, _))| (*path, position))
+                .collect(),
+            facts: files.iter().map(|_| None).collect(),
+            files,
+        }
+    }
+
+    fn position(&self, path: &str) -> Option<usize> {
+        self.positions.get(path).copied()
+    }
+
+    /// The files `file` loads. Empty for a file that was not read.
+    fn loads(&self, file: usize) -> &[usize] {
+        self.facts[file].as_ref().map_or(&[], |facts| &facts.loads)
+    }
+
+    /// The writes of `file`. Empty for a file that was not read.
+    fn prototype_writes(&self, file: usize) -> &BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        self.facts[file]
+            .as_ref()
+            .map_or(&NONE, |facts| &facts.prototype_writes)
+    }
+
+    /// Read the facts of `wanted`, distinct files that were not read before,
+    /// on up to `workers` threads. The facts are a pure function of the
+    /// snapshot, so the schedule cannot change them.
+    fn read(&mut self, wanted: &[usize], workers: usize) {
+        let workers = workers.min(wanted.len() / MIN_FILES_PER_WORKER);
+        if workers > 1 {
+            for (file, facts) in self.read_in_parallel(wanted, workers) {
+                self.facts[file] = Some(facts);
+            }
+        }
+        for &file in wanted {
+            if self.facts[file].is_none() {
+                let (path, source) = self.files[file];
+                let facts = module_facts(path, source).unwrap_or_default();
+                self.facts[file] = Some(self.resolve(path, facts));
+            }
+        }
+    }
+
+    /// Facts of as many of `wanted` as the threads could read. A file whose
+    /// parse worker failed is left out, so the caller reads it as it would
+    /// without threads.
+    fn read_in_parallel(&self, wanted: &[usize], workers: usize) -> Vec<(usize, ResolvedFacts)> {
+        let next = AtomicUsize::new(0);
+        let read_share = || {
+            let mut found = Vec::new();
+            while let Some(&file) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let (path, source) = self.files[file];
+                match module_facts(path, source) {
+                    Err(reason) if is_worker_failure(&reason) => {}
+                    facts => found.push((file, self.resolve(path, facts.unwrap_or_default()))),
+                }
+            }
+            found
+        };
+        std::thread::scope(|scope| {
+            let spawned: Vec<_> = (0..workers)
+                .filter_map(|_| {
+                    std::thread::Builder::new()
+                        .name("ripr-ts-loads".to_string())
+                        .spawn_scoped(scope, read_share)
+                        .ok()
+                })
+                .collect();
+            // A lost thread loses only its share, which the caller then reads.
+            spawned
+                .into_iter()
+                .filter_map(|worker| worker.join().ok())
+                .flatten()
+                .collect()
+        })
+    }
+
+    fn resolve(&self, path: &str, facts: ModuleFacts) -> ResolvedFacts {
+        let dir = parent_dir(path);
+        ResolvedFacts {
+            loads: facts
+                .loads
+                .iter()
+                .filter_map(|specifier| join_normalized(dir, specifier))
+                .filter_map(|loaded| self.resolve_module(&loaded))
+                .collect(),
+            prototype_writes: facts.prototype_writes,
+        }
+    }
+
+    /// The source of this analysis that a module path names. A file that is
+    /// only on disk (untracked, or refused by the read budget) names nothing.
+    fn resolve_module(&self, path: &str) -> Option<usize> {
+        module_file_candidates(path)
+            .into_iter()
+            .find_map(|candidate| self.position(&candidate))
+    }
+}
+
+/// Loads and imported-prototype writes of one module. Empty when it has
+/// syntax errors; `Err` when the parse was refused or its worker failed.
+fn module_facts(file: &str, source: &str) -> Result<ModuleFacts, String> {
     if !may_load(source) {
-        return ModuleFacts::default();
+        return Ok(ModuleFacts::default());
     }
     parse_on_worker(Path::new(file), source, |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -237,7 +380,6 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
         reader.visit_program(&ret.program);
         reader.facts
     })
-    .unwrap_or_default()
 }
 
 /// First pass: every local name bound from `require('<literal>')`, at any
