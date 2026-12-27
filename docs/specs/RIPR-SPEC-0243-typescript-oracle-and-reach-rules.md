@@ -1381,6 +1381,9 @@ and `typescript/assert_strict_equality.rs`.
   literal input different values and one of them is the checked one: the
   return is the owner's first statement, or the result of a one-line arrow, and
   the test observes the whole result of the call, directly or through a local.
+  On a changed condition the rules for boundaries decide, except that the check
+  is withheld when the owner returns the checked value, or one that is not a
+  literal, above the condition: the input may already have left there.
   An earlier `return`, a value the evaluator does not know or a member of the
   result leaves the check withheld, as before #21212
   (`one_value_check.rs`). Pinned by

@@ -8,8 +8,8 @@
 //! tested call certainly gives another value before and after.
 
 use super::classifier::{
-    plain_changed_return, returned_line_expression, ts_mask_literals_and_comments,
-    ts_observed_owner_call_arguments,
+    owner_source_lines, plain_changed_return, returned_line_expression,
+    ts_mask_literals_and_comments, ts_observed_owner_call_arguments,
 };
 use super::literal_eval::expected_literal_splits_versions;
 use super::returned_value_witness::changed_return_is_first_statement;
@@ -116,6 +116,9 @@ pub(super) enum SingleValueReach {
     NotAsked,
     /// The changed line acts on the way to the outcome.
     OnTheWay,
+    /// The changed line decides something, below returns of these texts. The
+    /// readers of a condition judge the input it takes.
+    Decided(Vec<String>),
     /// The changed line gives the owner's result.
     Returned(Option<ReturnedValues>),
 }
@@ -138,13 +141,12 @@ impl SingleValueReach {
     ) -> Self {
         match family {
             ProbeFamily::FieldConstruction | ProbeFamily::SideEffect => Self::OnTheWay,
-            ProbeFamily::ReturnValue => Self::Returned(ReturnedValues::read(
-                line,
-                old,
-                new,
-                owner,
-                workspace_root,
-            )),
+            ProbeFamily::ReturnValue => {
+                Self::Returned(ReturnedValues::read(line, old, new, owner, workspace_root))
+            }
+            ProbeFamily::Predicate => {
+                Self::Decided(earlier_returns(line, owner, workspace_root).unwrap_or_default())
+            }
             _ => Self::NotAsked,
         }
     }
@@ -165,6 +167,13 @@ impl SingleValueReach {
         match self {
             Self::NotAsked => None,
             Self::OnTheWay => Some(OneValueMiss::OnTheWay),
+            Self::Decided(returned) => {
+                let expected = assertion.expected_value_or_variant.as_deref()?;
+                returned
+                    .iter()
+                    .any(|value| may_be(value, expected))
+                    .then_some(OneValueMiss::Unknown)
+            }
             Self::Returned(values) => {
                 match values
                     .as_ref()
@@ -227,11 +236,9 @@ impl ReturnedValues {
         // Only the parameters the result reads matter, so any other argument
         // may be of a kind the evaluator does not know.
         let reads = |name: &str| {
-            [&self.old, &self.new].into_iter().any(|expression| {
-                expression
-                    .split(|ch| !is_word(ch))
-                    .any(|word| word == name)
-            })
+            [&self.old, &self.new]
+                .into_iter()
+                .any(|expression| expression.split(|ch| !is_word(ch)).any(|word| word == name))
         };
         let mut params = vec![String::new()];
         let mut values = vec!["0".to_string()];
@@ -250,6 +257,45 @@ impl ReturnedValues {
             &with_empty_values_named(expected)?,
         )
     }
+}
+
+/// What the owner returns above `line`: the input at the changed bound may
+/// already have left there with the checked value.
+fn earlier_returns(
+    line: usize,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<Vec<String>> {
+    let lines = owner_source_lines(owner, workspace_root)?;
+    let head = lines.get(..line.checked_sub(owner.start_line)?)?.join("\n");
+    Some(returned_texts(&head))
+}
+
+/// The text behind each `return` of `code`, up to the end of its line.
+fn returned_texts(code: &str) -> Vec<String> {
+    let masked = ts_mask_literals_and_comments(code);
+    masked
+        .match_indices("return")
+        .filter(|(at, word)| {
+            !masked[..*at].ends_with(is_word) && !masked[at + word.len()..].starts_with(is_word)
+        })
+        .filter_map(|(at, word)| {
+            let text = code.get(at + word.len()..)?;
+            let end = masked[at + word.len()..].find([';', '}', '\n']);
+            Some(text.get(..end.unwrap_or(text.len()))?.trim().to_string())
+        })
+        .collect()
+}
+
+/// Whether the returned text `value` may be the value `expected`. Another
+/// plain literal is not.
+fn may_be(value: &str, expected: &str) -> bool {
+    let is_literal = matches!(value, "true" | "false" | "null" | "undefined")
+        || value.parse::<f64>().is_ok()
+        || (value.starts_with(['"', '\''])
+            && ts_mask_literals_and_comments(value).trim().len() < 3);
+    let value = if value.is_empty() { "undefined" } else { value };
+    value == expected || !(is_literal || value == "undefined")
 }
 
 /// The two results of `const f = (x) => result;` on one line.

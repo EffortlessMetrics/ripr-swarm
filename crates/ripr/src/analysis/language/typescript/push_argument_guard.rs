@@ -248,8 +248,7 @@ impl PushArgumentFacts {
         owner: &TypeScriptOwner,
         workspace_root: Option<&Path>,
     ) -> Self {
-        self.single_value =
-            SingleValueReach::read(family, line, old, new, owner, workspace_root);
+        self.single_value = SingleValueReach::read(family, line, old, new, owner, workspace_root);
         self
     }
 

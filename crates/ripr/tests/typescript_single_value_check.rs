@@ -227,8 +227,7 @@ fn a_check_for_one_value_says_little_about_other_lines() -> Result<(), String> {
 /// The old and the new code both pass these, or ripr cannot tell (#21501).
 #[test]
 fn a_check_for_one_value_is_no_witness_without_a_known_difference() -> Result<(), String> {
-    const SPY: &str =
-        "import { assert, expect } from 'chai';\nimport { test } from 'mocha';\nimport sinon from 'sinon';";
+    const SPY: &str = "import { assert, expect } from 'chai';\nimport { test } from 'mocha';\nimport sinon from 'sinon';";
     let mut wrong = Vec::new();
     for (old, new, imports, check) in [
         (
@@ -273,6 +272,12 @@ fn a_check_for_one_value_is_no_witness_without_a_known_difference() -> Result<()
             VITEST,
             "expect(seen(null)).toBeNull();",
         ),
+        (
+            "if (value === 5) return null;\n  return value > 5 ? null : value;",
+            "if (value === 5) return null;\n  return value >= 5 ? null : value;",
+            VITEST,
+            "expect(seen(5)).toBeNull();",
+        ),
     ] {
         let class = class_after(old, new, imports, check)?;
         if class != "weakly_exposed" {
@@ -286,18 +291,26 @@ fn a_check_for_one_value_is_no_witness_without_a_known_difference() -> Result<()
     }
 }
 
-/// A result held in a local first is the same check.
+/// The checked value is known to come from the changed line on one version
+/// only.
 #[test]
-fn a_check_for_one_value_reads_a_local_result() -> Result<(), String> {
-    let class = class_after(
-        "return 0;",
-        "return null;",
-        VITEST,
-        "const result = seen(1); expect(result).toBeNull();",
-    )?;
-    if class == "exposed" {
-        Ok(())
-    } else {
-        Err(format!("reads {class}"))
+fn a_check_for_one_value_is_a_witness_of_a_known_difference() -> Result<(), String> {
+    for (old, new, check) in [
+        (
+            "return 0;",
+            "return null;",
+            "const result = seen(1); expect(result).toBeNull();",
+        ),
+        (
+            "if (!value) return 0;\n  return value > 5 ? null : value;",
+            "if (!value) return 0;\n  return value >= 5 ? null : value;",
+            "expect(seen(5)).toBeNull();",
+        ),
+    ] {
+        let class = class_after(old, new, VITEST, check)?;
+        if class != "exposed" {
+            return Err(format!("`{new}` beside `{check}` reads {class}"));
+        }
     }
+    Ok(())
 }
