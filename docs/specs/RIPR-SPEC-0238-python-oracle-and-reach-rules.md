@@ -3480,7 +3480,9 @@ mutant calibrates the rule; ripr reports only the static shape.
 No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`
 header, or of one line directly in a multi-line header's parameter list or
-its closing `) -> T:` line, #20545), a new `def` header
+its closing `) -> T:` line, #20545), a statement that only gains, drops or
+retypes a `typing.cast` whose type is a string or names bound outside an
+`if` (#21934), a new `def` header
 whose body is also added, and module-scope annotation-only variables. Then
 the first matching row wins (reach / observe / discriminate):
 
