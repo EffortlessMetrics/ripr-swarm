@@ -57,10 +57,17 @@ pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
 /// confirm (#22151). Wording only: the class, counts and
 /// repair readiness never read this.
 pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
+    existing_check_not_followed(finding)
+        || (finding.class == ExposureClass::WeaklyExposed
+            && strong_assertion_unconfirmed(&finding.missing))
+}
+
+/// [`existing_check_unread`] without the Python case: there ripr read the
+/// assertion and only could not judge it, so the finding still counts as an
+/// unconfirmed gap for agents (#22151).
+fn existing_check_not_followed(finding: &Finding) -> bool {
     finding.class == ExposureClass::WeaklyExposed
-        && (is_untied_strong_oracle(finding)
-            || unresolved_expected_value_site(finding).is_some()
-            || strong_assertion_unconfirmed(&finding.missing))
+        && (is_untied_strong_oracle(finding) || unresolved_expected_value_site(finding).is_some())
 }
 
 /// The manual step of a Python finding without a repair card: the generic one,
@@ -106,9 +113,9 @@ pub(crate) fn reached_only_through_helpers(missing: &[String]) -> bool {
 }
 
 /// Whether a weak finding says only that ripr could not follow the existing
-/// tests: [`existing_check_unread`] or [`reached_only_through_helpers`].
+/// tests: [`existing_check_not_followed`] or [`reached_only_through_helpers`].
 pub(crate) fn existing_tests_not_followed(finding: &Finding) -> bool {
-    existing_check_unread(finding)
+    existing_check_not_followed(finding)
         || (finding.class == ExposureClass::WeaklyExposed
             && reached_only_through_helpers(&finding.missing))
 }
