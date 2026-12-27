@@ -15,10 +15,10 @@ pub(in crate::analysis::language) fn python_workspace_admits_no_tests_message(
 ) -> bool {
     walk.admits_no_tests_claim()
         && excluded_file_patterns.is_empty()
+        && !super::pytest_hints::pytest_config_suggests_unindexed_tests(root)
         && !sources
             .into_iter()
             .any(|source| super::python_source_may_hold_unindexed_tests(source.as_ref()))
-        && !super::pytest_hints::pytest_config_suggests_unindexed_tests(root)
 }
 
 /// Whether TypeScript analysis may claim the workspace holds no tests (#21966).

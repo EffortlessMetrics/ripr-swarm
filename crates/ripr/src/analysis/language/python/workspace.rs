@@ -100,7 +100,9 @@ pub(super) fn visit_workspace_with_handwritten(
         if is_python_excluded_dir_everywhere(name)
             && !crate::config::declared_python_handwritten_under(handwritten, &relative)
         {
-            note_python_pruned_directory(walk_stats, &path);
+            if python_pruned_boundary_may_hold_indexed_tests(name) {
+                note_python_pruned_directory(walk_stats, &path);
+            }
             continue;
         }
         let file_type = match entry.file_type() {
@@ -142,4 +144,11 @@ pub(super) fn visit_workspace_with_handwritten(
 
 pub(super) fn line_is_in_ranges(line: usize, ranges: &[RangeInclusive<usize>]) -> bool {
     ranges.iter().any(|range| range.contains(&line))
+}
+
+/// Pruned directory names whose skipped trees may still hold project tests
+/// (#21966). Repository metadata such as `.git` is excluded from discovery
+/// but must not count as an inconclusive skip.
+fn python_pruned_boundary_may_hold_indexed_tests(name: &str) -> bool {
+    matches!(name, "vendor" | "env" | "venv" | ".venv" | "build" | "dist")
 }

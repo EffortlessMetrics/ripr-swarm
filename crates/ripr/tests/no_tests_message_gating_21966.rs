@@ -150,7 +150,6 @@ fn a_symlinked_python_tests_tree_keeps_ordinary_wording() -> Result<(), String> 
     std::os::unix::fs::symlink(outside.path().join("cases"), repo.0.join("tests"))
         .map_err(|err| err.to_string())?;
     let report = repo.report()?;
-    let _ = std::fs::remove_dir_all(outside.path());
     holds(&report, &["check the existing tests"], &[NO_PYTHON])
 }
 
