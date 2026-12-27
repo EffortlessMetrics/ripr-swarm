@@ -38,7 +38,7 @@ fn exempt_edit(
 
 fn with_patch(statement: &str) -> String {
     format!(
-        "from unittest.mock import patch\n\n\ndef test_tax():\n    {statement}\n    assert tax_for(10, \"x\") == 30\n"
+        "import os\nfrom unittest.mock import patch\n\n\ndef test_tax():\n    {statement}\n    assert tax_for(10, \"x\") == 30\n"
     )
 }
 
@@ -242,6 +242,14 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
             "fake",
             "    assert subject.tax_for(10, \"x\") + box.kept.tax_for(0) == 30\n",
         ),
+        (
+            "fake",
+            "    assert subject.tax_for(10, \"x\") + tax_for(0, \"x\") == 30\n",
+        ),
+        (
+            "fake",
+            "    assert subject.tax_for(10, \"x\") + pytest.tax_for(0, \"x\") == 30\n",
+        ),
         // The error frame has not decided yet.
         (
             "fake",
@@ -304,6 +312,7 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
         "    with pytest.raises(subject.Bad, match=\"no\"):\n        {}\n",
         "    other = Mock()\n    other.return_value = 3\n    def fake_two(n=1):\n        return need()\n    assert {} == 30\n",
         "    assert subject.tax_for(10, \"x\") == 30\n",
+        "    assert subject.rates.tax_for(10, \"x\") == 30\n",
         "    with patch(\"src.subject.other\") as seen:\n        seen.return_value = 2\n        assert {} == 30\n",
         "    with pytest.raises(ValueError):\n        {}\n    need()\n",
         "    assert isinstance({}, int)\n    assert {} == 30\n",

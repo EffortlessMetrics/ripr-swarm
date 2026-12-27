@@ -1993,7 +1993,8 @@ values defined in RIPR-SPEC-0026:
   `assert words(10) == demo.greet()`, so the owner's answer must stand beside
   literals only: each expression that holds it is made of the answer, literals,
   value builtins and their methods, pytest's `approx` and the value checks of
-  `unittest.TestCase`. A local may carry it. From the first patch until the
+  `unittest.TestCase`. A local may carry it. The test spells the owner one way:
+  beside `demo.words(10)`, a call of `other.words(0)` is another function. From the first patch until the
   answer is last read, the test may only set up more patches, mocks, locals and
   functions from values that run no code, or stand in a patch's `with`,
   `pytest.raises`, `self.assertRaises` or `self.subTest()`: any other code may

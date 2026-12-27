@@ -77,6 +77,9 @@ pub(super) fn read_alone(
         }
         _ => {}
     });
+    if !one_spelling(&owner.name, body) {
+        return false;
+    }
     let body = match body {
         [Stmt::FunctionDef(test)] => &test.body,
         [Stmt::AsyncFunctionDef(test)] => &test.body,
@@ -100,6 +103,26 @@ pub(super) fn read_alone(
         steered: false,
     }
     .block(body)
+}
+
+/// Whether every call that shares the owner's name is spelled one way. In
+/// `demo.words(10) + other.words(0)`, one of them is another function.
+fn one_spelling(owner: &str, body: &[Stmt]) -> bool {
+    let mut spelled: BTreeSet<Option<String>> = BTreeSet::new();
+    every_expr(body, &mut |expr| {
+        if let Expr::Call(call) = expr {
+            let name = expr_full_name(&call.func);
+            let shares = match call.func.as_ref() {
+                Expr::Name(node) => node.id.as_str() == owner,
+                Expr::Attribute(node) => node.attr.as_str() == owner,
+                _ => false,
+            };
+            if shares {
+                spelled.insert(name);
+            }
+        }
+    });
+    spelled.len() <= 1
 }
 
 struct Answer<'a> {
@@ -240,16 +263,16 @@ impl Answer<'_> {
             && !self.imports.iter().any(|import| import.alias == name)
     }
 
-    /// Whether `expr` is a name the file imports and the test leaves alone.
+    /// Whether `expr` is a name the file imports, or a dotted name that starts
+    /// at one, and the test leaves it alone.
     fn is_imported(&self, expr: &Expr) -> bool {
         expr_full_name(expr).is_some_and(|dotted| {
-            !self
-                .rebound
-                .contains(dotted.split('.').next().unwrap_or_default())
-                && self.imports.iter().any(|import| {
-                    import.alias == dotted
-                        || (import.source_module.is_empty() && import.imported == dotted)
-                })
+            let root = dotted.split('.').next();
+            root.is_some_and(|root| !self.rebound.contains(root))
+                && self
+                    .imports
+                    .iter()
+                    .any(|import| import.alias.split('.').next() == root)
         })
     }
 
