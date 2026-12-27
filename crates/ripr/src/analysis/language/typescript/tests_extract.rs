@@ -1603,13 +1603,19 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             // #10629: a `describe.skipIf(cond)` / `describe.runIf(cond)` suite
             // is indexed under its factory call as the guard, like an `if`.
             // #21749: so is a `describe.each(table)` suite without a known row.
-            let guard = guard.or_else(|| {
-                super::runtime_skip::rowless_table(
-                    statement_call(stmt)?,
-                    &scope.rowless_tables,
-                    source.text(),
-                )
-            });
+            let guard = guard
+                .or_else(|| {
+                    statement_call(stmt).and_then(|call| {
+                        registration_option_skip_condition(call, source, unshadowed_undefined)
+                    })
+                })
+                .or_else(|| {
+                    super::runtime_skip::rowless_table(
+                        statement_call(stmt)?,
+                        &scope.rowless_tables,
+                        source.text(),
+                    )
+                });
             let guarded = guard.is_some();
             if let Some(guard) = guard {
                 scope.guards.push(guard);
@@ -1842,7 +1848,9 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                             );
                         skips.then(|| super::runtime_skip::SKIPPED_IN_BODY.to_string())
                     })
-                    .or_else(|| registration_option_skip_condition(call, source));
+                    .or_else(|| {
+                        registration_option_skip_condition(call, source, unshadowed_undefined)
+                    });
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
@@ -5927,9 +5935,7 @@ pub(super) fn declaration_option_property_is_active(
         "skip" | "todo" => match &property.value {
             Expression::BooleanLiteral(literal) => !literal.value,
             Expression::StringLiteral(_) => false,
-            Expression::Identifier(ident) => {
-                unshadowed_undefined && !property.shorthand && ident.name == "undefined"
-            }
+            Expression::Identifier(_) => true,
             _ => true,
         },
         _ => match &property.value {
@@ -5948,6 +5954,7 @@ pub(super) fn declaration_option_property_is_active(
 pub(super) fn registration_option_skip_condition(
     call: &oxc_ast::ast::CallExpression<'_>,
     source: &SourceText<'_>,
+    unshadowed_undefined: bool,
 ) -> Option<String> {
     for argument in call.arguments.iter().take(3) {
         let Expression::ObjectExpression(options) = argument
@@ -5972,7 +5979,9 @@ pub(super) fn registration_option_skip_condition(
             match &property.value {
                 Expression::BooleanLiteral(literal) if !literal.value => continue,
                 Expression::Identifier(ident)
-                    if !property.shorthand && ident.name == "undefined" =>
+                    if !property.shorthand
+                        && ident.name == "undefined"
+                        && unshadowed_undefined =>
                 {
                     continue
                 }
