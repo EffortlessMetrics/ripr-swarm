@@ -262,11 +262,14 @@ that ineligibility and remains the sole packet-readiness authority.
   the boundary value, the observed call stays as stop-condition context, and
   the shared validator decides as for any other packet.
   A keyword boundary (`value == null`, #21888) is judged only through
-  `typescript_boundary_keyword` evidence: an observed primitive literal, `{}` or
-  `[]` at that position that is strictly equal to neither the keyword nor the literal it
-  replaced fails the packet closed with a boundary placeholder. Not decided:
-  `undefined`, which a default may replace, an argument that is left out, and
-  an edit of the operator.
+  `typescript_boundary_keyword` evidence: an observed `null`, `true`, `false`,
+  decimal integer or fraction, quoted string without an escape, `{}` or `[]` at
+  that position that is strictly equal to neither the keyword nor the literal it
+  replaced fails the packet closed with a boundary placeholder. The call is the
+  one the shape would repeat, so `!ser("c")` and `ser("c") === false` are judged
+  by `ser("c")`. Not decided: `undefined`, which a default may replace, an
+  argument that is left out, any other spelling of a value (`NaN`, `1.0`, a
+  template, `[1]`), and an edit of the operator.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,

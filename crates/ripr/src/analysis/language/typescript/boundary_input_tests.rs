@@ -1112,6 +1112,21 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         fact("  value = first;", old, line, "value == null"),
         Some(None)
     );
+    // The module on disk is not the diff's post-image.
+    let stale = "export function keep(value: unknown): boolean {\n  return value === 'a';\n}\n";
+    let owners = extract_owners(Path::new("src/keep.ts"), stale);
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        ts_boundary_keyword_in_source(
+            stale,
+            2,
+            "  if (value === null) {",
+            "  if (value === undefined) {",
+            "value == null",
+            &owners[0],
+        ),
+        None
+    );
     for (old, line, missing) in [
         // A local decides, not an argument.
         (

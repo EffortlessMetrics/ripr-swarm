@@ -317,6 +317,10 @@ pub(crate) fn ts_boundary_keyword_in_source(
 ) -> Option<String> {
     let (index, parameter, keyword) = keyword_comparison(discriminator, owner)?;
     let replaced = replaced_operand(old_line_text, line_text, parameter, keyword)?;
+    // The tree under `--root` may not be the diff's post-image.
+    if source.lines().nth(line.checked_sub(1)?)?.trim() != line_text.trim() {
+        return None;
+    }
     let request = ModuleRequest {
         parameters: vec![parameter.to_string()],
         owner_start_line: owner.start_line,

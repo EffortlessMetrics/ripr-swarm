@@ -1329,8 +1329,8 @@ fn is_parameter_shaped_operand(operand: &str) -> bool {
 
 /// Whether the argument that the changed comparison reads is a literal that is
 /// strictly equal to none of `values`. A call that leaves the argument out,
-/// passes `undefined` (a default may replace it), spreads, or passes anything
-/// but a literal is not decided.
+/// passes `undefined` (a default may replace it), spreads, or passes any other
+/// spelling (`NaN`, `1.0`, a template, an escape) is not decided.
 fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> bool {
     if call
         .args
@@ -1876,12 +1876,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         missing_discriminator.as_deref(),
     ) {
         (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
-            match parse_static_call_expression(observed.trim_start_matches("await ")).filter(
-                |call| {
-                    call_callee_is_owner(&call.callee, callable)
-                        && argument_equals_none(call, index, values)
-                },
-            ) {
+            // The shape holds the owner call that `!ser("c")` or
+            // `ser("c") === false` wraps, so judge that call.
+            let call = match observed_owner_value(observed, callable) {
+                ObservedOwnerValue::Text(text) => {
+                    parse_static_call_expression(text.trim_start_matches("await "))
+                }
+                ObservedOwnerValue::NotWholeOwnerCall => None,
+            };
+            match call.filter(|call| {
+                call_callee_is_owner(&call.callee, callable)
+                    && argument_equals_none(call, index, values)
+            }) {
                 Some(call) => TargetAssertionShape::Unreachable {
                     shape: format!(
                         "expect({}(/* boundary input for {discriminator} */)).toBe(expected)",

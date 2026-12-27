@@ -2310,7 +2310,14 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("login(false)", "true", fact(0, "true"), true),
         ("login({})", "null", fact(0, "null"), true),
         ("login(1.5)", "null", fact(0, "null"), true),
+        ("await login('a')", "null", fact(0, "null"), true),
+        ("login(/* c */ 'a')", "null", fact(0, "null"), true),
+        ("!login('a')", "null", fact(0, "null"), true),
+        ("login('a') === false", "null", fact(0, "null"), true),
+        ("login('a') !== true", "null", fact(0, "null"), true),
         ("login('z')", "null", fact(0, "null"), false),
+        ("!login('z')", "null", fact(0, "null"), false),
+        ("login(null) === false", "null", fact(0, "null"), false),
         ("login(nan)", "null", fact(0, "null"), false),
         ("login(inf)", "null", fact(0, "null"), false),
         ("login([null][0])", "null", fact(0, "null"), false),
@@ -2318,6 +2325,7 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("login(undefined)", "null", fact(0, "null"), false),
         ("login()", "null", fact(0, "null"), false),
         ("login(...['a'])", "null", fact(0, "null"), false),
+        ("login(...names, 'a')", "null", fact(1, "null"), false),
         ("login('a')", "null", None, false),
     ] {
         let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
@@ -2332,7 +2340,10 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         let wanted = if misses {
             format!("expect(login(/* boundary input for value == {keyword} */)).toBe(expected)")
         } else {
-            format!("expect({observed}).toBe(expected)")
+            let call = observed
+                .trim_start_matches('!')
+                .trim_end_matches(" === false");
+            format!("expect({call}).toBe(expected)")
         };
         assert_eq!(shape, wanted);
         assert_eq!(
