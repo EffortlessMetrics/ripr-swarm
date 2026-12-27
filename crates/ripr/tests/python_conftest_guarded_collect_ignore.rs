@@ -94,3 +94,26 @@ fn test_in_the_possibly_ignored_file_is_not_credited() -> Result<(), String> {
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// tox annotates the list (#21505): it is read like the plain one.
+#[test]
+fn an_annotated_ignore_list_is_read_like_a_plain_one() -> Result<(), String> {
+    for (file, credited) in [("test_calc.py", true), ("test_ignored.py", false)] {
+        let path = format!("tests/{file}");
+        let root = workspace(&format!("annotated-{credited}"), &[(&path, TEST_BODY)])?;
+        fs::write(
+            root.join("tests/conftest.py"),
+            "import sys\nfrom typing import Final\n\ncollect_ignore: Final[list[str]] = []\nif sys.implementation.name == \"pypy\":\n    collect_ignore.append(\"test_ignored.py\")\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let out = check(&root)?;
+        assert_eq!(
+            out.contains("Static exposure\n  exposed ("),
+            credited,
+            "{file}: {out}"
+        );
+        assert!(!out.contains("unevaluated conftest"), "{file}: {out}");
+        let _ = fs::remove_dir_all(&root);
+    }
+    Ok(())
+}

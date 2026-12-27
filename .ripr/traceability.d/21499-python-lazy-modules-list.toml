@@ -1,0 +1,6 @@
+# Registers the #21499 `__lazy_modules__` reading under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_export_list.rs::a_module_listed_for_lazy_import_is_not_a_finding",
+]
