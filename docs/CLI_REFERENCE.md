@@ -3580,8 +3580,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -3737,8 +3742,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -4371,7 +4381,7 @@ Options:
 Outputs:
   target/ripr/pr/repo-exposure.json  — PR evidence JSON packet
   target/ripr/pr/repo-exposure.md   — PR evidence Markdown panel
-  target/ripr/pr/pr.diff          — analyzed PR diff
+  target/ripr/pr/pr.diff          — repository-wide PR diff
 
 This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.

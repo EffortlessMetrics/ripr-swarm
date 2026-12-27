@@ -5990,6 +5990,14 @@ fn analyze_related_assertions(
             if has_token_match && agreeing_tuple_rule6_withhold {
                 has_token_match = false;
             }
+            // #21628: the call runs a function that the test declares.
+            if has_token_match
+                && match_context.owner_callee.is_some_and(|owner| {
+                    local_namesake::calls_a_local_namesake(test, &assertion.text, owner)
+                })
+            {
+                has_token_match = false;
+            }
             // #17327: in a test that calls the owner itself, a shared name
             // confirms a value probe only in an assertion that names a call
             // of the owner or a local that may hold its value there
@@ -7348,6 +7356,7 @@ mod cap_contract;
 
 mod bound_wrapped_operand;
 mod helper_literal_argument;
+mod local_namesake;
 mod twin_resolve;
 mod use_tree;
 
@@ -8411,6 +8420,18 @@ fn assertion_matches_probe_detail_with_literals(
         ..assertion.clone()
     });
     let assertion = scoped_assertion.as_ref().unwrap_or(assertion);
+    // #21698: nor can it borrow them from a type argument or a discarded
+    // element (`Ok::<_, Error>(3)`, `(3, Error::Empty).0`).
+    let compared_assertion = ((matches!(family, ProbeFamily::ErrorPath)
+        || error_construction_variant.is_some())
+        && !matches!(assertion.kind, OracleKind::GuardedResultMatch))
+    .then(|| super::text::compared_value_text(&assertion.text))
+    .flatten()
+    .map(|text| OracleFact {
+        text,
+        ..assertion.clone()
+    });
+    let assertion = compared_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
     let token_match = probe_tokens
         .iter()
