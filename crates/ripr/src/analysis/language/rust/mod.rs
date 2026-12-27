@@ -2735,22 +2735,20 @@ fn apply_rust_proximity_reach_limit(
         .owner
         .as_ref()
         .and_then(|id| index.functions().iter().find(|function| function.id == *id));
-    let admits = |test_file: &Path, entry_symbol: &str| {
-        !cross_package_only
-            || owner.zip(dependency_edges).is_some_and(|(owner, context)| {
-                classify::declared_dependent_package_calls_owner(
-                    context,
-                    owner,
-                    test_file,
-                    entry_symbol,
-                )
-            })
+    let admission = owner
+        .zip(dependency_edges)
+        .map(|(owner, context)| classify::DependentPackageAdmission::new(context, owner));
+    // Without an owner or its dependency context, nothing is admitted.
+    let admitted_witness = |past_bound: bool| {
+        admission.as_ref().and_then(|admission| {
+            transitive_reach.witness_from_dependents(&owner_name, admission, past_bound)
+        })
     };
     // With an admission rule, rank only admitted witnesses: filtering the
     // single best one would let a nearer ineligible witness hide an
     // eligible one and drop the limit (#14970).
     let transitive = if cross_package_only {
-        transitive_reach.transitive_witness_admitted(&owner_name, &admits)
+        admitted_witness(false)
     } else {
         transitive_reach.transitive_witness(&owner_name)
     };
@@ -2762,9 +2760,15 @@ fn apply_rust_proximity_reach_limit(
             &witness.entry_symbol,
             &owner_name,
         );
-    } else if let Some(witness) = transitive_reach
-        .macro_reach_witness(&owner_name)
-        .filter(|witness| admits(&witness.test_file, &witness.entry_symbol))
+    } else if let Some(witness) =
+        transitive_reach
+            .macro_reach_witness(&owner_name)
+            .filter(|witness| {
+                !cross_package_only
+                    || admission.as_ref().is_some_and(|admission| {
+                        admission.admits(&witness.test_file, &witness.entry_symbol)
+                    })
+            })
     {
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
         unresolved_reach_next_step(
@@ -2774,7 +2778,7 @@ fn apply_rust_proximity_reach_limit(
             &owner_name,
         );
     } else if let Some(witness) = if cross_package_only {
-        transitive_reach.deep_transitive_witness_admitted(&owner_name, &admits)
+        admitted_witness(true)
     } else {
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
@@ -2836,19 +2840,20 @@ fn apply_rust_transitive_reach_limit(
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
+    // A doc example is its own crate and cannot call a private owner.
     if witness.via_derive.is_none()
-        && finding
+        && let Some(neighbour) = finding
             .probe
             .owner
             .as_ref()
             .and_then(|owner| transitive_reach.owner_file(owner, owner_name))
-            .is_some_and(|file| file == witness.test_file.as_path())
+            .and_then(|file| transitive_reach.test_beside_owner(file, witness))
     {
         finding.evidence.push(format!(
             "{}`{owner_name}` is declared in {}, where the test `{}` already lives",
             crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX,
             witness.test_file.display().to_string().replace('\\', "/"),
-            witness.test_name
+            neighbour
         ));
     }
     if let Some(boundary) = finding.probe.owner.as_ref().and_then(|owner| {
@@ -3280,6 +3285,9 @@ impl RustAdapter {
             oracle_policy,
             changed_files,
             false,
+            // #18826: this entry cannot tell whether `changed_files` is the
+            // whole diff, so it does not claim so (no rendering credit).
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3299,6 +3307,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
+        diff_is_whole: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4115,6 +4124,14 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
+                // #18826: every changed file, for the Display rendering gate.
+                // `None` when the pipeline set a section aside before this
+                // adapter ran: its per-file counts would read that file as
+                // unchanged.
+                .with_changed_line_counts(
+                    diff_is_whole
+                        .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
+                )
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))

@@ -70,6 +70,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #19602: agreeing literal operands on an operator call withhold both
+    /// the owner pin and constructor-name token confirmation (rule 6).
+    pub(in crate::analysis) agreeing_tuple_token_withhold:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
     /// of a test that the owner pin admits, already graded as the exact pin
     /// they are read as. Everything else a tolerance call is stays unlisted.
@@ -147,6 +151,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (#5830: `subtotal` in `tax(subtotal)` matched an unrelated
     /// `subtotal(3, 100)` test).
     pub(in crate::analysis) owner_parameters: &'a [String],
+    /// #20413: variants spelled on the result side of the changed match arm
+    /// that the owner also yields outside it
+    /// ([`super::arm_selection::shared_result_variants`]). Such a name in an
+    /// assertion does not say this arm ran, so it confirms nothing.
+    pub(in crate::analysis) arm_result_variants_shared: &'a [String],
     /// #17066: whether the test's own file declares the bare one-argument
     /// helper `(test, name)` and its body never reads the parameter
     /// (`owner_value_sink::helper_ignores_its_argument`). An owner call passed
@@ -301,6 +310,7 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -315,6 +325,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -366,6 +377,7 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -379,6 +391,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -449,6 +462,7 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -463,6 +477,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -4673,6 +4688,7 @@ fn analyze_related_assertions(
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
+    let changed_default = untaken_default::ChangedDefault::read(probe);
     let probe_tokens = if let Some(fields) = changed_literal_fields(probe) {
         // The diff changed some initializers of a struct literal and left the
         // rest: only the changed fields' text names the behavior, so an
@@ -4719,7 +4735,15 @@ fn analyze_related_assertions(
     // that a sibling-arm assertion sharing the qualifier cannot spuriously
     // confirm observation of this arm.
     let match_arm_variants = if matches!(probe.family, ProbeFamily::MatchArm) {
-        match_arm_variant_tokens(analysis_expression)
+        let mut variants = match_arm_variant_tokens(analysis_expression);
+        // #20413: a result-side variant another arm or return site of the
+        // owner also yields does not name this arm.
+        variants.retain(|variant| {
+            !return_admission
+                .arm_result_variants_shared
+                .contains(variant)
+        });
+        variants
     } else {
         Vec::new()
     };
@@ -5383,17 +5407,41 @@ fn analyze_related_assertions(
         // observer that reads the owner's result (`assert!(g(2).is_err())`,
         // `g(2).unwrap_err()`, or a read of `let r = g(2)`) gets the count the
         // test has without the literal.
+        // #20176: an assertion on another type's same-named method (#17875)
+        // is refused its match below, so it must not take the fallback from
+        // the test's observer of the owner either. Only a weak observer gets
+        // that count: a smoke `.unwrap()` keeps the weak reading it has
+        // without the other assertion, and nothing stronger is raised here.
         let full_assertion_count = test.assertions.len();
+        let other_receiver_count = std::cell::OnceCell::new();
         let related_before = related.len();
         for assertion in assertions {
-            let assertion_count = if literal_only > 0
+            let other_receiver = if full_assertion_count > 1
+                && assertion.strength.rank() <= OracleStrength::Weak.rank()
+            {
+                *other_receiver_count.get_or_init(|| {
+                    test.assertions
+                        .iter()
+                        .filter(|other| {
+                            !constant_only_assertion(other)
+                                && (return_admission.assertion_reads_other_receiver_method)(
+                                    test, other,
+                                )
+                        })
+                        .count()
+                })
+            } else {
+                0
+            };
+            let dropped = literal_only + other_receiver;
+            let assertion_count = if dropped > 0
                 && super::literal_assertion::reads_owner_result(
                     &test.body,
                     assertion,
                     match_context.owner_callee,
                     return_admission.owner_is_free_function,
                 ) {
-                full_assertion_count.saturating_sub(literal_only)
+                full_assertion_count.saturating_sub(dropped)
             } else {
                 full_assertion_count
             };
@@ -5623,8 +5671,13 @@ fn analyze_related_assertions(
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the
             // shared name neither matches nor confirms.
+            // Nor does a read of the changed field that expects a value neither
+            // version's `unwrap_or` default gives: both versions return it.
             let matched = matched
-                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion)
+                && !changed_default
+                    .as_ref()
+                    .is_some_and(|default| default.is_not_taken_in(&assertion.text));
             has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
@@ -5906,6 +5959,11 @@ fn analyze_related_assertions(
             {
                 has_token_match = false;
             }
+            let agreeing_tuple_rule6_withhold =
+                (return_admission.agreeing_tuple_token_withhold)(test, assertion);
+            if has_token_match && agreeing_tuple_rule6_withhold {
+                has_token_match = false;
+            }
             // #17327: in a test that calls the owner itself, a shared name
             // confirms a value probe only in an assertion that names a call
             // of the owner or a local that may hold its value there
@@ -6150,18 +6208,20 @@ fn analyze_related_assertions(
                 // cannot have written: literals, a struct literal of them, or
                 // a local bound once to one (`let other = Bag { items:
                 // vec![20] }`) and named nowhere else in the test.
-                let effect_operands_owner_independent = (!assertion_outside_test(test, assertion)
-                    && owner_independent_operands::compares_only_owner_independent_values(
-                        &assertion.text,
-                        &test.body,
-                    ))
-                    // #20024: or inside the one same-file helper the test
-                    // calls, with its parameters read at their call sites.
-                    || owner_independent_operands::compares_only_owner_independent_values_via_helper(
-                        &assertion.text,
-                        &test.body,
-                        return_admission.callee_bodies,
-                    );
+                // Only an effect family's credit below reads the answer.
+                let effect_operands_owner_independent = is_effect_family(&probe.family)
+                    && ((!assertion_outside_test(test, assertion)
+                        && owner_independent_operands::compares_only_owner_independent_values(
+                            &assertion.text,
+                            &test.body,
+                        ))
+                        // #20024: or inside the one same-file helper the test
+                        // calls, with its parameters read at their call sites.
+                        || owner_independent_operands::compares_only_owner_independent_values_via_helper(
+                            &assertion.text,
+                            &test.body,
+                            return_admission.callee_bodies,
+                        ));
                 let effect_observation = if is_effect_family(&probe.family)
                     && assertion.kind == OracleKind::WholeObjectEquality
                 {
@@ -6184,6 +6244,7 @@ fn analyze_related_assertions(
                     matches!(probe.family, ProbeFamily::SideEffect)
                         && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
+                    && !agreeing_tuple_rule6_withhold
                     && !constant_receipt
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -7248,6 +7309,7 @@ mod cap_contract;
 mod bound_wrapped_operand;
 mod helper_literal_argument;
 mod twin_resolve;
+mod use_tree;
 
 mod owner_selected_expected;
 
@@ -7256,7 +7318,15 @@ mod kani_proofs;
 
 mod tuple_operand_read;
 
+/// A changed `unwrap_or` default the asserted value shows was not taken.
+mod untaken_default;
+
+/// `use enc::f;` beside `mod enc;` in a library file.
+mod sibling_module_import;
+
 mod owner_independent_operands;
+
+mod result_side_owner;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -8561,9 +8631,25 @@ fn assertion_matches_probe_detail_with_literals(
         );
     }
     let family_match = oracle_matches_family(family, assertion);
+    // #21130: a result-side check of a bare owner call observes the side a
+    // changed guard predicate decides (RIPR-SPEC-0227), at the weak
+    // strength its kind carries, whatever the literal and however many
+    // other assertions the test holds.
+    let owner_result_side = matches!(family, ProbeFamily::Predicate)
+        && matches!(
+            assertion.kind,
+            OracleKind::BroadError | OracleKind::SmokeOnly
+        )
+        && !import_defeats_owner
+        && !cross_package_defeats_owner
+        && !owner_shadowed
+        && owner_callee.is_some_and(|owner| {
+            result_side_owner::observes_owner_result_side(&assertion.text, owner)
+        });
     let matched = token_match
         || effect_literal_match
         || family_match
+        || owner_result_side
         || producer_owned_result
         || owner_return_pinned
         || assertion_count == 1;
@@ -8748,34 +8834,22 @@ pub(super) fn flattened_pub_use_paths(source: &str) -> Vec<UsePath> {
 }
 
 pub(super) fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                let words = item.split_whitespace().collect::<Vec<_>>();
-                let (path, alias) = match words.iter().position(|word| *word == "as") {
-                    Some(at) => (
-                        words[..at].concat(),
-                        words.get(at + 1).map(|w| w.to_string()),
-                    ),
-                    None => (words.concat(), None),
-                };
-                out.push(UsePath {
-                    path: format!("{prefix}{path}"),
-                    alias,
-                });
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open) {
-                    let head = item[..open].split_whitespace().collect::<String>();
-                    flatten_use_items(&format!("{prefix}{head}"), &item[open + 1..close], out);
-                }
-            }
-        }
-    }
+    // #20789: an explicit stack, so a deeply nested tree cannot overflow.
+    use_tree::walk_use_items(prefix, items, |prefix, item| {
+        let words = item.split_whitespace().collect::<Vec<_>>();
+        let (path, alias) = match words.iter().position(|word| *word == "as") {
+            Some(at) => (
+                words[..at].concat(),
+                words.get(at + 1).map(|w| w.to_string()),
+            ),
+            None => (words.concat(), None),
+        };
+        out.push(UsePath {
+            path: format!("{prefix}{path}"),
+            alias,
+        });
+        false
+    });
 }
 
 /// #3731 review (F11, F22): whether the related test's file imports the
@@ -8982,6 +9056,21 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
     )
 }
 
+/// [`file_imports_foreign_callee_name`] for the text of the indexed `file`,
+/// where `use enc::f;` beside `mod enc;` is this crate's own path (#21161).
+pub(in crate::analysis) fn indexed_file_imports_foreign_callee_name(
+    file: &std::path::Path,
+    source: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    use_statements_import_foreign_callee_name(
+        &sibling_module_import::use_statements_of(file, source),
+        callee,
+        crate_names,
+    ) || super::macro_item_names::macro_may_define_item_named(source, callee)
+}
+
 /// [`file_imports_foreign_callee_name`] with integration-test-file context
 /// (#19892).
 pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
@@ -9112,7 +9201,7 @@ impl FileUseStatements {
         if let Some(statements) = self.by_file.borrow().get(file) {
             return use_statements_import_foreign_callee_name(statements, callee, crate_names);
         }
-        let statements = file_use_statements(source);
+        let statements = sibling_module_import::use_statements_of(file, source);
         let imports = use_statements_import_foreign_callee_name(&statements, callee, crate_names);
         self.by_file
             .borrow_mut()
@@ -9278,27 +9367,10 @@ fn file_imports_own_item_mode(
 /// brace-less item is its terminal segment (respecting `as` renames), and
 /// brace-list items recurse.
 fn use_items_bind(items: &str, callee: &str, mode: ImportMatch) -> bool {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                if braceless_item_binds(item, callee, mode) {
-                    return true;
-                }
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open)
-                    && use_items_bind(&item[open + 1..close], callee, mode)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    // #20789: an explicit stack, so a deeply nested tree cannot overflow.
+    use_tree::walk_use_items("", items, |_, item| {
+        braceless_item_binds(item, callee, mode)
+    })
 }
 
 /// The binding name of a brace-less import item: its terminal `::`
@@ -9331,24 +9403,6 @@ fn split_top_level_commas(items: &str) -> Vec<&str> {
     }
     out.push(&items[start..]);
     out
-}
-
-/// The byte offset of the `}` closing the `{` at `open`, or `None`.
-fn matching_brace_close(text: &str, open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (index, character) in text[open..].char_indices() {
-        match character {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Whether the changed expression is a wrapper error seam: a `map_err`

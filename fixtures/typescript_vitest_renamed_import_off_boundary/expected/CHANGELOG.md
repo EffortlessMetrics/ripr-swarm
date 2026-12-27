@@ -92,3 +92,16 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_renamed_import_off_boundary (9)
+
+Reason:
+RIPR-SPEC-0246 rule 11 amendment (#17885): a suite titled with the owner's name no longer hides the tested calls, so the test reads as missing the boundary input instead of unconfirmed
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

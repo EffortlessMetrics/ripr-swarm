@@ -118,3 +118,61 @@ fn an_inconsistent_callback_stores_nothing() -> Result<(), String> {
     assert_eq!(stored, 0, "an unreplayable trace is not stored");
     Ok(())
 }
+
+/// [`SOURCE`] imports `pretty_assertions::assert_eq`. A workspace package of
+/// that name owns the import, so the scan asks the package question and its
+/// answer matters.
+fn packages(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn package_scan(
+    cache: Option<&RepoMacroSiteScanCache>,
+    packages: &BTreeSet<String>,
+) -> (Sites, Sites, usize) {
+    let names = names();
+    let _ = take_binding_free_index_count();
+    let (union, singletons) = trusted_macro_binding_site_sets_reused(
+        cache,
+        SOURCE,
+        packages,
+        &names,
+        &names,
+        &|_, _| true,
+        &|_| true,
+    );
+    (union, singletons, take_binding_free_index_count())
+}
+
+#[test]
+fn a_package_the_file_never_names_does_not_rescan_it() -> Result<(), String> {
+    let dir = scratch("unasked-package")?;
+    let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+    let narrow = packages(&["app", "pretty-assertions"]);
+    let wide = packages(&["app", "pretty-assertions", "fixture-crate"]);
+    let cold = package_scan(Some(&cache), &narrow);
+    let reused = package_scan(Some(&cache), &wide);
+    let _ = std::fs::remove_dir_all(&dir);
+    let expected = package_scan(None, &wide);
+    assert!(cold.2 > 0, "the first scan parses the file");
+    assert_eq!(reused.2, 0, "the wider package list reuses the scan");
+    assert_eq!((reused.0, reused.1), (expected.0, expected.1));
+    Ok(())
+}
+
+#[test]
+fn a_package_the_file_names_rescans_when_its_answer_changes() -> Result<(), String> {
+    let dir = scratch("asked-package")?;
+    let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+    let without = packages(&["app"]);
+    let with = packages(&["app", "pretty-assertions"]);
+    let first = package_scan(Some(&cache), &without);
+    let changed = package_scan(Some(&cache), &with);
+    let _ = std::fs::remove_dir_all(&dir);
+    let expected = package_scan(None, &with);
+    // Without this, a replay that ignored the package answers would pass too.
+    assert_ne!((&first.0, &first.1), (&expected.0, &expected.1));
+    assert!(changed.2 > 0, "a changed package answer rescans");
+    assert_eq!((changed.0, changed.1), (expected.0, expected.1));
+    Ok(())
+}
