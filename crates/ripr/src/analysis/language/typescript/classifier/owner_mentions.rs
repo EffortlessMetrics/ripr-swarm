@@ -127,6 +127,7 @@ pub(super) fn another_test_may_run_owner(
         }
         if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
             || loads_a_worked_out_path(text)
+            || loads_a_component(text)
         {
             return true;
         }
@@ -150,6 +151,17 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
+/// `import G from "./G.vue"`: a component file is never read, and its script
+/// may call the owner.
+fn loads_a_component(source: &str) -> bool {
+    [".vue", ".svelte", ".astro"].iter().any(|ending| {
+        source.match_indices(ending).any(|(at, _)| {
+            let after = source.get(at + ending.len()..).unwrap_or_default();
+            after.starts_with(['\'', '"', '`', '?'])
+        })
+    })
+}
+
 /// `` import(`./${name}`) ``, `require("./" + name)`: a relative load that may
 /// be of any file. Data is no code, and a path with no quoted start is not
 /// followed.
@@ -161,13 +173,18 @@ fn loads_a_worked_out_path(source: &str) -> bool {
     ["import(", "require("].iter().any(|call| {
         code.match_indices(call).any(|(at, _)| {
             let argument = source.get(at + call.len()..).unwrap_or_default();
+            // `import(/* @vite-ignore */ path)`
             let argument = argument.trim_start();
+            let argument = argument
+                .strip_prefix("/*")
+                .and_then(|text| text.split_once("*/"))
+                .map_or(argument, |(_, rest)| rest.trim_start());
             ['\'', '"', '`'].into_iter().any(|quote| {
                 argument
                     .strip_prefix(quote)
                     .and_then(|text| text.split_once(quote))
                     .is_some_and(|(path, rest)| {
-                        path.starts_with('.')
+                        (path.starts_with('.') || path.starts_with("${__dirname}"))
                             && !path.ends_with(".json")
                             && (quote == '`' && path.contains("${")
                                 || rest.trim_start().starts_with('+'))

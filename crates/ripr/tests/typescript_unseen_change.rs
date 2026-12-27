@@ -593,6 +593,55 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             )],
         ),
         (
+            "a component that calls it",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/G.vue",
+                    "<script setup lang=\"ts\">\nimport { f } from \"./m\";\nconst v = f(3) + 1;\n</script>\n<template><p>{{ v }}</p></template>\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport G from \"./G.vue\";\nit(\"b\", () => { expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a component behind a barrel",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/G.vue",
+                    "<script setup lang=\"ts\">\nimport { f } from \"./m\";\nconst v = f(3) + 1;\n</script>\n<template><p>{{ v }}</p></template>\n",
+                ),
+                ("src/ui.ts", "export { default as G } from \"./G.vue\";\n"),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { G } from \"./ui\";\nit(\"b\", () => { expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a caller in an assigned export",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport = { g: (n: number) => f(n) + 1 };\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport api = require(\"./g\");\nit(\"b\", () => { expect(api.g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
             "a directory that ends in a slash",
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"./lib/\";\n",
@@ -983,6 +1032,20 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                 "src/h.test.ts",
                 "import path from \"node:path\";\nimport { expect, it } from \"vitest\";\n// we cannot require(esm) here\nit(\"rejects import() calls\", () => { expect(require(path.join(__dirname, \"a.json\"))).toEqual({}); });\n",
             )],
+        ),
+        (
+            "a test that runs a generic caller and checks nothing",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g<T>(n: number) { return !(f(n) > 2); }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"g\", () => {\n  g(5);\n});\n",
+                ),
+            ],
         ),
         (
             "a test that runs the caller twice without semicolons",

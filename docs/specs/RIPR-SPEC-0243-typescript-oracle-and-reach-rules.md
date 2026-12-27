@@ -4270,8 +4270,9 @@ that function on the inputs that the related assertions write. The finding reads
   it. Those test files do not use such a name outside a judged expression
   either. No test file loads a file that discovery leaves out, such as a
   build, or a relative path that it completes as it runs
-  (`` import(`./${name}`) ``). Not followed is a path with no quoted start
-  (`require(file)`). Not followed are an alias that only a
+  (`` import(`./${name}`) ``), or a `.vue`, `.svelte` or `.astro` component,
+  itself or through another module. Not followed is a path with no quoted start
+  (`require(file)`, `path.join(..)`). Not followed are an alias that only a
   Vite or Vitest configuration gives, a directory whose `package.json` names an
   entry other than its index file, a global set by a file no test loads by
   path, and a whole module handed on by CommonJS (`module.exports =
@@ -4279,8 +4280,8 @@ that function on the inputs that the related assertions write. The finding reads
   times, for a caller that the test mocks, and where the callers are too many
   to follow. A test file that only runs the caller (`g(5);`) and checks nothing
   it names does not count where no file that holds the owner or a caller can fail
-  on the value: none calls another function, reads a member or an index, or
-  throws. Neither does one that replaces the owner's module with a
+  on the value: none calls another function, reads a member or an index, takes
+  a value apart, uses `new`, `in` or a template, or throws. Neither does one that replaces the owner's module with a
   mock made only of literals and mock functions (Vitest does not mock what a
   source file loads by `require`). A relative path names the one file it leads to, also where others
   share its name. Rule 18 asks this last question too, except beside a tested

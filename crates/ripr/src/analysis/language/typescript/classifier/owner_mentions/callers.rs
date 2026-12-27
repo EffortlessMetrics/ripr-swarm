@@ -171,8 +171,9 @@ impl<'a> Text<'a> {
     }
 
     /// Whether it does nothing with the value of `names` that can fail: it
-    /// calls no other function, reads no member or index, and throws nothing.
-    /// Loads and `exports.g =` do not count.
+    /// calls no other function, reads no member or index, takes no value
+    /// apart, and throws nothing. Loads and `exports.g =` do not count. What
+    /// only looks like one of these, such as `n > (m)`, says no as well.
     fn only_computes(&self, names: &HashSet<String>) -> bool {
         let code = self.code();
         let word_before = |at: usize| {
@@ -194,10 +195,18 @@ impl<'a> Text<'a> {
                 let after = code.get(at + 1..).unwrap_or_default().trim_start();
                 let (before, word) = word_before(at);
                 match found {
-                    // Brackets that group. `h<T>(..)` and `h!(..)` call.
+                    // Brackets that group, or the parameters of a generic
+                    // declaration. `h<T>(..)` and `h!(..)` call.
                     "(" if word.is_empty() => {
                         before.is_empty()
                             || before.ends_with("=>")
+                            || declares_generic(before)
+                            || before.strip_suffix('!').is_some_and(|before| {
+                                before
+                                    .trim_end()
+                                    .ends_with(['(', ',', ';', '{', '=', '&', '|', '?', ':'])
+                                    || before.trim_end().ends_with("return")
+                            })
                             || before.ends_with([
                                 '(', ',', ';', '{', '=', ':', '?', '&', '|', '+', '-', '*', '/',
                                 '%',
@@ -351,10 +360,19 @@ impl<'a> HandedOn<'a> {
         // The files that gained something and have not yet handed it on. A
         // barrel that waits collects what each of its modules gains.
         let mut open = VecDeque::from([own_at]);
+        // What a component file hands on is not known.
+        for (at, (_, text)) in loaders.iter().enumerate() {
+            if super::loads_a_component(text.raw) {
+                files.get_mut(at)?.unread = true;
+                if at != own_at {
+                    open.push_back(at);
+                }
+            }
+        }
         let mut waiting: HashMap<usize, Vec<String>> = HashMap::from([(own_at, gained)]);
         let mut reads = 0usize;
         while let Some(from) = open.pop_front() {
-            let gained = waiting.remove(&from)?;
+            let gained = waiting.remove(&from).unwrap_or_default();
             let given = files.get(from)?;
             let (stems, by_default, unread) = (given.stems.clone(), given.by_default, given.unread);
             let by_path: BTreeSet<usize> = stems
@@ -737,6 +755,13 @@ fn declaration_around(code: &str, at: usize) -> Around {
                     by_default,
                 };
             }
+            // `export = f`, `export = { g: (n) => f(n) }`.
+            if head.starts_with("export") && words.trim_start().starts_with('=') {
+                return exported_object(words).unwrap_or(Around::Declared {
+                    names: Vec::new(),
+                    by_default: true,
+                });
+            }
             // `export { f }`, `export * from`.
             return if head.starts_with("export") {
                 Around::Nothing
@@ -794,11 +819,12 @@ fn declaration_around(code: &str, at: usize) -> Around {
     }
 }
 
-/// For `= { a, g: (n) => ` before a use, the member it stands in: `g`. `None`
-/// when no object literal is assigned.
+/// For `= { a, g: (n) => ` before a use, the member it stands in: `g`.
+/// `Around::Unnamed` where the literal is wrapped (`Object.freeze({ g: .. })`,
+/// `exports = { g: .. }`) or the member has no plain name. `None` when no
+/// object literal is assigned.
 fn exported_object(assigned: &str) -> Option<Around> {
     let literal = assigned.trim_start().strip_prefix('=')?;
-    // `Object.freeze({ g: .. })` and `exports = { g: .. }` also give names.
     let wrapper = first_word(literal).unwrap_or_default();
     let wrapped = literal
         .trim_start()
@@ -980,6 +1006,16 @@ impl LocalPackages<'_> {
         self.known.borrow_mut().insert(key, target.clone());
         target
     }
+}
+
+/// `before` ends in `function g<T, U>`.
+fn declares_generic(before: &str) -> bool {
+    before.ends_with('>')
+        && before.rsplit_once("function ").is_some_and(|(_, named)| {
+            first_word(named)
+                .and_then(|name| named.trim_start().get(name.len()..))
+                .is_some_and(|types| types.starts_with('<') && !types.contains(['(', ';', '{']))
+        })
 }
 
 fn is_source_name(part: &str) -> bool {
