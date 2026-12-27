@@ -12381,7 +12381,11 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
             context.single_line_replacement,
-        );
+        )
+        // #22003: another test may notice the edit through a caller.
+        && !sources.is_some_and(|sources| {
+            unseen_change::ts_another_use_may_notice(owner, related_candidates, sources)
+        });
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
     // (or none), not the edited line's own comparison.

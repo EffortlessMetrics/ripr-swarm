@@ -165,6 +165,12 @@ const FACTOR: Edit = Edit {
     new: "n * 3",
 };
 
+/// The same edit on a line of its own.
+const BLOCK: Edit = Edit {
+    source: "export function f(n: number) {\n  return @@;\n}\n",
+    ..FACTOR
+};
+
 /// A rewrite with the same result.
 const REWRITE: Edit = Edit {
     source: r#"export function f(n: number) {
@@ -430,6 +436,58 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "it(\"b\", () => { const n = 0; expect(f(n)).toBe(0); });\nit(\"c\", () => { const n = 100; const verify = expect; verify(f(n)).toBe(200); });\n",
             vec![],
         ),
+        (
+            "a caller, beside a changed return line",
+            &BLOCK,
+            "import { f } from \"./m\";\nimport { g as h } from \"./g\";\n",
+            "it(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![("src/g.ts", caller)],
+        ),
+        (
+            "a caller under another name",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g as h } from \"./g\";\n",
+            "it(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![("src/g.ts", caller)],
+        ),
+        (
+            "a caller that is the default export",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport h from \"./g\";\n",
+            "it(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "import { f } from \"./m\";\nexport default (n: number) => f(n) + 1;\n",
+            )],
+        ),
+        (
+            "a caller from a package of the workspace",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"@acme/core\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![("src/g.ts", caller)],
+        ),
+        (
+            "a promise the runner waits for",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "const chk = (v: number) => { if (v !== 6) throw new Error(\"bad\"); };\nit(\"b\", () => Promise.resolve(3).then((n) => f(n)).then(chk));\n",
+            vec![],
+        ),
+        (
+            "a spread local",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "it(\"b\", () => { const r: any = f(3); check(...r); });\n",
+            vec![],
+        ),
+        (
+            "the second name of a declaration",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "it(\"b\", () => { const a = 6, r = f(3); check(a, r); });\n",
+            vec![],
+        ),
     ] {
         let class = class_beside(edit, &file(&format!("{imports}{blind}{rest}")), &files)
             .map_err(|error| format!("{name}: {error}"))?;
@@ -442,6 +500,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
     assert_class(
         &[
             ("alone", &FACTOR, alone.clone()),
+            ("on a line of its own", &BLOCK, alone.clone()),
             ("an unused caller", &inside, alone),
             (
                 "a local of each test",
@@ -453,4 +512,37 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
         ],
         "weakly_exposed",
     )
+}
+
+/// Callers of callers, however the files are named.
+#[test]
+fn a_long_chain_of_callers_is_followed_to_its_test() -> Result<(), String> {
+    const DEPTH: usize = 20;
+    let modules: Vec<(String, String)> = (0..=DEPTH)
+        .map(|at| {
+            let (from, callee) = match at {
+                0 => ("m".to_string(), "f".to_string()),
+                _ => (format!("c{}", at - 1), format!("g{}", at - 1)),
+            };
+            (
+                format!("src/c{at}.ts"),
+                format!(
+                    "import {{ {callee} }} from \"./{from}\";\nexport function g{at}(n: number) {{ return {callee}(n); }}\n"
+                ),
+            )
+        })
+        .collect();
+    let last = format!(
+        "import {{ expect, it }} from \"vitest\";\nimport {{ g{DEPTH} }} from \"./c{DEPTH}\";\nit(\"b\", () => {{ expect(g{DEPTH}(3)).toBe(6); }});\n"
+    );
+    let mut files: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.push(("src/last.test.ts", &last));
+    let direct = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+    match class_beside(&FACTOR, &direct, &files)?.as_str() {
+        "weakly_exposed" => Err("the last caller is tested".to_string()),
+        _ => Ok(()),
+    }
 }

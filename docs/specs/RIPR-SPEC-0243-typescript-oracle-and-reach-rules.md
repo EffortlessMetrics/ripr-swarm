@@ -4141,13 +4141,17 @@ that function on the inputs that the related assertions write. The finding reads
   ripr did not judge (`const verify = expect; verify(f("x"))`), and do not
   hand it on under another name (`const g = f`). A call is judged by its place,
   not its text. A call whose value a name holds (`r = f(3)`, `const run = (n) =>
-  f(n)`) is harmless only when each use of that name in its block is judged;
+  f(n)`) is harmless only when nothing else takes it and each use of that name
+  in its block is judged. A value that a runner callback returns is dropped;
 - no other test file loads the owner's module, or a file that exports the owner
   again or calls it, and names the owner, a name either file gives it (`export
   const h = f`, `export { f as h }`), or a module-level declaration that calls
-  it (`function g(n) { return f(n) + 1; }`), callers of callers included. Those
+  it (`function g(n) { return f(n) + 1; }`), callers of callers included. A
+  name imported from a package counts by the name alone, because the package may
+  be one of the workspace. Those
   test files do not use such a name either, outside a judged expression. No
-  test file loads a file that discovery leaves out, such as a build;
+  test file loads a file that discovery leaves out, such as a build. Rule 18
+  asks this last question too;
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without
   that argument or member is such an input. A rewrite that changes no result

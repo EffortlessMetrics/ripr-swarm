@@ -5,7 +5,7 @@
 //! verify(owner("x"))`, a registration under another name, a runner script)
 //! may be the check that notices the edit, so its presence keeps the credit.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 
 use super::{
@@ -105,7 +105,9 @@ pub(super) fn another_test_may_run_owner(
     judged: &[(&Path, Vec<Read<'_>>)],
     sources: &HashMap<PathBuf, String>,
 ) -> bool {
-    let handed = HandedOn::read(owner, sources);
+    let Some(handed) = HandedOn::read(owner, sources) else {
+        return true;
+    };
     let judged: Vec<(String, &[Read<'_>])> = judged
         .iter()
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
@@ -121,7 +123,7 @@ pub(super) fn another_test_may_run_owner(
         match judged.iter().find(|(judged, _)| *judged == path) {
             None => handed.is_named_in(text),
             Some((_, reads)) => {
-                let names = handed.names_loaded_by(text);
+                let names = handed.names_given_to(text);
                 let names: Vec<&str> = names
                     .into_iter()
                     .filter(|name| *name != owner.name)
@@ -265,6 +267,10 @@ fn held(code: &str, start: usize, end: usize) -> Held {
         // `const g = f`: a later `g(5)` runs the owner under another name.
         return Held::Nowhere;
     }
+    if !ends_its_expression(after) {
+        // `f(5).then(check)`, `f(5) || fail()`.
+        return Held::Nowhere;
+    }
     before = before.strip_suffix("await").unwrap_or(before).trim_end();
     if let Some(target) = before.strip_suffix('=') {
         return held_by_target(code, statement_of(target));
@@ -283,11 +289,66 @@ fn held(code: &str, start: usize, end: usize) -> Held {
     if head.trim_start().starts_with("return") {
         return held_by_function(code, before);
     }
-    if is_runner_call(head) {
+    if before
+        .strip_suffix("=>")
+        .is_some_and(|_| is_runner_callback(head))
+    {
         Held::Dropped
     } else {
         Held::Nowhere
     }
+}
+
+/// Whether nothing takes the value of the call that `after` starts with, other
+/// than a plain member read (`f(5).value`).
+fn ends_its_expression(after: &str) -> bool {
+    let Some(rest) = after
+        .find('(')
+        .and_then(|open| after.get(open..))
+        .and_then(after_brackets)
+    else {
+        return false;
+    };
+    let mut rest = rest;
+    loop {
+        rest = rest.strip_prefix('!').unwrap_or(rest);
+        let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) else {
+            break;
+        };
+        let Some(word) = first_word(member) else {
+            return false;
+        };
+        rest = member.get(word.len()..).unwrap_or_default();
+        if rest.starts_with(['(', '<', '`']) {
+            return false;
+        }
+    }
+    let line = rest.split('\n').next().unwrap_or_default().trim();
+    let next = rest.trim_start();
+    if line.is_empty() {
+        // The expression may go on below.
+        return next.is_empty()
+            || next.starts_with(|c: char| {
+                c.is_alphanumeric() || matches!(c, '_' | '$' | '}' | ')' | ';' | '@' | '{')
+            });
+    }
+    next.starts_with([';', ')', '}']) || next.starts_with("as ")
+}
+
+/// The text after the bracket that closes the one `text` starts with.
+fn after_brackets(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, found) in text.match_indices(['(', ')', '[', ']', '{', '}']) {
+        if matches!(found, "(" | "[" | "{") {
+            depth += 1;
+        } else {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return text.get(at + 1..);
+            }
+        }
+    }
+    None
 }
 
 /// The start and text of the statement that `before` ends in.
@@ -320,14 +381,24 @@ fn held_by_target(code: &str, (start, target): (usize, &str)) -> Held {
     };
     let text = text.trim_start();
     let text = text.strip_prefix("export ").unwrap_or(text).trim_start();
+    let is_var = text.starts_with("var ");
     let declared = ["const ", "let ", "var "]
         .iter()
         .find_map(|keyword| text.strip_prefix(keyword));
     let pattern = declared
         .unwrap_or(text)
         .trim_start_matches(|c: char| c.is_whitespace() || c == '(');
-    let names: Vec<String> = if pattern.starts_with(['{', '[']) {
-        let end = pattern.find(['}', ']']).unwrap_or(pattern.len());
+    let is_pattern = pattern.starts_with(['{', '[']);
+    let end = if is_pattern {
+        pattern.find(['}', ']']).unwrap_or(pattern.len())
+    } else {
+        0
+    };
+    // `const a = 1, r = f(5)` binds the last name, which this reader leaves.
+    if pattern.get(end..).is_none_or(|rest| rest.contains(',')) {
+        return Held::Nowhere;
+    }
+    let names: Vec<String> = if is_pattern {
         pattern
             .get(..end)
             .unwrap_or_default()
@@ -341,7 +412,7 @@ fn held_by_target(code: &str, (start, target): (usize, &str)) -> Held {
     if names.is_empty() {
         return Held::Nowhere;
     }
-    let scope = if declared.is_some() {
+    let scope = if declared.is_some() && !is_var {
         enclosing_block(code, start)
     } else {
         0..code.len()
@@ -371,7 +442,7 @@ fn held_by_function(code: &str, before: &str) -> Held {
             before = head;
             continue;
         }
-        if is_runner_call(text) {
+        if is_runner_callback(text) {
             return Held::Dropped;
         }
         if let Some((_, named)) = text.rsplit_once("function ") {
@@ -403,15 +474,43 @@ fn plain_assignment(text: &str) -> Option<usize> {
     })
 }
 
-/// `it("name", () => ..`, `beforeEach(async () => ..`, `it.each(..)(..`.
-fn is_runner_call(statement: &str) -> bool {
-    let statement = statement.trim_start();
-    first_word(statement).is_some_and(|word| {
+/// Whether `head` ends in the parameters of a function handed straight to a
+/// runner, which drops what it returns: `it("name", async () =>`,
+/// `beforeEach(function ()`, `it.each(rows)("name", (a) =>`.
+fn is_runner_callback(head: &str) -> bool {
+    let head = head.trim();
+    let is_runner = first_word(head).is_some_and(|word| {
         RUNNER_CALLS.contains(&word.as_str())
-            && statement
+            && head
                 .get(word.len()..)
                 .is_some_and(|rest| rest.starts_with(['(', '.']))
-    })
+    });
+    let callback = head.strip_suffix("=>").unwrap_or(head).trim_end();
+    let callback = match callback.strip_suffix(')') {
+        Some(inner) => match inner.rfind('(') {
+            // A parameter with brackets of its own is not read.
+            Some(open) if !inner.get(open..).is_some_and(|text| text.contains(')')) => {
+                inner.get(..open).unwrap_or_default().trim_end()
+            }
+            _ => return false,
+        },
+        None => callback
+            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .trim_end(),
+    };
+    let callback = callback
+        .strip_suffix("function")
+        .unwrap_or(callback)
+        .trim_end();
+    let callback = callback
+        .strip_suffix("async")
+        .unwrap_or(callback)
+        .trim_end();
+    let depth = callback
+        .matches('(')
+        .count()
+        .checked_sub(callback.matches(')').count());
+    is_runner && callback.ends_with(['(', ',']) && depth == Some(1)
 }
 
 fn unmatched_open_brace(before: &str) -> Option<usize> {
@@ -461,7 +560,9 @@ fn used_outside(code: &str, name: &str, scope: &Range<usize>, read: &[Range<usiz
                 .any(|keyword| before.ends_with(keyword))
                 || after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
                 || after.starts_with([',', '}', ']']) && in_declared_pattern(before);
-            !is_bound && !before.ends_with('.') && !within_a_span(read, at)
+            // `state.r` is another name; `...r` reads this one.
+            let is_member = before.ends_with('.') && !before.ends_with("...");
+            !is_bound && !is_member && !within_a_span(read, at)
         })
 }
 
@@ -495,12 +596,12 @@ fn in_declared_pattern(before: &str) -> bool {
 
 /// What each file gives a test that runs the owner: the owner, another name of
 /// it (`export const h = f`, `export { f as h }`), or a declaration that calls
-/// it (`export const g = (n) => f(n) + 1`).
+/// it (`export const g = (n) => f(n) + 1`), callers of callers included.
 struct HandedOn {
     files: Vec<HandedFile>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct HandedFile {
     /// How a test names the file, without its ending.
     stems: Vec<String>,
@@ -509,11 +610,47 @@ struct HandedFile {
     under_any_name: bool,
 }
 
-/// How often callers of callers are looked for before every name counts.
-const CALLER_ROUNDS: usize = 6;
+/// A source file that may hand the owner on, and what it loads.
+struct Loader<'a> {
+    path: &'a PathBuf,
+    text: &'a str,
+    loads: BTreeSet<&'a str>,
+    /// Names it takes from a package, which may be one of this workspace.
+    from_packages: BTreeSet<&'a str>,
+}
+
+/// How many times a file may be read again because one it loads gained a
+/// name. Past it the search has no answer.
+const MOST_READS: usize = 8192;
 
 impl HandedOn {
-    fn read(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> Self {
+    /// `None` when the callers are too many to follow.
+    fn read(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> Option<Self> {
+        let mut loaders: Vec<Loader<'_>> = sources
+            .iter()
+            .filter(|(path, text)| {
+                **path != owner.file
+                    && !super::super::discovery::is_test_file(path)
+                    && text.contains("export")
+            })
+            .map(|(path, text)| Loader {
+                path,
+                text,
+                loads: loaded_stems(text),
+                from_packages: names_from_packages(text),
+            })
+            .collect();
+        loaders.sort_unstable_by_key(|loader| loader.path);
+        let mut by_stem: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut by_package_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (at, loader) in loaders.iter().enumerate() {
+            for &stem in &loader.loads {
+                by_stem.entry(stem).or_default().push(at);
+            }
+            for &name in &loader.from_packages {
+                by_package_name.entry(name).or_default().push(at);
+            }
+        }
         let mut module = HandedFile {
             stems: module_stems(&owner.file),
             names: BTreeSet::from([owner.name.clone()]),
@@ -522,89 +659,95 @@ impl HandedOn {
         if let Some(text) = sources.get(&owner.file) {
             module.take_names(text);
         }
-        let candidates: Vec<(&PathBuf, &String, BTreeSet<&str>)> = sources
-            .iter()
-            .filter(|(path, text)| {
-                **path != owner.file
-                    && !super::super::discovery::is_test_file(path)
-                    && text.contains("export")
-            })
-            .map(|(path, text)| (path, text, loaded_stems(text)))
-            .collect();
-        let mut handed = Self {
-            files: vec![module],
-        };
-        let mut known: HashMap<&PathBuf, usize> = HashMap::new();
-        for round in 0..=CALLER_ROUNDS {
-            let mut grew = false;
-            for (path, text, loads) in &candidates {
-                let at = known.get(path).copied();
-                let mut file = HandedFile::default();
-                for (index, loaded) in handed.files.iter().enumerate() {
-                    if Some(index) != at && loaded.is_among(loads) {
-                        file.names.extend(loaded.names.iter().cloned());
-                        file.under_any_name |= loaded.under_any_name;
-                    }
-                }
-                if file.names.is_empty() {
+        let mut found: Vec<Option<HandedFile>> = vec![None; loaders.len()];
+        let mut open = VecDeque::from([module.clone()]);
+        let mut reads = 0usize;
+        while let Some(given) = open.pop_front() {
+            let by_stems = given
+                .stems
+                .iter()
+                .filter_map(|stem| by_stem.get(stem.as_str()));
+            let by_names = given
+                .names
+                .iter()
+                .filter_map(|name| by_package_name.get(name.as_str()));
+            let takers: BTreeSet<usize> = by_stems.chain(by_names).flatten().copied().collect();
+            for at in takers {
+                let loader = loaders.get(at)?;
+                if given.stems == module_stems(loader.path) {
                     continue;
                 }
-                if !text.contains("export *") {
-                    let code = ts_mask_literals_and_comments(text);
-                    file.names
-                        .retain(|name| !identifier_offsets(&code, name).is_empty());
+                reads += 1;
+                if reads > MOST_READS {
+                    return None;
                 }
-                if file.names.is_empty() && !file.under_any_name {
-                    continue;
+                let before = found.get(at)?.clone().unwrap_or_default();
+                let mut file = before.clone();
+                file.under_any_name |= given.under_any_name;
+                if loader.text.contains("export *") {
+                    file.names.extend(given.names.iter().cloned());
+                } else {
+                    file.names.extend(
+                        given
+                            .names
+                            .iter()
+                            .filter(|name| !identifier_offsets(loader.text, name).is_empty())
+                            .cloned(),
+                    );
                 }
-                file.take_names(text);
-                // The names this file had before may name more of its own.
-                match at.and_then(|at| handed.files.get_mut(at)) {
-                    Some(before) => {
-                        let count = (before.names.len(), before.under_any_name);
-                        before.names.extend(file.names);
-                        before.under_any_name |= file.under_any_name;
-                        grew |= count != (before.names.len(), before.under_any_name);
-                    }
-                    None => {
-                        file.stems = module_stems(path);
-                        known.insert(path, handed.files.len());
-                        handed.files.push(file);
-                        grew = true;
-                    }
+                if file.names.len() > before.names.len() {
+                    file.take_names(loader.text);
                 }
-            }
-            if !grew {
-                break;
-            }
-            if round == CALLER_ROUNDS {
-                for file in &mut handed.files {
-                    file.under_any_name = true;
+                if file.names.len() > before.names.len()
+                    || file.under_any_name != before.under_any_name
+                {
+                    file.stems = module_stems(loader.path);
+                    open.push_back(file.clone());
+                    *found.get_mut(at)? = Some(file);
                 }
             }
         }
-        handed
+        let mut files = vec![module];
+        files.extend(found.into_iter().flatten());
+        Some(Self { files })
     }
 
-    /// The names that `text` can take from the files it loads.
-    fn names_loaded_by(&self, text: &str) -> BTreeSet<&str> {
+    /// Every name under which `text` can use what the files it loads give it.
+    fn names_given_to<'a>(&'a self, text: &'a str) -> BTreeSet<&'a str> {
         let loads = loaded_stems(text);
-        self.files
-            .iter()
-            .filter(|file| file.is_among(&loads))
-            .flat_map(|file| file.names.iter().map(String::as_str))
-            .collect()
+        let packages = names_from_packages(text);
+        let mut names = BTreeSet::new();
+        for file in &self.files {
+            if file.is_among(&loads) {
+                names.extend(file.names.iter().map(String::as_str));
+                if file.under_any_name {
+                    names.insert("default");
+                    names.extend(whole_module_names(text, &file.stems));
+                }
+            } else {
+                names.extend(
+                    file.names
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|name| packages.contains(name)),
+                );
+            }
+        }
+        let renamed = renamed_in(text, &names);
+        names.extend(renamed);
+        names
     }
 
     fn is_named_in(&self, text: &str) -> bool {
         let loads = loaded_stems(text);
+        let packages = names_from_packages(text);
         self.files.iter().any(|file| {
-            file.is_among(&loads)
-                && (file.under_any_name
-                    || file
-                        .names
-                        .iter()
-                        .any(|name| !identifier_offsets(text, name).is_empty()))
+            let mut names = file.names.iter();
+            if file.is_among(&loads) {
+                file.under_any_name || names.any(|name| !identifier_offsets(text, name).is_empty())
+            } else {
+                names.any(|name| packages.contains(name.as_str()))
+            }
         })
     }
 }
@@ -654,6 +797,80 @@ impl HandedFile {
             }
         }
     }
+}
+
+/// The names of an `import { .. } from 'package'`: a path that starts with
+/// neither `.` nor `/`.
+fn names_from_packages(text: &str) -> BTreeSet<&str> {
+    let mut names = BTreeSet::new();
+    for (start, end) in import_spans(text) {
+        let Some((list, from)) = text
+            .get(start..end)
+            .and_then(|import| import.rsplit_once('}'))
+        else {
+            continue;
+        };
+        let is_package = from
+            .split(['\'', '"'])
+            .nth(1)
+            .is_some_and(|path| !path.starts_with(['.', '/']));
+        if is_package && let Some((_, list)) = list.split_once('{') {
+            names.extend(
+                list.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                    .filter(|word| !word.is_empty()),
+            );
+        }
+    }
+    names
+}
+
+/// The local names of a default or whole-module import of a file with one of
+/// `stems`: `import h from`, `import * as h from`, `const h = require(..)`.
+fn whole_module_names<'a>(text: &'a str, stems: &[String]) -> Vec<&'a str> {
+    text.lines()
+        .filter(|line| {
+            let loads = loaded_stems(line);
+            stems.iter().any(|stem| loads.contains(stem.as_str()))
+        })
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let bound = ["import ", "const ", "let ", "var "]
+                .iter()
+                .find_map(|keyword| line.strip_prefix(keyword))?
+                .trim_start();
+            let bound = bound
+                .strip_prefix('*')
+                .and_then(|rest| rest.trim_start().strip_prefix("as "))
+                .unwrap_or(bound)
+                .trim_start();
+            let end = bound
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .unwrap_or(bound.len());
+            bound.get(..end).filter(|name| !name.is_empty())
+        })
+        .collect()
+}
+
+/// The local names that `text` gives one of `names`: `g as h`, `{ g: h }`.
+fn renamed_in<'a>(text: &'a str, names: &BTreeSet<&str>) -> Vec<&'a str> {
+    let mut renamed = Vec::new();
+    for name in names {
+        for at in identifier_offsets(text, name) {
+            let after = text.get(at + name.len()..).unwrap_or_default().trim_start();
+            let Some(local) = after
+                .strip_prefix("as ")
+                .or_else(|| after.strip_prefix(':'))
+            else {
+                continue;
+            };
+            let local = local.trim_start();
+            let end = local
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .unwrap_or(local.len());
+            renamed.extend(local.get(..end).filter(|name| !name.is_empty()));
+        }
+    }
+    renamed
 }
 
 /// The module-level statement around a use of the owner.

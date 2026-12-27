@@ -185,6 +185,31 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ))
 }
 
+/// Whether a test may run the owner outside the assertions of `candidates`.
+/// A reading that judged those assertions alone then has no answer.
+pub(super) fn ts_another_use_may_notice(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
+    for candidate in candidates {
+        let test = candidate.test;
+        let reads = test.assertions.iter().filter_map(|assertion| {
+            Some(Read {
+                text: assertion.observed_expression.as_deref()?,
+                start: assertion.observed_start.map(|start| start as usize),
+                line: assertion.line,
+            })
+        });
+        match judged.iter_mut().find(|(path, _)| *path == test.file) {
+            Some((_, all)) => all.extend(reads),
+            None => judged.push((&test.file, reads.collect())),
+        }
+    }
+    another_test_may_run_owner(owner, &judged, sources)
+}
+
 fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {
     places(observed.iter().map(|o| (o.text.as_str(), o.start)), lines)
 }
