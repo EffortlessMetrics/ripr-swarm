@@ -8,13 +8,10 @@
 //! return is settled here; whether a test tells the change apart stays with
 //! the readers of its assertion.
 
-use super::owner_pin::whole_word_offsets;
 use super::propagation_witness::normalize_semantic_text;
-use super::reveal::matching_parenthesis;
 use super::{ChangedLineCounts, is_trait_impl_method};
 use crate::analysis::diff::ChangedFile;
-use crate::analysis::facts::{FunctionImplContext, FunctionSummary, TestSummary};
-use crate::analysis::language::mask_rust_comments_and_strings;
+use crate::analysis::facts::{FunctionImplContext, FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::domain::{FlowSinkFact, FlowSinkKind, Probe, ProbeFamily};
 use ra_ap_syntax::{
@@ -75,8 +72,10 @@ fn field_read_tail(owner: &FunctionSummary) -> Option<FieldReadTail> {
 /// the target may have the method. RIPR-SPEC-0197 records the names
 /// this does not see.
 ///
-/// A related test must also take the call's whole result: `v.label().len()`
-/// pins one property of the field, which another field may share.
+/// Some assertion must also be one `pins` accepts, which is the owner pin's
+/// reading of an equality on the whole result of a call of this owner.
+/// `v.label().len()` pins one property of the field, which another field may
+/// share, and a call elsewhere in the test does not make up for it.
 pub(in crate::analysis) fn added_field_read_tail(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -84,6 +83,7 @@ pub(in crate::analysis) fn added_field_read_tail(
     counts: Option<&ChangedLineCounts>,
     index: &RustIndex,
     tests: &[&TestSummary],
+    pins: impl Fn(&TestSummary, &OracleFact) -> bool,
 ) -> Option<FieldReadTail> {
     if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
         return None;
@@ -106,9 +106,11 @@ pub(in crate::analysis) fn added_field_read_tail(
             (function.name == owner.name && belongs_to_a_trait(function))
                 || (function.name == "deref" && may_share_the_type(function, owner))
         })
-        && tests
-            .iter()
-            .any(|test| takes_the_whole_result(&test.body, &owner.name)))
+        && tests.iter().any(|test| {
+            test.assertions
+                .iter()
+                .any(|assertion| pins(test, assertion))
+        }))
     .then_some(tail)
 }
 
@@ -128,19 +130,6 @@ fn may_share_the_type(function: &FunctionSummary, owner: &FunctionSummary) -> bo
         FunctionImplContext::Free => false,
         FunctionImplContext::Unknown => true,
     }
-}
-
-/// Whether some call `name(..)` in a test's text is not followed by a method
-/// call, a field or an index on its result.
-fn takes_the_whole_result(test: &str, name: &str) -> bool {
-    let masked = mask_rust_comments_and_strings(test);
-    whole_word_offsets(&masked, name).into_iter().any(|at| {
-        let open = at + name.len();
-        masked[open..].starts_with('(')
-            && !masked[..at].trim_end().ends_with("fn")
-            && matching_parenthesis(&masked, open)
-                .is_some_and(|close| !masked[close + 1..].trim_start().starts_with(['.', '[']))
-    })
 }
 
 impl FieldReadTail {

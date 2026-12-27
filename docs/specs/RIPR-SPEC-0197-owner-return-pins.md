@@ -4456,12 +4456,20 @@ the owner's tail to its return is settled when all of these hold:
   answered the test's call before the diff;
 - no `cfg` twin or `#[path]` module may stand in for the owner. This refuses
   only the new edge; a witness another reader completes is kept;
-- some related test takes the call's whole result: `item.name().len()` pins
-  one property of the field, which another field may share.
+- this spec's owner pin admits some assertion of a related test. It reads an
+  equality on the whole result of a call of this owner, so
+  `item.name().len()`, which pins one property of the field, and a call of
+  another type's method of that name do not count, whatever else the test
+  calls.
 
 Only that edge is settled. Whether a test tells the value apart stays with the
 existing readers of its assertion, so a dropped result, `assert_ne!` and a
 comparison of the call with itself keep the reading they had.
+
+The pin does not read every spelling, so a correct test can still leave the
+method a gap: a receiver written in the assertion whose fields hold a method
+call (`Item { name: "ab".to_string() }.name()`), a dereferenced result
+(`*item.name()`), or a call through a local (`let f = Item::name;`).
 
 A name that something else answered before the diff is not always seen: a trait
 of a dependency, or in draft mode of another workspace package; a function a

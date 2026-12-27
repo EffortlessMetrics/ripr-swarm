@@ -152,7 +152,10 @@ fn row(
 
 const SIZE: &str = "+    pub fn read(&self) -> u64 {\n+        self.size\n+    }";
 const NAME: &str = "+    pub fn read(&self) -> &str {\n+        &self.name\n+    }";
-const ITEM_SIZE: &str = "assert_eq!(Item { size: 2, cap: 5, name: \"ab\".to_string() }.read(), 2);";
+/// Shares its field's name, so an assertion on any part of the call names the
+/// changed field too.
+const NAMESAKE: &str = "+    pub fn name(&self) -> &str {\n+        &self.name\n+    }";
+const ITEM_SIZE: &str = "assert_eq!(Item { size: 2, cap: 5, name: String::new() }.read(), 2);";
 
 /// Checks every row and reports all that read otherwise.
 fn check(rows: &[Row], want_exposed: bool) -> Result<(), String> {
@@ -250,6 +253,53 @@ fn a_test_that_does_not_pin_the_whole_result_is_not_credited() -> Result<(), Str
     let read = item.read();
     assert_eq!(read.len(), 2);",
             ),
+            // A whole result elsewhere does not make up for a partial check.
+            row(
+                "length beside a dropped whole result",
+                "Item",
+                NAMESAKE,
+                "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    let _ = item.name();
+    assert_eq!(item.name().len(), 2);",
+            ),
+            row(
+                "length of a parenthesized call",
+                "Item",
+                NAMESAKE,
+                "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    assert_eq!((item.name()).len(), 2);",
+            ),
+            row(
+                "length by a function around the call",
+                "Item",
+                NAMESAKE,
+                "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    assert_eq!(str::len(item.name()), 2);",
+            ),
+            row(
+                "compared with itself by path",
+                "Item",
+                NAMESAKE,
+                "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    assert_eq!(Item::name(&item), item.name());",
+            ),
+            Row {
+                name: "method of another module's type of the same name",
+                implementor: "Item",
+                owner: NAMESAKE,
+                beside: "pub mod other {
+    pub struct Item { pub label: String }
+    impl Item {
+        pub fn name(&self) -> &str {
+            &self.label
+        }
+    }
+}",
+                test: "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    let _ = item.name();
+    let other = other::Item { label: \"ab\".to_string() };
+    assert_eq!(other.name(), \"ab\");",
+            },
         ],
         false,
     )
@@ -269,7 +319,7 @@ fn a_name_that_answered_before_the_diff_is_not_credited() -> Result<(), String> 
 -        self.cap - 3
 -    }
 -}",
-                test: "assert_eq!(Item { size: 2, cap: 5, name: \"ab\".to_string() }.r(), 2);",
+                test: "assert_eq!(Item { size: 2, cap: 5, name: String::new() }.r(), 2);",
             },
             row(
                 "changed getter whose fields agree",

@@ -664,6 +664,25 @@ fn classify_with_owner(
             candidate_index.changed_line_counts(),
             index,
             &context.related_test_summaries(),
+            |test, assertion| {
+                super::classify::OwnerReturnPin::establish(probe, owner, index).is_some_and(|pin| {
+                    pin.admits(
+                        test,
+                        assertion,
+                        index,
+                        &|file, name| {
+                            find_file_facts(index, file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        candidate_index.owner_pin_syntax(),
+                    )
+                })
+            },
         )
         .filter(|_| !file_may_swap(owner))
     });
