@@ -11,7 +11,11 @@
 //! must also stay free of a named static limit, which would make them read
 //! "cannot tell" too.
 
-#![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#![cfg(all(
+    feature = "lang-rust",
+    feature = "lang-python",
+    feature = "lang-typescript"
+))]
 
 use ripr::app::check_workspace_with_config;
 use ripr::config::RiprConfig;
@@ -326,6 +330,20 @@ fn a_missing_or_credited_finding_counts_as_lost() {
             &[(ExposureClass::WeaklyExposed, false)],
             must
         ));
+        assert!(still_reported(
+            &[(ExposureClass::ReachableUnrevealed, false)],
+            must
+        ));
+        for unknown in [
+            ExposureClass::InfectionUnknown,
+            ExposureClass::PropagationUnknown,
+            ExposureClass::StaticUnknown,
+        ] {
+            assert_eq!(
+                still_reported(&[(unknown, false)], must),
+                must == Must::Report
+            );
+        }
         // With a named static limit, a gap reads "cannot tell".
         assert_eq!(
             still_reported(&[(ExposureClass::WeaklyExposed, true)], must),
