@@ -2516,6 +2516,9 @@ artifacts. It does not publish MR comments, render SARIF, or configure gate mode
 If your ripr is a development build, read the
 [GitLab caveat](ADOPTING_IN_CI.md#gitlab-merge-requests) first.
 
+When the pipeline pins a release older than the generating build, it omits
+`review-comments --check-output`, which ripr 0.10.0 rejects.
+
 The generated GitHub workflow uploads `target/ripr` (pilot, workflow, agent, report and review artifacts) and `target/ci` as the `ripr-reports` artifact. The official GitHub
 SARIF upload documentation uses `github/codeql-action/upload-sarif@v4`; keep
 the RIPR job, artifact upload, and optional SARIF steps advisory until the
