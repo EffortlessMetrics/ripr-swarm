@@ -732,6 +732,73 @@ impl ReExportIndex {
         }
     }
 
+    /// Whether `target`, the first argument of a spy or the object of a write,
+    /// is rooted at a static import of a module whose `default` is not the
+    /// owner's, so replacing that `default` leaves the owner alone (#21730). A
+    /// barrel that exports the owner as its default is the owner here, and so
+    /// is anything not resolved. This answers what a note may say about the
+    /// test. Credit needs the closed proof of `is_other_default_spy`.
+    pub(crate) fn names_other_default(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        target: &str,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> bool {
+        let Some(local) = super::function_replacement::root_identifier(target) else {
+            return false;
+        };
+        if super::function_replacement::awaited_import_bindings(&test.body_text)
+            .any(|binding| binding == local)
+        {
+            return false;
+        }
+        let owner_module = normalized_module_path(&owner.file);
+        // `import useFlag from "./useFlag"; export default useFlag;` is not in
+        // the re-export graph, so a module that imports the owner may be one.
+        let imports_owner = |module: &str| {
+            let file = PathBuf::from(format!("{module}.ts"));
+            self.enum_imports.get(module).is_none_or(|imports| {
+                imports.iter().any(|import| {
+                    self.import_binds_owner(&file, import, owner, alias_map, workspace_root)
+                })
+            })
+        };
+        let other = |import: &TypeScriptImport| {
+            import_source_resolution(&test.file, &import.source, owner, alias_map, workspace_root)
+                == ImportSourceResolution::OtherModule
+                && normalized_relative_import_module(
+                    &test.file,
+                    &import.source,
+                    alias_map,
+                    workspace_root,
+                )
+                .is_some_and(|module| {
+                    let module = self.canonical_module(&module);
+                    let exporter = match self.resolve_export_with_context(
+                        &module,
+                        "default",
+                        0,
+                        &mut Vec::new(),
+                        &|_| false,
+                        ExportLookup::DeclaredDefault,
+                    ) {
+                        ExportResolution::Found(found, _) => found,
+                        ExportResolution::NotFound => module,
+                        ExportResolution::Unknown => return false,
+                    };
+                    exporter != owner_module && !imports_owner(&exporter)
+                })
+        };
+        let mut imports = test
+            .imports_in_file
+            .iter()
+            .filter(|import| import.local == local)
+            .peekable();
+        imports.peek().is_some() && imports.all(other)
+    }
+
     /// Whether `import`, written in `importer`, binds `target`'s own
     /// declaration through the bounded re-export chain (#18359). Read only to
     /// disclose an unknown, never to relate a test.
@@ -7143,34 +7210,6 @@ pub(crate) fn fabricates_owner_spy_beside(
                 .split_once(',')
                 .is_some_and(|(receiver, _)| other_default(receiver.trim()))
     })
-}
-
-/// Whether `local` is only ever the file's static import of a module other
-/// than the owner's, so a spy on its `default` replaces that module's export
-/// (#21730). This answers what a note may say about the test. Credit needs the
-/// closed proof of `is_other_default_spy`.
-pub(crate) fn imports_other_default(
-    test: &TypeScriptTest,
-    owner: &TypeScriptOwner,
-    local: &str,
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-) -> bool {
-    let mut imports = test
-        .imports_in_file
-        .iter()
-        .filter(|import| import.local == local)
-        .peekable();
-    imports.peek().is_some()
-        && imports.all(|import| {
-            import_names_other_workspace_module(
-                import,
-                &test.file,
-                owner,
-                alias_map,
-                workspace_root,
-            )
-        })
 }
 
 fn fabricated_spy(

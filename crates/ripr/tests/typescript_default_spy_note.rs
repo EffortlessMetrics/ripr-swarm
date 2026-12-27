@@ -47,6 +47,16 @@ fn finding_beside(spy: &str) -> Result<Value, String> {
         "src/useRaf.ts",
         "export default function useRaf() {\n  return 1;\n}\n",
     )?;
+    write_file(
+        root,
+        "src/index.ts",
+        "import useFlag from './useFlag';\nexport default useFlag;\n",
+    )?;
+    write_file(
+        root,
+        "src/again.ts",
+        "export { default } from './useFlag';\n",
+    )?;
     write_file(root, "tests/useFlag.test.ts", FLAG_TEST)?;
     write_file(root, "tests/spy.test.ts", spy)?;
     write_file(
@@ -88,6 +98,7 @@ fn a_spy_on_another_modules_default_does_not_name_this_owner() -> Result<(), Str
         "jest.spyOn(used, 'default').mockReturnValue(17);",
         "const s = vi.spyOn(used, 'default');\n  s.mockImplementation(() => 17);",
         "used.default = () => 17;",
+        "jest.spyOn(used as any, 'default').mockReturnValue(17);",
     ] {
         let text = spying("import * as used from '../src/useRaf';", spy);
         let finding = finding_beside(&text)?;
@@ -102,6 +113,18 @@ fn a_spy_that_may_replace_this_owner_is_still_named() -> Result<(), String> {
     for (import, spy) in [
         (
             "import * as used from '../src/useFlag';",
+            "jest.spyOn(used, 'default').mockReturnValue(17);",
+        ),
+        (
+            "import * as used from '../src';",
+            "jest.spyOn(used, 'default').mockReturnValue(17);",
+        ),
+        (
+            "import * as used from '../src/again';",
+            "jest.spyOn(used, 'default').mockReturnValue(17);",
+        ),
+        (
+            "import * as used from '../src/missing';",
             "jest.spyOn(used, 'default').mockReturnValue(17);",
         ),
         (

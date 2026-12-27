@@ -922,7 +922,7 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         // module `raf` names, not every default-exported function.
         let other_default = |local: &str| {
             reexport_index.is_other_default_spy(test, owner, local)
-                || imports_other_default(test, owner, local, alias_map, workspace_root)
+                || reexport_index.names_other_default(test, owner, local, alias_map, workspace_root)
         };
         if fabricates_owner_spy_beside(test, owner, &other_default) {
             limitations.push(TypeScriptNamedLimitation {

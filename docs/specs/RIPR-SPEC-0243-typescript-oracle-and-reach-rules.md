@@ -2524,8 +2524,9 @@ owner's module. A whole-object stub `stub(x)` or a member name that is not a
 plain string literal replaces every member of `x`. A default-exported owner
 is also named by `"default"`. The finding carries
 `typescript_spy_fabricated_observer`. That note leaves out a test whose
-`"default"` target is a static import of a module other than the owner's
-(#21730); credit through such a test still follows this rule. `spy(x, "owner")`, a two-argument
+`"default"` target is rooted at a static import that resolves to a module
+whose default export is not the owner and which does not import it (#21730);
+credit through such a test still follows this rule. `spy(x, "owner")`, a two-argument
 `mock.method` with no `mockImplementation` in the file, a `mock.method` whose
 third argument is an options object literal (`{ times: 1 }`), a
 `defineProperty` whose descriptor literal supplies no `value`, `get` or `set`,
