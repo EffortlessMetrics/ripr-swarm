@@ -22,7 +22,7 @@
       "allowed_edit_surface": ["tests/pricing.rs"],
       "forbidden_files": ["src/lib.rs"],
       "must_not_change": ["Do not edit production code; only the files in allowed_edit_surface may change.", "editing any file outside allowed_edit_surface fails the repair attempt terminally (allowed: tests/pricing.rs)"],
-      "suggested_test_command": "cargo test discounted_total_boundary_test",
+      "suggested_test_command": "cargo test --manifest-path Cargo.toml discounted_total_boundary_test",
       "suggested_test_command_status": "runnable_after_the_suggested_test_exists",
       "nearest_strong_test_to_imitate": {"name": "below_threshold_has_no_discount", "file": "tests/pricing.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "relation_reason": "direct_owner_call", "relation_confidence": "high", "reason": "nearest strong related test by ranked evidence"},
       "evidence": {"reach": "yes", "activate": "yes", "propagate": "yes", "observe": "yes", "discriminate": "weak"},
