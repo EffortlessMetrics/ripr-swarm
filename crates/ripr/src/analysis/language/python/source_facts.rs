@@ -799,8 +799,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module_constants,
         &mut snapshot.owners,
     );
-    let module_objects = module_object_bindings(source, &module.body);
-    let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    // One list each for the module, shared by every owner of it (#20855).
+    let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
+    let module_rebound_names = std::sync::Arc::new(super::module_constants::module_rebound_names(
+        source,
+        &module.body,
+    ));
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
@@ -866,6 +870,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             }
         }
     }
+    // The enclosing class's routes into a nested class's methods (#20581).
+    super::same_class_callees::nested_class::apply_nested_class_entries(
+        &module.body,
+        snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+        &mut snapshot.owners,
+    );
     super::blueprint_prefix::apply_blueprint_prefixes(
         &module.body,
         &module_rebound_names,

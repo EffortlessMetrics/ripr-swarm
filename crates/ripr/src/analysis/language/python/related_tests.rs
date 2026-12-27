@@ -715,6 +715,14 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
     let mut found = class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    // A method of a class nested in a class, through the enclosing class's
+    // methods that enter it (`self.Parser.parse(...)`, #20581).
+    let nested =
+        same_class_callers::nested_class::nested_class_candidates(owner, owners, all_tests, &found);
+    if !nested.is_empty() {
+        found.extend(nested);
+        sort_candidates(&mut found);
+    }
     // A method a function of its module calls through an attribute of a
     // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
     // that function, for a test no other caller already related.
@@ -1920,7 +1928,7 @@ pub(super) fn module_helper_dunder_test_gate(
     )
 }
 
-fn strongest_rank(test: &PythonTest) -> u8 {
+pub(super) fn strongest_rank(test: &PythonTest) -> u8 {
     select_relevant_assertion(&test.assertions, None)
         .assertion()
         .map_or(0, |assertion| assertion.oracle_strength.rank())
@@ -3532,7 +3540,8 @@ fn test_uses_owner_class(
             };
             return !test_binds_local(test, local) && uses_name(body, &format!("{local}{nested}"));
         }
-        imports_owner_module(import, owner)
+        (imports_owner_module(import, owner)
+            || bound_reexporting_module(import, owner, &owner.class_reexport_modules).is_some())
             && !test_binds_local(test, &import.alias)
             && uses_member(body, &import.alias, class)
     })
@@ -3540,12 +3549,14 @@ fn test_uses_owner_class(
 
 /// `from M import <class>` (or `from M import *`) where `M` is the owner's
 /// module or a package that contains it (`from attr import Attribute` for
-/// `src/attr/_make.py`: packages re-export their submodules' classes). Method
-/// owners carry no resolved re-export set, so the package prefix stands in
-/// for it.
+/// `src/attr/_make.py`: packages re-export their submodules' classes), or a
+/// module beside it that imports the class (`class_reexport_modules`).
 fn imports_owner_class(import: &PythonImport, owner: &PythonOwner, class: &str) -> bool {
-    (import.imported == class || import.imported == "*")
-        && module_contains_owner(&import.source_module, owner)
+    ((import.imported == class || import.imported == "*")
+        && module_contains_owner(&import.source_module, owner))
+        || (import.imported == class
+            && owner.class_path == class
+            && owner.class_reexport_modules.contains(&import.source_module))
 }
 
 /// An import that binds the owner's module or a package containing it:
@@ -3978,7 +3989,7 @@ pub(super) fn module_callees_named(
     }
     let mut callees = Vec::new();
     for import in &test.imports {
-        if test_rebinds_import_alias(test, &import.alias) {
+        if test_rebinds_import_alias(test, &import.alias) || another_import_binds(test, import) {
             continue;
         }
         if import.imported == name && import_source_module_matches_owner(import, owner, &test.file)
@@ -3989,9 +4000,8 @@ pub(super) fn module_callees_named(
         // a same-project plain module or a rival root can shadow it (#13745,
         // #13786), exactly as it gates `submodule_receivers` (#13988).
         let reexporting_package = reexported
-            && import.source_module.is_empty()
-            && owner.reexport_modules.contains(&import.imported)
-            && module_name_identifies_owner_for(owner, &import.imported, &test.file);
+            && bound_reexporting_module(import, owner, &owner.reexport_modules)
+                .is_some_and(|module| module_name_identifies_owner_for(owner, module, &test.file));
         let receivers = submodule_receivers(import, owner, &test.file)
             .into_iter()
             .chain(reexporting_package.then(|| import.alias.clone()));
@@ -4510,6 +4520,45 @@ fn submodule_receivers_scan(
         .collect()
 }
 
+/// Whether another import of the test binds the same name to something else
+/// (`from app import http` and `from app import fake as http`): the last one
+/// to run wins, and ripr does not order them.
+fn another_import_binds(test: &PythonTest, import: &PythonImport) -> bool {
+    test.imports.iter().any(|other| {
+        other.alias == import.alias
+            && (other.imported != import.imported || other.source_module != import.source_module)
+    })
+}
+
+/// The one of `modules`, the owner's re-exporting packages and modules, that
+/// the import binds: `import app.http as h`, or `from app import http` when
+/// `app/http.py` is a plain module. `reexports.rs` leaves a plain module out
+/// when its package may bind the name to something else; it does not check
+/// that for a package, so `from parent import package` binds none.
+fn bound_reexporting_module<'o>(
+    import: &PythonImport,
+    owner: &'o PythonOwner,
+    modules: &'o [String],
+) -> Option<&'o str> {
+    if import.source_module.is_empty() {
+        return modules
+            .iter()
+            .find(|module| **module == import.imported)
+            .map(String::as_str);
+    }
+    owner
+        .importing_modules
+        .iter()
+        .find(|module| {
+            module
+                .strip_suffix(import.imported.as_str())
+                .and_then(|rest| rest.strip_suffix('.'))
+                == Some(import.source_module.as_str())
+                && modules.contains(module)
+        })
+        .map(String::as_str)
+}
+
 pub(super) fn imported_module_matches_owner(
     import: &PythonImport,
     owner: &PythonOwner,
@@ -4524,7 +4573,7 @@ pub(super) fn imported_module_matches_owner(
         // whose `__init__.py` re-exports the owner (`reexports.rs`). The full
         // dotted package path must match; the caller still requires the
         // owner's name through the alias (`mi.one(`).
-        || (import.source_module.is_empty() && owner.reexport_modules.contains(&import.imported));
+        || bound_reexporting_module(import, owner, &owner.reexport_modules).is_some();
     matches && import_module_may_be_owners(import, owner, test_file)
 }
 
@@ -5600,7 +5649,9 @@ pub(super) fn owner_class_locals(
         }
         // The class through a package that re-exports it (`import pluggy`,
         // then `pluggy.PluginManager`).
-        if let Some(receiver) = class_reexport_receiver(import, owner, class, &test.file) {
+        if let Some(receiver) = class_reexport_receiver(import, owner, class, &test.file)
+            && !another_import_binds(test, import)
+        {
             let qualified = format!("{receiver}.{class}");
             if !test_rebinds_import_alias(test, &import.alias) && !locals.contains(&qualified) {
                 locals.push(qualified);
@@ -5676,15 +5727,8 @@ fn class_reexport_receiver<'i>(
     {
         return None;
     }
-    // Only a plain `import pkg` binds the package itself. `from parent
-    // import pkg` takes whatever `parent/__init__.py` bound under the name,
-    // which this reader does not see.
-    if !import.source_module.is_empty() {
-        return None;
-    }
-    let bound = &import.imported;
-    (owner.class_reexport_modules.contains(bound)
-        && import_module_may_be_owners(import, owner, test_file)
+    let bound = bound_reexporting_module(import, owner, &owner.class_reexport_modules)?;
+    (import_module_may_be_owners(import, owner, test_file)
         && module_name_identifies_owner_for(owner, bound, test_file))
     .then_some(import.alias.as_str())
 }
@@ -6363,7 +6407,7 @@ fn test_references_owner_module(test: &PythonTest, owner: &PythonOwner) -> bool 
 /// target, an `as name` target (`with`, `except`, in-body `import`), or a
 /// nested `def`/`class`. Such a local shadows the imported owner, so bare uses
 /// of `name` are not owner references.
-fn test_binds_local(test: &PythonTest, name: &str) -> bool {
+pub(super) fn test_binds_local(test: &PythonTest, name: &str) -> bool {
     test.fixtures.iter().any(|fixture| fixture == name) || test_body_binds_local(test, name)
 }
 
@@ -6451,7 +6495,7 @@ fn walrus_binds(body_text: &str, name: &str) -> bool {
 /// boundaries on both sides, not an attribute of another receiver, not a
 /// keyword-argument or assignment target (`name=`, `name = `), and not inside a
 /// comment or string literal.
-fn contains_name_reference(body_text: &str, name: &str) -> bool {
+pub(super) fn contains_name_reference(body_text: &str, name: &str) -> bool {
     if !is_dotted_python_identifier(name) {
         return false;
     }
@@ -6466,7 +6510,7 @@ fn contains_name_reference(body_text: &str, name: &str) -> bool {
 }
 
 /// `receiver.member` with identifier boundaries, outside comments and strings.
-fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> bool {
+pub(super) fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> bool {
     if !is_dotted_python_identifier(receiver) || !is_dotted_python_identifier(member) {
         return false;
     }

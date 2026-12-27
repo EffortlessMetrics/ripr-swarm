@@ -1,0 +1,7 @@
+# A macro ripr does not expand and that shows no exit (#20465).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/unread_macro_limit.rs::a_macro_that_shows_no_exit_is_a_limit_and_not_a_gap",
+  "crates/ripr/tests/unread_macro_limit.rs::a_macro_that_shows_an_exit_keeps_the_gap",
+]

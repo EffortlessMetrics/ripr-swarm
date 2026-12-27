@@ -169,6 +169,7 @@ pub(crate) fn assign_instance_factories(
                     hops: 0,
                     cross_module: None,
                     closure: false,
+                    callback_factory: None,
                     commonjs_whole: false,
                     object_property: None,
                     exported_class: None,
@@ -191,6 +192,7 @@ pub(crate) fn assign_instance_factories(
                 commonjs_whole: true,
                 object_property: None,
                 exported_class: None,
+                callback_factory: None,
             });
         }
         // Exported factories keep their slots: a class with many static
@@ -210,6 +212,7 @@ pub(crate) fn assign_instance_factories(
                 hops: 0,
                 cross_module: None,
                 closure: false,
+                callback_factory: None,
                 commonjs_whole: false,
                 object_property: None,
                 exported_class: None,

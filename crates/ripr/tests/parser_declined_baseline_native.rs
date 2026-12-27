@@ -243,7 +243,9 @@ fn calibrated_gate_blocks_a_changed_file_that_was_not_parsed() -> Result<(), Str
     let markdown =
         std::fs::read_to_string(root.join("declined-gate.md")).map_err(|e| e.to_string())?;
     assert!(markdown.contains("Decision: blocked"), "{markdown}");
-    // Replay both producer documents against the same candidate source and baseline.
+    // Replay both producer documents, each on the commit it was written for,
+    // against the same candidate source and baseline.
+    fixture_git_ok(&root, &["branch", "declined"])?;
     write(&root, "records.json", "[]")?;
     run(
         &root,
@@ -259,11 +261,12 @@ fn calibrated_gate_blocks_a_changed_file_that_was_not_parsed() -> Result<(), Str
     let mut malformed = read(&root, "declined-review.json")?;
     malformed["analysis_scope"]["parser_declined_files"] = serde_json::Value::Null;
     write(&root, "malformed-review.json", &malformed.to_string())?;
-    for (review, code, status) in [
-        ("parsed-review.json", 0, "pass"),
-        ("declined-review.json", 3, "blocked"),
-        ("malformed-review.json", 3, "blocked"),
+    for (review, code, status, commit) in [
+        ("parsed-review.json", 0, "pass", "declined~1"),
+        ("declined-review.json", 3, "blocked", "declined"),
+        ("malformed-review.json", 3, "blocked", "declined"),
     ] {
+        fixture_git_ok(&root, &["checkout", "-q", "--detach", commit])?;
         let mut args = gate_args(review, "combined.json", "combined.md");
         args.extend(["--gap-ledger".to_owned(), "ledger.json".to_owned()]);
         let result = run_status(&root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;

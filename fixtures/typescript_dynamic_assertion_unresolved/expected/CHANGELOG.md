@@ -894,3 +894,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_dynamic_assertion_unresolved (50)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless typescript_dynamic_assertion_unresolved --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

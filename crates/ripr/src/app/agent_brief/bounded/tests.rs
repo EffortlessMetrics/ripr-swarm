@@ -675,3 +675,74 @@ fn a_second_stage_seam_never_evicts_a_first_stage_candidate_a_stop_restores() ->
     assert_eq!(run(true)?, vec![AgentBriefWhyNowReason::SameFileSeam]);
     Ok(())
 }
+
+/// #20321: the functions listed as fully judged are the changed ones no
+/// unjudged seam sits in, and nothing whose span was not resolved.
+#[test]
+fn only_changed_functions_without_an_unjudged_seam_are_listed_as_judged() -> Result<(), String> {
+    let config = RiprConfig::default();
+    let file = "src/changed.rs";
+    let owner = |line, name: &str| AgentBriefChangedOwner::new(file, line, name);
+    let judged_with = |unjudged: &[usize]| -> Result<(usize, Vec<String>), String> {
+        let working_set =
+            AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new(file, 10)])
+                .with_enclosing_owners(vec![
+                    owner(10, "changed::fixed").with_owner_lines((8, 14)),
+                    // A second changed line of the same function adds no row.
+                    owner(12, "changed::fixed").with_owner_lines((8, 14)),
+                    owner(32, "changed::outer").with_owner_lines((30, 40)),
+                    owner(32, "changed::inner").with_owner_lines((31, 33)),
+                    owner(50, "changed::no_span"),
+                ]);
+        let mut brief =
+            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
+        for (ordinal, line) in unjudged.iter().enumerate() {
+            brief.observe(
+                ordinal,
+                classified(
+                    file,
+                    *line,
+                    "changed::seam",
+                    "n > 0",
+                    SeamGripClass::ActivationUnknown,
+                ),
+            )?;
+        }
+        let selection = brief.selection()?;
+        Ok((
+            selection.omitted_static_limited,
+            selection
+                .fully_judged_changed_functions
+                .iter()
+                .map(|function| function.owner.clone())
+                .collect(),
+        ))
+    };
+    // Line 100 is in no changed function: every resolved one is judged.
+    assert_eq!(
+        judged_with(&[100])?,
+        (
+            1,
+            vec![
+                "changed::fixed".to_string(),
+                "changed::outer".to_string(),
+                "changed::inner".to_string()
+            ]
+        )
+    );
+    // Both ends of a span count as inside it, the lines beside it do not.
+    for line in [8, 14] {
+        let (_, judged) = judged_with(&[line])?;
+        assert_eq!(judged, ["changed::outer", "changed::inner"], "{line}");
+    }
+    for line in [7, 15] {
+        let (_, judged) = judged_with(&[line])?;
+        assert_eq!(judged.len(), 3, "{line}");
+    }
+    // A nested function and its outer one never vouch for each other.
+    for line in [32, 38] {
+        let (_, judged) = judged_with(&[100, line])?;
+        assert_eq!(judged, ["changed::fixed"], "{line}");
+    }
+    Ok(())
+}

@@ -2263,11 +2263,35 @@ fn resolve(
         if library_edge {
             return None;
         }
-        // A dependency keyed by the library's own name would shadow it.
-        let shadowed = test_dependency_tables(&test.manifest, false)
-            .iter()
-            .any(|table| table.keys().any(|key| normalized(key) == library));
-        return (!shadowed).then(|| vec![library]);
+        // A dependency keyed by the library's own name would shadow it,
+        // unless the entry is the package itself: a package lists itself
+        // among its dev-dependencies to turn its own features on for its
+        // tests, and the name still means this library. A `[patch]` cannot
+        // redirect such an entry, because it is a path and not a registry
+        // dependency.
+        let same_name: Vec<_> = test_dependency_tables(&test.manifest, false)
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| normalized(key) == library)
+            .collect();
+        if same_name.is_empty() {
+            return Some(vec![library]);
+        }
+        let manifests = ancestor_manifests_snapshot(root, &test_chain, snapshot)?;
+        let workspace = nearest_workspace(&manifests);
+        let itself = same_name.into_iter().all(|(key, spec)| {
+            import_name(
+                key,
+                spec,
+                &test.directory,
+                workspace,
+                &owner,
+                owner_name,
+                &library,
+            )
+            .is_some_and(|name| name == library)
+        });
+        return itself.then(|| vec![library]);
     }
     let manifests = ancestor_manifests_snapshot(root, &test_chain, snapshot)?;
     if manifests
@@ -2276,12 +2300,7 @@ fn resolve(
     {
         return None;
     }
-    let workspace = manifests.iter().find_map(|(directory, manifest)| {
-        manifest
-            .get("workspace")
-            .and_then(toml::Value::as_table)
-            .map(|workspace| (directory.as_path(), workspace))
-    });
+    let workspace = nearest_workspace(&manifests);
     let mut names = Vec::new();
     // Crate names some entry binds to another package. Target tables are
     // read without their predicates, so a name bound to the owner on one
@@ -2307,6 +2326,16 @@ fn resolve(
     names.sort();
     names.dedup();
     Some(names)
+}
+
+/// The nearest `[workspace]` table and the directory of its manifest.
+fn nearest_workspace(manifests: &[(PathBuf, Arc<toml::Table>)]) -> Option<(&Path, &toml::Table)> {
+    manifests.iter().find_map(|(directory, manifest)| {
+        manifest
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .map(|workspace| (directory.as_path(), workspace))
+    })
 }
 
 /// [`MemberCrates::foreign_dependency_names`] for a source directory,

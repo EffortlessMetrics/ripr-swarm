@@ -103,6 +103,10 @@ Hidden:                                    (only when N > 0)
   Machine data: rerun with --format json
 ```
 
+When the run analyzed `--base HEAD~1` (including the bare check's last-commit
+fallback, #13644), each `rerun with` hint reads
+`--base HEAD~1 --format <format>`, so the rerun reads the same commit (#20454).
+
 The Summary names how many findings were found and how many the reader's
 suppression policy removed (`N found, M suppressed by your settings`),
 disclosing the suppressed remainder; the word is never "shown" and never
@@ -470,6 +474,15 @@ repair-card authority. A card-less Python finding therefore never hides a
 carded one, so `check` does not report "no repair card" while `ripr pilot` and
 `ripr first-pr` route a card for the same diff. Classification is unchanged.
 
+Python findings that tie on every other key are ordered by what their line
+does before file path and line number decide (#21460). A line inside a function
+body comes first. An import, a decorator, a class or function header, a
+module-level or class-level statement and the closing line of a statement come
+after it: they stand above the code they introduce, so they used to win the tie
+and `Start here` named `class Conf(Base):` or an import. The order between
+classes does not change, and a declaration that is the only finding of its class
+still leads.
+
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
 strong discriminator was detected" and the Python preview next-step text) still
@@ -573,6 +586,12 @@ selector is deterministic:
    affinity is advisory, so it does not lift a finding over a
    higher-confidence one (#14734). A row with no recorded relation
    confidence (an older artifact) still counts.
+   Inside the shared static-limited tier one key comes before gap metadata: a
+   `weakly_exposed` or `reachable_unrevealed` finding behind a named static
+   limit ranks ahead of `no_static_path` and the unknown classes (#21212). It
+   names a possible gap but carries no gap identity, while a change `ripr`
+   could not classify does carry one, so gap metadata alone let an
+   unclassified `let` line lead the weak return value below it.
 
 Apart from the same-behavior shadowing in step 2, verdict order within one
 file role is unchanged: an unshadowed production unknown still leads a
@@ -604,6 +623,19 @@ A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because
 the stub producer refuses them.
+
+When the stub that command prints already holds inputs ripr derived from the
+changed comparison, the block names them on one line above the command,
+`Inputs from the changed code: <name> = <value>, ...` (#20283), in the stub's
+order and under the label `ripr agent stub` prints for the same stub. The
+line restates that stub: it comes from the stub `check` built to validate the
+route, it is spelled single-line and terminal-safe, and it does not change
+the finding's class, readiness, routes or JSON. A stub that derived no input
+adds no line. Only the `--at` form for the finding's own function carries the
+line: a changed constant routed to a consuming function and the `--seam-id`
+form print the command alone, because `check` does not hold the exact stub
+those commands produce. The line is not shortened, so it stays equal to the
+stub command's own line.
 
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
@@ -994,7 +1026,15 @@ completeness, with the shared repair-packet validator as the only authority:
   that calls the code when no test reaches it (`no_static_path`); check by hand
   whether a test observes the change for an unknown class (`static_unknown`,
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
-  visibility limit); otherwise add or strengthen a test by hand. The routing
+  visibility limit). A `weakly_exposed` finding that is weak because ripr
+  could not follow an existing check asks for the same hand check, and for a
+  test only if none observes the change (#20570): a TypeScript strong oracle
+  it could not tie to the changed line, an assertion whose expected value it
+  could not read, or Python tests that reach the change only through helper
+  calls. For the TypeScript cases `Why weak:` says ripr could not tell whether
+  the test would notice the change, never that the test does not observe it.
+  Class, counts, severity and routing are unchanged. Otherwise the step is to
+  add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
   readiness; it never decides it. When the Next step of a TypeScript or JavaScript
   `no_static_path` finding asks for inspection of existing test calls first,

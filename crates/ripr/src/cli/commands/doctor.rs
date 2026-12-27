@@ -331,14 +331,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // The shared styling policy (ADR 0029), env-driven on this surface:
     // doctor's status glyphs are ripr-owned line starts.
     let screen = {
-        use std::io::IsTerminal as _;
         let choice = std::env::var("RIPR_COLOR")
             .map(|value| crate::output::style::ColorChoice::parse(&value))
             .unwrap_or_default();
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         crate::output::style::style_human_report(&screen, enabled)
     };
     println!("{screen}");
@@ -1269,15 +1265,25 @@ Point RIPR_CACHE_DIR at a writable directory.",
 
     if profile == output::doctor::DoctorProfile::Analysis {
         let packet = root.join("target/ripr/reports/start-here.md");
+        // It replaces the preview-language "Before that" line, which names
+        // only part of what is off.
+        let empty_languages = empty_enabled_languages_line(root, config);
         if verbose {
             lines.extend(doctor_start_here_lines(
                 root,
                 report,
-                environment.preview_enablement.as_ref(),
+                environment
+                    .preview_enablement
+                    .as_ref()
+                    .filter(|_| empty_languages.is_none()),
             ));
+            lines.extend(empty_languages);
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-                analysis::working_tree_has_tracked_changes(root)
+                analysis::working_tree_has_tracked_changes(
+                    root,
+                    crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+                )
             });
             // A present packet is the user's next artifact, but Recovery /
             // Proof / Refresh-scope stay behind `-v` so the default screen
@@ -1301,9 +1307,9 @@ Point RIPR_CACHE_DIR at a writable directory.",
                         .to_string(),
                 );
             }
-            if let Some(line) =
+            if let Some(line) = empty_languages.or_else(|| {
                 enable_before_first_command_line(environment.preview_enablement.as_ref(), first)
-            {
+            }) {
                 lines.push(line);
             }
         }
@@ -1505,7 +1511,10 @@ fn doctor_start_here_lines(
     // changes, and a git binary that cannot run still wins over the
     // repository state (#4735).
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-        analysis::working_tree_has_tracked_changes(root)
+        analysis::working_tree_has_tracked_changes(
+            root,
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+        )
     });
     let recommendation = first.command_line_for_report(report, root);
     // The safe next action follows the packet's freshness, because `first-pr`
@@ -1629,6 +1638,20 @@ fn doctor_start_here_lines(
         lines.push(line);
     }
     lines
+}
+
+/// An empty `[languages] enabled` list turns the recommended command into a
+/// no-op, so say so next to it (#17363). A root that is not a directory has
+/// its own failure to repair first.
+fn empty_enabled_languages_line(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    crate::config::empty_enabled_languages_advisory(config.as_ref().ok()?, root)
+        .map(|advisory| format!("- Before that: {advisory}"))
 }
 
 fn enable_before_first_command_line(
@@ -3160,6 +3183,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,
