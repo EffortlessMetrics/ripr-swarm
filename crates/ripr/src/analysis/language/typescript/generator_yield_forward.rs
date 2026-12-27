@@ -37,6 +37,7 @@ pub(crate) fn expand_generator_yield_for_of(
             let Statement::ForOfStatement(for_of) = statement else {
                 continue;
             };
+            let for_of_start = for_of.span.start as usize;
             if for_of.r#await {
                 continue;
             }
@@ -49,6 +50,9 @@ pub(crate) fn expand_generator_yield_for_of(
             let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
                 continue;
             };
+            if generator_name_shadowed_before(callback, callee.name.as_str(), for_of_start) {
+                continue;
+            }
             let Some(helper) = generators
                 .iter()
                 .find(|forwarder| forwarder.name == callee.name.as_str())
@@ -139,7 +143,19 @@ fn forwarding_generator_of(function: &Function<'_>, source: &str) -> Option<Forw
     {
         return None;
     }
-    let yield_expr = guaranteed_yield_expression(&body.statements, source)?;
+    let (yield_expr, counting_loop_counter) =
+        guaranteed_yield_expression(&body.statements, source)?;
+    if let Some(counter) = &counting_loop_counter {
+        if params.iter().any(|param| param == counter) {
+            return None;
+        }
+        if identifier_occurrences(&yield_expr, counter)
+            .next()
+            .is_some()
+        {
+            return None;
+        }
+    }
     Some(ForwardingGenerator {
         name,
         params,
@@ -148,15 +164,36 @@ fn forwarding_generator_of(function: &Function<'_>, source: &str) -> Option<Forw
     })
 }
 
-fn guaranteed_yield_expression(statements: &[Statement<'_>], source: &str) -> Option<String> {
+fn guaranteed_yield_expression(
+    statements: &[Statement<'_>],
+    source: &str,
+) -> Option<(String, Option<String>)> {
     match statements {
-        [Statement::ForStatement(loop_)] => yield_from_counting_loop(loop_, source),
-        [Statement::ExpressionStatement(stmt)] => yield_argument_source(&stmt.expression, source),
+        [Statement::ForStatement(loop_)] => {
+            let counter = counting_loop_counter(loop_)?;
+            let yield_expr = yield_from_counting_loop(loop_, source)?;
+            Some((yield_expr, Some(counter)))
+        }
+        [Statement::ExpressionStatement(stmt)] => {
+            yield_argument_source(&stmt.expression, source).map(|yield_expr| (yield_expr, None))
+        }
         [Statement::BlockStatement(block)] if block.body.len() == 1 => {
             guaranteed_yield_expression(&block.body, source)
         }
         _ => None,
     }
+}
+
+fn counting_loop_counter(loop_: &ForStatement<'_>) -> Option<String> {
+    let init = match loop_.init.as_ref()? {
+        oxc_ast::ast::ForStatementInit::VariableDeclaration(decl) => decl,
+        _ => return None,
+    };
+    if init.kind != oxc_ast::ast::VariableDeclarationKind::Let || init.declarations.len() != 1 {
+        return None;
+    }
+    let declarator = init.declarations.first()?;
+    super::owners::binding_identifier_name(&declarator.id).map(str::to_string)
 }
 
 fn yield_from_counting_loop(loop_: &ForStatement<'_>, source: &str) -> Option<String> {
@@ -168,7 +205,7 @@ fn yield_from_counting_loop(loop_: &ForStatement<'_>, source: &str) -> Option<St
         return None;
     }
     let declarator = init.declarations.first()?;
-    let counter = super::owners::binding_identifier_name(&declarator.id)?;
+    let counter = counting_loop_counter(loop_)?;
     let init_span = declarator.init.as_ref()?.span();
     let init_val = source.get(init_span.start as usize..init_span.end as usize)?;
     if init_val.trim() != "0" {
@@ -176,13 +213,13 @@ fn yield_from_counting_loop(loop_: &ForStatement<'_>, source: &str) -> Option<St
     }
     let test_span = loop_.test.as_ref()?.span();
     let test_text = source.get(test_span.start as usize..test_span.end as usize)?;
-    let (op, bound) = loop_bound_test(counter, test_text)?;
+    let (op, bound) = loop_bound_test(counter.as_str(), test_text)?;
     if !counting_loop_runs_at_least_once(op, &bound) {
         return None;
     }
     let update_span = loop_.update.as_ref()?.span();
     let update_text = source.get(update_span.start as usize..update_span.end as usize)?;
-    if !step_increments_counter(counter, update_text) {
+    if !step_increments_counter(counter.as_str(), update_text) {
         return None;
     }
     let inner = loop_body_statement(&loop_.body)?;
@@ -398,8 +435,8 @@ fn substitute_yield(
             return None;
         }
         for hit in hits {
-            let lead = yield_body[..hit].trim_end();
-            let after = yield_body[hit + param.len()..].trim_start();
+            let lead = yield_body.get(..hit)?.trim_end();
+            let after = yield_body.get(hit + param.len()..)?.trim_start();
             let member_base = after.starts_with('.') && !after.starts_with("..");
             let plain =
                 lead.ends_with(['(', ',']) && (member_base || after.starts_with([',', ')']));
@@ -417,6 +454,36 @@ fn substitute_yield(
     let inner = statement_body_source(body, source)?;
     let rewritten = rewrite_identifier(&inner, loop_name, &forwarded, &code_bytes(&inner)?)?;
     Some(rewritten)
+}
+
+fn generator_name_shadowed_before(statements: &[Statement<'_>], name: &str, before: usize) -> bool {
+    for statement in statements {
+        let start = statement.span().start as usize;
+        if start >= before {
+            continue;
+        }
+        if generator_shadows_name(statement, name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn generator_shadows_name(statement: &Statement<'_>, name: &str) -> bool {
+    match statement {
+        Statement::FunctionDeclaration(function) => {
+            function.generator
+                && function
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.name.as_str() == name)
+        }
+        Statement::BlockStatement(block) => block
+            .body
+            .iter()
+            .any(|inner| generator_shadows_name(inner, name)),
+        _ => false,
+    }
 }
 
 fn statement_body_source(body: &Statement<'_>, source: &str) -> Option<String> {

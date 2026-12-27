@@ -75,3 +75,15 @@ fn refuses_a_conditional_assertion_in_the_loop_body() {
     let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield pick(a, b); }\ntest(\"same value\", () => { for (const v of many(10, 10)) { if (v) { expect(v).toBe(10); } } });\n";
     assert!(expand(source).is_none());
 }
+
+#[test]
+fn refuses_when_a_test_callback_shadows_the_file_level_generator() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield pick(a, b); }\ntest(\"shadow\", () => { function* many(a: number, b: number) { yield 10; } for (const v of many(10, 10)) { expect(v).toBe(10); } });\n";
+    assert!(expand(source).is_none());
+}
+
+#[test]
+fn refuses_when_the_loop_counter_shadows_a_parameter_in_the_yielded_call() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(i: number, b: number) { for (let i = 0; i < 1; i++) yield pick(i, b); }\ntest(\"same value\", () => { for (const v of many(10, 10)) { expect(v).toBe(10); } });\n";
+    assert!(expand(source).is_none());
+}
