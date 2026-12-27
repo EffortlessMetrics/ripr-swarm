@@ -86,12 +86,22 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
     }
 }
 
+/// Whether rendered assertion text is a Jest/Vitest rejection matcher. The
+/// rendered form may carry the `await` that the packet shape needs (#20219).
+pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
+    let rendered = rendered.trim_start();
+    let rendered = rendered
+        .strip_prefix("await ")
+        .map_or(rendered, str::trim_start);
+    rendered.starts_with("expect(...).rejects.")
+}
+
 /// Whether an assertion is written as a Jest-style matcher call
 /// (`expect(x).toBe(y)`), so advice may name `toBe` / `toEqual`. `node:assert`,
 /// chai and AVA assertions render their own call and are not (#17786).
 pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
     match &assertion.rendered_call {
-        Some(rendered) => rendered.starts_with("expect(...).rejects."),
+        Some(rendered) => rendered_call_is_jest_rejection(rendered),
         None => !is_execution_context_assertion_matcher(&assertion.matcher),
     }
 }
@@ -1785,6 +1795,15 @@ pub(crate) fn expect_assertion_from_expression(
     {
         oracle_kind = OracleKind::ExactErrorVariant;
         Some(format!("expect(...).rejects.{matcher}(...)"))
+    } else if async_modifier == Some("rejects")
+        && !negated
+        && matches!(matcher, "toThrow" | "toThrowError")
+        && outer_call.arguments.is_empty()
+    {
+        // A bare rejection matcher otherwise renders exactly like the
+        // synchronous throw form, and the packet projection cannot tell that
+        // the test waits for a promise (#20219).
+        Some(format!("await expect(...).rejects.{matcher}()"))
     } else {
         None
     };
