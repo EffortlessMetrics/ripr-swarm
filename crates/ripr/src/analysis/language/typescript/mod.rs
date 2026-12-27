@@ -199,6 +199,7 @@ mod literal_eval;
 mod literal_mask;
 mod literal_matcher_guard;
 mod loaded_module_prototype_writes;
+mod local_boundary_operand;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;
@@ -1353,7 +1354,22 @@ impl TypeScriptAdapter {
                 let unselected = if loads_node_test {
                     node_test_selection.unselected(&options.root, relative, &source_cache)
                 } else if loads_vitest {
-                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache, true)
+                } else if !tests.is_empty()
+                    && tests.iter().all(|test| {
+                        test.imports_in_file.iter().all(|import| {
+                            !vitest_config_selection::names_runner_module(&import.source)
+                        })
+                    })
+                {
+                    // A file that loads no runner module is weighed as a
+                    // Vitest globals file.
+                    vitest_config_selection.unselected(
+                        &options.root,
+                        relative,
+                        &source_cache,
+                        false,
+                    )
                 } else {
                     None
                 };

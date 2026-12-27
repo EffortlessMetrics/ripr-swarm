@@ -1139,6 +1139,71 @@ fn the_owners_own_package_names_its_library() -> Result<(), String> {
 }
 
 #[test]
+fn a_package_listed_among_its_own_dev_dependencies_names_its_library() -> Result<(), String> {
+    let inherited = "[workspace]\nmembers = [\"pricing\", \"orders\"]\n[workspace.dependencies]\npricing = { path = \"pricing\" }\n";
+    let elsewhere = "[workspace]\nmembers = [\"pricing\", \"orders\"]\n[workspace.dependencies]\npricing = { path = \"fake\" }\n";
+    let own: &[&str] = &["pricing"];
+    let nothing: &[&str] = &[];
+    // Workspace manifest, the dev-dependency entry, the names a test may use.
+    let rows = [
+        (ROOT, "pricing = { path = \".\" }", own),
+        (ROOT, "pricing = { path = \".\", features = [\"x\"] }", own),
+        (ROOT, "pricing = { path = \"../pricing\" }", own),
+        (inherited, "pricing = { workspace = true }", own),
+        (elsewhere, "pricing = { workspace = true }", nothing),
+        (ROOT, "pricing = { workspace = true }", nothing),
+        (ROOT, "pricing = \"0.1\"", nothing),
+        (
+            ROOT,
+            "pricing = { git = \"https://example.com/p\" }",
+            nothing,
+        ),
+        (
+            ROOT,
+            "pricing = { path = \".\", git = \"https://example.com/p\" }",
+            nothing,
+        ),
+        (
+            ROOT,
+            "pricing = { path = \"../orders\", package = \"orders\" }",
+            nothing,
+        ),
+        // One target binds the name to the package, another to a registry
+        // crate: which one a test sees is not known.
+        (
+            ROOT,
+            "pricing = { path = \".\" }\n[target.'cfg(windows)'.dev-dependencies]\npricing = \"0.1\"",
+            nothing,
+        ),
+    ];
+    for (root, entry, expected) in rows {
+        let manifest = format!("{PRICING}[dev-dependencies]\n{entry}\n");
+        let files = [
+            ("Cargo.toml", root),
+            ("pricing/Cargo.toml", manifest.as_str()),
+            ("orders/Cargo.toml", "[package]\nname = \"orders\"\n"),
+        ];
+        assert_eq!(
+            names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
+            expected,
+            "{root}{entry}"
+        );
+    }
+    // The library may carry another name than the package.
+    let manifest = "[package]\nname = \"pricing-core\"\nversion = \"0.1.0\"\n[lib]\nname = \"pricing\"\n[dev-dependencies]\npricing = { package = \"pricing-core\", path = \".\" }\n";
+    let files = [
+        ("Cargo.toml", ROOT),
+        ("pricing/Cargo.toml", manifest),
+        ("orders/Cargo.toml", "[package]\nname = \"orders\"\n"),
+    ];
+    assert_eq!(
+        names(&files, "pricing/tests/t.rs", "pricing/src/lib.rs")?,
+        own
+    );
+    Ok(())
+}
+
+#[test]
 fn an_explicit_default_lib_path_still_names_the_library() -> Result<(), String> {
     // #7097: `[lib] path = "src/lib.rs"` spells the default root out —
     // with or without an explicit `[lib] name` — so the owner's own

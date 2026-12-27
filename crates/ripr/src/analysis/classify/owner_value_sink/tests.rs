@@ -191,7 +191,7 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
         "use crate::rival::other;\nfn t() {}",
     ] {
         assert!(
-            !use_may_rebind_owner(source, "opts", root, 1, root),
+            !source_may_rebind_owner(source, "opts", root, 1, root),
             "{source}"
         );
     }
@@ -204,11 +204,11 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
         "fn t() { use crate::rival::opts; }",
     ] {
         assert!(
-            use_may_rebind_owner(source, "opts", root, 1, root),
+            source_may_rebind_owner(source, "opts", root, 1, root),
             "{source}"
         );
     }
-    assert!(use_may_rebind_owner(
+    assert!(source_may_rebind_owner(
         "use crate::opts;",
         "opts",
         nested,
@@ -216,14 +216,14 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
         nested
     ));
     // A crate-root glob reaches a rival when the owner is not at the root.
-    assert!(use_may_rebind_owner(
+    assert!(source_may_rebind_owner(
         "use crate::*;",
         "opts",
         nested,
         1,
         root
     ));
-    assert!(use_may_rebind_owner(
+    assert!(source_may_rebind_owner(
         "use demo::*;",
         "opts",
         nested,
@@ -231,12 +231,12 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
         root
     ));
     let inline = "fn opts() {}\nmod tests {\n use super::*;\n fn t() {}\n}";
-    assert!(!use_may_rebind_owner(inline, "opts", nested, 1, nested));
+    assert!(!source_may_rebind_owner(inline, "opts", nested, 1, nested));
     // The owner in an inline module: `super::*` reads the file-level
     // namesake instead.
     let rival = "fn opts() {}\nmod inner {\n pub fn opts() {}\n}\nmod tests {\n use super::*;\n}";
-    assert!(use_may_rebind_owner(rival, "opts", nested, 3, nested));
-    assert!(!use_may_rebind_owner(rival, "opts", nested, 1, nested));
+    assert!(source_may_rebind_owner(rival, "opts", nested, 3, nested));
+    assert!(!source_may_rebind_owner(rival, "opts", nested, 1, nested));
     // `super` names a module this reader can place only in the owner's
     // own file, and only at the depth of the `use`: from a test file
     // elsewhere (`crate::a::b`) or from a nested inline module it names
@@ -259,7 +259,7 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
         ("mod rival {}\nuse rival::opts;", root),
     ] {
         assert!(
-            use_may_rebind_owner(source, "opts", root, 1, test_file),
+            source_may_rebind_owner(source, "opts", root, 1, test_file),
             "{source} in {test_file:?}"
         );
     }

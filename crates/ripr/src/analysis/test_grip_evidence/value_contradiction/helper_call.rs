@@ -325,7 +325,7 @@ pub(super) fn plain_header(body: &str, name: &str) -> bool {
     };
     let header = &masked[..open];
     let words: Vec<&str> = header
-        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .filter(|word| !word.is_empty())
         .collect();
     let Some((last, leading)) = words.split_last() else {

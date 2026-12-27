@@ -5375,16 +5375,17 @@ fn doctor_has_no_typescript_tip_after_init_for_typescript_under_web() -> Result<
 /// A mixed repository keeps its crate under `backend/`: the root has no
 /// Rust marker, `ripr check` analyzes the Rust all the same, and the list
 /// the tip prints must keep `rust`. The control drops the crate.
-#[cfg(feature = "lang-python")]
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_tip_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), String> {
     let dir = unique_command_test_dir("suggest-keeps-nested-rust");
     std::fs::create_dir_all(dir.join("backend/src")).map_err(|err| format!("create dir: {err}"))?;
-    std::fs::create_dir_all(dir.join("scripts")).map_err(|err| format!("create dir: {err}"))?;
+    std::fs::create_dir_all(dir.join("web")).map_err(|err| format!("create dir: {err}"))?;
     for (path, text) in [
         ("backend/Cargo.toml", "[package]\nname = \"backend\"\n"),
         ("backend/src/lib.rs", "pub fn f() {}\n"),
-        ("scripts/pyproject.toml", "[project]\nname = \"tools\"\n"),
+        ("package.json", "{}\n"),
+        ("web/pricing.ts", "export const p = 1;\n"),
     ] {
         std::fs::write(dir.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
     }
@@ -5395,13 +5396,47 @@ fn doctor_tip_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), Strin
     assert!(
         nested
             .iter()
-            .any(|line| line.contains("`enabled = [\"rust\", \"python\"]`")),
+            .any(|line| line.contains("`enabled = [\"rust\", \"typescript\"]`")),
         "{nested:?}"
     );
     assert!(
         control
             .iter()
-            .any(|line| line.contains("`enabled = [\"python\"]`")),
+            .any(|line| line.contains("`enabled = [\"typescript\"]`")),
+        "{control:?}"
+    );
+    Ok(())
+}
+
+/// #20828: Python packages below a root no other language claims are on
+/// without a `ripr.toml`, beside a nested crate too, so doctor asks for no
+/// edit. The control's config leaves Python out and gets the tip.
+#[cfg(feature = "lang-python")]
+#[test]
+fn doctor_has_no_tip_for_python_packages_that_are_already_on() -> Result<(), String> {
+    let dir = unique_command_test_dir("nested-python-on");
+    std::fs::create_dir_all(dir.join("backend/src")).map_err(|err| format!("create dir: {err}"))?;
+    std::fs::create_dir_all(dir.join("scripts")).map_err(|err| format!("create dir: {err}"))?;
+    for (path, text) in [
+        ("backend/Cargo.toml", "[package]\nname = \"backend\"\n"),
+        ("backend/src/lib.rs", "pub fn f() {}\n"),
+        ("scripts/pyproject.toml", "[project]\nname = \"tools\"\n"),
+    ] {
+        std::fs::write(dir.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
+    }
+    let on = test_enablement_suggestions(&dir);
+    std::fs::write(
+        dir.join(crate::config::CONFIG_FILE_NAME),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    let control = test_enablement_suggestions(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(on.is_empty(), "{on:?}");
+    assert!(
+        control
+            .iter()
+            .any(|line| line.contains("`enabled = [\"rust\", \"python\"]`")),
         "{control:?}"
     );
     Ok(())
