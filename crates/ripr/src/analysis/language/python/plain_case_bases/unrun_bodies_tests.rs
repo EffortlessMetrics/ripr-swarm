@@ -82,6 +82,75 @@ fn a_test_method_that_yields_gives_no_credit() -> Result<(), String> {
 }
 
 #[test]
+fn an_async_test_that_yields_needs_both_changes() -> Result<(), String> {
+    let test = case("import unittest", "unittest.TestCase", "        yield\n");
+    let finding = analyze("unrun-async-yield", FETCH, &test)?;
+    let advice = "remove the `yield` and derive the class from `unittest.IsolatedAsyncioTestCase`";
+    if finding.class != ExposureClass::WeaklyExposed
+        || !never_runs(&finding)
+        || !finding.missing.iter().any(|line| line.contains(advice))
+    {
+        return Err(format!("got {:?}: {:?}", finding.class, finding.missing));
+    }
+    Ok(())
+}
+
+/// The body may run through a route that writes no `.test_fetch` (#21844).
+#[test]
+fn an_async_test_with_an_indirect_runner_keeps_its_credit() -> Result<(), String> {
+    let rebound = "from unittest import TestCase\nif asyncio:\n    from unittest import IsolatedAsyncioTestCase as TestCase";
+    let tried = "from unittest import TestCase\ntry:\n    from unittest import IsolatedAsyncioTestCase as TestCase\nexcept ImportError:\n    pass";
+    let plain = ("import unittest", "unittest.TestCase");
+    for (label, (import, base), rest) in [
+        ("indirect-if", (rebound, "TestCase"), ""),
+        ("indirect-try", (tried, "TestCase"), ""),
+        ("indirect-member", plain, "\n    CASES = (test_fetch,)\n"),
+        (
+            "indirect-built-name",
+            plain,
+            "\n    def test_live(self):\n        for name in [\"fetch\"]:\n            asyncio.run(getattr(self, \"test_\" + name)())\n",
+        ),
+        (
+            "indirect-own-name",
+            plain,
+            "\n    def setUp(self):\n        asyncio.run(getattr(self, self._testMethodName)())\n",
+        ),
+        (
+            "indirect-handed-on",
+            plain,
+            "\n    def setUp(self):\n        run_tests_of(self)\n",
+        ),
+        (
+            "indirect-nested-run",
+            plain,
+            "\n    if asyncio:\n\n        def run(self, result=None):\n            pass\n",
+        ),
+        (
+            "indirect-replaced-run",
+            plain,
+            "\n\nunittest.TestCase.run = print\n",
+        ),
+    ] {
+        let finding = analyze(label, FETCH, &case(import, base, rest))?;
+        // Main reads the replaced `run` as a patched module already.
+        if finding.class == ExposureClass::WeaklyExposed || never_runs(&finding) {
+            return Err(format!(
+                "{label}: the body may run, got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    // A method that hands `self` to nobody else leaves the reading alone.
+    let kept = "\n    def setUp(self):\n        unittest.TestCase.setUp(self)\n";
+    let finding = analyze("indirect-none", FETCH, &case(plain.0, plain.1, kept))?;
+    if never_runs(&finding) {
+        Ok(())
+    } else {
+        Err(format!("got {:?}: {:?}", finding.class, finding.evidence))
+    }
+}
+
+#[test]
 fn an_async_test_something_awaits_keeps_its_credit() -> Result<(), String> {
     let caller = "\n    def test_live(self):\n        asyncio.run(self.test_fetch())\n";
     let subclass = "\n\nclass Live(FetchTest, unittest.IsolatedAsyncioTestCase):\n    pass\n";

@@ -8,25 +8,36 @@
 //! The test takes a control that says so only when nothing can run the body
 //! another way. Every one of these must hold:
 //!
-//! - the class is bound once at the top level of the collected file, and
-//!   every base, through every class it leads to, is `object`,
+//! - the class is bound once in the collected file, in blocks and functions
+//!   too, and every base, through every class it leads to, is `object`,
 //!   `unittest.TestCase` itself, or a class of the workspace read the same
 //!   way. `IsolatedAsyncioTestCase` and a framework's case (Django awaits
 //!   these tests) are other classes and keep the credit;
-//! - no class of the chain has a decorator, a keyword, or a member the runner
-//!   calls to run a test or look it up;
+//! - no class of the chain has a decorator, a keyword, a member the runner
+//!   calls to run a test or look it up, or a method that hands `self` to
+//!   other code;
 //! - the method has only decorators that hand back a function of the same
 //!   kind: pytest marks, unittest skips and `patch`;
-//! - no file reads the method as an attribute or by its text, and nothing
-//!   else names the class: `asyncio.run(self.test_fetch())` runs it;
+//! - no file mentions the method or the class in any other place:
+//!   `asyncio.run(self.test_fetch())` and `sync = async_to_sync(test_fetch)`
+//!   run it;
+//! - no file of the chain and no `conftest.py` above it looks methods up by a
+//!   computed name;
 //! - no file names a step of the runner that a project replaces to await its
-//!   tests.
+//!   tests ([`mentions`]).
 
+use super::super::admission::nested_blocks;
+use super::super::bool_oracle::count_bindings;
 use super::super::expr_full_name;
 use super::super::module_constants::{visit_statement_exprs, walk_expr};
-use super::super::test_activation::{UNRUN_ASYNC, UNRUN_GENERATOR, collection_control};
+use super::super::test_activation::{
+    UNRUN_ASYNC, UNRUN_ASYNC_GENERATOR, UNRUN_GENERATOR, collection_control,
+};
 use super::*;
 use crate::analysis::language::python::test_activation::DeclarationSite;
+use mentions::Mentions;
+
+mod mentions;
 
 /// Members through which a class decides how, or whether, a test method runs.
 const RUN_MEMBERS: [&str; 14] = [
@@ -46,15 +57,6 @@ const RUN_MEMBERS: [&str; 14] = [
     "defaultTestResult",
 ];
 
-/// Text of a file that may replace how `unittest` runs a test method, or that
-/// looks for coroutine tests in order to await them.
-const RUNNER_NAMES: [&str; 4] = [
-    "_callTestMethod",
-    "iscoroutinefunction",
-    "isgeneratorfunction",
-    "pytest_pycollect_makeitem",
-];
-
 /// Give each unittest test whose body its plain `TestCase` never runs the
 /// control that says so.
 pub(in super::super) fn mark_unrun_case_bodies(
@@ -71,21 +73,49 @@ pub(in super::super) fn mark_unrun_case_bodies(
                 .is_some_and(|text| text.contains("async def test") || text.contains("yield"))
         })
         .collect();
-    if files.is_empty()
-        || sources
-            .values()
-            .any(|text| RUNNER_NAMES.iter().any(|name| text.contains(name)))
-    {
+    if files.is_empty() {
         return;
     }
     let mut modules = Modules {
         sources,
         parsed: BTreeMap::new(),
     };
+    let candidates: Vec<Candidate> = files
+        .iter()
+        .flat_map(|file| candidates(file, &mut modules))
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let mentions = Mentions::read(
+        sources,
+        &candidates
+            .iter()
+            .map(|found| found.class.as_str())
+            .collect(),
+        &candidates
+            .iter()
+            .flat_map(|found| found.methods.iter().map(|(method, _)| method.as_str()))
+            .collect(),
+    );
+    if mentions.runner_replaced {
+        return;
+    }
     let mut unrun: BTreeMap<(PathBuf, String), &'static str> = BTreeMap::new();
-    for file in files {
-        for (method, control) in unrun_methods(&file, &mut modules) {
-            unrun.insert((file.clone(), method), control);
+    for found in &candidates {
+        if mentions.class_elsewhere(&found.file, &found.class)
+            || mentions.looked_up_above(&found.file)
+            || !case_leaves_bodies(found, &mut modules, &mentions)
+        {
+            continue;
+        }
+        for (method, control) in &found.methods {
+            if !mentions.method_used(method) {
+                unrun.insert(
+                    (found.file.clone(), format!("{}.{method}", found.class)),
+                    control,
+                );
+            }
         }
     }
     for test in tests {
@@ -99,40 +129,76 @@ pub(in super::super) fn mark_unrun_case_bodies(
     }
 }
 
-/// The `Class.method` names of `file` whose body no runner starts.
-fn unrun_methods(file: &Path, modules: &mut Modules<'_>) -> Vec<(String, &'static str)> {
-    let Some(statements) = modules.statements(file).map(<[Stmt]>::to_vec) else {
+/// A class with test methods that hand back a coroutine or generator.
+struct Candidate {
+    file: PathBuf,
+    class: String,
+    methods: Vec<(String, &'static str)>,
+}
+
+fn candidates(file: &Path, modules: &mut Modules<'_>) -> Vec<Candidate> {
+    let Some(statements) = modules.statements(file) else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for stmt in &statements {
-        let Stmt::ClassDef(class) = stmt else {
-            continue;
-        };
-        let name = class.name.as_str();
-        let methods: Vec<(&str, &'static str)> = class
-            .body
+    statements
+        .iter()
+        .filter_map(|stmt| {
+            let Stmt::ClassDef(class) = stmt else {
+                return None;
+            };
+            let methods: Vec<(String, &'static str)> = class
+                .body
+                .iter()
+                .filter_map(|member| unrun_method(file, member, statements))
+                .filter(|(method, _)| {
+                    method.starts_with("test") && member_bindings(&class.body, method) == 1
+                })
+                .map(|(method, control)| (method.to_string(), control))
+                .collect();
+            (!methods.is_empty() && count_bindings(statements, class.name.as_str()) == 1).then(
+                || Candidate {
+                    file: file.to_path_buf(),
+                    class: class.name.to_string(),
+                    methods,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Whether the candidate's class is a plain `TestCase`.
+fn case_leaves_bodies(
+    found: &Candidate,
+    modules: &mut Modules<'_>,
+    mentions: &Mentions<'_>,
+) -> bool {
+    let Some(statements) = modules.statements(&found.file).map(<[Stmt]>::to_vec) else {
+        return false;
+    };
+    let class = statements.iter().find_map(|stmt| match stmt {
+        Stmt::ClassDef(class) if class.name.as_str() == found.class => Some(class),
+        _ => None,
+    });
+    class.is_some_and(|class| {
+        plain_test_case(&found.file, &statements, class, modules, mentions, 0) == Some(true)
+    })
+}
+
+/// How many statements of a class body bind `name`, in its blocks too but not
+/// in its functions.
+fn member_bindings(body: &[Stmt], name: &str) -> usize {
+    binding_count(body, name)
+        + body
             .iter()
-            .filter_map(|member| unrun_method(file, member, &statements))
-            .filter(|(method, _)| {
-                method.starts_with("test")
-                    && binding_count(&class.body, method) == 1
-                    && !read_as_a_value(method, modules.sources)
+            .filter(|stmt| {
+                !matches!(
+                    stmt,
+                    Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+                )
             })
-            .collect();
-        if !methods.is_empty()
-            && binding_count(&statements, name) == 1
-            && plain_test_case(file, &statements, class, modules, 0) == Some(true)
-            && !named_elsewhere(file, name, modules.sources)
-        {
-            found.extend(
-                methods
-                    .into_iter()
-                    .map(|(method, control)| (format!("{name}.{method}"), control)),
-            );
-        }
-    }
-    found
+            .flat_map(nested_blocks)
+            .map(|block| member_bindings(block, name))
+            .sum::<usize>()
 }
 
 /// The name and control of a method that hands back a coroutine or generator.
@@ -145,7 +211,11 @@ fn unrun_method<'s>(
         Stmt::AsyncFunctionDef(function) => (
             function.name.as_str(),
             &function.decorator_list,
-            UNRUN_ASYNC,
+            if yields_itself(&function.body) {
+                UNRUN_ASYNC_GENERATOR
+            } else {
+                UNRUN_ASYNC
+            },
         ),
         Stmt::FunctionDef(function) if yields_itself(&function.body) => (
             function.name.as_str(),
@@ -181,10 +251,7 @@ fn yields_itself(body: &[Stmt]) -> bool {
                 walk_expr(guard, &mut look);
             }
         }
-        (yields && !lambda)
-            || super::super::admission::nested_blocks(stmt)
-                .into_iter()
-                .any(yields_itself)
+        (yields && !lambda) || nested_blocks(stmt).into_iter().any(yields_itself)
     })
 }
 
@@ -232,9 +299,9 @@ fn imported_path(file: &Path, expr: &Expr, statements: &[Stmt]) -> Option<String
     // `import unittest` beside `import unittest.mock` binds the same module.
     let same_module = statements
         .iter()
-        .filter(|stmt| binding_count(std::slice::from_ref(*stmt), root) > 0)
+        .filter(|stmt| count_bindings(std::slice::from_ref(*stmt), root) > 0)
         .all(|stmt| matches!(stmt, Stmt::Import(_)));
-    (binding_count(statements, root) == 1 || (same_module && bound == root))
+    (count_bindings(statements, root) == 1 || (same_module && bound == root))
         .then(|| format!("{bound}{tail}"))
 }
 
@@ -246,25 +313,30 @@ fn plain_test_case(
     statements: &[Stmt],
     class: &ast::StmtClassDef,
     modules: &mut Modules<'_>,
+    mentions: &Mentions<'_>,
     depth: usize,
 ) -> Option<bool> {
     if depth > MAX_BASE_DEPTH
+        || mentions.looks_up_methods(file)
+        || hands_self_on(&class.body, None)
         || !class.keywords.is_empty()
         || !class.decorator_list.is_empty()
         || RUN_MEMBERS
             .iter()
-            .any(|member| binding_count(&class.body, member) > 0)
+            .any(|member| member_bindings(&class.body, member) > 0)
     {
         return None;
     }
     let mut case = false;
     for base in &class.bases {
         if let Expr::Name(name) = base {
-            if name.id.as_str() == "object" && binding_count(statements, "object") == 0 {
+            if name.id.as_str() == "object" && count_bindings(statements, "object") == 0 {
                 continue;
             }
-            if let Some(local) = local_class_before(statements, name.id.as_str(), class) {
-                case |= plain_test_case(file, statements, local, modules, depth + 1)?;
+            if count_bindings(statements, name.id.as_str()) == 1
+                && let Some(local) = local_class_before(statements, name.id.as_str(), class)
+            {
+                case |= plain_test_case(file, statements, local, modules, mentions, depth + 1)?;
                 continue;
             }
         }
@@ -276,45 +348,74 @@ fn plain_test_case(
             case = true;
             continue;
         }
-        case |= imported_test_case(&path, modules, depth)?;
+        case |= imported_test_case(&path, modules, mentions, depth)?;
     }
     Some(case)
 }
 
 /// [`plain_test_case`] for a class of another workspace module.
-fn imported_test_case(path: &str, modules: &mut Modules<'_>, depth: usize) -> Option<bool> {
+fn imported_test_case(
+    path: &str,
+    modules: &mut Modules<'_>,
+    mentions: &Mentions<'_>,
+    depth: usize,
+) -> Option<bool> {
     let (module, name) = path.rsplit_once('.')?;
     let stem = module.replace('.', "/");
     let files = [format!("{stem}.py"), format!("{stem}/__init__.py")].map(PathBuf::from);
-    let mut present = files
-        .iter()
-        .filter(|file| modules.sources.contains_key(*file));
+    // Python searches the test's own directory too, so a second file that
+    // ends in the same path may be the one it takes.
+    let mut present = modules
+        .sources
+        .keys()
+        .filter(|file| files.iter().any(|name| file.ends_with(name)));
     let (Some(target), None) = (present.next().cloned(), present.next()) else {
         return None;
     };
+    if !files.contains(&target) {
+        return None;
+    }
     let statements = modules.statements(&target)?.to_vec();
-    if binding_count(&statements, name) != 1 {
+    if count_bindings(&statements, name) != 1 {
         return None;
     }
     let class = statements.iter().find_map(|stmt| match stmt {
         Stmt::ClassDef(class) if class.name.as_str() == name => Some(class),
         _ => None,
     })?;
-    plain_test_case(&target, &statements, class, modules, depth + 1)
+    plain_test_case(&target, &statements, class, modules, mentions, depth + 1)
 }
 
-/// Whether any file reads `method` as an attribute or spells it in quotes,
-/// so other code may call the method and run what it returns.
-fn read_as_a_value(method: &str, sources: &HashMap<PathBuf, String>) -> bool {
-    sources.values().any(|text| {
-        text.match_indices(method).any(|(at, _)| {
-            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
-            matches!(text[..at].chars().next_back(), Some('.' | '"' | '\''))
-                && !text[at + method.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_word)
-        })
+/// Whether a method passes `self` to other code, which may look the tests up
+/// and run them. `super(Base, self)` and `Base.setUp(self)` inside `setUp` do
+/// not.
+fn hands_self_on(body: &[Stmt], method: Option<&str>) -> bool {
+    body.iter().any(|stmt| {
+        let within = match stmt {
+            Stmt::FunctionDef(function) => Some(function.name.as_str()),
+            Stmt::AsyncFunctionDef(function) => Some(function.name.as_str()),
+            _ => method,
+        };
+        let mut handed = false;
+        visit_statement_exprs(stmt, &mut |expr| {
+            let Expr::Call(call) = expr else {
+                return;
+            };
+            let own_step = match call.func.as_ref() {
+                Expr::Name(name) => name.id.as_str() == "super",
+                Expr::Attribute(attribute) => Some(attribute.attr.as_str()) == within,
+                _ => false,
+            };
+            let is_self =
+                |arg: &Expr| matches!(arg, Expr::Name(name) if name.id.as_str() == "self");
+            handed |= !own_step
+                && (call.args.iter().any(is_self)
+                    || call.keywords.iter().any(|keyword| is_self(&keyword.value)));
+        });
+        handed
+            || nested_blocks(stmt)
+                .into_iter()
+                .any(|block| hands_self_on(block, within))
     })
 }
 

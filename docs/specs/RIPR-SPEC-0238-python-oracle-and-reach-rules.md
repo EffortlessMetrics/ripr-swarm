@@ -2511,10 +2511,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     is the same when its class leads only to `unittest.TestCase` (#21844):
     `TestCase` drops the coroutine or generator it gets back, so the body
     never starts and the test passes. The check then names
-    `unittest.IsolatedAsyncioTestCase`. Every class of the chain must be read
-    and must not replace a member that runs tests, only marks, skips and
-    `patch` may decorate the method, and no other code may name the class or
-    read the method. Otherwise the test keeps its credit.
+    `unittest.IsolatedAsyncioTestCase`, and the `yield` to remove. Every
+    class of the chain must be read and bound once, in blocks too, and must
+    not replace a member that runs tests or pass `self` to other code. Only
+    marks, skips and `patch` may decorate the method, and nothing else may
+    mention the class or the method. The files of the chain and the
+    `conftest.py` files above them must not look a method up by a computed
+    name, and no file may name a step a project replaces to await its tests.
+    Otherwise the test keeps its credit.
     The parameter table reader also applies this rule when each
     `pytest.param` row carries an unconditional skip (#17845). An inline
     list or tuple in `marks=` can name a module-level call to

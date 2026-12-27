@@ -98,9 +98,15 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
             (_, DeclarationSite::Module) => false,
-            ("unittest.skip" | CASE_SKIP | LATER_BINDING | UNRUN_ASYNC | UNRUN_GENERATOR, _) => {
-                true
-            }
+            (
+                "unittest.skip"
+                | CASE_SKIP
+                | LATER_BINDING
+                | UNRUN_ASYNC
+                | UNRUN_ASYNC_GENERATOR
+                | UNRUN_GENERATOR,
+                _,
+            ) => true,
             // A class `__test__ = False` is not counted: the abstract-suite
             // idiom re-enables it in a subclass (`__test__ = True`), in this
             // file or another, which collects the inherited tests.
@@ -122,6 +128,9 @@ pub(super) fn how_to_run(control: &str) -> &'static str {
     match control {
         UNRUN_ASYNC => {
             "derive the class from `unittest.IsolatedAsyncioTestCase` so the body is awaited, or add"
+        }
+        UNRUN_ASYNC_GENERATOR => {
+            "remove the `yield` and derive the class from `unittest.IsolatedAsyncioTestCase` so the body is awaited, or add"
         }
         UNRUN_GENERATOR => "remove the `yield` so the body runs, or add",
         _ => "remove the control or add",
@@ -492,6 +501,8 @@ const COLLECTION_ERROR: &str = "pytest.mark.parametrize(collection error)";
 /// A test method whose class never awaits or iterates what it returns
 /// (`plain_case_bases/unrun_bodies.rs`, #21844).
 pub(super) const UNRUN_ASYNC: &str = "async test method in unittest.TestCase";
+pub(super) const UNRUN_ASYNC_GENERATOR: &str =
+    "async test method with a yield in unittest.TestCase";
 pub(super) const UNRUN_GENERATOR: &str = "yield in a test method of unittest.TestCase";
 const LATER_BINDING: &str = "later binding of the test name";
 /// A later `for` target rebinding: the loop may bind nothing, so the earlier
