@@ -1973,14 +1973,15 @@ values defined in RIPR-SPEC-0026:
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can
   bring another file's code along, as in `map(fs, [x])` or `t[x]`.
-  The test's own check may read the patched name, so the owner's answer must
-  stand beside literals only: each expression that holds it is made of the
-  answer, literals, value builtins and their methods, `approx` and
-  `self.assert...`, and a local may carry it. No branch, loop, `try` or unknown
-  `with` may stand around it. Before it the test may not return, raise, skip, or
-  call anything but patches, mocks, builtins and those checks, since a helper
-  may skip on the patched name. `assert words(10) == demo.greet()` keeps the
-  limit.
+  The test's own check may read the patched name, as in
+  `assert words(10) == demo.greet()`, so the owner's answer must stand beside
+  literals only: each expression that holds it is made of the answer, literals,
+  value builtins and their methods, pytest's `approx` and the value checks of
+  `unittest.TestCase`. A local may carry it. From the first patch until the
+  answer is last read, the test may only set up more patches, mocks, locals and
+  functions from values that run no code, or stand in a patch's `with`,
+  `pytest.raises`, `self.assertRaises` or `self.subTest()`: any other code may
+  skip the test on the patched name. What runs before the first patch is free.
   The substitution then cannot stand in for the owner. An owner that leaves
   its file keeps this limit, because code there may reach the patched name.
   Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,

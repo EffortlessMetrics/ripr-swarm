@@ -180,6 +180,32 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
             "fake",
             "    if subject.on:\n        need()\n    assert {} == 30\n",
         ),
+        ("fake", "    list(map(need, [1]))\n    assert {} == 30\n"),
+        ("fake", "    sorted([1], key=need)\n    assert {} == 30\n"),
+        (
+            "fake",
+            "    pytest.raises(ValueError, need)\n    assert {} == 30\n",
+        ),
+        ("fake", "    self.assert_ready()\n    assert {} == 30\n"),
+        ("fake", "    import checks\n    assert {} == 30\n"),
+        ("fake", "    subject.guard.ready\n    assert {} == 30\n"),
+        (
+            "fake",
+            "    @need\n    def inner():\n        pass\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    with subject.guard:\n        pass\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    with patch(\"src.subject.other\", new=need()):\n        assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    with patch(\"src.subject.Bad\", Exception):\n        with pytest.raises(subject.Bad):\n            {}\n",
+        ),
+        ("fake", "    assert {} == approx(30)\n"),
         // Names that no longer mean what they say.
         (
             "fake",
@@ -217,13 +243,23 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
         "    with patch(\"src.subject.other\") as seen:\n        assert {} == 30\n    seen.assert_not_called()\n",
         // What the test does with other names is its own business.
         "    assert {} == 30\n    assert subject.greet() == \"yo\"\n",
-        "    if subject.ready:\n        shown = 1\n    assert {} == 30\n    subject.show()\n",
+        "    assert {} == 30\n    if subject.ready():\n        subject.show()\n",
+        "    with pytest.raises(subject.Bad, match=\"no\"):\n        {}\n",
+        "    other = Mock()\n    other.return_value = 3\n    def fake_two(n=1):\n        return need()\n    assert {} == 30\n",
         "    assert isinstance({}, int)\n    assert {} == 30\n",
         "    patch(\"src.subject.other\", MagicMock(return_value=1)).start()\n    assert {} == 30\n",
     ] {
         let source = test("fake", &body.replace("{}", call));
         assert!(exempt(&source)?, "{source}");
     }
+    // What runs before the patch, the patch cannot steer.
+    let before = "def test_tax(monkeypatch):\n    if subject.off():\n        return\n    need()\n    monkeypatch.setattr(subject, \"greet\", fake)\n    assert tax_for(10, \"x\") == 30\n";
+    assert!(exempt(before)?);
+    let kept = before.replace("need()", "got = tax_for(10, \"x\")");
+    assert!(exempt(
+        &kept.replace("fake)", "fake)\n    assert got == 30")
+    )?);
+    assert!(!exempt(&kept.replace("fake)", "got)"))?);
     // A builtin the check itself uses, patched.
     let source = "def test_tax(monkeypatch):\n    monkeypatch.setattr(\"builtins.len\", fake)\n    assert len(tax_for(10, \"x\")) == 2\n";
     assert!(!exempt(source)?);
@@ -252,9 +288,10 @@ fn a_patch_in_an_unusual_position_stays_limited() -> Result<(), String> {
     for shape in shapes(hidden) {
         assert!(!beside(&shape)?, "{shape}");
     }
-    // The same shapes without a patch leave the test alone.
+    // After the check, the same shapes without a patch leave the test alone.
     for shape in shapes("int(1)") {
-        assert!(beside(&shape)?, "{shape}");
+        let source = with_patch("monkeypatch.setattr(\"os.getcwd\", fake)");
+        assert!(exempt(&format!("{source}    {shape}\n"))?, "{shape}");
     }
     Ok(())
 }

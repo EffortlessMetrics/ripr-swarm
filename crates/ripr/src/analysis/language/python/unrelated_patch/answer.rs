@@ -3,27 +3,48 @@
 //!
 //! The owner never runs the patched name, but the test may:
 //! `patch("demo.greet", return_value=words(10))` makes
-//! `assert words(10) == demo.greet()` hold for any `words`, and
-//! `if demo.ready(): assert words(10) == 1` may never assert. Following what
-//! the test runs has no end, so this read allows little: every expression that
-//! holds the answer is built from literals, value builtins and the test
-//! framework's own checks, no branch stands around it, and nothing that could
-//! end or skip the test runs before it: a helper may skip on a patched name.
+//! `assert words(10) == demo.greet()` hold for any `words`, and a helper may
+//! skip the test when `demo.greet()` is empty. Following what the test runs
+//! has no end, so this read lists what it allows. Every expression that holds
+//! the answer is built from literals, value builtins and the frameworks' own
+//! checks. From the first patch until the answer is last read, the test does
+//! nothing else but set up patches from values that run no code. What it does
+//! before the first patch, no patch can change.
 
 use super::own_file::{BUILTINS, VALUE_METHODS, every_expr, every_part};
 use super::{PythonOwner, PythonTest, expr_full_name, mock_kind};
-use rustpython_parser::ast::{ExceptHandler, Expr, ExprContext, Keyword, Stmt};
+use rustpython_parser::ast::{Expr, ExprCall, ExprContext, Keyword, Stmt, WithItem};
 use std::collections::BTreeSet;
 
-/// Calls that end or skip a test.
-const EXITS: &[&str] = &[
-    "abort",
-    "exit",
-    "fail",
-    "importorskip",
-    "skip",
-    "skipTest",
-    "xfail",
+/// The checks of `unittest.TestCase` that compare values.
+const CHECKS: &[&str] = &[
+    "assertAlmostEqual",
+    "assertCountEqual",
+    "assertDictEqual",
+    "assertEqual",
+    "assertFalse",
+    "assertGreater",
+    "assertGreaterEqual",
+    "assertIn",
+    "assertIs",
+    "assertIsInstance",
+    "assertIsNone",
+    "assertIsNot",
+    "assertIsNotNone",
+    "assertLess",
+    "assertLessEqual",
+    "assertListEqual",
+    "assertMultiLineEqual",
+    "assertNotAlmostEqual",
+    "assertNotEqual",
+    "assertNotIn",
+    "assertNotIsInstance",
+    "assertNotRegex",
+    "assertRegex",
+    "assertSequenceEqual",
+    "assertSetEqual",
+    "assertTrue",
+    "assertTupleEqual",
 ];
 
 /// Whether `body` reads the answer of `owner` alone. `targets` are the dotted
@@ -34,113 +55,116 @@ pub(super) fn read_alone(
     body: &[Stmt],
     targets: &[String],
 ) -> bool {
-    let mut leaves = false;
-    let mut rebound: BTreeSet<String> = test
-        .imports
-        .iter()
-        .filter(|import| import.source_module != "pytest")
-        .map(|import| import.alias.clone())
-        .collect();
+    let mut rebound: BTreeSet<String> = test.fixtures.iter().cloned().collect();
+    rebound.extend(test.imports.iter().map(|import| import.alias.clone()));
     every_expr(body, &mut |expr| {
         if let Expr::Name(name) = expr
             && name.ctx != ExprContext::Load
         {
             rebound.insert(name.id.to_string());
         }
-        leaves |= matches!(expr, Expr::Call(call)
-        if expr_full_name(&call.func).is_some_and(|name| {
-            name.rsplit('.').next().is_some_and(|last| EXITS.contains(&last))
-        }));
     });
     let body = match body {
         [Stmt::FunctionDef(test)] => &test.body,
         [Stmt::AsyncFunctionDef(test)] => &test.body,
         _ => body,
     };
-    let mut answer = Answer {
+    Answer {
         owner: &owner.name,
         patched: targets
             .iter()
             .filter_map(|target| target.rsplit('.').next())
             .collect(),
+        approx: test
+            .imports
+            .iter()
+            .any(|import| import.alias == "approx" && import.source_module == "pytest"),
         rebound,
         locals: BTreeSet::new(),
-        ran_other_code: false,
-    };
-    !leaves && answer.block(body)
+        patching: false,
+        steered: false,
+    }
+    .block(body)
 }
 
 struct Answer<'a> {
     owner: &'a str,
     patched: BTreeSet<&'a str>,
-    /// Names the test's file or body binds, so not builtins.
+    /// Whether the file imports `approx` from pytest.
+    approx: bool,
+    /// Names the test binds, so not builtins.
     rebound: BTreeSet<String>,
     /// Locals set from an expression that holds the answer.
     locals: BTreeSet<String>,
-    /// Whether a call that may end the test has run.
-    ran_other_code: bool,
+    /// Whether a patch may be in place.
+    patching: bool,
+    /// Whether code that a patch can change has run.
+    steered: bool,
 }
 
 impl Answer<'_> {
     fn block(&mut self, body: &[Stmt]) -> bool {
-        body.iter().all(|stmt| {
-            let held = self.held_in(stmt);
-            if held && self.ran_other_code {
-                return false;
-            }
-            let reads = self.statement(stmt);
-            self.ran_other_code |= !held && self.runs_other_code(stmt);
-            reads
-        })
+        body.iter().all(|stmt| self.statement(stmt))
     }
 
     fn statement(&mut self, stmt: &Stmt) -> bool {
-        match stmt {
-            Stmt::Expr(node) => self.beside_nothing(&node.value),
-            // The message is read only once the check has said no.
-            Stmt::Assert(node) => self.beside_nothing(&node.test),
-            Stmt::Assign(node) => match node.targets.as_slice() {
-                [target] => self.assign(target, &node.value),
-                targets => {
-                    !self.holds(&node.value) && !targets.iter().any(|target| self.holds(target))
+        let held = self.held_in(stmt);
+        if held && self.steered {
+            return false;
+        }
+        self.patching |= patches(stmt);
+        if let Stmt::With(node) = stmt
+            && (held || self.patching)
+        {
+            for item in &node.items {
+                if self.item_holds(item) {
+                    return false;
                 }
-            },
-            Stmt::AnnAssign(node) => match &node.value {
-                Some(value) => self.assign(&node.target, value),
-                None => true,
-            },
-            Stmt::With(node) => {
-                let held = node.body.iter().any(|stmt| self.held_in(stmt));
-                node.items.iter().all(|item| {
-                    !self.holds(&item.context_expr)
-                        && !item
-                            .optional_vars
-                            .as_deref()
-                            .is_some_and(|name| self.holds(name))
-                        && (!held || lets_checks_through(&item.context_expr))
-                }) && self.block(&node.body)
+                self.steered |= !self.quiet_context(&item.context_expr)
+                    || item
+                        .optional_vars
+                        .as_deref()
+                        .is_some_and(|name| !matches!(name, Expr::Name(_)));
             }
-            Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
-            Stmt::Return(_) | Stmt::Raise(_) => false,
-            other => !self.held_in(other) && !may_leave(other),
+            return !(held && self.steered) && self.block(&node.body);
+        }
+        if held {
+            return self.reads(stmt);
+        }
+        self.steered |= self.patching && !quiet(stmt);
+        true
+    }
+
+    /// Whether `stmt`, which holds the answer, reads it beside literals.
+    fn reads(&mut self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Expr(node) => self.plain(&node.value),
+            // The message is read only once the check has said no.
+            Stmt::Assert(node) => self.plain(&node.test),
+            Stmt::Assign(node) => match node.targets.as_slice() {
+                [Expr::Name(target)] => self.keep(&target.id, &node.value),
+                _ => false,
+            },
+            Stmt::AnnAssign(node) => match (node.target.as_ref(), &node.value) {
+                (Expr::Name(target), Some(value)) => self.keep(&target.id, value),
+                _ => false,
+            },
+            _ => false,
         }
     }
 
-    fn assign(&mut self, target: &Expr, value: &Expr) -> bool {
-        if !self.holds(value) {
-            // The local no longer has the answer, or never did.
-            return !self.holds(target);
-        }
-        let Expr::Name(name) = target else {
-            return false;
-        };
-        let plain = self.plain(value);
-        self.locals.insert(name.id.to_string());
+    fn keep(&mut self, local: &str, value: &Expr) -> bool {
+        let plain = self.holds(value) && self.plain(value);
+        self.locals.insert(local.to_owned());
         plain
     }
 
-    fn beside_nothing(&self, expr: &Expr) -> bool {
-        !self.holds(expr) || self.plain(expr)
+    fn item_holds(&self, item: &WithItem) -> bool {
+        self.holds(&item.context_expr)
+            || item
+                .optional_vars
+                .as_deref()
+                .is_some_and(|name| self.holds(name))
     }
 
     fn holds(&self, expr: &Expr) -> bool {
@@ -157,39 +181,6 @@ impl Answer<'_> {
         held
     }
 
-    /// Whether `stmt` calls anything but a patch, a mock, `monkeypatch`, a
-    /// builtin or a check of the framework.
-    fn runs_other_code(&self, stmt: &Stmt) -> bool {
-        let mut other = false;
-        every_expr(std::slice::from_ref(stmt), &mut |expr| {
-            let Expr::Call(call) = expr else {
-                return;
-            };
-            other |= !match call.func.as_ref() {
-                // `patch(...).start()`
-                Expr::Attribute(node) if node.attr.as_str() == "start" => {
-                    matches!(node.value.as_ref(), Expr::Call(_))
-                }
-                callee => {
-                    let name = expr_full_name(callee).unwrap_or_default();
-                    mock_kind(&name).is_some()
-                        || lets_checks_through(expr)
-                        || name.starts_with("monkeypatch.")
-                        || matches!(
-                            name.rsplit('.').next(),
-                            Some("Mock" | "MagicMock" | "AsyncMock")
-                        )
-                        || self.plain_callee(callee)
-                }
-            };
-        });
-        other
-    }
-
-    fn is_builtin(&self, name: &str) -> bool {
-        BUILTINS.contains(&name) && !self.rebound.contains(name) && !self.patched.contains(name)
-    }
-
     fn is_answer_name(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Name(node) => {
@@ -198,6 +189,10 @@ impl Answer<'_> {
             Expr::Attribute(node) => node.attr.as_str() == self.owner,
             _ => false,
         }
+    }
+
+    fn is_builtin(&self, name: &str) -> bool {
+        BUILTINS.contains(&name) && !self.rebound.contains(name) && !self.patched.contains(name)
     }
 
     /// Whether `expr` reads only the answer, literals and value builtins.
@@ -228,78 +223,178 @@ impl Answer<'_> {
             Expr::Call(call) => {
                 self.plain_callee(&call.func)
                     && all(&call.args)
-                    && self.plain_keywords(&call.keywords)
+                    && call.keywords.iter().all(|word| self.plain(&word.value))
             }
             _ => false,
         }
-    }
-
-    fn plain_keywords(&self, keywords: &[Keyword]) -> bool {
-        keywords.iter().all(|keyword| self.plain(&keyword.value))
     }
 
     /// The owner, a value builtin, a method of a plain value, or a check of
     /// `unittest` or pytest. A patched name is none of these.
     fn plain_callee(&self, callee: &Expr) -> bool {
-        let last = match callee {
-            Expr::Name(node) => node.id.as_str(),
-            Expr::Attribute(node) => node.attr.as_str(),
-            _ => return false,
-        };
-        if self.patched.contains(last) {
-            return false;
-        }
-        if last == self.owner {
-            return true;
-        }
         match callee {
-            Expr::Name(_) => {
-                (last == "approx" && !self.rebound.contains(last)) || self.is_builtin(last)
+            Expr::Name(node) => {
+                let name = node.id.as_str();
+                name == self.owner
+                    || (name == "approx" && self.approx && !self.patched.contains(name))
+                    || self.is_builtin(name)
             }
-            Expr::Attribute(node) => match node.value.as_ref() {
-                Expr::Name(receiver) if receiver.id.as_str() == "self" => {
-                    last.starts_with("assert")
+            Expr::Attribute(node) => {
+                let name = node.attr.as_str();
+                if name == self.owner {
+                    return true;
                 }
-                Expr::Name(receiver) if receiver.id.as_str() == "pytest" => last == "approx",
-                value => VALUE_METHODS.contains(&last) && self.plain(value),
-            },
+                !self.patched.contains(name)
+                    && match node.value.as_ref() {
+                        Expr::Name(on) if on.id.as_str() == "self" => CHECKS.contains(&name),
+                        Expr::Name(on) if on.id.as_str() == "pytest" => name == "approx",
+                        value => VALUE_METHODS.contains(&name) && self.plain(value),
+                    }
+            }
             _ => false,
         }
     }
+
+    /// A patch, or a frame of the frameworks that lets a failed check through.
+    fn quiet_context(&self, expr: &Expr) -> bool {
+        let Expr::Call(call) = expr else {
+            return false;
+        };
+        quiet_patch(call)
+            || match (
+                expr_full_name(&call.func).as_deref(),
+                call.args.as_slice(),
+                call.keywords.as_slice(),
+            ) {
+                (Some("pytest.raises" | "self.assertRaises"), [error], keywords) => {
+                    expr_full_name(error).is_some_and(|name| {
+                        name.rsplit('.')
+                            .next()
+                            .is_some_and(|last| !self.patched.contains(last))
+                    }) && keywords
+                        .iter()
+                        .all(|word| matches!(word.value, Expr::Constant(_)))
+                }
+                (Some("self.subTest"), [], []) => true,
+                _ => false,
+            }
+    }
 }
 
-/// Whether a `with` over this value leaves a failed check alone: a patch, or
-/// the frameworks' own. Any other may swallow it.
-fn lets_checks_through(context: &Expr) -> bool {
-    matches!(context, Expr::Call(call) if expr_full_name(&call.func).is_some_and(|name| {
-        mock_kind(&name).is_some()
-            || matches!(name.as_str(), "pytest.raises" | "self.assertRaises" | "self.subTest")
-    }))
+/// Whether `stmt` makes a patch anywhere in it.
+fn patches(stmt: &Stmt) -> bool {
+    let mut patches = false;
+    every_expr(std::slice::from_ref(stmt), &mut |expr| {
+        patches |= matches!(expr, Expr::Call(call)
+            if expr_full_name(&call.func).is_some_and(|name| mock_kind(&name).is_some()));
+    });
+    patches
 }
 
-/// Whether a compound statement may end the test before what follows it. A
-/// nested definition's own exits do not.
-fn may_leave(stmt: &Stmt) -> bool {
-    let any = |body: &[Stmt]| body.iter().any(may_leave);
+/// Whether running `stmt` can neither end the test nor read a patched name.
+fn quiet(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Return(_) | Stmt::Raise(_) => true,
-        Stmt::If(node) => any(&node.body) || any(&node.orelse),
-        Stmt::While(node) => any(&node.body) || any(&node.orelse),
-        Stmt::For(node) => any(&node.body) || any(&node.orelse),
-        Stmt::AsyncFor(node) => any(&node.body) || any(&node.orelse),
-        Stmt::With(node) => any(&node.body),
-        Stmt::AsyncWith(node) => any(&node.body),
-        Stmt::Try(node) => {
-            any(&node.body)
-                || any(&node.orelse)
-                || any(&node.finalbody)
-                || node
-                    .handlers
-                    .iter()
-                    .any(|ExceptHandler::ExceptHandler(handler)| any(&handler.body))
+        Stmt::Pass(_) => true,
+        Stmt::Expr(node) => quiet_value(&node.value),
+        Stmt::Assign(node) => {
+            node.targets.iter().all(|target| match target {
+                Expr::Name(_) => true,
+                // What a mock answers when something calls it.
+                Expr::Attribute(node) => {
+                    matches!(node.attr.as_str(), "return_value" | "side_effect")
+                        && matches!(node.value.as_ref(), Expr::Name(_))
+                }
+                _ => false,
+            }) && quiet_value(&node.value)
         }
-        Stmt::TryStar(_) => true,
-        Stmt::Match(node) => node.cases.iter().any(|case| any(&case.body)),
+        Stmt::FunctionDef(node) => {
+            let mut loud = !node.decorator_list.is_empty() || node.returns.is_some();
+            // The body runs only when something calls it.
+            let args = &node.args;
+            for arg in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+            {
+                loud |= arg.def.annotation.is_some()
+                    || arg.default.as_deref().is_some_and(|value| !inert(value));
+            }
+            for arg in args.vararg.iter().chain(&args.kwarg) {
+                loud |= arg.annotation.is_some();
+            }
+            !loud
+        }
+        _ => false,
+    }
+}
+
+/// A value that runs no code, a mock, or a patch made and started from such
+/// values.
+fn quiet_value(expr: &Expr) -> bool {
+    let Expr::Call(call) = expr else {
+        return inert(expr);
+    };
+    if let Expr::Attribute(node) = call.func.as_ref()
+        && node.attr.as_str() == "start"
+        && call.args.is_empty()
+        && call.keywords.is_empty()
+    {
+        return matches!(node.value.as_ref(), Expr::Call(patch) if quiet_patch(patch));
+    }
+    quiet_patch(call) || quiet_mock(call)
+}
+
+fn quiet_patch(call: &ExprCall) -> bool {
+    expr_full_name(&call.func).is_some_and(|name| mock_kind(&name).is_some())
+        && call.args.iter().enumerate().all(|(at, arg)| {
+            // The object whose attribute is patched may be dotted.
+            quiet_argument(arg) || (at == 0 && expr_full_name(arg).is_some())
+        })
+        && quiet_keywords(&call.keywords)
+}
+
+fn quiet_mock(call: &ExprCall) -> bool {
+    expr_full_name(&call.func).is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            "Mock" | "MagicMock" | "AsyncMock" | "mock.Mock" | "mock.MagicMock" | "mock.AsyncMock"
+        )
+    }) && call.args.iter().all(quiet_argument)
+        && quiet_keywords(&call.keywords)
+}
+
+fn quiet_keywords(keywords: &[Keyword]) -> bool {
+    keywords.iter().all(|word| quiet_argument(&word.value))
+}
+
+fn quiet_argument(expr: &Expr) -> bool {
+    inert(expr) || matches!(expr, Expr::Call(call) if quiet_mock(call))
+}
+
+/// Whether evaluating `expr` runs no code of any file.
+fn inert(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) | Expr::Name(_) => true,
+        Expr::UnaryOp(node) => matches!(node.operand.as_ref(), Expr::Constant(_)),
+        Expr::List(node) => node.elts.iter().all(inert),
+        Expr::Tuple(node) => node.elts.iter().all(inert),
+        Expr::Dict(node) => {
+            // A key is hashed, which can run its own code.
+            node.keys
+                .iter()
+                .all(|key| matches!(key, Some(Expr::Constant(_))))
+                && node.values.iter().all(inert)
+        }
+        Expr::Lambda(node) => {
+            let args = &node.args;
+            args.posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+                .filter_map(|arg| arg.default.as_deref())
+                .all(inert)
+        }
         _ => false,
     }
 }

@@ -295,6 +295,7 @@ fn a_check_that_reads_the_patched_name_is_not_credited() -> Result<(), String> {
         "    got = demo.words(10)\n    monkeypatch.setattr(demo, \"NAME\", got)\n    assert got == demo.show()\n",
         "    with patch(\"demo.greet\", return_value=\"x\"):\n        if demo.greet() == \"hi\":\n            assert demo.words(10) == \"1\"\n",
         "    monkeypatch.setattr(demo, \"NAME\", \"\")\n    need()\n    assert demo.words(10) == \"1\"\n",
+        "    with patch(\"demo.NAME\", \"\"), patch(\"demo.greet\", new=need()):\n        assert demo.words(10) == \"1\"\n",
         "    with patch(\"demo.NAME\", ANY) as seen:\n        assert demo.words(10) == seen\n",
     ] {
         let test = format!(
