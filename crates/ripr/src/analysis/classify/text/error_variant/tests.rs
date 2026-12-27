@@ -246,3 +246,56 @@ fn one_line_call_text_drops_rustfmt_line_breaks_and_trailing_commas() {
         "Err( PayError::Msg(\"a, )\"), )"
     );
 }
+
+/// #21893: diff probes often carry only the variant argument of an `ok_or`
+/// conversion, not the enclosing call.
+#[test]
+fn standalone_error_variant_construction_reads_ok_or_arguments() {
+    for text in [
+        "ParseError::Syntax(i)",
+        "ParseError::Syntax(i + 1),",
+        "ConfigError::MissingLine { line: idx + 1 }",
+    ] {
+        assert!(
+            standalone_error_variant_construction(text).is_some(),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        changed_error_variant("let v = i.checked_sub(5).ok_or(ParseError::Syntax(i))?;").as_deref(),
+        Some("ParseError::Syntax")
+    );
+    assert_eq!(
+        changed_error_variant("ParseError::Syntax(i + 1)").as_deref(),
+        Some("ParseError::Syntax")
+    );
+    assert_eq!(standalone_error_variant_construction("make_error()"), None);
+    assert_eq!(standalone_error_variant_construction("digit(10)"), None);
+}
+
+/// #21893 / #7063: wildcard payload patterns do not observe payload changes.
+#[test]
+fn assertion_ignores_error_variant_payload_reads_wildcard_shapes() {
+    let variant = "ParseError::Syntax";
+    for oracle in [
+        "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
+        "assert!(matches!(parse(1), Err(ParseError::Syntax(..))));",
+        "assert!(matches!(parse(1), Err(ParseError::Syntax { .. })));",
+        "let e = parse(1).unwrap_err(); assert!(matches!(e, ParseError::Syntax(_)));",
+    ] {
+        assert!(
+            assertion_ignores_error_variant_payload(oracle, variant),
+            "{oracle}"
+        );
+    }
+    for oracle in [
+        "assert_eq!(parse(1), Err(ParseError::Syntax(1)));",
+        "assert!(matches!(parse(1), Err(ParseError::Syntax(1))));",
+        "assert!(matches!(e, ParseError::Other));",
+    ] {
+        assert!(
+            !assertion_ignores_error_variant_payload(oracle, variant),
+            "{oracle}"
+        );
+    }
+}

@@ -73,7 +73,121 @@ pub(in crate::analysis) fn changed_error_variant(text: &str) -> Option<String> {
             .iter()
             .all(|value| *value == constructed)
             .then_some(constructed),
-        (constructed, returned) => constructed.or(returned),
+        (constructed, returned) => constructed
+            .or(returned)
+            .or_else(|| standalone_error_variant_construction(text)),
+    }
+}
+
+/// A changed fragment that is only a qualified enum variant with a payload,
+/// as written inside `.ok_or(Type::Variant(..))?` (`ParseError::Syntax(i)`).
+/// Diff probes often carry just that argument, not the enclosing `ok_or`
+/// call (#21893, #7063).
+pub(in crate::analysis) fn standalone_error_variant_construction(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches(';').trim_end_matches(',');
+    if text.is_empty() || text.contains(".ok_or") || spells_result_err(text) {
+        return None;
+    }
+    let head: String = text
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == ':')
+        .collect();
+    if head.is_empty() {
+        return None;
+    }
+    let payload = text[head.len()..].trim();
+    if !(payload.starts_with('(') || payload.starts_with('{')) {
+        return None;
+    }
+    let values = enum_variant_values(&head);
+    if values.len() != 1 || values[0] != head {
+        return None;
+    }
+    head.rsplit("::")
+        .next()
+        .and_then(|variant| variant.chars().next())
+        .is_some_and(|ch| ch.is_ascii_uppercase())
+        .then_some(head)
+}
+
+/// #7063 / #21893: whether an assertion names `variant_path` only through a
+/// payload pattern that cannot observe a payload-only change (`_`, `..`,
+/// `{ .. }`, `{ field: _ }`, `(..)`).
+pub(in crate::analysis) fn assertion_ignores_error_variant_payload(
+    assertion_text: &str,
+    variant_path: &str,
+) -> bool {
+    let Some(variant) = variant_path.rsplit("::").next().filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion_text);
+    masked.match_indices(variant).any(|(start, _)| {
+        let end = start + variant.len();
+        let before_ok = !masked[..start]
+            .chars()
+            .next_back()
+            .is_some_and(continues_identifier);
+        let after_ok = !masked[end..]
+            .chars()
+            .next()
+            .is_some_and(continues_identifier);
+        if !before_ok || !after_ok {
+            return false;
+        }
+        let payload = masked[end..].trim_start();
+        payload_after_variant(payload).is_some_and(|payload| payload_is_wildcard_only(&payload))
+    })
+}
+
+fn payload_after_variant(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    let open = rest.chars().next()?;
+    let close = match open {
+        '(' => ')',
+        '{' => '}',
+        _ => return None,
+    };
+    let inner = super::delimited_contents_at(rest, 0)?;
+    Some(format!("{open}{inner}{close}"))
+}
+
+fn payload_is_wildcard_only(payload: &str) -> bool {
+    let payload: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if payload.is_empty() {
+        return false;
+    }
+    match payload.as_bytes()[0] {
+        b'(' => {
+            let inner = payload
+                .strip_prefix('(')
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or_default();
+            inner.is_empty()
+                || inner == ".."
+                || inner == "_"
+                || inner.split(',').all(|part| {
+                    let part = part.trim();
+                    part.is_empty() || part == "_" || part == ".."
+                })
+        }
+        b'{' => {
+            let inner = payload
+                .strip_prefix('{')
+                .and_then(|rest| rest.strip_suffix('}'))
+                .unwrap_or_default();
+            inner == ".."
+                || inner.split(',').all(|field| {
+                    let field = field.trim();
+                    field == ".."
+                        || field
+                            .split_once(':')
+                            .is_some_and(|(_, value)| {
+                                let value = value.trim();
+                                value == "_" || value == ".."
+                            })
+                })
+        }
+        _ => false,
     }
 }
 
