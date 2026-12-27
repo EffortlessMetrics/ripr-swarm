@@ -2221,13 +2221,13 @@ import and no related test names the function. A call for which a guard ending i
 `return` or `raise` holds, one an earlier arm of the chain takes, and one for
 which an unchanged operand is false are not decided by the comparison, so they are
 neither witnesses nor observed values. The calls that do are placed like an
-unrebound parameter's. A call with a result that is not known, or a guard that holds and does not
-leave, is an unread call: it is no witness, and no missing input is named beside
+unrebound parameter's. A call with a result that is not known is an unread call: it is no witness, and no missing input is named beside
 it. When every strong call the reader recognizes is read and known not to get
 there, the boundary is missing. A missing boundary names the equal operands as the input to add only
 when the edit keeps both operands and one of the calls would get to the
 comparison with them equal, because a guard may send exactly that input away.
-When no call is known to get there and one may, or when the edit's two comparisons agree
+When a guard that does not leave holds for a call (`if n is None: n = LIMIT`),
+when no call is known to get there and one may, or when the edit's two comparisons agree
 where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
 A call that gets there and gives the two comparisons different results with
 unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)

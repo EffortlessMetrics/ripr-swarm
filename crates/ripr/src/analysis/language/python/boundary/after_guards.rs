@@ -90,6 +90,14 @@ pub(super) fn split(
         off_boundary: Vec::new(),
         boundary_is_reachable: false,
     };
+    // `if n is None: n = LIMIT` sets the value the comparison reads, so such a
+    // call may be the one on the boundary.
+    if rows
+        .iter()
+        .any(|row| reads.runs_an_arm_that_stays(&place, row))
+    {
+        return None;
+    }
     for row in rows {
         let reaches = reads.gets_to(&place, edited, row);
         if reaches == Some(true) && reads.differs_off_equality(old_comparison, new_comparison, row)
@@ -332,6 +340,18 @@ struct Reads<'a> {
 }
 
 impl Reads<'_> {
+    /// Whether the call is known to run an earlier arm that does not leave.
+    fn runs_an_arm_that_stays(&self, place: &Place<'_>, row: &CallRow) -> bool {
+        for (condition, leaves) in &place.earlier {
+            match self.holds(condition, row) {
+                Some(true) => return !leaves,
+                Some(false) => {}
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// Whether the call evaluates the edited comparison (the operand at
     /// `edited`) with every other operand true.
     fn gets_to(&self, place: &Place<'_>, edited: usize, row: &CallRow) -> Option<bool> {

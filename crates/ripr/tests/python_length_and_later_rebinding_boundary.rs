@@ -995,3 +995,29 @@ fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(),
     assert!(text.contains("another condition decides"), "{text}");
     Ok(())
 }
+
+/// The guard sets the value that sits on the boundary, and only that call
+/// notices the edit.
+#[test]
+fn a_guard_that_fills_in_the_value_keeps_the_verdict() -> Result<(), String> {
+    for (guard, on, off) in [
+        (
+            "value is None:\n        value = LIMIT",
+            "pick() == 10",
+            "pick(12) == 7",
+        ),
+        (
+            "value < 0:\n        value = -value",
+            "pick(-10) == 10",
+            "pick(12) == 7",
+        ),
+    ] {
+        let source = format!(
+            "LIMIT = 10\n\n\ndef pick(value=None):\n    if {guard}\n    if value > 10:\n        value = value - 5\n    return value\n"
+        );
+        let tests = format!("def test_pick():\n    assert {on}\n    assert {off}\n\n");
+        let found = finding(&source, "    if value >= 10:", "    if value > 10:", &tests)?;
+        assert_eq!(class(&found), "exposed", "{guard}: {}", missing(&found));
+    }
+    Ok(())
+}
