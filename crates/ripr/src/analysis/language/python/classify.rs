@@ -196,6 +196,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The changed line is the header of an `if` / `elif` arm the diff
+    /// inserts whole (`boundary/inserted_guard.rs`, #21929).
+    pub(super) inserted_guard: bool,
     /// The complete unpaired literal case that contains this probe, on its own side.
     pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
@@ -2042,6 +2045,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner_source,
                     candidates,
                     &focus,
+                    no_behavior.inserted_guard.then_some(line),
                 )
             };
             let evidence = read(&related_candidates);
@@ -2741,6 +2745,32 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     let mut band_downgraded = false;
+    // The readers above name the input an edit needs from its shape. Where
+    // none of them speaks, running both versions on every related call can
+    // still show that no test gets another value from the new line, although
+    // some input would.
+    let inactive_term = inactive_term.or_else(|| {
+        if static_limit.is_some()
+            || boundary_gap.is_some()
+            || guarded_arm_gap.is_some()
+            || unvaried_table.is_some()
+            || band_gap.is_some()
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !no_behavior.sole_line_replacement
+        {
+            return None;
+        }
+        super::version_run::equal_answers(
+            owner,
+            super::version_run::WitnessSite {
+                source: owner_source?,
+                line,
+                old_line_text: old_line_text?,
+            },
+            &related_candidates,
+            (owners, all_tests),
+        )
+    });
     // #9226: an integer-literal edit on a line the imported-symbol limit would
     // abstain on. The callee is not evaluated, so a strong exact oracle that
     // observes the owner is not credited as a discriminator: the limit is
@@ -3871,6 +3901,7 @@ fn classify_change_for_owner_inner<'a>(
             owner_source,
             &related_candidates,
             &focus,
+            no_behavior.inserted_guard.then_some(line),
         )
     })
     .flatten();
@@ -3964,7 +3995,13 @@ fn classify_change_for_owner_inner<'a>(
                             value: value.clone(),
                             reason: gap.reason.clone(),
                             flow_sink: flow_sink.clone(),
-                            shape: DiscriminatorShape::Boundary,
+                            // An inserted strict guard can name its condition
+                            // (`a < b`), which is no equality (#21929).
+                            shape: if no_behavior.inserted_guard && value.contains(['<', '>']) {
+                                DiscriminatorShape::Other
+                            } else {
+                                DiscriminatorShape::Boundary
+                            },
                             drafted_boundary: None,
                         })
                 })
@@ -4210,6 +4247,33 @@ fn classify_change_for_owner_inner<'a>(
             // The line's own shape would name a returned value, a call effect
             // or a boundary; `missing` already asks for the exception (#20284).
             Vec::new()
+        } else if let Some(asked) = owner_source
+            .filter(|_| no_behavior.inserted_guard && matches!(family, ProbeFamily::Predicate))
+            .and_then(|source| {
+                super::boundary::inserted_guard::asked_input(
+                    line,
+                    source,
+                    owner,
+                    &related_candidates,
+                )
+            })
+        {
+            // The boundary of an inserted strict guard does not enter it
+            // (#21929). Nothing is asked for when no result shows its body.
+            let ask = |asked: String| {
+                MissingDiscriminatorFact::equality_spelled(
+                    asked,
+                    format!(
+                        "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
+                    ),
+                    flow_sink.clone(),
+                )
+            };
+            Some(asked)
+                .filter(|asked| !asked.is_empty())
+                .map(ask)
+                .into_iter()
+                .collect()
         } else {
             python_missing_discriminators(
                 &family,

@@ -174,6 +174,158 @@ fn state_path_segments(observed: &str) -> Option<Vec<String>> {
     (!segments.is_empty()).then_some(segments)
 }
 
+/// #21511: the measure name of an observed `root.size` / `root.length`, which
+/// [`state_path_segments`] drops as a collection measure.
+fn measured_member(observed: &str) -> Option<&'static str> {
+    let masked = ts_mask_literals_and_comments(observed.trim());
+    // Exactly `root.name`: an index, a call or an optional chain between
+    // the two reads something else.
+    let (root, name) = masked.split_once('.')?;
+    let is_name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    };
+    if !is_name(root.trim()) {
+        return None;
+    }
+    match name.trim() {
+        "size" => Some("size"),
+        "length" => Some("length"),
+        _ => None,
+    }
+}
+
+/// Spellings that can turn a declared field into an accessor, hand out
+/// another object in place of the instance, or write a member under a
+/// computed name.
+const FIELD_REWRITERS: &[&str] = &[
+    "defineProperty",
+    "defineProperties",
+    "Proxy",
+    "setPrototypeOf",
+    "prototype",
+    "__proto__",
+];
+
+/// #21511: `true` when `source` (masked) declares `class` once, extending
+/// nothing, with `name` as a plain instance field of its own. Then
+/// `instance.name` is that field's value and not a measure of the instance
+/// (`Set.size`, an array subclass's `length`, a getter over other state), so
+/// it is read like any other field. Anything less keeps the measure reading.
+fn declares_data_field(source: &str, class: &str, name: &str) -> bool {
+    if source.contains('@')
+        || source
+            .split("this")
+            .skip(1)
+            .any(|after| after.trim_start().starts_with('['))
+        || identifiers(source)
+            .iter()
+            .any(|token| FIELD_REWRITERS.contains(token))
+    {
+        return false;
+    }
+    let declarations: Vec<&str> = occurrences(source, class)
+        .into_iter()
+        .filter(|(before, _)| declaring_keyword(before) == Some("class"))
+        .map(|(_, after)| after)
+        .collect();
+    let [after] = declarations.as_slice() else {
+        return false;
+    };
+    let Some(span) = class_span(source, source.len() - after.len()) else {
+        return false;
+    };
+    // An accessor of the name, on any class or object literal in the file.
+    let tokens = identifiers(source);
+    if tokens
+        .windows(2)
+        .any(|pair| matches!(pair[0], "get" | "set" | "accessor") && pair[1] == name)
+    {
+        return false;
+    }
+    // A constructor that returns may hand back a different object.
+    // Read from the word itself, wherever it sits on its line; a
+    // constructor whose body cannot be found keeps the measure reading.
+    for (_, after) in occurrences(span, "constructor") {
+        let Some(body) = constructor_body(after) else {
+            return false;
+        };
+        if identifiers(body).contains(&"return") {
+            return false;
+        }
+    }
+    // Members sit one brace deep in the class.
+    let mut depth = 0i32;
+    let mut member = String::new();
+    for ch in span.chars() {
+        match ch {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        // A line break, `;` or a closing method brace ends a member.
+        if (depth == 1 && matches!(ch, ';' | '\n' | '{' | '}')) || (depth == 0 && ch == '}') {
+            if declares_field(&member, name) {
+                return true;
+            }
+            member.clear();
+        } else if depth == 1 {
+            member.push(ch);
+        }
+    }
+    false
+}
+
+/// The `{ .. }` body that follows the parameter list `after` opens with.
+fn constructor_body(after: &str) -> Option<&str> {
+    let matching = |text: &str, open: char, close: char| {
+        let mut depth = 0usize;
+        for (at, c) in text.char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+        }
+        None
+    };
+    let params = after.trim_start();
+    if !params.starts_with('(') {
+        return None;
+    }
+    let rest = params.get(matching(params, '(', ')')? + 1..)?.trim_start();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    rest.get(1..matching(rest, '{', '}')?)
+}
+
+/// `true` when the class member `text` reads as `[modifiers] name[?!] [: T]
+/// [= value]`.
+fn declares_field(text: &str, name: &str) -> bool {
+    let mut rest = text.trim();
+    while let Some((word, tail)) = rest.split_once(char::is_whitespace)
+        && matches!(
+            word,
+            "public" | "private" | "protected" | "readonly" | "override" | "declare"
+        )
+    {
+        rest = tail.trim_start();
+    }
+    rest.strip_prefix(name).is_some_and(|tail| {
+        let tail = tail
+            .trim_start()
+            .trim_start_matches(['?', '!'])
+            .trim_start();
+        tail.is_empty() || tail.starts_with([':', '='])
+    })
+}
+
 /// One call found in changed or callee code.
 struct Call {
     name: String,
@@ -990,6 +1142,7 @@ pub(super) fn observed_may_reach_changed_statement(
     root_binding: ObservedRoot,
     changed_line: &str,
     owner_file_source: Option<&str>,
+    built_class: Option<&str>,
 ) -> bool {
     match root_binding {
         ObservedRoot::Opaque => return true,
@@ -1002,9 +1155,21 @@ pub(super) fn observed_may_reach_changed_statement(
     if !whole_statement(changed_line) {
         return true;
     }
-    let Some(segments) = state_path_segments(observed) else {
+    let Some(mut segments) = state_path_segments(observed) else {
         return true;
     };
+    // #21511: a field the built class declares as `size` or `length` is one
+    // field, not a measure of the whole instance.
+    if segments.len() == 1
+        && root_binding == ObservedRoot::Built
+        && let Some(name) = measured_member(observed)
+        && let Some(class) = built_class
+        && owner_file_source.is_some_and(|source| {
+            declares_data_field(&ts_mask_literals_and_comments(source), class, name)
+        })
+    {
+        segments.push(name.to_string());
+    }
     // A bare instance the test built may be read whole.
     if segments.len() == 1 && root_binding == ObservedRoot::Built {
         return true;

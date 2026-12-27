@@ -21,6 +21,7 @@ use crate::lsp::diagnostic_budget::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -614,6 +615,14 @@ pub(crate) struct Snapshot {
     /// existed carry `None`; their card reads fail closed with
     /// `no_snapshot` instead of silently missing the card surface.
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
+    /// The Python and TypeScript bytes the findings producer read (#20432),
+    /// compared by every evidence read. Held beside `card_producers`, which a
+    /// workspace with no Rust source never has.
+    pub(crate) preview_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Canonical item id to the first of its files that no evidence read
+    /// compares (#20432), filled once at commit by
+    /// `repair::record_uncompared_sources`.
+    pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     /// The revisions this snapshot's diff analyzed, so a projected CLI start
@@ -732,6 +741,19 @@ impl LanguageScope {
             document["preview_languages"] = Value::Array(self.preview.clone());
         }
         self.disclose_not_analyzed(document);
+    }
+}
+
+/// `source_currentness` on an item whose source file is not compared with
+/// what the analysis consumed (#20432).
+const SOURCE_CURRENTNESS_NOT_CHECKED: &str = "not_checked";
+
+impl Snapshot {
+    /// The file of this item that no evidence read compares, if any.
+    pub(crate) fn uncompared_source(&self, item: &GapItem) -> Option<&Path> {
+        self.uncompared_sources
+            .get(&item.canonical_id)
+            .map(PathBuf::as_path)
     }
 }
 
@@ -934,6 +956,8 @@ impl Snapshot {
             withheld,
             findings: output.findings.clone(),
             card_producers: None,
+            preview_sources: Default::default(),
+            uncompared_sources: Default::default(),
             gap_repair_output: None,
             analyzed_revisions: output.analyzed_revisions.clone(),
             budget,
@@ -1997,6 +2021,14 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        // #20432: never claim currentness over a file that no read compares
+        // with what the analysis consumed.
+        if snapshot.uncompared_source(item).is_some()
+            && let Some(currentness) = document.pointer_mut("/item/source_currentness")
+            && currentness.as_str() == Some("candidate_current")
+        {
+            *currentness = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
+        }
         mark_stale_after_failure(&mut document, self);
         // #20431: a read by a shared canonical id serves the first member and
         // names the group, so the others are not silently dropped.
@@ -2077,6 +2109,14 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_single_item(canonical_id)?;
         let mut document = item.limitation_document(&snapshot.snapshot_id);
+        // Said where `ripr_get_gap` reads `not_checked`. The limitation
+        // schema is closed, so the disclosure is a `limitations` line.
+        if let Some(path) = snapshot.uncompared_source(item)
+            && item.evidence_core["source_currentness"] == "candidate_current"
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(Value::from(super::repair::uncompared_source_note(path)));
+        }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
@@ -3088,7 +3128,7 @@ pub(crate) fn run_check_cancellable(
             snapshot.profile = Some(SessionProfile::from_config(&config));
             return Ok(snapshot);
         }
-        let (output, language_view, findings_sources) =
+        let (output, language_view, mut findings_sources) =
             crate::app::check_workspace_with_config_typed(input, &config)
                 .map_err(|error| check_failure(&error, root, base, RefreshSource::Committed))?;
         // The seam inventory is gathered once inside this bounded attempt and
@@ -3096,6 +3136,14 @@ pub(crate) fn run_check_cancellable(
         // item's repair readiness (#8717) and the repair-card seam bindings
         // (RIPR-SPEC-0215). Readiness is projected before the snapshot identity
         // is computed, so the identity binds the admission decision.
+        // A committed refresh reads `HEAD` content for a dirty tracked file.
+        // Those bytes are not the file on disk, so a later read has nothing to
+        // compare the file with: drop it, and the item reads `not_checked`
+        // instead of a refusal that no refresh of the same source would clear.
+        let mut preview_sources = findings_sources.take_preview_sources();
+        preview_sources.retain_matching(|relative| {
+            crate::bounded_input::read_repository_file_bytes(Path::new(root).join(relative)).ok()
+        });
         #[cfg(test)]
         after_worktree_findings_hook::run();
         let inventory = super::repair_card::gather_seam_inventory(root, &config, &output.findings)?;
@@ -3121,6 +3169,7 @@ pub(crate) fn run_check_cancellable(
             )?;
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
+            snapshot.preview_sources = preview_sources;
             snapshot.profile = Some(SessionProfile::from_config(&config));
             return Ok(snapshot);
         }
@@ -3147,6 +3196,7 @@ pub(crate) fn run_check_cancellable(
         // as the findings (#6825 review), so one committed snapshot cannot
         // disagree with itself across the two producers.
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
+        snapshot.preview_sources = preview_sources;
         if output.findings.iter().any(|finding| {
             finding.language == Some(crate::domain::LanguageId::Python)
                 && finding.canonical_gap.is_some()
@@ -3154,6 +3204,12 @@ pub(crate) fn run_check_cancellable(
             snapshot.gap_repair_output = Some(output);
         }
         Ok(snapshot)
+    };
+    let attempt = || {
+        attempt().map(|mut snapshot| {
+            super::repair::record_uncompared_sources(Path::new(root), &mut snapshot);
+            snapshot
+        })
     };
     use crate::analysis::cancellation::{
         self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
@@ -3221,9 +3277,12 @@ fn run_worktree_check(
     base: Option<&str>,
 ) -> Result<Snapshot, AttemptFailure> {
     let root = input.root.clone();
-    let (output, language_view, findings_sources) =
+    let (output, language_view, mut findings_sources) =
         crate::app::check_workspace_worktree_with_config_typed(input, config)
             .map_err(|error| check_failure(&error, &root, base, RefreshSource::Worktree))?;
+    // A worktree refresh reads the files on disk, so a file that moved while
+    // it ran keeps its consumed digest and the next read refuses it.
+    let preview_sources = findings_sources.take_preview_sources();
     #[cfg(test)]
     after_worktree_findings_hook::run();
     // An inventory failure must not drop findings the producer already
@@ -3268,6 +3327,7 @@ fn run_worktree_check(
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
+            snapshot.preview_sources = preview_sources;
             return Ok(snapshot);
         }
         Err(CustodyMiss {
@@ -3293,6 +3353,7 @@ fn run_worktree_check(
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
+    snapshot.preview_sources = preview_sources;
     Ok(snapshot)
 }
 

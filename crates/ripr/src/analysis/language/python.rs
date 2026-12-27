@@ -375,6 +375,7 @@ mod type_guard;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
+mod version_run;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
@@ -773,6 +774,11 @@ struct PythonOwner {
     /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
+    /// Same-class `getattr(self, "prefix%s" % kind)` name dispatches whose
+    /// result this method calls: a method whose name fits one may be the one
+    /// it runs. Read only by the same-class caller relation (#18358).
+    #[serde(default)]
+    same_class_dispatch: Vec<same_class_callees::DispatchPattern>,
     /// Names this function/method body calls as bare `name(` calls, minus
     /// parameters and names it rebinds. Used only to relate a test that calls
     /// a same-module caller of a changed helper (`helper_owner_call`, #4568).
@@ -2858,6 +2864,14 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
+            let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                changed,
+                &counterparts,
+            );
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
                 workspace_read
@@ -3103,6 +3117,7 @@ impl PythonAdapter {
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
+                    inserted_guard: inserted_guards.contains(&added.line),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry
@@ -3306,10 +3321,11 @@ impl PythonAdapter {
             &findings,
             |path| workspace_read.sources.get(path).map(String::as_str),
         )?);
+        let consumed_sources = workspace_read.consumed;
         let facts = (
             all_tests,
             all_owners,
-            workspace_read,
+            workspace_read.sources,
             foreign_prior_by_file,
             fixture_defs_by_file,
             fixture_side_by_file,
@@ -3361,7 +3377,7 @@ impl PythonAdapter {
             skipped_files,
             limitations,
             rust_diagnostic_origins: Default::default(),
-            rust_consumed_sources: Default::default(),
+            rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,
             owner_opt_outs: Vec::new(),
         })
@@ -3666,6 +3682,8 @@ mod loop_walk_tests;
 mod overload_stub_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod receiver_field_tests;
 #[cfg(test)]
 mod replaced_checks_tests;
 #[cfg(test)]

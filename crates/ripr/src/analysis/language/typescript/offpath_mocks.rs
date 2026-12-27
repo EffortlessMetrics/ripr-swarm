@@ -362,7 +362,7 @@ impl<'a> ModuleGraph<'a> {
 /// first argument that is not one plain string literal, so the module it
 /// loads cannot be read from the text. Over-matching (a comment, a local
 /// function named `require`) only keeps more mocks.
-fn has_computed_module_load(source: &str) -> bool {
+pub(super) fn has_computed_module_load(source: &str) -> bool {
     // Bundler loaders that take a directory or glob, not one module.
     if source.contains("import.meta.glob") || source.contains("require.context") {
         return true;
