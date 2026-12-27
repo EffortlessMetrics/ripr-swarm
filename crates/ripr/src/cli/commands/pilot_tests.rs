@@ -529,6 +529,7 @@ fn pilot_deadline_extension_keeps_the_running_analysis() {
                 skipped_generated: Vec::new(),
                 naming_only_skips: Vec::new(),
                 declined_rust_files: Vec::new(),
+                lexical_fallback_files: Vec::new(),
                 evidence_limitations: Vec::new(),
             })
         },

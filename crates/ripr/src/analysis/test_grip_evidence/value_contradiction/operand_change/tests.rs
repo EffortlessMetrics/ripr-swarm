@@ -4,7 +4,7 @@
 //! that masks every method call, or credits every one, fails one of the lists.
 
 use super::{
-    Operand, OperandFiles, asserted_operand_hides_change, integer, method_value,
+    Operand, OperandFiles, asserted_operand_hides_change, integer, method_value, parse_operand,
     rebinds_a_read_name,
 };
 use crate::analysis::facts::FunctionSummary;
@@ -43,7 +43,7 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         &assertion.text,
         OperandFiles {
             helper_ignores_argument: &|name| name == "konst",
-            rebind_a_read_name: &|| rebinds_a_read_name(&source),
+            rebind_a_read_name: &|returned| rebinds_a_read_name(&source, returned),
         },
     ))
 }
@@ -99,6 +99,33 @@ fn an_expression_that_keeps_the_versions_apart_hides_nothing() -> Result<(), Str
         let body = format!("assert_eq!({operand}, expected());");
         assert!(!hides(&[], &body)?, "{body}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_path_call_is_read_like_the_bare_call() -> Result<(), String> {
+    // #20208. The path is not resolved. An assertion on another function of
+    // that name earns no credit, so there is none to take from it.
+    for path in ["shop", "crate", "super", "shop::fees", "Shop", "discount"] {
+        for (operand, expected) in [
+            ("CALL.min(1)", true),
+            ("CALL / 1000", true),
+            ("(CALL as i32).signum()", true),
+            ("(CALL, 7).1", true),
+            ("CALL", false),
+            ("CALL.min(95)", false),
+            ("CALL.min(1) + CALL", false),
+            ("CALL.min(1) + discount(100)", false),
+        ] {
+            let operand = operand.replace("CALL", &format!("{path}::discount(100)"));
+            let body = format!("assert_eq!({operand}, expected());");
+            assert_eq!(hides(&[], &body)?, expected, "{body}");
+        }
+    }
+    assert!(hides(
+        &["inner", "checkout"],
+        "assert_eq!(shop::checkout(50).min(1), 1);"
+    )?);
     Ok(())
 }
 
@@ -182,8 +209,9 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
         "assert_eq!({ let _ = 95 - discount(100); 7 }, 7);",
         "assert_eq!(konst(95 - discount(100)), 7);",
         "assert_eq!(match 95 - discount(100) { _ => 7 }, 7);",
-        // Another function's path, a shadowed name and a rebound local.
-        "assert_eq!(rival::discount(100).min(1), 1);",
+        // A generic or a qualified type, a shadowed name and a rebound local.
+        "assert_eq!(shop::discount::<u32>(100).min(1), 1);",
+        "assert_eq!(<Shop as Deal>::discount(100).min(1), 1);",
         "fn discount(price: u32) -> u32 { price } assert_eq!(discount(100).min(1), 1);",
         "let mut got = discount(100).min(1); got += 1; assert_eq!(got, 2);",
         // A loop variable and a `cfg`ed binding may hold another value.
@@ -211,14 +239,33 @@ fn a_file_that_gives_a_read_name_another_meaning_is_not_read() {
         "trait Show { fn to_string(self) -> String; }",
         "fn broken(",
     ] {
-        assert!(rebinds_a_read_name(item), "{item}");
+        assert!(rebinds_a_read_name(item, false), "{item}");
         assert!(
-            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n")),
+            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n"), false),
             "{item}"
         );
     }
     assert!(!rebinds_a_read_name(
-        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n"
+        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n",
+        false
+    ));
+}
+
+#[test]
+fn a_returned_value_also_reads_the_names_it_is_spelled_with() {
+    for item in [
+        "enum Mode { None, Fast }",
+        "use crate::fake::Vec;",
+        "struct String;",
+        "macro_rules! vec { () => {} }",
+        "trait Own { fn to_owned(self) -> u32; }",
+    ] {
+        assert!(rebinds_a_read_name(item, true), "{item}");
+        assert!(!rebinds_a_read_name(item, false), "{item}");
+    }
+    assert!(!rebinds_a_read_name(
+        "use std::{vec::Vec, string::String};\nextern crate alloc;\nuse alloc::vec;\n",
+        true
     ));
 }
 
@@ -254,4 +301,28 @@ fn methods_hold_their_results_to_the_receivers_type() {
         Some(int(-1, "i8"))
     );
     assert_eq!(integer(5_000_000_000, Some("usize")), None);
+}
+
+/// A custom assertion macro, or a test that is being typed, can leave text
+/// after an operand's first expression.
+#[test]
+fn text_after_an_operand_is_no_operand() -> Result<(), String> {
+    for text in ["1 => 2", "1 \"note\"", "paid; 1", "paid)", ""] {
+        assert!(parse_operand(text).is_none(), "{text}");
+    }
+    let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+    assert!(parse_operand(&deep).is_none());
+    assert_eq!(
+        parse_operand(" (paid.min(1)) ").map(|expr| expr.to_string()),
+        Some("paid.min(1)".to_owned())
+    );
+    assert!(!hides(
+        &["inner", "checkout"],
+        "assert_eq!(checkout(50).min(1) => 1);"
+    )?);
+    assert!(hides(
+        &["inner", "checkout"],
+        "assert_eq!(checkout(50).min(1), 1);"
+    )?);
+    Ok(())
 }

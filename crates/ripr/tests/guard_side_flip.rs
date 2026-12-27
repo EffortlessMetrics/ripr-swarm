@@ -281,3 +281,67 @@ fn keeps_gap(lib: &str, diff: &str, families: &[ProbeFamily], label: &str) -> Re
     }
     Ok(())
 }
+
+/// #21130: a short limit, as `n >= 10`, has no three-character token for an
+/// assertion to repeat.
+const SHORT_GUARD: &str = "if len >= 10 { return Err(E::TooLong); }";
+const SHORT_OLD: &str = "if len > 10 { return Err(E::TooLong); }";
+
+#[test]
+fn a_short_limit_or_an_extra_exact_assertion_still_exposes_the_guard() -> Result<(), String> {
+    // #21130: a result-side check of the owner call observes the side,
+    // whatever the literal's length.
+    exposes_guard(
+        &source(
+            SHORT_GUARD,
+            "    #[test]\n    fn edge() {\n        assert!(check(10).is_err());\n        assert!(check(9).is_ok());\n    }",
+        ),
+        &diff(SHORT_OLD, SHORT_GUARD),
+        "two-digit limit",
+    )?;
+    // An exact assertion away from the edge lifts the stage to `yes` first;
+    // it takes nothing away from the two sides.
+    exposes_guard(
+        &source(
+            GUARD,
+            "    #[test]\n    fn edge() {\n        assert!(check(256).is_err());\n        assert!(check(255).is_ok());\n        assert_eq!(check(3), Ok(3));\n    }",
+        ),
+        &diff("if len > 256 { return Err(E::TooLong); }", GUARD),
+        "extra exact assertion",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn one_side_on_the_owner_reads_weak_and_another_result_observes_nothing() -> Result<(), String> {
+    let class_of = |tests: &str| -> Result<ExposureClass, String> {
+        let findings = guard_findings(
+            &source(SHORT_GUARD, tests),
+            &diff(SHORT_OLD, SHORT_GUARD),
+            &[ProbeFamily::Predicate],
+        )?;
+        findings
+            .iter()
+            .find(|finding| finding.probe.family == ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| "premise: a predicate finding".to_owned())
+    };
+    // #21130: two `Ok` checks of the owner used to read below one.
+    assert_eq!(
+        class_of(
+            "    #[test]\n    fn below() {\n        assert!(check(9).is_ok());\n        assert!(check(5).is_ok());\n    }"
+        )?,
+        ExposureClass::WeaklyExposed,
+        "one side on the owner is a weak observation"
+    );
+    // A result-side check of a value the owner did not return observes
+    // nothing, even beside an owner call.
+    assert_eq!(
+        class_of(
+            "    #[test]\n    fn unrelated() {\n        let _ = check(10);\n        assert!(Ok::<u32, ()>(1).is_ok());\n        assert!(Ok::<u32, ()>(2).is_ok());\n    }"
+        )?,
+        ExposureClass::ReachableUnrevealed,
+        "another result is no observation"
+    );
+    Ok(())
+}

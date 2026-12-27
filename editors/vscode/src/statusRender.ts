@@ -12,6 +12,7 @@ import * as vscode from 'vscode';
 export type RiprStatusKind =
   | 'disabled'
   | 'noWorkspace'
+  | 'noProject'
   | 'workspaceUntrusted'
   | 'workspaceAmbiguous'
   | 'resolvingServer'
@@ -183,6 +184,8 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(circle-slash) ripr: disabled';
     case 'noWorkspace':
       return '$(folder) ripr: open workspace';
+    case 'noProject':
+      return '$(debug-start) ripr: no project found';
     case 'workspaceUntrusted':
       return '$(shield) ripr: untrusted workspace';
     case 'workspaceAmbiguous':

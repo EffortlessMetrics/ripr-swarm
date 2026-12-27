@@ -8044,7 +8044,7 @@ fn trusted_macro_scan_skips_files_only_once_every_name_is_ambiguous() {
         ),
     ] {
         let index = index(&files);
-        let (ambiguous, _, _, _) =
+        let (ambiguous, _, _, _, _) =
             trusted_macro_sites_in(&index, &TargetRoots::new(&index), &unresolved);
         assert_eq!(ambiguous, full_scan(&index), "{files:?}");
         assert_eq!(
@@ -14874,6 +14874,10 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "#[macro_use]\nextern crate core;\n",
         "#[macro_use(assert_eq)]\nextern crate std;\n",
         "#[macro_use]\nextern crate core as std;\n",
+        // #20652: `alloc` exports the standard `vec!` and `format!` only.
+        "#[macro_use]\nextern crate alloc;\n",
+        "#[cfg(feature = \"alloc\")]\n#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use(vec)]\nextern crate alloc;\n",
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
@@ -14909,12 +14913,14 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     for sibling in [
         "extern crate other as std;\nuse std::io::prelude::*;\n",
         "extern crate other as std;\n",
-        // `alloc` has no manifest proof, so its alias stays foreign too.
+        // An alias asks for plain `alloc`, which has no proof as a root, so
+        // it stays foreign with or without `#[macro_use]`.
         "extern crate alloc as std;\n",
-        // `#[macro_use]` on any crate but `std` or `core` keeps its own
-        // refusal whatever the alias names; `alloc` has no manifest proof.
+        "#[macro_use]\nextern crate alloc as std;\n",
+        // `#[macro_use]` on any other crate keeps its own refusal whatever
+        // the alias names.
         "#[macro_use]\nextern crate other as std;\n",
-        "#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use]\nextern crate other as alloc;\n",
         "#[macro_use]\nextern crate stdx;\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
@@ -14935,6 +14941,18 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     assert!(rebound(refusal_under(
         &renamed,
         "#[macro_use]\nextern crate core;\n"
+    )));
+    // #20652: a dependency renamed to `alloc` may export any macro.
+    let renamed_alloc = crate::analysis::facts::drop_in::temp_workspace(
+        "owner-pin-macro-use-alloc-renamed",
+        &[(
+            "Cargo.toml",
+            &manifest("alloc = { package = \"fake-alloc\", version = \"1\" }\n"),
+        )],
+    )?;
+    assert!(rebound(refusal_under(
+        &renamed_alloc,
+        "#[macro_use]\nextern crate alloc;\n"
     )));
     let aliased_elsewhere = index(&[
         (LIB, &format!("extern crate other as std;\n{WEIGHT_LIB}")),
@@ -16491,12 +16509,16 @@ fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertio
         let result = refusal(&label, "", path, "")?;
         assert!(!rebound(&result), "{path}: {result:?}");
     }
-    // Controls: the wrapper inside the library, and a test file Cargo does
-    // not discover as a target, may each reach the unit test.
+    // #16197: nor does a wrapper in another library file, or in a test file
+    // Cargo does not discover. The unit test is compiled outside that
+    // expansion, where rustc refuses a rebound `assert!` as ambiguous (E0659).
     let in_library = refusal("in-library", "", "src/quick.rs", "mod quick;\n")?;
-    assert!(rebound(&in_library), "{in_library:?}");
+    assert!(!rebound(&in_library), "{in_library:?}");
     let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
-    assert!(rebound(&undiscovered), "{undiscovered:?}");
+    assert!(!rebound(&undiscovered), "{undiscovered:?}");
+    // Control: a wrapper in the unit test's own file may hold the test.
+    let own_file = refusal("own-file", "", "tests/quick.rs", wrapper)?;
+    assert!(rebound(&own_file), "{own_file:?}");
     Ok(())
 }
 

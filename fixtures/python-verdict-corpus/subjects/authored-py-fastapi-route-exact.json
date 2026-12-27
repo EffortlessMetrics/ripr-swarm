@@ -1,0 +1,25 @@
+{
+  "subject_id": "authored-py-fastapi-route-exact",
+  "origin": "authored",
+  "version_label": "authored@5c18a18d",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "orders.py",
+      "sha256": "2ee987d7a8b15bdd69a8b2824f74ab66cf5f9015904d9b14f4d8b4bf7b3effe3"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "80790883d5af4165f32cc8eb70c13ed9aef2d9451aaad5e3ee41b8f16e553a15"
+    },
+    {
+      "path": "tests/conftest.py",
+      "sha256": "758d6ea65e39877492cbeabe544c170c135d02ab1b159320ff0664b8a386b295"
+    },
+    {
+      "path": "tests/test_orders.py",
+      "sha256": "fd675310f599407f4f3e99a7b43800671562d41a5f02b781326752e92cc85a43"
+    }
+  ]
+}
