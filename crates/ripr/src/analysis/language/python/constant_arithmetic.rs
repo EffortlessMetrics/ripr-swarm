@@ -378,8 +378,9 @@ pub(super) fn owner_paths_enumerated(
 ///
 /// - the callable-form `raises` (`pytest.raises(TypeError, months, "a")`),
 ///   whose call the rows hold;
-/// - a call of another function of the owner's module that cannot lead back to
-///   the owner (`functions_apart_from`), so a file may test several functions;
+/// - a call of another function, a class or a method of the owner's module that
+///   cannot lead back to the owner (`definitions_apart_from`), so a file may
+///   test several functions and a test may build the object it calls (#22099);
 /// - no test of another file binds the owner or its module, or imports a module
 ///   that leads to it (`unread_test_may_reach_owner`).
 pub(super) fn owner_calls_all_read(
@@ -403,22 +404,33 @@ fn paths_enumerated(
     (owners, all_tests): RunOwnersAndTests<'_>,
     every_test_is_read: bool,
 ) -> bool {
+    let method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    // A test may hand an object to code that calls the method (#22099).
+    if method && every_test_is_read {
+        return false;
+    }
     // The owner's own module runs code at import: `BIG = months(137)` below
     // `months` computes a value a test may import and assert, an input no
     // row reads (#16973 review). A module that names the owner or another
     // function of the run outside its function bodies keeps the verdict.
     let run_names = |name: &String| name == &owner.name || owners.iter().any(|o| &o.name == name);
-    let Some(module_names) = owner_source.and_then(|source| {
+    let Some((module_names, module_classes)) = owner_source.and_then(|source| {
         let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
             return None;
         };
-        names_outside(source, &module.body, |_| true)
+        let names = names_outside(source, &module.body, |_| true)?;
+        let classes = if every_test_is_read {
+            class_mentions(source, &module.body)?
+        } else {
+            HashMap::new()
+        };
+        Some((names, classes))
     }) else {
         return false;
     };
-    if module_names.iter().any(run_names) {
-        return false;
-    }
     // A function of the owner's module that the owner calls, and that calls
     // the owner back, re-enters the changed line with an input no test row
     // spells: `months(1)` returning `default_months()`, which returns
@@ -429,8 +441,8 @@ fn paths_enumerated(
         return false;
     }
     let apart = if every_test_is_read {
-        owner_source.map_or_else(Vec::new, |source| {
-            functions_apart_from(source, &owner.name, |module| {
+        owner_source.map_or_else(ApartDefinitions::default, |source| {
+            definitions_apart_from(source, owner, |module| {
                 // A project's own `parser.py` hides the standard one.
                 owners.iter().any(|other| {
                     other.file.iter().any(|part| {
@@ -440,12 +452,23 @@ fn paths_enumerated(
             })
         })
     } else {
-        Vec::new()
+        ApartDefinitions::default()
     };
-    let method = matches!(
-        owner.owner_kind,
-        Some(OwnerKind::Method | OwnerKind::ClassMethod)
-    );
+    // Code that runs at import may name a class that is only defined
+    // (#22099), since a test that uses it is judged below. It may name another
+    // definition (a `conf: Conf` annotation, `MAIN = Conf(4)`) only in a module
+    // where nothing leads back to the owner: a decorator that never names the
+    // owner can still keep a function that calls it.
+    if module_names.iter().any(|name| {
+        let only_defined = name != &owner.name && module_classes.get(name.as_str()) == Some(&1);
+        let harmless = apart.alone && apart.names.contains(name);
+        run_names(name) && !only_defined && !harmless
+    }) {
+        return false;
+    }
+    if apart.owner_reenters {
+        return false;
+    }
     // Code outside the test functions runs too: a module-level
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
@@ -505,6 +528,13 @@ fn paths_enumerated(
     let plain = |test: &PythonTest| {
         let callees = owner_module_callees(test, owner);
         imports_closed(test, &callees)
+            // `Probe[5]` and `max(sizes, key=judge)` run code no call shows.
+            && !apart.leading.iter().any(|name| {
+                test.body_text
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|word| word == name)
+                    || test.imports.iter().any(|import| &import.imported == name)
+            })
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
             && outside_clear(test)
@@ -536,10 +566,16 @@ fn paths_enumerated(
                         .imports
                         .iter()
                         .filter(|import| {
-                            apart.contains(&import.imported)
+                            apart.names.contains(&import.imported)
                                 && import_source_module_matches_owner(import, owner, &test.file)
                         })
                         .map(|import| import.imported.as_str())
+                        .collect(),
+                    methods: &apart.methods,
+                    imported: test
+                        .imports
+                        .iter()
+                        .map(|import| import.alias.as_str())
                         .collect(),
                 },
             )
@@ -554,7 +590,24 @@ fn paths_enumerated(
                 | PythonRelationKind::FixtureName
         ) && plain(candidate.test)
     });
+    // A test in a file no row is read from reaches the owner through any
+    // other definition it imports from the module (#22099).
+    let unread_file_apart = |test: &PythonTest| {
+        test.imports
+            .iter()
+            .filter(|import| import_source_module_matches_owner(import, owner, &test.file))
+            .all(|import| apart.names.contains(&import.imported) || !run_names(&import.imported))
+    };
     related_plain
+        && (!every_test_is_read
+            || all_tests
+                .iter()
+                .filter(|test| {
+                    !related_candidates
+                        .iter()
+                        .any(|candidate| candidate.test.file == test.file)
+                })
+                .all(unread_file_apart))
         && all_tests
             .iter()
             .filter(|test| {
@@ -652,6 +705,101 @@ pub(super) fn names_outside(
         }
     }
     Some(names.into_iter().collect())
+}
+
+/// Whether a decorator is `dataclass`, called or not, which runs no method of
+/// the class.
+fn is_dataclass(decorator: &Expr) -> bool {
+    let called = match decorator {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    match called {
+        Expr::Name(name) => name.id.as_str() == "dataclass",
+        Expr::Attribute(attribute) => {
+            attribute.attr.as_str() == "dataclass"
+                && matches!(attribute.value.as_ref(), Expr::Name(root)
+                    if root.id.as_str() == "dataclasses")
+        }
+        _ => false,
+    }
+}
+
+/// Whether defining the class calls none of its methods. A decorator or a
+/// base with an `__init_subclass__` may keep or build the class (a registry),
+/// and an `Enum` builds its members.
+fn runs_nothing_when_defined(class: &ast::StmtClassDef) -> bool {
+    class.keywords.is_empty()
+        && class.decorator_list.iter().all(is_dataclass)
+        && class.bases.iter().all(|base| {
+            matches!(base, Expr::Name(base)
+            if matches!(
+                base.id.as_str(),
+                "object" | "Exception" | "ValueError" | "TypeError" | "RuntimeError"
+            ))
+        })
+}
+
+/// How often a module spells the name of each top-level class that
+/// `runs_nothing_when_defined` outside its functions and import statements,
+/// the class's own header included; None when it does not lex.
+fn class_mentions(source: &str, module: &[Stmt]) -> Option<HashMap<String, usize>> {
+    let mut mentions: HashMap<String, usize> = HashMap::new();
+    let mut inside: Vec<TextRange> = Vec::new();
+    let body = |function: &[Stmt], range: TextRange| {
+        function.first().map_or(range, |first| {
+            TextRange::new(first.range().start(), range.end())
+        })
+    };
+    let mut function = |stmt: &Stmt| match stmt {
+        Stmt::FunctionDef(def) => inside.push(body(&def.body, def.range)),
+        Stmt::AsyncFunctionDef(def) => inside.push(body(&def.body, def.range)),
+        Stmt::Import(_) | Stmt::ImportFrom(_) => inside.push(stmt.range()),
+        _ => {}
+    };
+    for stmt in module {
+        if let Stmt::ClassDef(class) = stmt {
+            if runs_nothing_when_defined(class) {
+                mentions.insert(class.name.to_string(), 0);
+            }
+            class.body.iter().for_each(&mut function);
+        } else {
+            function(stmt);
+        }
+    }
+    // Both come in source order.
+    let mut at = 0;
+    for result in lex(source, Mode::Module) {
+        let (tok, range) = result.ok()?;
+        while inside
+            .get(at)
+            .is_some_and(|skip| skip.end() <= range.start())
+        {
+            at += 1;
+        }
+        if inside
+            .get(at)
+            .is_some_and(|skip| skip.contains(range.start()))
+        {
+            continue;
+        }
+        match tok {
+            Tok::Name { name } => {
+                if let Some(count) = mentions.get_mut(name.as_str()) {
+                    *count += 1;
+                }
+            }
+            Tok::String { value, kind, .. } if kind.is_any_fstring() && value.contains('{') => {
+                for name in fstring_names(&value)? {
+                    if let Some(count) = mentions.get_mut(name.as_str()) {
+                        *count += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(mentions)
 }
 
 /// Source ranges answered with one forward cursor.
@@ -945,40 +1093,86 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
     names
 }
 
-/// The top-level functions of a module that cannot lead back to `owner`: no
-/// statement they name, directly or through others, names it. A statement that
-/// uses `global`, looks names up at run time or imports from outside the
-/// standard library may reach anything (`from service import run`, where `run`
-/// calls the owner). A word of a string counts as a name
+/// The definitions of a module that cannot lead back to an owner.
+#[derive(Default)]
+struct ApartDefinitions {
+    /// Top-level functions and classes.
+    names: Vec<String>,
+    /// The methods of those classes.
+    methods: Vec<String>,
+    /// The owner may run itself again through a class it names. A property or an operator needs no call (`Probe().ok`), so
+    /// `owner_called_back` does not see it.
+    owner_reenters: bool,
+    /// The other top-level functions and classes that may lead back to the
+    /// owner.
+    leading: Vec<String>,
+    /// Nothing but the owner leads to the owner, and the owner is not handed
+    /// to a decorator, so no table or registry of the module can hold a way
+    /// back to it.
+    alone: bool,
+}
+
+/// The top-level functions and classes of a module that cannot lead back to
+/// the owner: no statement they name, directly or through others, names it. A
+/// statement that uses `global`, looks names up at run time or imports from
+/// outside the standard library may reach anything (`from service import run`,
+/// where `run` calls the owner). A word of a string counts as a name
 /// (`resolve_name("m.months")`).
-fn functions_apart_from(
+fn definitions_apart_from(
     source: &str,
-    owner: &str,
+    changed: &PythonOwner,
     is_project_module: impl Fn(&str) -> bool,
-) -> Vec<String> {
-    const BY_NAME: [&str; 9] = [
+) -> ApartDefinitions {
+    let owner = changed.name.as_str();
+    const BY_NAME: [&str; 18] = [
         "__import__",
+        "attrgetter",
+        "dir",
         "eval",
         "exec",
         "getattr",
+        "getmembers",
+        "gc",
         "globals",
         "import_module",
+        "importlib",
+        "inspect",
         "locals",
+        "methodcaller",
+        "pkgutil",
+        "runpy",
         "setattr",
         "vars",
     ];
     let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
-        return Vec::new();
+        return ApartDefinitions::default();
     };
+    // The dunder names that find no other attribute.
+    const PLAIN_DUNDERS: [&str; 12] = [
+        "__all__",
+        "__class__",
+        "__doc__",
+        "__enter__",
+        "__eq__",
+        "__exit__",
+        "__hash__",
+        "__init__",
+        "__name__",
+        "__new__",
+        "__post_init__",
+        "__repr__",
+    ];
     // The names each top-level statement spells, with its decorators.
     let mut spelled: Vec<HashSet<String>> = vec![HashSet::new(); module.body.len()];
     // Tokens and statements both come in source order.
     let mut at = 0;
+    let mut starts_statement = true;
+    let mut after_dot = false;
     let mut line: Vec<Tok> = Vec::new();
     let mut beyond_stdlib = false;
     for result in lex(source, Mode::Module) {
         let Ok((tok, range)) = result else {
-            return Vec::new();
+            return ApartDefinitions::default();
         };
         while module
             .body
@@ -1005,12 +1199,22 @@ fn functions_apart_from(
             }
             // `from service import *` binds names this module never spells.
             if beyond_stdlib && matches!(line.as_slice(), [Tok::From, .., Tok::Import, Tok::Star]) {
-                return Vec::new();
+                return ApartDefinitions::default();
             }
+        }
+        // A docstring that mentions the owner runs nothing.
+        let docstring = starts_statement && matches!(tok, Tok::String { .. });
+        let read_from_object = std::mem::replace(&mut after_dot, matches!(tok, Tok::Dot));
+        starts_statement = matches!(tok, Tok::Newline | Tok::Indent | Tok::Dedent);
+        if docstring {
+            continue;
         }
         match tok {
             Tok::Name { name } => {
-                if BY_NAME.contains(&name.as_str()) {
+                let finds_attributes = read_from_object
+                    && name.starts_with("__")
+                    && !PLAIN_DUNDERS.contains(&name.as_str());
+                if finds_attributes || BY_NAME.contains(&name.as_str()) {
                     names.insert(owner.to_string());
                 }
                 names.insert(name);
@@ -1060,15 +1264,118 @@ fn functions_apart_from(
             }
         }
     }
-    module
+    let leading_stmts: Vec<&Stmt> = module
         .body
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(function) => Some(function.name.to_string()),
-            _ => None,
+        .zip(&settled)
+        .filter(|(stmt, settled)| {
+            **settled && !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_))
         })
-        .filter(|name| !reaching.contains(name))
-        .collect()
+        .map(|(stmt, _)| stmt)
+        .filter(|stmt| match stmt {
+            Stmt::FunctionDef(function) => function.name.as_str() != owner,
+            Stmt::AsyncFunctionDef(function) => function.name.as_str() != owner,
+            _ => true,
+        })
+        .collect();
+    let mut apart = ApartDefinitions {
+        alone: leading_stmts.is_empty()
+            && changed
+                .decorators
+                .iter()
+                .all(|name| matches!(name.as_str(), "staticmethod" | "classmethod")),
+        leading: leading_stmts
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::FunctionDef(function) => Some(function.name.to_string()),
+                Stmt::AsyncFunctionDef(function) => Some(function.name.to_string()),
+                Stmt::ClassDef(class) => Some(class.name.to_string()),
+                _ => None,
+            })
+            .collect(),
+        // A decorator may keep or call what it is given (`atexit.register`).
+        owner_reenters: leading_stmts.iter().any(|stmt| given_to_decorator(stmt))
+            || reenters_through_class(changed, &module.body, &spelled, &reaching, bound),
+        ..ApartDefinitions::default()
+    };
+    for stmt in &module.body {
+        match stmt {
+            Stmt::FunctionDef(function) if !reaching.contains(function.name.as_str()) => {
+                apart.names.push(function.name.to_string());
+            }
+            Stmt::ClassDef(class) if !reaching.contains(class.name.as_str()) => {
+                apart.names.push(class.name.to_string());
+                apart
+                    .methods
+                    .extend(class.body.iter().filter_map(|inner| match inner {
+                        Stmt::FunctionDef(method) => Some(method.name.to_string()),
+                        _ => None,
+                    }));
+            }
+            _ => {}
+        }
+    }
+    apart.methods.retain(|name| !reaching.contains(name));
+    apart
+}
+
+/// Whether a function or class, or a method of the class, has a decorator
+/// other than the ones that only describe it.
+fn given_to_decorator(stmt: &Stmt) -> bool {
+    let kept = |decorators: &[Expr]| {
+        !decorators.iter().all(|decorator| {
+            is_dataclass(decorator)
+                || matches!(decorator, Expr::Name(name)
+                    if matches!(name.id.as_str(), "staticmethod" | "classmethod" | "property"))
+        })
+    };
+    match stmt {
+        Stmt::FunctionDef(function) => kept(&function.decorator_list),
+        Stmt::AsyncFunctionDef(function) => kept(&function.decorator_list),
+        Stmt::ClassDef(class) => {
+            kept(&class.decorator_list) || class.body.iter().any(given_to_decorator)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the owner names, directly or through other definitions, a class
+/// among the `reaching` names, through which it may run itself again.
+/// `spelled` holds the names of each statement of the module.
+fn reenters_through_class(
+    owner: &PythonOwner,
+    module: &[Stmt],
+    spelled: &[HashSet<String>],
+    reaching: &HashSet<String>,
+    bound: impl Fn(usize) -> Vec<String>,
+) -> bool {
+    let is_reaching_class = |name: &str| {
+        reaching.contains(name)
+            && module
+                .iter()
+                .any(|stmt| matches!(stmt, Stmt::ClassDef(class) if class.name.as_str() == name))
+    };
+    let mut bound_by: HashMap<String, Vec<usize>> = HashMap::new();
+    for at in 0..spelled.len() {
+        for name in bound(at) {
+            bound_by.entry(name).or_default().push(at);
+        }
+    }
+    let mut seen = HashSet::from([owner.name.clone()]);
+    let mut queue = vec![owner.name.clone()];
+    while let Some(name) = queue.pop() {
+        if is_reaching_class(&name) {
+            return true;
+        }
+        for at in bound_by.remove(&name).into_iter().flatten() {
+            for next in spelled.get(at).into_iter().flatten() {
+                if seen.insert(next.clone()) {
+                    queue.push(next.clone());
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The top-level module the last token of `line`, the tokens of a statement so
@@ -1088,8 +1395,13 @@ fn imported_module(line: &[Tok]) -> Option<&str> {
 struct AlsoInert<'a> {
     /// How many callable-form `raises` calls of the owner the reader recorded.
     callable_raises: usize,
-    /// Imported functions that cannot reach the owner.
+    /// Imported functions and classes that cannot reach the owner.
     functions: Vec<&'a str>,
+    /// Methods of the owner's module that cannot reach the owner.
+    methods: &'a [String],
+    /// The names the test file imports: `subprocess.run(...)` is no call of a
+    /// method `run`.
+    imported: Vec<&'a str>,
 }
 
 /// Whether a test's text names the owner, under its own name or a bare
@@ -1199,6 +1511,13 @@ fn body_calls_enumerated(
                 || (receiver == Some("self")
                     && !is(i.checked_sub(3), &Tok::Dot)
                     && spelled.starts_with("assert"))
+                || (also.methods.contains(spelled)
+                    && match receiver {
+                        Some(object) => {
+                            !is(i.checked_sub(3), &Tok::Dot) && !also.imported.contains(&object)
+                        }
+                        None => constructed(&tokens, i.checked_sub(2)),
+                    })
         } else {
             INERT_BUILTINS.contains(&spelled.as_str()) || also.functions.contains(&spelled.as_str())
         };
@@ -1207,6 +1526,26 @@ fn body_calls_enumerated(
         }
     }
     true
+}
+
+/// Whether the token at `end` closes a call by plain name, `Box(3)`. That call
+/// is judged on its own.
+fn constructed(tokens: &[Tok], end: Option<usize>) -> bool {
+    let mut depth = 0usize;
+    for at in (0..=end.unwrap_or(0)).rev() {
+        match tokens.get(at) {
+            Some(Tok::Rpar) => depth += 1,
+            Some(Tok::Lpar) if depth == 1 => {
+                let before = |back: usize| at.checked_sub(back).and_then(|at| tokens.get(at));
+                return matches!(before(1), Some(Tok::Name { .. }))
+                    && !matches!(before(2), Some(Tok::Dot));
+            }
+            Some(Tok::Lpar) => depth = depth.saturating_sub(1),
+            _ if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The old and new expression of a `return <expr>` or `<name> = <expr>`

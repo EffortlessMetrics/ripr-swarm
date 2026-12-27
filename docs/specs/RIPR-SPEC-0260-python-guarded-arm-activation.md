@@ -106,7 +106,8 @@ bind:
   beside a raising call.
   A test of another function of the module is accepted when nothing that
   function names leads back to the owner and nothing on the way imports from
-  outside the standard library. A decorated owner (other than
+  outside the standard library. A class and its methods are accepted on the same
+  terms, as RIPR-SPEC-0028 says (#22099). A method, a decorated owner (other than
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.

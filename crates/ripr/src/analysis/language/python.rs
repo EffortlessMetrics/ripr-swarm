@@ -3318,6 +3318,9 @@ mod parse_budget_limitation_tests;
 mod property_assertion_tests;
 
 #[cfg(test)]
+mod apart_definitions_tests;
+
+#[cfg(test)]
 mod raising_calls_tests;
 
 #[cfg(test)]

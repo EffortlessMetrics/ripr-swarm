@@ -3356,8 +3356,18 @@ or that a fixture serves, since that code may pass an input too. So does a test
 in another file that imports the owner's module as a whole, or any module whose
 imports lead to it, since a method or a table there may call the owner. A path
 that no plain import shows (an import under a module-level `try`,
-`pytest.importorskip`, a subprocess) is not seen (#22016). A method, and a
-function in a module that defines a class, keep the existing reading (#22099).
+`pytest.importorskip`, a subprocess) is not seen (#22016). A class of the module
+hides nothing when it is only defined and no test names it (#22099): it has no
+base but `object` or a plain exception, and no decorator but `dataclass`. Where
+nothing in the module but the owner leads to the owner, its classes and
+functions may also be named outside functions, as in `MAIN = Conf(4)` or a
+`conf: Conf` annotation. Otherwise such a mention keeps the existing reading,
+since a decorator may keep a function that calls the owner, and so does a test
+that names a definition which leads back to the owner.
+So does an owner that names a class which leads back to it: a property or an
+operator may run the owner again. A test may build an object of a class that
+does not lead to the owner and call its methods. A method owner keeps the
+existing reading, since a test may hand its object to code of another module.
 Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
