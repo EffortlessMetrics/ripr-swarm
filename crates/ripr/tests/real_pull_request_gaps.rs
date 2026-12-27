@@ -6,8 +6,8 @@
 //! The cases live in the labelled verdict corpora
 //! (`fixtures/{rust,python,typescript}-verdict-corpus/cases/real-*.json`),
 //! where a real test run shows that the wrong change passes. The corpus also
-//! accepts a "cannot tell" answer; this test is stricter for the nine findings
-//! that ripr reported as a gap.
+//! accepts a "cannot tell" answer; this test is stricter for the eight findings
+//! that ripr reads as `weakly_exposed` or `reachable_unrevealed`.
 
 #![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 
@@ -89,11 +89,15 @@ const CASES: [Case; 12] = [
         "real-route-prefix-text-after-capture",
         "&& after.bytes().rev().all(|byte| bytes.next_back() == Some(byte))",
     ),
-    rust(
-        "real-ordered-set-default-order",
-        ORDERED_SET,
-        "self.select_nth_by(index, |v1, v2| v1.cmp(v2))",
-    ),
+    // ripr says that no test reaches this line, which is right.
+    Case {
+        must: Must::Report,
+        ..rust(
+            "real-ordered-set-default-order",
+            ORDERED_SET,
+            "self.select_nth_by(index, |v1, v2| v1.cmp(v2))",
+        )
+    },
     rust(
         "real-ordered-set-comparator-arguments",
         ORDERED_SET,

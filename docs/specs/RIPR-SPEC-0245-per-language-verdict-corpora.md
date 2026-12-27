@@ -222,7 +222,7 @@ does not: a gap that becomes `limited` is still an acceptable row, so a bless
 can absorb it.
 `useful_findings_from_real_pull_requests_are_still_reported` therefore fails
 when one of the 12 lines has no finding or reads `exposed`, and when one of
-the nine that ripr reported as a gap stops being a gap. The wrong `exposed`
+the eight that ripr reads as a gap stops being one. The wrong `exposed`
 one is a known-false entry until #21242 is fixed.
 
 ## Required Evidence
