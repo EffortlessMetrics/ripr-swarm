@@ -39,6 +39,11 @@ struct Edit {
 /// The class of the one finding on the edited line when `src/m.test.ts` is
 /// `test`.
 fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
+    class_beside(edit, test, &[])
+}
+
+/// [`class_of`] in a project that also holds `files`.
+fn class_beside(edit: &Edit, test: &str, files: &[(&str, &str)]) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-unseen-change-{}-{}",
@@ -57,6 +62,9 @@ fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
     write_file(root, "src/m.test.ts", test)?;
+    for (path, text) in files {
+        write_file(root, path, text)?;
+    }
     write_file(
         root,
         "change.diff",
@@ -354,4 +362,95 @@ fn a_call_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
     };
     let test = file("import { f } from \"./m\";\nit(\"t\", () => { expect(f(6)).toBe(false) });\n");
     assert_class(&[("a call that takes too long", &calls, test)], "exposed")
+}
+
+/// #21797, #21799, #22003: beside a direct test that cannot tell the versions
+/// apart stands one that can, and it reaches the function another way.
+#[test]
+fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(), String> {
+    let blind = "it(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    let caller = "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n";
+    let inside = Edit {
+        source: "export function f(n: number) { return @@; }\nexport const g = (n: number) => f(n) + 1;\n",
+        ..FACTOR
+    };
+    for (name, edit, imports, rest, files) in [
+        (
+            "a caller in another module",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![("src/g.ts", caller)],
+        ),
+        (
+            "a caller in the same module",
+            &inside,
+            "import { f, g } from \"./m\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![],
+        ),
+        (
+            "a caller in another test file",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                ("src/g.ts", caller),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a hook",
+            &FACTOR,
+            "import { beforeEach } from \"vitest\";\nimport { f } from \"./m\";\n",
+            "let r: any;\nbeforeEach(() => { r = f(3); });\nit(\"b\", () => { expect(r).toBe(6); });\n",
+            vec![],
+        ),
+        (
+            "a wrapper in the test file",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "const run = (n: number) => f(n);\nit(\"b\", () => { expect(run(3)).toBe(6); });\n",
+            vec![],
+        ),
+        (
+            "a thrown error",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "it(\"b\", () => { const r = f(3); if (r !== 6) throw new Error(\"bad\"); });\n",
+            vec![],
+        ),
+        (
+            "the same text with another local",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "it(\"b\", () => { const n = 0; expect(f(n)).toBe(0); });\nit(\"c\", () => { const n = 100; const verify = expect; verify(f(n)).toBe(200); });\n",
+            vec![],
+        ),
+    ] {
+        let class = class_beside(edit, &file(&format!("{imports}{blind}{rest}")), &files)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if class == "weakly_exposed" {
+            return Err(format!("{name}: {class}"));
+        }
+    }
+    // The direct test alone, and beside a caller that no test runs.
+    let alone = file(&format!("import {{ f }} from \"./m\";\n{blind}"));
+    assert_class(
+        &[
+            ("alone", &FACTOR, alone.clone()),
+            ("an unused caller", &inside, alone),
+            (
+                "a local of each test",
+                &FACTOR,
+                file(
+                    "import { f } from \"./m\";\nit(\"a\", () => {\n  const r = f(0);\n  expect(r).toBe(0);\n});\nit(\"b\", () => {\n  const r = [1].length;\n  expect(r).toBe(1);\n});\n",
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
 }

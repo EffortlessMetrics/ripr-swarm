@@ -9,7 +9,7 @@ use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate,
     owner_mentions::{
-        another_test_may_run_owner, expected_moves_with_owner, identifier_offsets,
+        Read, another_test_may_run_owner, expected_moves_with_owner, identifier_offsets,
         other_names_of_owner, owner_call_left_unread,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
@@ -32,8 +32,8 @@ const CONTENT_MATCHERS: [&str; 8] = [
     "toMatchInlineSnapshot",
 ];
 
-/// How one test file names the owner, and the lines of its assertions whose
-/// observed text a table row or a helper filled in.
+/// How one test file names the owner, and the 1-based line of each of its
+/// observed expressions.
 #[derive(Default)]
 struct OwnerMentions<'a> {
     names: Vec<&'a str>,
@@ -135,24 +135,40 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 .into_iter()
                 .filter_map(|text| text.as_deref()),
             );
-            if assertion.observed_start.is_none() {
-                named.lines.push(assertion.line);
-            }
+            named.lines.push(assertion.line);
         }
     }
     let other_names = other_names_of_owner(owner, &versions.new_source);
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
-        let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
-        if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines)
-            || expected_moves_with_owner(&file.source, &named.names, &named.expected)
+        if owner_call_left_unread(
+            &file.source,
+            &named.names,
+            &reads(&file.observed, &named.lines),
+        ) || expected_moves_with_owner(&file.source, &named.names, &named.expected)
         {
             return None;
         }
     }
-    let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+    let judged: Vec<(PathBuf, Vec<(String, Option<u32>)>)> = files
+        .iter()
+        .map(|file| {
+            let observed = file.observed.iter();
+            (
+                file.path.clone(),
+                observed.map(|o| (o.text.clone(), o.start)).collect(),
+            )
+        })
+        .collect();
     let unseen = change_is_unseen(versions, files)?;
-    let judged: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
+        .iter()
+        .zip(&mentions)
+        .map(|((path, observed), named)| {
+            let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
+            (path.as_path(), places(observed, &named.lines))
+        })
+        .collect();
     if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources)) {
         return None;
     }
@@ -167,6 +183,24 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
         owner.name
     ))
+}
+
+fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {
+    places(observed.iter().map(|o| (o.text.as_str(), o.start)), lines)
+}
+
+fn places<'a>(
+    observed: impl Iterator<Item = (&'a str, Option<u32>)>,
+    lines: &[usize],
+) -> Vec<Read<'a>> {
+    observed
+        .zip(lines)
+        .map(|((text, start), &line)| Read {
+            text,
+            start: start.map(|start| start as usize),
+            line,
+        })
+        .collect()
 }
 
 /// The text the analysis read `file` as.
