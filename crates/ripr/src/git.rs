@@ -39,6 +39,19 @@ use crate::process_owner::OwnedProcess;
 /// bound also keeps a Windows timeout from blocking the LSP worker.
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
+/// Deadline for joining a stdout/stderr reader after the direct child wait
+/// ends. A timed-out/killed child still uses [`POST_KILL_DRAIN_GRACE`]; a
+/// child that exited on its own uses whatever remains of the call's overall
+/// deadline so a pipe-inheriting helper cannot block past `RIPR_GIT_TIMEOUT`
+/// (#22079).
+fn pipe_drain_deadline(timed_out: bool, call_deadline: Option<Instant>) -> Option<Instant> {
+    if timed_out {
+        Some(Instant::now() + POST_KILL_DRAIN_GRACE)
+    } else {
+        call_deadline
+    }
+}
+
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
     crate::core_error::GIT_INVOCATION_TIMEOUT_KIND;
@@ -1786,6 +1799,7 @@ fn collect_output_with_optional_deadline_and_limit(
         .take()
         .map(|pipe| spawn_bounded_pipe_reader(pipe, max_output_bytes));
 
+    let call_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child_with_limit(
         &mut child,
         timeout,
@@ -1793,7 +1807,7 @@ fn collect_output_with_optional_deadline_and_limit(
         Some((&stdout_exceeded, max_output_bytes)),
     );
     let timed_out = !matches!(&wait, Ok(ChildWait::Exited(_)));
-    let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+    let drain_deadline = pipe_drain_deadline(timed_out, call_deadline);
     let stdout_result =
         drain_bounded_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
@@ -2170,7 +2184,7 @@ impl CatFileBatch {
         drop(self.stdin);
         let wait = poll_child(&mut self.child, Some(remaining), &self.describe);
         let timed_out = !matches!(&wait, ChildWait::Exited(_));
-        let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+        let drain_deadline = pipe_drain_deadline(timed_out, Some(deadline));
         let stderr = drain_bounded_pipe_reader(
             self.stderr.take(),
             timed_out,
@@ -2422,9 +2436,10 @@ fn collect_output_with_deadline(
     let stdout_reader = child.stdout_pipe().take().map(spawn_pipe_reader);
     let stderr_reader = child.stderr_pipe().take().map(spawn_pipe_reader);
 
+    let call_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child(&mut child, timeout, describe);
     let timed_out = !matches!(&wait, ChildWait::Exited(_));
-    let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+    let drain_deadline = pipe_drain_deadline(timed_out, call_deadline);
     let stdout_result =
         drain_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =

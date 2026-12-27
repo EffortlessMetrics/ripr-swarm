@@ -1625,6 +1625,113 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     Ok(())
 }
 
+/// #22079: when the direct child exits on its own but a background helper still
+/// holds stdout, the collector must not wait on `recv()` past the remaining call
+/// deadline.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut command = Command::new("sh");
+    command.args(["-c", "sleep 60 & exit 0"]);
+    let result = collect_output_with_optional_deadline_and_limit(
+        command,
+        Some(Duration::from_millis(200)),
+        64 * 1024,
+        "stdout-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a pipe-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a pipe that never drains must fail after the remaining deadline".to_string(),
+            );
+        }
+    };
+    let message = err.to_string();
+    if !message.contains("stdout pipe did not drain") {
+        return Err(format!("expected stdout drain refusal, got: {message}"));
+    }
+    Ok(())
+}
+
+/// #22079: same bounded post-exit drain for stderr when the child exited cleanly.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut command = Command::new("sh");
+    command.args(["-c", "sleep 60 1>&2 & exit 0"]);
+    let result = collect_output_with_deadline(
+        command,
+        Some(Duration::from_millis(200)),
+        "stderr-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a stderr-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a stderr pipe that never drains must fail after the remaining deadline"
+                    .to_string(),
+            );
+        }
+    };
+    let message = err.to_string();
+    if !message.contains("stderr pipe did not drain") {
+        return Err(format!("expected stderr drain refusal, got: {message}"));
+    }
+    Ok(())
+}
+
+/// #22079: a fast clean exit with no pipe-holding descendant is unchanged.
+#[cfg(unix)]
+#[test]
+fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf ok"]);
+    let output = collect_output_with_optional_deadline_and_limit(
+        command,
+        Some(Duration::from_millis(300)),
+        64 * 1024,
+        "fast-clean-exit",
+    )?;
+    if started.elapsed() > Duration::from_secs(1) {
+        return Err(format!(
+            "fast clean exit should return promptly, took {:?}",
+            started.elapsed()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!("expected success status, got {}", output.status));
+    }
+    if output.stdout != b"ok" {
+        return Err(format!("unexpected stdout: {:?}", output.stdout));
+    }
+    Ok(())
+}
+
 #[test]
 fn zero_deadline_errors_before_spawning() -> Result<(), String> {
     if reexec_harness() {

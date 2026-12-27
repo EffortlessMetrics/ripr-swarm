@@ -1,0 +1,13 @@
+# #22079: after a normal Git exit, post-exit pipe draining respects the
+# remaining call deadline so a pipe-holding helper cannot ignore
+# RIPR_GIT_TIMEOUT.
+[[extend]]
+id = "RIPR-SPEC-0084"
+tests = [
+  "crates/ripr/src/git/tests.rs::clean_exit_with_stdout_holding_descendant_respects_remaining_deadline",
+  "crates/ripr/src/git/tests.rs::clean_exit_with_stderr_holding_descendant_respects_remaining_deadline",
+  "crates/ripr/src/git/tests.rs::clean_fast_exit_with_deadline_still_collects_output",
+]
+code = [
+  "crates/ripr/src/git.rs",
+]
