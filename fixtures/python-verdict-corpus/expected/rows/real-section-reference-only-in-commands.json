@@ -2,7 +2,7 @@
   "case_id": "real-section-reference-only-in-commands",
   "subject_id": "authored-py-real-section-reference",
   "origin": "authored",
-  "anchor": "settings_refs/replace.py:26",
+  "anchor": "settings_refs/replace.py:23",
   "behavior_family": "boundary_predicate",
   "test_shape": "pytest_fixture_indirect_owner",
   "hard_case": true,
@@ -17,7 +17,7 @@
   "stop_reasons": [],
   "outcome": "abstained",
   "contradictions": [],
-  "findings_scored": 7,
+  "findings_scored": 2,
   "findings_contradicted": 0,
   "contradiction_counts": {}
 }
