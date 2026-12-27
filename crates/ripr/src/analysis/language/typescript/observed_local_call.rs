@@ -180,24 +180,19 @@ pub(super) fn second_checks(
         for index in indexes {
             let (test, assertion) = checks[index];
             let body = &test.body_text;
-            match assertion.observed_start {
-                Some(at) => {
-                    if hooks
-                        || ["return", "assertions", "plan"]
-                            .iter()
-                            .any(|w| body.contains(w))
-                    {
-                        open.push((index, at));
-                    }
-                }
-                // A check that stands for a table row has no place of its own.
-                None => {
-                    if body.contains("assertions")
-                        && ts_mask_literals_and_comments(body).contains("expect.assertions(")
-                    {
-                        found.push((index, "counted"));
-                    }
-                }
+            let at = assertion.observed_start;
+            // The body may come from a function of another place in the file.
+            if at.is_none()
+                && body.contains("assertions")
+                && ts_mask_literals_and_comments(body).contains("expect.assertions(")
+            {
+                found.push((index, "counted"));
+            } else if hooks
+                || ["return", "assertions", "plan"]
+                    .iter()
+                    .any(|w| body.contains(w))
+            {
+                open.push((index, at, test.evidence_line(assertion)));
             }
         }
         // One parse of the file answers for all of its tests.
@@ -208,15 +203,32 @@ pub(super) fn second_checks(
                 let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
                 let mut counts = Counts::default();
                 counts.visit_program(&parsed.program);
+                let reason = |at: u32| {
+                    let mut place = Place {
+                        at,
+                        returned: false,
+                        root: None,
+                    };
+                    place.visit_program(&parsed.program);
+                    counts.reason(&place)
+                };
                 open.into_iter()
-                    .filter_map(|(index, at)| {
-                        let mut place = Place {
-                            at,
-                            returned: false,
-                            root: None,
+                    .filter_map(|(index, at, line)| {
+                        // A table row, and a check behind text that the test
+                        // reader rewrote, know only their line.
+                        let reason = match at {
+                            Some(at) => reason(at),
+                            None => {
+                                let start = line_start(source, line)?;
+                                let end = line_start(source, line + 1).unwrap_or(source.len());
+                                counts
+                                    .checked
+                                    .iter()
+                                    .filter(|at| (start..end).contains(&(**at as usize)))
+                                    .find_map(|at| reason(*at))
+                            }
                         };
-                        place.visit_program(&parsed.program);
-                        Some((index, counts.reason(&place)?))
+                        Some((index, reason?))
                     })
                     .collect::<Vec<_>>()
             });
@@ -224,6 +236,14 @@ pub(super) fn second_checks(
         }
     }
     found
+}
+
+/// Where the one-based `line` starts.
+fn line_start(source: &str, line: usize) -> Option<usize> {
+    match line.checked_sub(2) {
+        Some(breaks) => source.match_indices('\n').nth(breaks).map(|(at, _)| at + 1),
+        None => Some(0),
+    }
 }
 
 /// The calls of one file that state a number of assertions.
@@ -238,6 +258,8 @@ struct Counts<'a> {
     /// What a `beforeEach` runs, with the function around the hook.
     hooks: Vec<(Option<Span>, Hook<'a>)>,
     named: Vec<(&'a str, Span)>,
+    /// Where the first argument of each call starts.
+    checked: Vec<u32>,
 }
 
 enum Hook<'a> {
@@ -300,35 +322,34 @@ impl<'a> Visit<'a> for Counts<'a> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let first = call.arguments.first();
+        self.checked
+            .extend(first.map(|argument| argument.span().start));
         let callee = call.callee.get_inner_expression();
-        match callee {
-            Expression::StaticMemberExpression(access) => {
-                if let Some(function) = self.functions.last() {
-                    match access.property.name.as_str() {
-                        "assertions" if last_name(&access.object) == Some("expect") => {
-                            self.expected.push(*function);
-                        }
-                        "plan" => {
-                            if let Expression::Identifier(id) = access.object.get_inner_expression()
-                            {
-                                self.planned.push((*function, id.name.as_str()));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Expression::Identifier(id) if id.name == "beforeEach" => {
-                let hook = call.arguments.first().and_then(|argument| {
-                    match argument.as_expression()?.get_inner_expression() {
+        if last_name(callee) == Some("beforeEach") {
+            let hook =
+                first.and_then(
+                    |argument| match argument.as_expression()?.get_inner_expression() {
                         Expression::Identifier(id) => Some(Hook::Named(id.name.as_str())),
                         inline => Some(Hook::Inline(inline.span())),
+                    },
+                );
+            self.hooks
+                .extend(hook.map(|hook| (self.functions.last().copied(), hook)));
+        } else if let Expression::StaticMemberExpression(access) = callee
+            && let Some(function) = self.functions.last()
+        {
+            match access.property.name.as_str() {
+                "assertions" if last_name(&access.object) == Some("expect") => {
+                    self.expected.push(*function);
+                }
+                "plan" => {
+                    if let Expression::Identifier(id) = access.object.get_inner_expression() {
+                        self.planned.push((*function, id.name.as_str()));
                     }
-                });
-                self.hooks
-                    .extend(hook.map(|hook| (self.functions.last().copied(), hook)));
+                }
+                _ => {}
             }
-            _ => {}
         }
         walk::walk_call_expression(self, call);
     }
