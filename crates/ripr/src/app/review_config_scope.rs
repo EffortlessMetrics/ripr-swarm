@@ -36,21 +36,19 @@ pub(crate) fn diff_scoped_review_exclusions(
         .filter(|path| generated.is_configured_pattern_exclusion(path))
         .cloned()
         .collect::<Vec<PathBuf>>();
-    let linguist = with_attributes_from_head(from_head, || {
-        partition_linguist_marked(
-            root,
-            materially_changed.clone(),
-            git_timeout,
-        )
+    let linguist = with_attributes_from_head(from_head, move || {
+        partition_linguist_marked(root, materially_changed, git_timeout)
     })?;
     let linguist_excluded = linguist
         .exclusions
         .iter()
         .map(|(path, _)| PathBuf::from(path))
         .collect::<Vec<PathBuf>>();
-    let mut judgment_excluded_paths = BTreeSet::new();
-    judgment_excluded_paths.extend(config_excluded.iter().cloned());
-    judgment_excluded_paths.extend(linguist_excluded.iter().cloned());
+    let judgment_excluded_paths: BTreeSet<PathBuf> = config_excluded
+        .iter()
+        .cloned()
+        .chain(linguist_excluded.iter().cloned())
+        .collect();
     Ok(DiffScopedReviewExclusions {
         scope: ReviewConfigScope {
             excluded_files: display_paths(&config_excluded),
