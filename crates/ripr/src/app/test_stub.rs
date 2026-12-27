@@ -2498,13 +2498,18 @@ pub(crate) fn suggested_new_test_run_command(
         return format!("cargo test {filter}");
     }
     let Some(manifest) = package_manifest_for_file(root, file_path).filter(|path| {
-        path.components()
-            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        path.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
     }) else {
         return format!("cargo test {filter}");
     };
     let manifest_text = manifest.to_string_lossy().replace('\\', "/");
-    let manifest_arg = shell_arg(&manifest_text);
+    let manifest_display = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
+    let manifest_arg = shell_arg(manifest_display);
     let package = package_outside_default_members(root, &manifest);
     let select = package
         .map(|name| format!(" -p {}", shell_arg(&name)))

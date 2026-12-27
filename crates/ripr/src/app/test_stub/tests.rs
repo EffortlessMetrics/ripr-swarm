@@ -2236,7 +2236,7 @@ fn suggested_new_test_run_command_selects_the_owning_package() -> Result<(), Str
         let path = root_path.join(rel);
         std::fs::create_dir_all(path.parent().ok_or("manifest parent")?)
             .map_err(|err| format!("create parent: {err}"))?;
-        let name = rel.replace('/', "_").replace('.', "_");
+        let name = rel.replace(['/', '.'], "_");
         std::fs::write(
             &path,
             format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
@@ -2251,6 +2251,10 @@ fn suggested_new_test_run_command_selects_the_owning_package() -> Result<(), Str
         ),
         (
             "./tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "././tests/t.rs",
             "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
         ),
         (
