@@ -1427,6 +1427,32 @@ appended item's identical closer as context. All of the following must hold:
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
 
+Before probes are seeded, `check` also re-pairs the unchanged end of an edited
+function (#21997). When code is appended after the function, Git may match the
+function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
+end of the appended code, and report the function's own end as added. The match
+is swapped, so the end reads as unchanged and the appended lines as added, when
+all of the following hold:
+
+- below the last unchanged line above the function's end, the first old line
+  that Git matched further down starts the rest of the same old function. The
+  same function means that the unchanged line above is inside it on both sides,
+  or that the two have one name;
+- every old line from there to the old function's end is unchanged text, and the
+  new function ends with exactly those lines;
+- both files parse, and the old file can be rebuilt from the diff.
+
+The result is a diff of the same two files with as many added and removed lines
+as Git's. No line is dropped: an appended production function's own end is
+probed as new code. When a statement was deleted just before the end and the
+appended test repeats it, Git shows no removed line, so the second condition
+fails and the function's end keeps its probe as the only sign of the deletion.
+
+A removed line inside a function whose last line is unchanged is never read as
+replaced by an added line below that last line. A value deleted at the end of
+one function therefore keeps its probe when the next function uses the same
+name (`self`).
+
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header
 (`impl<Item, const N: usize> Drop` before `for Holder<Item, N>` and `{` on later

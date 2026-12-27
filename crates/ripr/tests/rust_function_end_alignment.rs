@@ -1,0 +1,254 @@
+//! #21997 (RIPR-SPEC-0001): code appended after an edited function can take
+//! the function's unchanged end (`}`, `Ok(())`) as its own in Git's diff. The
+//! edit then reports what it reports without the appended code. Each case is
+//! a real Git commit pair read through `check_workspace`.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .map_err(|error| format!("git {args:?} did not start: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+struct Checked {
+    /// The (new-side line, expression) of every finding, in order.
+    probes: Vec<(usize, String)>,
+    /// The new-side numbers of the lines Git reports as added.
+    added: Vec<usize>,
+}
+
+/// The findings for the commit that turns `before` into `after`.
+fn checked(before: &str, after: &str) -> Result<Checked, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-function-end-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        )),
+    };
+    let root = &repo.root;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
+    };
+    // `create_dir` refuses a path that already exists, so a directory or
+    // link someone else placed under the shared temp dir is never written.
+    std::fs::create_dir_all(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    std::fs::create_dir(root).map_err(|error| format!("create {}: {error}", root.display()))?;
+    std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"function-end\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", before)?;
+    git(root, &["init", "-q"])?;
+    git(root, &["config", "core.autocrlf", "false"])?;
+    git(root, &["add", "."])?;
+    git(root, &["commit", "-q", "-m", "before"])?;
+    write("src/lib.rs", after)?;
+    git(root, &["commit", "-q", "-a", "-m", "after"])?;
+    let patch = git(root, &["diff", "-U99999", "HEAD~1", "HEAD"])?;
+    let mut line = 0;
+    let mut added = Vec::new();
+    for text in patch.lines().skip_while(|text| !text.starts_with("@@")) {
+        if text.starts_with('+') || text.starts_with(' ') {
+            line += 1;
+        }
+        if text.starts_with('+') {
+            added.push(line);
+        }
+    }
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        base: Some("HEAD~1".to_string()),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        ..CheckInput::default()
+    })?;
+    let mut probes = output
+        .findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.probe.location.line,
+                finding.probe.expression.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    probes.sort();
+    Ok(Checked { probes, added })
+}
+
+const METHOD: &str = "pub struct V(pub u64);\nimpl V {\n    pub fn scaled(&self) -> u64 {\n        self.0 * 2\n    }\n}\n";
+const FREE: &str = "pub fn twice(x: u64) -> u64 {\n    x * 2\n}\n";
+const RESULT: &str = "pub struct P(pub u64);\nimpl P {\n    pub fn set(&mut self, x: u64) -> Result<(), String> {\n        self.0 = x + 2;\n        Ok(())\n    }\n}\n";
+
+fn edited(before: &str) -> String {
+    before
+        .replace("* 2", "* 3")
+        .replace("+ 2", "+ 3")
+        .replace("+= 2", "+= 3")
+}
+
+/// `before` edited alone, and edited with `appended` after it, report the
+/// same findings. `end` is a line of the function's own end that Git must
+/// report as added, so each case keeps reproducing the fault.
+fn assert_append_adds_nothing(before: &str, appended: &str, end: usize) -> Result<(), String> {
+    let after = edited(before);
+    let alone = checked(before, &after)?;
+    let with = checked(before, &format!("{after}{appended}"))?;
+    if !with.added.contains(&end) {
+        return Err(format!("git did not report line {end}: {:?}", with.added));
+    }
+    if alone.probes.is_empty() || alone.probes != with.probes {
+        return Err(format!(
+            "edited alone {:?}, with appended code {:?}",
+            alone.probes, with.probes
+        ));
+    }
+    Ok(())
+}
+
+/// The issue's shape, and the same with a blank line and a helper.
+#[test]
+fn a_test_module_after_an_edited_method_adds_no_finding() -> Result<(), String> {
+    let module = "#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn scales() {\n        let v = V(2);\n        let got = v.scaled();\n        assert_eq!(got, 6);\n    }\n}\n";
+    assert_append_adds_nothing(METHOD, module, 5)?;
+    assert_append_adds_nothing(METHOD, &format!("\n{module}"), 5)?;
+    let helper = module.replace(
+        "    #[test]",
+        "    fn make() -> V {\n        V(2)\n    }\n    #[test]",
+    );
+    assert_append_adds_nothing(METHOD, &helper, 5)
+}
+
+/// The free function's old line `x * 2` was also reported beside its edit.
+#[test]
+fn a_test_after_an_edited_free_function_adds_no_finding() -> Result<(), String> {
+    let test = "\n#[test]\nfn doubles() {\n    let got = twice(2);\n    assert_eq!(got, 6);\n}\n";
+    assert_append_adds_nothing(FREE, test, 3)?;
+    let module = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn doubles() {\n        assert_eq!(twice(2), 6);\n    }\n}\n";
+    assert_append_adds_nothing(FREE, module, 3)
+}
+
+/// A test that returns a `Result` also ends with `Ok(())`.
+#[test]
+fn an_unchanged_ok_tail_is_not_a_changed_return() -> Result<(), String> {
+    let module = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn sets() -> Result<(), String> {\n        let mut p = P(0);\n        p.set(1)?;\n        assert_eq!(p.0, 4);\n        Ok(())\n    }\n}\n";
+    assert_append_adds_nothing(RESULT, module, 5)
+}
+
+/// Git spells the carriage return of a CRLF file in its added lines.
+#[test]
+fn a_crlf_file_reads_the_same() -> Result<(), String> {
+    let module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn scales() {\n        assert_eq!(super::V(2).scaled(), 6);\n    }\n}\n";
+    assert_append_adds_nothing(
+        &METHOD.replace('\n', "\r\n"),
+        &module.replace('\n', "\r\n"),
+        5,
+    )
+}
+
+/// The appended function's end is the new code, so its `Ok(())` is reported
+/// in place of the edited function's.
+#[test]
+fn an_appended_production_function_keeps_its_own_end() -> Result<(), String> {
+    let before = "pub fn a(x: &mut u64) -> Result<(), String> {\n    *x += 2;\n    Ok(())\n}\n";
+    let after = format!(
+        "{}\npub fn b(x: &mut u64) -> Result<(), String> {{\n    *x -= 1;\n    Ok(())\n}}\n",
+        edited(before)
+    );
+    let found = checked(before, &after)?;
+    let lines = found
+        .probes
+        .iter()
+        .map(|(line, _)| *line)
+        .collect::<Vec<_>>();
+    if !found.added.contains(&3) || lines != [2, 7, 8] {
+        return Err(format!(
+            "added {:?}, probes {:?}",
+            found.added, found.probes
+        ));
+    }
+    Ok(())
+}
+
+fn assert_reports(before: &str, after: &str, line: usize) -> Result<(), String> {
+    let found = checked(before, after)?;
+    if found.probes.iter().any(|(probed, _)| *probed == line) {
+        return Ok(());
+    }
+    Err(format!("line {line} is not reported: {:?}", found.probes))
+}
+
+/// Control: `log();` was deleted from `go`, and Git matches the old one with
+/// the test's own `log();`. No removed line shows the deletion, so the added
+/// end of `go` is the only sign of it.
+#[test]
+fn a_deleted_statement_the_test_repeats_is_still_reported() -> Result<(), String> {
+    let before = "fn log() {}\npub fn go(x: &mut u64) {\n    *x += 1;\n    log();\n}\n";
+    let after = "fn log() {}\npub fn go(x: &mut u64) {\n    *x += 1;\n}\n\n#[test]\nfn t() {\n    let mut a = 1;\n    go(&mut a);\n    log();\n}\n";
+    assert_reports(before, after, 4)
+}
+
+/// Control: a value deleted at the end of a method, with new code after it
+/// that shares a word with it (`self`).
+#[test]
+fn a_deleted_last_value_is_still_reported() -> Result<(), String> {
+    let before = "#[derive(Copy)]\npub struct V(pub u64);\nimpl Clone for V {\n    fn clone(&self) -> Self {\n        *self\n    }\n}\n";
+    let after = format!(
+        "{}\npub struct W(pub u64);\nimpl W {{\n    pub fn zero(&self) -> bool {{\n        match self.0 {{\n            0 => true,\n            _ => false,\n        }}\n    }}\n}}\n",
+        before.replace("        *self\n", "")
+    );
+    let found = checked(before, &after)?;
+    if !found.added.contains(&5) || !found.probes.contains(&(5, "*self".to_string())) {
+        return Err(format!(
+            "added {:?}, probes {:?}",
+            found.added, found.probes
+        ));
+    }
+    Ok(())
+}
+
+/// Control: a brace that moved existing code into a branch.
+#[test]
+fn a_moved_branch_end_is_still_reported() -> Result<(), String> {
+    let before = "fn b() {}\nfn c() {}\npub fn g(a: bool) {\nif a {\nb();\n}\nc();\n}\n";
+    let after = "fn b() {}\nfn c() {}\npub fn g(a: bool) {\nif a {\nb();\nc();\n}\n}\n#[test]\nfn t() {\ng(true);\n}\n";
+    assert_reports(before, after, 8)?;
+    let before =
+        "pub fn g(a: bool, n: &mut u8) {\n    if a {\n        *n += 1;\n    }\n    *n += 2;\n}\n";
+    let after = "pub fn g(a: bool, n: &mut u8) {\n    if a {\n        *n += 1;\n    } else {\n    *n += 2;\n    }\n}\n#[test]\nfn t() {\n    let mut n = 0;\n    if n == 0 {\n        g(true, &mut n);\n    }\n}\n";
+    assert_reports(before, after, 4)?;
+    assert_reports(before, after, 6)
+}
