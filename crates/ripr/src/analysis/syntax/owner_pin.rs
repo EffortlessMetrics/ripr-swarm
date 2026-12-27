@@ -1326,7 +1326,7 @@ fn macro_binding_ambiguities(
 ) -> Vec<(String, MacroBindingSite)> {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        &|root| names_workspace_package(packages, root),
         trusted,
         allowed_empty,
         module_resolved,
@@ -1386,7 +1386,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            &|root| names_workspace_package(packages, root),
             &ScanNames {
                 trusted: names,
                 known,
@@ -1420,9 +1420,31 @@ pub(crate) fn trusted_macro_binding_site_sets(
     module_resolved: &dyn Fn(usize, &str) -> bool,
     drop_in_verified: &dyn Fn(&str) -> bool,
 ) -> (NamedMacroSites, NamedMacroSites) {
+    trusted_macro_binding_site_sets_asking(
+        source,
+        &|root| names_workspace_package(packages, root),
+        trusted,
+        singleton_names,
+        module_resolved,
+        drop_in_verified,
+    )
+}
+
+/// [`trusted_macro_binding_site_sets`] with the workspace's packages behind a
+/// question, so a stored scan can record which roots it asked about instead
+/// of depending on the whole package list (#13738). `names_package` answers
+/// as [`names_workspace_package`] does, the only way the scan reads them.
+pub(crate) fn trusted_macro_binding_site_sets_asking(
+    source: &str,
+    names_package: &dyn Fn(&str) -> bool,
+    trusted: &[&str],
+    singleton_names: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> (NamedMacroSites, NamedMacroSites) {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        names_package,
         trusted,
         &BTreeSet::new(),
         module_resolved,
@@ -1433,7 +1455,7 @@ pub(crate) fn trusted_macro_binding_site_sets(
 
 fn macro_binding_ambiguity_sets(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     trusted: &[&str],
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1466,7 +1488,7 @@ fn macro_binding_ambiguity_sets(
     };
     let tree = parse.tree();
     let binding_free = BindingFreeFileIndex::collect(tree.syntax());
-    let inline_globs = RootInlineGlobIndex::collect(tree.syntax(), packages);
+    let inline_globs = RootInlineGlobIndex::collect(tree.syntax());
     let indexes = MacroBindingTreeIndexes {
         binding_free: &binding_free,
         inline_globs: &inline_globs,
@@ -1474,7 +1496,7 @@ fn macro_binding_ambiguity_sets(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            names_package,
             &ScanNames {
                 trusted: names,
                 known,
@@ -1607,7 +1629,7 @@ pub(crate) fn take_logging_root_checks() -> usize {
 /// before its first `_`: a matching package name must carry exactly those
 /// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
 /// per ask cost one allocation per package per `use` item per scan.
-fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+pub(crate) fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
     // A normalized package name holds no `-`, so a root spelling one never
     // matches.
     if root.contains('-') {
@@ -1631,7 +1653,7 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
 
 fn macro_binding_sites_in_tree(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     names: &ScanNames<'_>,
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1683,7 +1705,6 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
-    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
@@ -2373,7 +2394,7 @@ fn macro_binding_sites_in_tree(
                 if item.star_token().is_some()
                     && !own
                     && (glob_is_root_sibling_module(&import, &item, root)
-                        || inline_globs.permits(&import, &item, root))
+                        || inline_globs.permits(&import, &item, root, names_package))
                 {
                     continue;
                 }
@@ -2670,7 +2691,6 @@ struct RootInlineGlobIndex {
     root_names: BTreeMap<String, usize>,
     use_mentions: BTreeMap<String, usize>,
     exact_globs: BTreeMap<String, usize>,
-    packages: BTreeSet<String>,
     globally_safe: bool,
 }
 
@@ -2680,11 +2700,10 @@ thread_local! {
 }
 
 impl RootInlineGlobIndex {
-    fn collect(file: &SyntaxNode, packages: &BTreeSet<String>) -> Self {
+    fn collect(file: &SyntaxNode) -> Self {
         #[cfg(test)]
         ROOT_INLINE_GLOB_INDEX_COUNT.with(|count| count.set(count.get() + 1));
         let mut result = Self {
-            packages: packages.iter().map(|name| name.replace('-', "_")).collect(),
             globally_safe: true,
             ..Self::default()
         };
@@ -2774,10 +2793,18 @@ impl RootInlineGlobIndex {
     }
 
     /// Suppress only this exact file-root glob; every other ambiguity remains.
-    fn permits(&self, import: &ast::Use, item: &ast::UseTree, root: &str) -> bool {
+    /// `names_package` is asked here, not read into the index, so a stored
+    /// scan records the root it depends on (#13738).
+    fn permits(
+        &self,
+        import: &ast::Use,
+        item: &ast::UseTree,
+        root: &str,
+        names_package: &dyn Fn(&str) -> bool,
+    ) -> bool {
         if !self.globally_safe
             || root.is_empty()
-            || self.packages.contains(root)
+            || names_package(root)
             || self.root_names.get(root) != Some(&1)
             || !self.safe_modules.contains(root)
             || self.use_mentions.get(root) != self.exact_globs.get(root)

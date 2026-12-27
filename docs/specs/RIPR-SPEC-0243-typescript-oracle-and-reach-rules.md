@@ -2012,6 +2012,29 @@ Candidates come from the first non-empty tier:
    read by their own pass and later ones are not named. On knitwork's
    `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
    all of which the tests let through, and on no mutant the tests caught.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, the rule for a
+   returned literal that every assertion already expects (#18936), and every
+   rule that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). A constant has readers
+   and no callers: `expect(GREETING).toBe('hi')` after an edit to `'hi'` keeps
+   its gap and the remedy that names the value. An owner past the
+   fan-in cap reads the same way, because the tests of its callers were not
+   looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -2085,6 +2108,23 @@ Candidates come from the first non-empty tier:
    moves 296 caught mutants and 49 missed ones from `no_static_path` to
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
+
+   For `export const pattern = factory(callback)` with a same-module factory
+   and callback, a test can pass the imported product by reference (#18334).
+   A synchronous factory with one parameter and a single return can return
+   the callback itself, or a pattern object whose code calls the parameter.
+   Either product can occupy the first pattern of
+   `match(input).with(pattern, handler)` on an unshadowed workspace import
+   of `match`, including its explicit type arguments. Only the returned
+   callback can occupy the first argument of a supported synchronous array
+   callback method. These relations keep the `static_unknown` ceiling. Named imports, aliases and resolved namespace
+   members retain their import identity. Rebinding, a mocked module or a
+   replaced participant withholds the path. Comparing the predicate's
+   identity, using it as an array search value, or supplying a method's
+   `thisArg` supplies no callback edge. A factory nested inside another
+   initializer call requires separate evidence that the wrapper preserves
+   the callback product.
+
    **Exported object properties (#18333).** A function value stored as a
    property of an exported `const` object literal (`export const util = {
    dbl: (n) => twice(n), inc(n) { return bump(n) } }`, arrow, function
@@ -5776,6 +5816,19 @@ keys); do not take the next number.
   `typescript_for_of_filled_const_argument` and
   `typescript_braceless_if_for_of_empty_argument` /
   `typescript_braceless_if_for_of_filled_argument`.
+- #20152 string-method guard: the #8569 reader evaluates
+  `name.startsWith("x")`, `name.endsWith("x")` and `name.includes("x")` when
+  `name` holds a string literal for the call and the one argument is a string
+  literal, so a guard such as `if (input.startsWith("data:"))` that no tested
+  string passes reads `reachable_unrevealed`. A position argument, a
+  non-literal needle or argument, `?.`, a chained or member receiver, a regex,
+  a user function, a rewritten parameter and any condition holding `?` are not
+  read and keep the verdict. Pinned by
+  `a_string_test_on_a_literal_argument_is_read`,
+  `a_string_test_on_a_rewritten_parameter_is_not_read` and
+  `a_string_prefix_guard_is_read_against_the_tested_strings`; fixtures
+  `typescript_string_prefix_guard_unentered` (honesty-corpus case) and
+  `typescript_string_prefix_guard_entered`.
 - #17978: the rule requires that the owner's module names the owner once and
   that every mention of it in a test is a call. An owner that shares its name
   with a property (`price(item)` typed `item: { price: number }` that returns
