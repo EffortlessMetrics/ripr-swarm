@@ -38,12 +38,12 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: incomplete_repair_packet
+  category: missing_target_shape
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
-  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/useLock.ts:8 (typescript_preview_probe) source=probe:src_useLock.ts:typescript_preview:8d00fa63 owner=useLock
 
 Static exposure
@@ -61,7 +61,6 @@ Evidence
 
 Weakness
   - The changed call in `useLock` only updates `locked`, which `useLock` exposes only through `locked`, and no related test with an exact assertion reads `locked`. Those assertions pass on both versions. Assert `locked` on the result
-  - missing discriminator call setLocked includes true: changed TypeScript call side effect at line 8 lacks a concrete preview discriminator
 
 Next step
   Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
@@ -70,4 +69,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_returned_member_unread/input --diff <cwd>/fixtures/typescript_returned_member_unread/diff.patch --mode fast probe:src_useLock.ts:typescript_preview:8d00fa63
   ripr context --root <cwd>/fixtures/typescript_returned_member_unread/input --diff <cwd>/fixtures/typescript_returned_member_unread/diff.patch --mode fast --at probe:src_useLock.ts:typescript_preview:8d00fa63
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
