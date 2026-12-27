@@ -819,6 +819,10 @@ pub(super) struct PythonTestRebinding {
     /// The module's bindings cannot be enumerated (a star import, a dynamic
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
+    /// Names the code of the test's own file outside its tests may replace
+    /// (#22176, `bound_receiver_guard/replacing_setup.rs`).
+    #[serde(default)]
+    pub(super) setup_replacements: Arc<super::bound_receiver_guard::SetupReplacements>,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
     /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
@@ -859,10 +863,6 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
-    /// Names the code of the test's own file outside its tests may replace
-    /// (#22176, `bound_receiver_guard/replacing_setup.rs`).
-    #[serde(default)]
-    pub(super) setup_replacements: Arc<super::bound_receiver_guard::SetupReplacements>,
     /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
     // Always recomputed from the workspace after loading per-file facts.
     #[serde(skip)]
@@ -989,6 +989,7 @@ pub(super) fn python_test_rebinding(
         module_bound: Arc::default(),
         noncallable_literals: Arc::default(),
         module_opaque: false,
+        setup_replacements: Arc::default(),
         attributes: Arc::default(),
         edited_in_diff: false,
         implicit_reach: false,
@@ -996,7 +997,6 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
-        setup_replacements: Arc::default(),
         builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
