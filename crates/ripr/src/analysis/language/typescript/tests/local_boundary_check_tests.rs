@@ -19,7 +19,13 @@ fn run(label: &str, signature: &str, body: &str, tests: &str) -> Result<Finding,
         "{signature} {{\n  {body}\n{NEW}\n    return \"in\";\n  }}\n  return \"out\";\n}}\n"
     );
     ts_write_file(&root.join("src/f.ts"), &source)?;
-    ts_write_file(&root.join("test/f.test.ts"), &format!("{HEAD}{tests}"))?;
+    // A row that writes its own imports stands alone.
+    let head = if tests.starts_with("import") {
+        ""
+    } else {
+        HEAD
+    };
+    ts_write_file(&root.join("test/f.test.ts"), &format!("{head}{tests}"))?;
     let line = 3;
     let changed_line = |text: &str| crate::analysis::diff::ChangedLine {
         line,
@@ -90,6 +96,16 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
                 LITERAL.replace("toBe(\"in\")", "toBeTruthy()")
             ),
             None,
+        ),
+        // The bare name is another module's function; the alias is the owner.
+        (
+            "rival-import",
+            format!(
+                "import {{ expect, test }} from \"vitest\";\nimport {{ f as real }} from \"../src/f\";\nimport {{ f }} from \"./other\";\n{}{LITERAL}{}",
+                SPREAD.replace("f(...", "real(..."),
+                LITERAL.replace("expect(f(", "expect(real(")
+            ),
+            Some("1 at test/f.test.ts:13"),
         ),
         (
             "other-callee",

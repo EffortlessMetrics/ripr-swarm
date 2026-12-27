@@ -8794,7 +8794,14 @@ fn ts_readable_exact_checks(
         {
             continue;
         }
-        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        // `import { f as real } from owner` beside `import { f } from other`:
+        // the bare name is another function's.
+        let bare_is_unrelated =
+            owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root);
+        let names: Vec<&str> = ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+            .into_iter()
+            .filter(|name| !(bare_is_unrelated && *name == owner.name.as_str()))
+            .collect();
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
         for assertion in &test.assertions {
