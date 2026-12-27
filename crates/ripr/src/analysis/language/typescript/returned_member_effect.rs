@@ -46,8 +46,8 @@ use super::types::TypeScriptImport;
 
 mod later_read;
 
-pub(crate) use later_read::{LaterRead, names_owner_outside_tests};
-use later_read::{MemberUse, VueNames};
+use later_read::MemberUse;
+pub(crate) use later_read::{LaterRead, later_read_scope, names_owner_outside_tests};
 
 /// Methods that change their receiver and nothing else.
 const RECEIVER_MUTATORS: &[&str] = &[
@@ -232,19 +232,6 @@ fn read_effect_scopes(owner: OwnerPlace<'_>, change: ChangedText<'_>) -> Option<
         }),
     };
     let write = written_name(owner.file, change);
-    let written_ref = later_read::written_ref(owner.file, change);
-    let line_length = if deleted {
-        0
-    } else {
-        u32::try_from(owner.source.get(line_start..)?.lines().next()?.len()).ok()?
-    };
-    let vue = VueNames {
-        unclaimed: owner.imports.iter().all(|import| {
-            VUE_SOURCES.contains(&import.source.as_str())
-                && import.imported.as_deref() == Some(import.local.as_str())
-                || !["ref", "shallowRef", "computed"].contains(&import.local.as_str())
-        }),
-    };
     parse_on_worker(owner.file, owner.source, move |file, source, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
@@ -260,16 +247,8 @@ fn read_effect_scopes(owner: OwnerPlace<'_>, change: ChangedText<'_>) -> Option<
         let value = write
             .as_ref()
             .and_then(|write| returned_value(owner, write, react));
-        let later = written_ref.as_ref().and_then(|target| {
-            // A top-level declaration of the file may be its own `ref`.
-            let mut declared = TopLevelNames::default();
-            declared.visit_program(&parsed.program);
-            (!declared.shadows_vue)
-                .then(|| later_read::later_read(owner, place, line_length, target, vue))
-                .flatten()
-        });
         Some(
-            [teardown, returned_closure(body, place), value, later]
+            [teardown, returned_closure(body, place), value]
                 .into_iter()
                 .flatten()
                 .collect(),
@@ -277,20 +256,6 @@ fn read_effect_scopes(owner: OwnerPlace<'_>, change: ChangedText<'_>) -> Option<
     })
     .ok()
     .flatten()
-}
-
-/// Whether the file declares a function or variable with a Vue name.
-#[derive(Default)]
-struct TopLevelNames {
-    shadows_vue: bool,
-}
-
-impl<'a> Visit<'a> for TopLevelNames {
-    fn visit_import_declaration(&mut self, _import: &oxc_ast::ast::ImportDeclaration<'a>) {}
-
-    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
-        self.shadows_vue |= matches!(name.name.as_str(), "ref" | "shallowRef" | "computed");
-    }
 }
 
 /// Whether a test file may observe a component's teardown: it holds a toggle

@@ -11544,6 +11544,32 @@ pub(crate) struct OwnerLineContext<'a> {
     /// reaches the owner; a `no_static_path` finding becomes unknown and names
     /// it.
     pub(crate) unrecognized_runner: Option<String>,
+    /// #21299: the old side of the file and what else runs the owner, for an
+    /// owner in a file whose diff touches a `.value`.
+    pub(crate) ref_write: Option<RefWriteFacts>,
+}
+
+/// What a claim about a Vue ref write needs beyond the owner's current source
+/// (#21299).
+#[derive(Clone, Debug)]
+pub(crate) struct RefWriteFacts {
+    /// The file before the edit; `None` when it cannot be rebuilt.
+    pub(crate) old_source: Option<String>,
+    pub(crate) removed_lines: Vec<crate::analysis::diff::ChangedLine>,
+    /// A test ripr relates to no assertion on the owner still loads it.
+    pub(crate) runs_in_other_tests: bool,
+}
+
+impl RefWriteFacts {
+    /// The one removed line that reads `text`, by its number in the old file.
+    /// `at` is its place in the current file, for a line nothing replaced.
+    fn old_line(&self, text: &str, at: Option<usize>) -> Option<usize> {
+        let mut found = self.removed_lines.iter().filter(|removed| {
+            removed.text.trim() == text.trim() && at.is_none_or(|at| removed.new_side_line == at)
+        });
+        let line = found.next()?.line;
+        found.next().is_none().then_some(line)
+    }
 }
 
 pub(crate) fn owner_line_context<'a>(
@@ -11607,6 +11633,7 @@ pub(crate) fn owner_line_context<'a>(
         changed_paths: Vec::new(),
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
+        ref_write: None,
     }
 }
 
@@ -13500,6 +13527,7 @@ fn classify_resolved_owner_once(
         reexport_index,
         alias_map,
         workspace_root,
+        ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #18936: every related assertion already expects the returned literal. A
@@ -14997,6 +15025,7 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+    ref_write: Option<&'a RefWriteFacts>,
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -15740,8 +15769,8 @@ fn ts_unread_returned_member(
     context: &TsPostLadderContext<'_>,
 ) -> Option<super::returned_member_effect::EffectScope> {
     use super::returned_member_effect::{
-        ChangedText, EffectScope, OwnerPlace, effect_scopes, may_observe_teardown,
-        names_owner_outside_tests, tested_members,
+        ChangedText, EffectScope, OwnerPlace, effect_scopes, later_read_scope,
+        may_observe_teardown, names_owner_outside_tests, tested_members,
     };
     let owner = context.owner;
     let root = context.workspace_root?;
@@ -15769,20 +15798,25 @@ fn ts_unread_returned_member(
         return None;
     }
     let source = read(&owner.file)?;
-    let scopes = effect_scopes(
-        OwnerPlace {
-            file: &owner.file,
-            source: &source,
-            start_line: owner.start_line,
-            end_line: owner.end_line,
-            imports: &owner.imports,
-        },
-        ChangedText {
-            line: context.line,
-            text: context.line_text,
-            old: context.old_line_text,
-        },
-    );
+    let place = OwnerPlace {
+        file: &owner.file,
+        source: &source,
+        start_line: owner.start_line,
+        end_line: owner.end_line,
+        imports: &owner.imports,
+    };
+    let change = ChangedText {
+        line: context.line,
+        text: context.line_text,
+        old: context.old_line_text,
+    };
+    let mut scopes = effect_scopes(place, change);
+    if let Some(facts) = context.ref_write.filter(|facts| !facts.runs_in_other_tests) {
+        let old_file = |text: &str, at: Option<usize>| {
+            Some((facts.old_source.as_deref()?, facts.old_line(text, at)?))
+        };
+        scopes.extend(later_read_scope(place, change, &old_file));
+    }
     let unread_by = |scope: &EffectScope, candidate: &TypeScriptRelatedCandidate<'_>| {
         let test = candidate.test;
         let Some(test_source) = read(&test.file) else {

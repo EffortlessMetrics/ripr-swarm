@@ -64,6 +64,21 @@ fn diff(old: &str, new: &str) -> Result<String, String> {
 
 /// The one finding for replacing `from` with `to` in `owner`.
 fn finding(owner: &str, from: &str, to: &str, test_file: &str) -> Result<Value, String> {
+    let findings = findings(owner, from, to, test_file, &[])?;
+    match findings.as_slice() {
+        [finding] => Ok(finding.clone()),
+        _ => Err(format!("expected one finding: {findings:?}")),
+    }
+}
+
+/// Every finding for that edit, with `more` files beside the one test file.
+fn findings(
+    owner: &str,
+    from: &str,
+    to: &str,
+    test_file: &str,
+    more: &[(&str, &str)],
+) -> Result<Vec<Value>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if owner.matches(from).count() != 1 {
         return Err(format!("`{from}` must occur once in the owner"));
@@ -85,6 +100,9 @@ fn finding(owner: &str, from: &str, to: &str, test_file: &str) -> Result<Value, 
     )?;
     write_file(root, "src/m.ts", &new)?;
     write_file(root, "test/m.test.ts", test_file)?;
+    for (path, contents) in more {
+        write_file(root, path, contents)?;
+    }
     write_file(root, "change.diff", &diff(owner, &new)?)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -99,13 +117,10 @@ fn finding(owner: &str, from: &str, to: &str, test_file: &str) -> Result<Value, 
     }
     let report: Value =
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let findings = report["findings"]
+    report["findings"]
         .as_array()
-        .ok_or_else(|| format!("missing findings: {report}"))?;
-    match findings.as_slice() {
-        [finding] => Ok(finding.clone()),
-        _ => Err(format!("expected one finding: {report}")),
-    }
+        .cloned()
+        .ok_or_else(|| format!("missing findings: {report}"))
 }
 
 /// One row: what it shows, the owner, the edit, and the test file.
@@ -430,6 +445,222 @@ fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String
                 return Err(format!("missing `{part}`: {missing}"));
             }
         }
+    }
+    Ok(())
+}
+
+/// `useCount` with one more returned member, and a test that uses it before
+/// the write.
+fn early(name: &'static str, member: &str, key: &str, body: &str) -> Row<'static> {
+    row(
+        name,
+        &COUNT.replace(
+            "  return { count, bump }",
+            &format!("{member}  return {{ count, bump, {key} }}"),
+        ),
+        COUNT_WRITE,
+        COUNT_EDIT,
+        count_test(body).replace("test('logs', () =>", "test('logs', async () =>"),
+    )
+}
+
+const SAVE_FIRST: &str =
+    "  const { bump, save } = useCount(log)\n  const done = save()\n  bump()\n  await done\n";
+
+/// The test uses `save` before the write, and `save` reads the ref once the
+/// write has run. The async test could see the deletion through `done`.
+#[test]
+fn a_member_used_first_may_read_the_ref_later() -> Result<(), String> {
+    check(
+        &[
+            early(
+                "an async function",
+                "  async function save() {\n    await null\n    log_.push(String(count.value))\n  }\n",
+                "save",
+                SAVE_FIRST,
+            ),
+            early(
+                "a timer",
+                "  function save() {\n    setTimeout(() => log_.push(String(count.value)), 10)\n  }\n",
+                "save",
+                SAVE_FIRST,
+            ),
+            early(
+                "a function that calls one with a timer",
+                "  function later() {\n    setTimeout(() => log_.push(String(count.value)), 10)\n  }\n  function save() {\n    later()\n  }\n",
+                "save",
+                SAVE_FIRST,
+            ),
+            early(
+                "a returned closure",
+                "  function save() {\n    return () => count.value\n  }\n",
+                "save",
+                SAVE_FIRST,
+            ),
+            early(
+                "an object with a live getter",
+                "  function save() {\n    return { get n() { return count.value } }\n  }\n",
+                "save",
+                SAVE_FIRST,
+            ),
+        ],
+        "exposed",
+    )?;
+    check(
+        &[early(
+            "a function that reads the ref at once",
+            "  function save() {\n    log_.push(String(count.value))\n  }\n",
+            "save",
+            SAVE_FIRST,
+        )],
+        "weakly_exposed",
+    )
+}
+
+/// The line alone parses as a write; in its file it is part of something else.
+#[test]
+fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<(), String> {
+    let bump = |body: &str| {
+        COUNT.replace(
+            "  const bump = () => {\n    const next = 2\n    count.value = next\n    log_.push('bump')\n  }\n",
+            body,
+        )
+    };
+    let called = || count_test("  const { bump } = useCount(log)\n  bump(true)\n");
+    check(
+        &[
+            row(
+                "the head of a conditional",
+                &bump(
+                    "  const bump = (on: boolean) => {\n    count.value = on\n      ? log_.push('yes')\n      : log_.push('no', 'no')\n  }\n",
+                ),
+                "    count.value = on\n",
+                "    count.value = !on\n",
+                called(),
+            ),
+            row(
+                "the value of an arrow function",
+                &bump("  const bump = (on: any) =>\n    count.value = on\n"),
+                "    count.value = on\n",
+                "    count.value = !on\n",
+                called(),
+            ),
+            row(
+                "all of an `if` without braces",
+                &bump(
+                    "  const bump = (on: boolean) => {\n    if (on)\n      count.value = 2\n    log_.push('bump')\n  }\n",
+                ),
+                "      count.value = 2\n",
+                "",
+                called(),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// The edit deletes a reader of the ref beside the write.
+#[test]
+fn a_deleted_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
+    let owner = COUNT.replace(
+        COUNT_WRITE,
+        "    count.value = next\n    log_.push(String(count.value))\n",
+    );
+    let write = "    count.value = next\n    log_.push(String(count.value))\n";
+    let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
+    let found = findings(&owner, write, "", &test, &[])?;
+    let text = format!("{found:?}");
+    if found.is_empty() || text.contains("only writes") {
+        return Err(text);
+    }
+    Ok(())
+}
+
+/// Another test file sees the write through code no related test shows.
+#[test]
+fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result<(), String> {
+    let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
+    let class = |more: &[(&str, &str)]| -> Result<String, String> {
+        match findings(COUNT, COUNT_WRITE, COUNT_EDIT, &test, more)?.as_slice() {
+            [finding] => Ok(finding["classification"].to_string()),
+            found => Err(format!("expected one finding: {found:?}")),
+        }
+    };
+    let helper = "import { useCount } from '../src/m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
+    let other = |import: &str, body: &str| {
+        format!(
+            "import {{ expect, test }} from 'vitest'\n{import}\n\ntest('other', () => {{\n  {body}\n}})\n"
+        )
+    };
+    let through = other(
+        "import { bumped } from './help'",
+        "expect(bumped()).toBe(2)",
+    );
+    let mounted = other(
+        "import Panel from '../src/Panel.vue'",
+        "expect(Panel).toBeDefined()",
+    );
+    let unrelated = other("import { one } from '../src/one'", "expect(one).toBe(1)");
+    for (name, more, expected) in [
+        ("no other test", vec![], "\"weakly_exposed\""),
+        (
+            "a helper",
+            vec![("test/help.ts", helper), ("test/n.test.ts", &through)],
+            "\"exposed\"",
+        ),
+        (
+            "a component file",
+            vec![("test/c.test.ts", mounted.as_str())],
+            "\"exposed\"",
+        ),
+        (
+            "a test of something else",
+            vec![
+                ("src/one.ts", "export const one = 1\n"),
+                ("test/o.test.ts", &unrelated),
+            ],
+            "\"weakly_exposed\"",
+        ),
+    ] {
+        let found = class(&more)?;
+        if found != expected {
+            return Err(format!("{name}: {found}"));
+        }
+    }
+    Ok(())
+}
+
+/// The advice names a call that always runs the write, and a member whose
+/// value shows it.
+#[test]
+fn the_advice_names_no_member_that_answers_nothing() -> Result<(), String> {
+    let owner = |more: &str, keys: &str| {
+        format!(
+            "import {{ ref }} from 'vue'\n\nexport function useCount(log: string[]) {{\n  const count = ref(0)\n  const other = ref(1)\n  function open() {{\n    count.value = 2\n    log.push('open')\n  }}\n  function close() {{\n    count.value = 0\n  }}\n{more}  return {{ other, {keys} }}\n}}\n"
+        )
+    };
+    let write = "    count.value = 2\n";
+    let test = "import { expect, test } from 'vitest'\nimport { useCount } from '../src/m'\n\ntest('starts', () => {\n  expect(useCount([]).other.value).toBe(1)\n})\n\ntest('logs', () => {\n  const log: string[] = []\n  const { open } = useCount(log)\n  open()\n  expect(log.length).toBe(1)\n})\n";
+    let state = "  function state() {\n    return count.value\n  }\n";
+    let missing = |owner: &str| -> Result<String, String> {
+        Ok(finding(owner, write, "", test)?["missing"].to_string())
+    };
+    // `dismiss` only overwrites the ref through `close`; `apply` may skip `open`.
+    let named = missing(&owner(
+        &format!(
+            "  function dismiss() {{\n    close()\n  }}\n  function apply(on: boolean) {{\n    if (on) open()\n  }}\n{state}"
+        ),
+        "apply, close, dismiss, open, state",
+    ))?;
+    if !named.contains("Assert `state` after the call to `open`.") {
+        return Err(named);
+    }
+    let silent = missing(&owner(
+        "  function dismiss() {\n    close()\n  }\n",
+        "close, dismiss, open",
+    ))?;
+    if silent.contains("after the call to") {
+        return Err(silent);
     }
     Ok(())
 }

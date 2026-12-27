@@ -15,15 +15,194 @@
 
 use super::*;
 
-/// The Vue functions the owner's file calls by their own name.
-#[derive(Clone, Copy)]
-pub(super) struct VueNames {
-    /// No import from another package takes these names.
-    pub(super) unclaimed: bool,
+const REF_MAKERS: &[&str] = &["ref", "shallowRef", "computed"];
+
+/// Where a changed ref write can be seen, when the owner proves it.
+///
+/// `old_file` gives the file before the edit and the line a removed text stood
+/// on. A replaced line has to be a whole statement there too. A deleted line
+/// is read in that file, where it still runs: another line of the same edit
+/// may have been its reader.
+pub(crate) fn later_read_scope<'s>(
+    owner: OwnerPlace<'_>,
+    change: ChangedText<'_>,
+    old_file: &dyn Fn(&str, Option<usize>) -> Option<(&'s str, usize)>,
+) -> Option<EffectScope> {
+    if change.line <= owner.start_line || change.line > owner.end_line {
+        return None;
+    }
+    let target = written_ref(owner.file, change)?;
+    let unclaimed = owner.imports.iter().all(|import| {
+        VUE_SOURCES.contains(&import.source.as_str())
+            && import.imported.as_deref() == Some(import.local.as_str())
+            || !REF_MAKERS.contains(&import.local.as_str())
+    });
+    if !unclaimed {
+        return None;
+    }
+    let on_disk = owner.source.lines().nth(change.line - 1)?.trim();
+    let start_line = owner.start_line;
+    if on_disk == change.text.trim() {
+        if let Some(old) = change.old {
+            let (source, line) = old_file(old, None)?;
+            written_at(owner.file, source, line, &target).then_some(())?;
+        }
+        return read_file(
+            owner.file,
+            owner.source,
+            start_line,
+            change.line,
+            &target,
+            false,
+        );
+    }
+    // A line that is not at its place and has no old side was deleted there.
+    if change.old.is_some() {
+        return None;
+    }
+    let (source, line) = old_file(change.text, Some(change.line))?;
+    let before = read_file(owner.file, source, 1, line, &target, false)?;
+    let after = read_file(
+        owner.file,
+        owner.source,
+        start_line,
+        change.line,
+        &target,
+        true,
+    )?;
+    (before == after).then_some(after)
+}
+
+/// The byte span of a 1-based line, without its line break.
+fn line_span(source: &str, line: usize) -> Option<Span> {
+    let at: usize = source
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    let length = source.get(at..)?.lines().next()?.len();
+    Some(Span::new(
+        u32::try_from(at).ok()?,
+        u32::try_from(at + length).ok()?,
+    ))
+}
+
+fn read_file(
+    file: &Path,
+    source: &str,
+    owner_line: usize,
+    line: usize,
+    target: &str,
+    deleted: bool,
+) -> Option<EffectScope> {
+    let written = line_span(source, line)?;
+    let place = Place {
+        target: written.start,
+        owner_start: line_span(source, owner_line)?.start,
+        deleted,
+    };
+    let target = target.to_string();
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        // A declaration of the file may be its own `ref`.
+        let mut declared = DeclaredNames::default();
+        declared.visit_program(&parsed.program);
+        if declared.shadows_vue || !deleted && !WholeWrite::found(&parsed.program, written, &target)
+        {
+            return None;
+        }
+        later_read(
+            owner_function(&parsed.program.body, place)?,
+            place,
+            written.size(),
+            &target,
+        )
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether the file declares a function or variable with a Vue name.
+#[derive(Default)]
+struct DeclaredNames {
+    shadows_vue: bool,
+}
+
+impl<'a> Visit<'a> for DeclaredNames {
+    fn visit_import_declaration(&mut self, _import: &oxc_ast::ast::ImportDeclaration<'a>) {}
+
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        self.shadows_vue |= REF_MAKERS.contains(&name.name.as_str());
+    }
+}
+
+/// Whether `line` of `source` is one whole statement that writes `target`.
+fn written_at(file: &Path, source: &str, line: usize, target: &str) -> bool {
+    let Some(written) = line_span(source, line) else {
+        return false;
+    };
+    let target = target.to_string();
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
+        !parsed.panicked
+            && parsed.errors.is_empty()
+            && WholeWrite::found(&parsed.program, written, &target)
+    })
+    .unwrap_or(false)
+}
+
+/// Finds a write that is a statement of its own in a block. The line alone
+/// cannot show it: `count.value = on` may go on with `? a() : b()` on the next
+/// line, be the value of an arrow function, or be all of an `if` without
+/// braces, whose deletion moves the next statement under the `if`.
+struct WholeWrite<'t> {
+    line: Span,
+    target: &'t str,
+    found: bool,
+}
+
+impl<'t> WholeWrite<'t> {
+    fn found(program: &oxc_ast::ast::Program<'_>, line: Span, target: &'t str) -> bool {
+        let mut finder = Self {
+            line,
+            target,
+            found: false,
+        };
+        finder.visit_program(program);
+        finder.found
+    }
+}
+
+impl<'a> Visit<'a> for WholeWrite<'_> {
+    fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        self.found |= statements.iter().any(|statement| match statement {
+            Statement::ExpressionStatement(statement) => {
+                self.line.start <= statement.span.start
+                    && statement.span.end <= self.line.end
+                    && plain_ref_write(statement).as_deref() == Some(self.target)
+            }
+            _ => false,
+        });
+        walk::walk_statements(self, statements);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if arrow.expression {
+            // The body is held as a statement, but it is the returned value.
+            for statement in &arrow.body.statements {
+                walk::walk_statement(self, statement);
+            }
+        } else {
+            walk::walk_arrow_function_expression(self, arrow);
+        }
+    }
 }
 
 /// The ref a statement writes: `open.value = ..` or `count.value++`.
-pub(super) fn written_ref(file: &Path, change: ChangedText<'_>) -> Option<String> {
+fn written_ref(file: &Path, change: ChangedText<'_>) -> Option<String> {
     let name = line_ref_write(file, change.text)?;
     match change.old {
         Some(old) => (line_ref_write(file, old)? == name).then_some(name),
@@ -116,6 +295,10 @@ struct OwnerUses {
     functions: usize,
     loops: usize,
     this: bool,
+    /// Every returned value, with the functions around it.
+    returned: Vec<(Span, usize)>,
+    /// Where each async or generator function starts.
+    suspended: Vec<u32>,
 }
 
 impl OwnerUses {
@@ -135,6 +318,29 @@ impl OwnerUses {
         self.uses
             .iter()
             .filter(move |found| span.start <= found.at && found.at < span.end)
+    }
+
+    /// Whether a function may use a shown name after it returned: a use in a
+    /// nested function, an async function, or a call of such a function.
+    fn defers(&self, span: Span, shown: &BTreeSet<String>, deferring: &BTreeSet<String>) -> bool {
+        self.suspended
+            .iter()
+            .any(|at| span.start <= *at && *at < span.end)
+            || self.within(span).any(|found| {
+                shown.contains(&found.name) && found.functions != 1
+                    || deferring.contains(&found.name)
+            })
+    }
+
+    /// The uses inside the values this function itself returns.
+    fn in_returned(&self, span: Span) -> impl Iterator<Item = &NameUse> {
+        self.returned
+            .iter()
+            .filter(move |(value, functions)| {
+                *functions == 1 && span.start <= value.start && value.end <= span.end
+            })
+            .flat_map(|(value, _)| self.within(*value))
+            .filter(|found| found.functions == 1)
     }
 
     fn mentions(&self, span: Span, names: &BTreeSet<String>) -> bool {
@@ -203,6 +409,9 @@ impl<'a> Visit<'a> for OwnerUses {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         let outer = (self.until.take(), std::mem::take(&mut self.loops));
+        if function.r#async || function.generator {
+            self.suspended.push(function.span.start);
+        }
         self.functions += 1;
         walk::walk_function(self, function, flags);
         self.functions -= 1;
@@ -211,10 +420,23 @@ impl<'a> Visit<'a> for OwnerUses {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         let outer = (self.until.take(), std::mem::take(&mut self.loops));
+        if arrow.r#async {
+            self.suspended.push(arrow.span.start);
+        }
         self.functions += 1;
+        if let Some(value) = arrow.get_expression() {
+            self.returned.push((value.span(), self.functions));
+        }
         walk::walk_arrow_function_expression(self, arrow);
         self.functions -= 1;
         (self.until, self.loops) = outer;
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        if let Some(value) = &statement.argument {
+            self.returned.push((value.span(), self.functions));
+        }
+        walk::walk_return_statement(self, statement);
     }
 
     fn visit_statement(&mut self, statement: &Statement<'a>) {
@@ -260,24 +482,16 @@ struct Setter<'p> {
 }
 
 /// Where a write to `target` can be seen, for a write on the changed line.
-pub(super) fn later_read<'p>(
+fn later_read<'p>(
     owner: OwnerFunction<'p, 'p>,
     place: Place,
     line_length: u32,
     target: &str,
-    vue: VueNames,
 ) -> Option<EffectScope> {
-    if !vue.unclaimed {
-        return None;
-    }
     let mut uses = OwnerUses::default();
     uses.visit_formal_parameters(owner.params);
     uses.visit_function_body(owner.body);
-    if uses.this
-        || ["ref", "shallowRef", "computed"]
-            .iter()
-            .any(|name| uses.bound.contains_key(*name))
-    {
+    if uses.this || REF_MAKERS.iter().any(|name| uses.bound.contains_key(*name)) {
         return None;
     }
     let mut units = Vec::new();
@@ -400,9 +614,12 @@ pub(super) fn later_read<'p>(
     };
     let home = units.iter().find(|unit| place.inside(unit.span))?;
     let mut setters = BTreeSet::new();
+    // The same functions, the one that holds the write first.
+    let mut nearest = Vec::new();
     match &home.value {
         UnitValue::Function => {
             runs.insert(home.name.clone(), (home.span, place.target, written_until));
+            nearest.push(home.name.clone());
         }
         UnitValue::Derived {
             setter: Some(setter),
@@ -434,6 +651,7 @@ pub(super) fn later_read<'p>(
                 return None;
             }
             runs.insert(unit.name.clone(), (unit.span, at, until));
+            nearest.push(unit.name.clone());
         }
     }
     if runs
@@ -450,38 +668,76 @@ pub(super) fn later_read<'p>(
             .map(|(key, _)| key.clone())
             .collect()
     };
-    // A function that only overwrites the refs shows nothing of the write.
-    let shows = |name: &str| {
-        shown.contains(name)
-            && !unit(name).is_some_and(|unit| {
-                matches!(unit.value, UnitValue::Function)
-                    && uses
-                        .within(unit.span)
-                        .filter(|found| shown.contains(&found.name))
-                        .all(|found| found.overwrites && is_ref(&found.name))
+    // A function shows the write when it reads a shown name, itself or in a
+    // function it calls. One that only overwrites the refs shows nothing.
+    let is_function =
+        |name: &str| unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
+    let showing = grow(
+        shown.iter().filter(|name| !is_function(name)).cloned(),
+        &units,
+        |unit, showing| {
+            uses.within(unit.span).any(|found| {
+                showing.contains(&found.name) && !(found.overwrites && is_ref(&found.name))
             })
-    };
+        },
+    );
+    // A function whose returned value holds what the write left.
+    let answering = grow(
+        shown.iter().filter(|name| !is_function(name)).cloned(),
+        &units,
+        |unit, answering| {
+            uses.in_returned(unit.span).any(|found| {
+                answering.contains(&found.name)
+                    && matches!(found.kind, UseKind::Value | UseKind::Call)
+            })
+        },
+    );
+    let deferring = grow(std::iter::empty(), &units, |unit, deferring| {
+        shown.contains(&unit.name) && uses.defers(unit.span, &shown, deferring)
+    });
     let scope = LaterRead {
-        shown: keys_of(&shows),
+        shown: keys_of(&|name| showing.contains(name)),
+        deferring: keys_of(&|name| deferring.contains(name)),
         calls: keys_of(&|name| runs.contains_key(name)),
         assigns: keys_of(&|name| setters.contains(name)),
     };
     // The ref itself reads best, then a `computed`, then a function.
     let readable = keyed
         .iter()
-        .filter(|(key, _)| scope.shown.contains(key) && !scope.calls.contains(key))
-        .min_by_key(|(key, name)| {
-            let function = unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
-            (name != target, function, key)
-        })
+        .filter(|(key, name)| answering.contains(name) && !scope.calls.contains(key))
+        .min_by_key(|(key, name)| (name != target, is_function(name), key))
         .map(|(key, _)| key)?;
-    let runner = scope.calls.iter().next()?;
+    let runner = nearest
+        .iter()
+        .find_map(|name| keyed.iter().find(|(_, held)| held == name))
+        .map(|(key, _)| key)?;
     Some(EffectScope::LaterRead {
         name: target.to_string(),
         key: readable.clone(),
         runner: runner.clone(),
         scope,
     })
+}
+
+/// `start` and every unit that `joins` the names found so far. A function
+/// joins through the functions it calls, so this runs until nothing is added.
+fn grow(
+    start: impl Iterator<Item = String>,
+    units: &[Unit<'_>],
+    joins: impl Fn(&Unit<'_>, &BTreeSet<String>) -> bool,
+) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = start.collect();
+    loop {
+        let more: Vec<String> = units
+            .iter()
+            .filter(|unit| !names.contains(&unit.name) && joins(unit, &names))
+            .map(|unit| unit.name.clone())
+            .collect();
+        if more.is_empty() {
+            return names;
+        }
+        names.extend(more);
+    }
 }
 
 /// Whether a function may read a shown name after its write: a mention past
@@ -583,6 +839,8 @@ fn accessor_pair<'p>(object: &'p oxc_ast::ast::ObjectExpression<'p>) -> Option<U
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LaterRead {
     shown: BTreeSet<String>,
+    /// Members that may read the ref some time after the test used them.
+    deferring: BTreeSet<String>,
     /// Calling one of these runs the write.
     calls: BTreeSet<String>,
     /// Assigning to `.value` of one of these runs the write.
@@ -591,7 +849,8 @@ pub(crate) struct LaterRead {
 
 impl LaterRead {
     /// Whether the test runs the write and uses a member that shows it later.
-    /// `None` when the order of its uses cannot be read.
+    /// `None` when the order of its uses cannot be read, or when a member used
+    /// before the write may read the ref after it.
     pub(crate) fn read_by(&self, members: &TestedMembers) -> Option<bool> {
         let order = members.order.as_ref()?;
         let run = order.iter().position(|used| match used {
@@ -599,6 +858,13 @@ impl LaterRead {
             MemberUse::Assign(key) => self.assigns.contains(key),
             MemberUse::Read(_) => false,
         });
+        if order
+            .iter()
+            .take(run.unwrap_or(0))
+            .any(|used| self.deferring.contains(used.key()))
+        {
+            return None;
+        }
         Some(run.is_some_and(|run| {
             order
                 .iter()

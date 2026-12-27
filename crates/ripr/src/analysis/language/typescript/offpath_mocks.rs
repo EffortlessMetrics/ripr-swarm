@@ -41,7 +41,7 @@ use super::related_tests::{
 use super::static_limit::{mock_names_import_module, unresolved_specifier_tail_matches};
 use super::tests_extract::UNRESOLVED_MOCK_SPECIFIER;
 use super::tsconfig::TsAliasMap;
-use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate};
+use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -183,6 +183,65 @@ pub(crate) fn add_inherited_owner_mocks(
             }
         }
     }
+}
+
+/// Whether a test file that names no owner call ripr relates to an assertion
+/// still loads the owner's module: through a helper, a component, or a mount
+/// of its own (#21299). Its assertions may see an edit no related test sees.
+///
+/// An import that cannot be resolved counts when its last segment is the
+/// owner module's name. A single-file component (`.vue`, `.svelte`) is not
+/// read, so a test that loads one counts too, and so does a test that loads a
+/// module by a computed path.
+pub(crate) fn owner_runs_in_other_tests(
+    owner: &TypeScriptOwner,
+    all_tests: &[TypeScriptTest],
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    inputs: &ModuleGraphInputs<'_>,
+) -> bool {
+    let read_as_related: HashSet<&Path> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test.file.as_path())
+        .collect();
+    let graph = ModuleGraph::new(inputs);
+    let owner_module = normalized_module_path(&owner.file);
+    let mut seen: HashSet<String> = all_tests
+        .iter()
+        .filter(|test| !read_as_related.contains(test.file.as_path()))
+        .map(|test| normalized_module_path(&test.file))
+        .collect();
+    let mut queue: Vec<String> = seen.iter().cloned().collect();
+    while let Some(module) = queue.pop() {
+        let Some(file) = graph.files.get(&module) else {
+            continue;
+        };
+        let Some(source) = graph.sources.get(&normalized_path(file)) else {
+            continue;
+        };
+        if has_computed_module_load(source) {
+            return true;
+        }
+        for specifier in import_specifiers(source) {
+            let path = specifier.split(['?', '#']).next().unwrap_or_default();
+            if path.ends_with(".vue") || path.ends_with(".svelte") {
+                return true;
+            }
+            match graph.resolve(file, &specifier) {
+                Edge::Module(next) if next == owner_module => return true,
+                Edge::Module(next) => {
+                    if seen.insert(next.clone()) {
+                        queue.push(next);
+                    }
+                }
+                Edge::Opaque(text) if unresolved_specifier_tail_matches(&text, &owner_module) => {
+                    return true;
+                }
+                Edge::Outside | Edge::Opaque(_) => {}
+            }
+        }
+    }
+    false
 }
 
 /// `true` only when `mock`, declared in `test_file`, is shown to name a

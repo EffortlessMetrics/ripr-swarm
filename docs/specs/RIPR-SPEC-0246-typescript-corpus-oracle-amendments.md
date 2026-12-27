@@ -735,20 +735,31 @@ beside `expect(useSidebar().sidebar.value).toBe(true)` passes with
   `computed({ get, set })` whose setter only assigns such refs;
 - the owner uses the ref, and every closure and `computed` that reads it, only
   as `.value`, as a call, or as a key of its one returned object;
+- the changed line is one whole statement of a block, on the old side too when
+  it replaced a line. A deleted line is read in the file before the edit, and
+  the file after it must give the same answer;
 - no function that runs the write mentions any of them after it, in a nested
   function, or in a loop;
 - every related test with an exact, mock or snapshot assertion uses the
   result's members only as `.value` or a call, all at the level of the test
   body, and after the first call that runs the write uses no member that shows
-  the ref;
+  the ref. Before that call it uses no member that may read the ref later: an
+  async function, or one that names the ref in a nested function;
 - the test file names the owner only in its imports and its test callbacks,
-  imports nothing else from the project, and mocks no Vue module.
+  imports nothing else from the project, and mocks no Vue module;
+- no test file without such a test loads the owner's module, through any chain
+  of imports, or loads a `.vue` or `.svelte` file or a computed path. An import
+  that does not resolve counts only when its last segment is the owner's module
+  name, so a component a bundler alias or an auto-import provides is not seen.
 
 A returned function shows the ref unless all it does with it is `=` to
 `name.value`: a second call of `toggle` counts as a later read, because it may
 start from the written value, and a call of `close` that sets `false` does not.
+A function that only calls such functions shows nothing either.
 The advice names the ref when it is returned, else a `computed`, else a
-function. The rule fails open: a watcher, an alias, a
+function whose returned value reads the ref; with none of these the ladder
+result stands. The call it names is the function that holds the write when that
+one is returned. The rule fails open: a watcher, an alias, a
 `ref(argument)`, a write whose value calls something, a member used inside a
 callback, and a helper all keep the ladder result.
 

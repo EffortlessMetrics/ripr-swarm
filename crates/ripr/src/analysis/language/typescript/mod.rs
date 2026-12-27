@@ -585,6 +585,39 @@ fn changed_owner_line_context<'a>(
     context
 }
 
+/// What the Vue ref reader needs beyond the owner's current source (#21299).
+/// `None` for an owner that writes no `.value`, which skips the import walk.
+fn ref_write_facts(
+    owner: &TypeScriptOwner,
+    all_tests: &[TypeScriptTest],
+    context: &OwnerLineContext<'_>,
+    source: Option<&str>,
+    changed: &crate::analysis::diff::ChangedFile,
+    module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
+) -> Option<classifier::RefWriteFacts> {
+    changed
+        .added_lines
+        .iter()
+        .chain(&changed.removed_lines)
+        .any(|line| line.text.contains(".value"))
+        .then_some(())?;
+    let source = source.filter(|source| source.contains("ref(") || source.contains("Ref("))?;
+    Some(classifier::RefWriteFacts {
+        old_source: comment_whitespace_only::reconstruct_old_source(
+            source,
+            &changed.added_lines,
+            &changed.removed_lines,
+        ),
+        removed_lines: changed.removed_lines.clone(),
+        runs_in_other_tests: offpath_mocks::owner_runs_in_other_tests(
+            owner,
+            all_tests,
+            &context.related_candidates,
+            module_graph,
+        ),
+    })
+}
+
 /// First owner in source order whose span contains `line`, over a
 /// start-line-sorted slice and its prefix-max of end lines (#10021).
 /// `file_owners` must be sorted by `start_line` (stable, so equal start
@@ -2115,6 +2148,16 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.ref_write = ref_write_facts(
+                                owner,
+                                &all_tests,
+                                &context,
+                                source_by_normalized
+                                    .get(&changed_norm)
+                                    .map(|source| source.as_str()),
+                                changed,
+                                &module_graph,
+                            );
                             context.changed_paths = changed_files
                                 .iter()
                                 .map(|changed| changed.path.clone())
@@ -2379,6 +2422,16 @@ impl TypeScriptAdapter {
                             .clone_from(&removed_throw_candidates);
                         context.collection_member_scan.workspace_read_complete =
                             workspace_read_complete;
+                        context.ref_write = ref_write_facts(
+                            owner,
+                            &all_tests,
+                            &context,
+                            source_by_normalized
+                                .get(&changed_norm)
+                                .map(|source| source.as_str()),
+                            changed,
+                            &module_graph,
+                        );
                         context
                     });
                     classify_resolved_owner(
