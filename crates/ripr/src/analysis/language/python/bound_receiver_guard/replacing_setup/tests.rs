@@ -103,6 +103,7 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         format!(
             "@pytest.fixture\ndef changed():\n    {alias}\n@pytest.fixture(autouse=True)\ndef ready(request):\n    request.getfixturevalue(\"changed\")\n\n{TEST}"
         ),
+        format!("def swap_it():\n    Stats.record = fake\n    return True\n\nif swap_it():\n    pass\n\n{TEST}"),
         format!("for Stats.record in [fake]:\n    pass\n\n{TEST}"),
     ] {
         assert!(replaced(&rest)?, "{rest}");

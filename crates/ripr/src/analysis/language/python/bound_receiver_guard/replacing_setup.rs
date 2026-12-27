@@ -245,6 +245,9 @@ impl<'a> Setup<'a> {
                 Stmt::Import(_) | Stmt::ImportFrom(_) => continue,
                 // `if sys.platform == "win32":` around a class or a helper.
                 Stmt::If(_) | Stmt::Try(_) => {
+                    if let Stmt::If(stmt) = stmt {
+                        self.top_level.read_condition(&stmt.test);
+                    }
                     for suite in super::compound_suites(stmt).into_iter().flatten() {
                         self.read_suite(suite, class);
                     }

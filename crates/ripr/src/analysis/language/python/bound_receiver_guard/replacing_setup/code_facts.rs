@@ -1,7 +1,9 @@
 //! What one piece of setup code writes, calls and binds.
 
 use super::super::super::fixture_substitution::ANY_FIXTURE;
-use super::super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::super::module_constants::{
+    visit_exprs_in_statements, visit_statements, walk_expr,
+};
 use super::super::{Replaced, callee_text, is_python_identifier_char};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::BTreeSet;
@@ -86,6 +88,15 @@ impl CodeFacts {
             Expr::DictComp(comp) => self.bind_generators(&comp.generators),
             Expr::GeneratorExp(comp) => self.bind_generators(&comp.generators),
             _ => {}
+        });
+    }
+
+    /// Read the calls of an `if` condition, whose suites are read apart.
+    pub(super) fn read_condition(&mut self, test: &Expr) {
+        walk_expr(test, &mut |expr| {
+            if let Expr::Call(call) = expr {
+                self.push_call(call, CallUse::Nested);
+            }
         });
     }
 
