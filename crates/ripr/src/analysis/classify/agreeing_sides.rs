@@ -20,8 +20,10 @@ use ra_ap_syntax::{
     ast::{self, BinaryOp, HasArgList},
 };
 
-/// Why ripr asks for no input at such a limit, after the comparison.
-pub(in crate::analysis) const SIDES_AGREE_AT_THE_LIMIT: &str = "gives the same result on both sides at its limit, so a test input there does not check the comparison; ripr can't tell yet whether a test checks it past the limit";
+/// Why ripr asks for no input at such a limit, after the comparison. Kept
+/// short: `check` prints it in a listed row (`agent_output_budget`).
+pub(in crate::analysis) const SIDES_AGREE_AT_THE_LIMIT: &str =
+    "gives the same result on both sides at its limit";
 
 /// Whether every `if` of the function `owner_body` on `comparison` gives the same result on
 /// both sides when the compared operands are equal, and at least one does.
@@ -29,6 +31,10 @@ pub(in crate::analysis) fn sides_agree_at_the_limit(owner_body: &str, comparison
     let wanted = compact(comparison);
     // Cheap refusal before the parse: only an ordering has a limit here.
     if !wanted.contains(['<', '>']) {
+        return false;
+    }
+    // Parsing an owner past the nesting budget overflows the worker stack.
+    if crate::analysis::syntax::rust_nesting_refusal(owner_body).is_some() {
         return false;
     }
     let file = SourceFile::parse(owner_body, Edition::CURRENT).tree();

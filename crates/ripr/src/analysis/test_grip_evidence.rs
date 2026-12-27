@@ -4053,7 +4053,7 @@ fn activate_evidence(
         } else if boundary_sides_agree {
             static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
             format!(
-                "{}: `{}` {}",
+                "{}: `{}` {}, so a test there checks nothing; ripr can't judge one past it yet",
                 BOUNDARY_INPUT_LIMIT.as_str(),
                 seam.expression()
                     .lines()

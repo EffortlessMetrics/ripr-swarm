@@ -76,3 +76,15 @@ fn an_owner_that_spells_the_comparison_elsewhere_keeps_its_reading() {
         assert!(agrees(body, "n >= 20"), "{body}");
     }
 }
+
+/// The parse of an owner past the nesting budget would overflow the stack.
+#[test]
+fn an_owner_past_the_nesting_budget_is_not_read() {
+    let deep = 100_000;
+    let owner = format!(
+        "fn f(n: u32) -> u32 {{ if n > 20 {{ return 20; }} {}n{} }}",
+        "(".repeat(deep),
+        ")".repeat(deep)
+    );
+    assert!(!agrees(&owner, "n > 20"));
+}

@@ -1310,7 +1310,14 @@ fn observed_discriminator_values(
     // reaches the changed equality, so rows on its constants prove nothing.
     // #21839: nor does a row on a limit where both sides give one result.
     if equality_line_may_be_diverted(probe, owner, owner_source)
-        || super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+        || (super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+            && !past_the_limit::both_sides_are_tested(
+                probe,
+                owner,
+                related_tests,
+                helper_chain,
+                index,
+            ))
     {
         facts.retain(|fact| !fact.value.contains(" == "));
     }
@@ -5348,7 +5355,9 @@ fn missing_boundary_discriminator_in(
     )?;
     // #21839: a clamp gives its limit on both sides there, so the equality is
     // no input a test can check the comparison with, and none is asked for.
-    if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression) {
+    if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+        && !past_the_limit::both_sides_are_tested(probe, owner, related_tests, helper_chain, index)
+    {
         *unresolved = Some(format!(
             "`{}` {}",
             probe.expression.trim(),

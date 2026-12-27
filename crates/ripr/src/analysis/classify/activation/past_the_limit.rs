@@ -6,12 +6,18 @@
 //! the limit itself, changes the result: 15 for `n > 10` -> `n > 20`, 25 for
 //! `n < 20` -> `n > 20`. The boundary is then read at such an input: one a
 //! related test passes, or else one the two literal limits name.
+//!
+//! An edit that keeps both operands and only turns the comparison round
+//! (`v < 10` -> `v > 10`) or respells it (`v > 10` -> `10 < v`) needs no such
+//! input when tests sit past the limit on both sides: they fail on every
+//! reading of the line a test can notice.
 
 use super::{
-    FunctionSummary, Probe, ReceiverParameters, TestSummary, boundary_constant, clean_operand,
-    function_parameters, is_free, moved_threshold, owner_call_parameter_values_where,
-    parameter_may_be_rebound, parameter_value, visible_operand,
+    FunctionSummary, Probe, TestSummary, boundary_constant, call_values_for_owner, clean_operand,
+    function_parameters, moved_threshold, parameter_may_be_rebound, parameter_value,
+    visible_operand,
 };
+use crate::analysis::classify::helper_transfer::HelperChain;
 use crate::analysis::rust_index::RustIndex;
 
 /// One side of the edit, `left <op> right`, as written.
@@ -45,6 +51,68 @@ impl Ordering {
             _ => left < right,
         }
     }
+
+    /// The same comparison with its operands in the other order.
+    fn mirrored(self) -> Self {
+        Self {
+            left: self.right,
+            operator: match self.operator {
+                ">=" => "<=",
+                "<=" => ">=",
+                ">" => "<",
+                _ => ">",
+            },
+            right: self.left,
+        }
+    }
+}
+
+/// The integers `operand` holds in the calls the related tests make.
+struct Operands<'a> {
+    owner: &'a FunctionSummary,
+    parameters: Vec<String>,
+    line: usize,
+    index: &'a RustIndex,
+}
+
+impl<'a> Operands<'a> {
+    fn of(probe: &Probe, owner: &'a FunctionSummary, index: &'a RustIndex) -> Self {
+        Self {
+            owner,
+            parameters: function_parameters(owner),
+            line: probe.location.line,
+            index,
+        }
+    }
+
+    fn is_parameter(&self, operand: &str) -> bool {
+        self.parameters.iter().any(|name| name == operand)
+            && !parameter_may_be_rebound(self.owner, operand, self.line)
+    }
+
+    fn value(&self, operand: &str, row: &[super::ParameterValue]) -> Option<i128> {
+        if self.is_parameter(operand) {
+            return moved_threshold::plain_integer(&parameter_value(row, operand)?.value);
+        }
+        let constant = boundary_constant(self.owner, operand, self.index);
+        visible_operand(operand, constant.as_ref())
+            .and_then(|operand| moved_threshold::plain_integer(&operand.value))
+    }
+
+    fn rows(
+        &self,
+        related_tests: &[&TestSummary],
+        helper_chain: Option<&HelperChain>,
+    ) -> Vec<Vec<super::ParameterValue>> {
+        call_values_for_owner(
+            self.owner,
+            &self.parameters,
+            related_tests,
+            helper_chain,
+            self.index,
+            false,
+        )
+    }
 }
 
 /// `probe` reading its boundary at an input that tells the clamp's old
@@ -58,43 +126,12 @@ pub(super) fn boundary_probe(
     index: &RustIndex,
 ) -> Option<Probe> {
     let (old, new) = (Ordering::read(before)?, Ordering::read(&probe.expression)?);
-    let parameters = function_parameters(owner);
-    let parameter = |operand: &str| {
-        parameters
-            .iter()
-            .find(|name| *name == operand)
-            .filter(|_| !parameter_may_be_rebound(owner, operand, probe.location.line))
-    };
-    let fixed = |operand: &str| {
-        let constant = boundary_constant(owner, operand, index);
-        visible_operand(operand, constant.as_ref())
-            .and_then(|operand| moved_threshold::plain_integer(&operand.value))
-    };
-    // Only unqualified owner calls count: `rival::cap(25)` or `x.cap(25)` may
-    // be another function.
-    let call_pattern = format!("{}(", owner.name);
-    let rows = owner_call_parameter_values_where(
-        related_tests,
-        &owner.name,
-        is_free(owner),
-        &parameters,
-        |_, call| {
-            call.text.match_indices(&call_pattern).all(|(start, _)| {
-                !call.text[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| ch == ':' || ch == '.')
-            })
-        },
-        &ReceiverParameters::none(),
-    );
-    let observed = rows
+    let operands = Operands::of(probe, owner, index);
+    let observed = operands
+        .rows(related_tests, None)
         .iter()
         .filter_map(|row| {
-            let value = |operand: &str| match parameter(operand) {
-                Some(name) => moved_threshold::plain_integer(&parameter_value(row, name)?.value),
-                None => fixed(operand),
-            };
+            let value = |operand: &str| operands.value(operand, row);
             let (left, right) = (value(&new.left)?, value(&new.right)?);
             let changed =
                 old.holds(value(&old.left)?, value(&old.right)?) != new.holds(left, right);
@@ -102,17 +139,63 @@ pub(super) fn boundary_probe(
         })
         .min();
     let expression = match observed {
-        Some((left, _)) if parameter(&new.left).is_some() => {
+        Some((left, _)) if operands.is_parameter(&new.left) => {
             format!("{} {} {left}", new.left, new.operator)
         }
         Some((_, right)) => format!("{right} {} {}", new.operator, new.right),
-        None => {
-            parameter(&new.left)?;
+        None if operands.is_parameter(&new.left) => {
             let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
             moved.comparison_at(moved.input_past_the_limit()?)
         }
+        None => return None,
     };
     let mut stand_in = probe.clone();
     stand_in.expression = expression;
     Some(stand_in)
+}
+
+/// Whether the clamp `probe` changed was only turned round or respelled, and
+/// related tests call it past its limit on both sides.
+pub(super) fn both_sides_are_tested(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    helper_chain: Option<&HelperChain>,
+    index: &RustIndex,
+) -> bool {
+    let before = probe
+        .before_condition
+        .as_deref()
+        .or(probe.before.as_deref());
+    let (Some(old), Some(new)) = (
+        before.and_then(Ordering::read),
+        Ordering::read(&probe.expression),
+    ) else {
+        return false;
+    };
+    let old = if old.left == new.right && old.right == new.left {
+        old.mirrored()
+    } else {
+        old
+    };
+    if old.left != new.left || old.right != new.right {
+        return false;
+    }
+    // `>` against `>=` differs at the limit alone, where both sides agree.
+    let direction = |ordering: &Ordering| ordering.operator.trim_end_matches('=').to_string();
+    if direction(&old) == direction(&new) && old.operator != new.operator {
+        return false;
+    }
+    let operands = Operands::of(probe, owner, index);
+    let (mut below, mut above) = (false, false);
+    for row in operands.rows(related_tests, helper_chain) {
+        if let (Some(left), Some(right)) = (
+            operands.value(&new.left, &row),
+            operands.value(&new.right, &row),
+        ) {
+            below |= left < right;
+            above |= left > right;
+        }
+    }
+    below && above
 }

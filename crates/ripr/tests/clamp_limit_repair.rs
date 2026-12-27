@@ -189,9 +189,18 @@ fn a_python_clamp_starts_no_repair_at_its_limit() -> Result<(), String> {
     Ok(())
 }
 
-/// Limit edits of `if n > 20 { return 20; } n`: the old comparison, the new
-/// one, the tested inputs, the class, and the input asked for.
-const EDITS: [(&str, &str, &[u32], &str, Option<&str>); 9] = [
+/// The old comparison, the new one, the tested inputs, the class, and the
+/// input asked for.
+type Edit = (
+    &'static str,
+    &'static str,
+    &'static [u32],
+    &'static str,
+    Option<&'static str>,
+);
+
+/// Limit edits of `if n > 20 { return 20; } n`.
+const EDITS: [Edit; 9] = [
     ("n > 10", "n > 20", &[15], "exposed", None),
     ("n > 10", "n > 20", &[20, 15], "exposed", None),
     ("n > 30", "n > 20", &[25], "exposed", None),
@@ -311,6 +320,50 @@ fn a_moved_python_limit_is_read_between_the_two_limits() -> Result<(), String> {
             assert_eq!(found, class, "{case}");
             assert_asked(&asked, wanted, &case);
         }
+    }
+    Ok(())
+}
+
+/// #6694: exact tests past the limit on both sides keep the credit of an edit
+/// that only turns the comparison round or respells it, through a wrapper too.
+#[test]
+fn a_turned_or_respelled_rust_clamp_keeps_the_credit_of_tests_on_both_sides() -> Result<(), String>
+{
+    let owner = |condition: &str| {
+        format!(
+            "fn low<T: PartialOrd + Copy>(v: T, cap: T) -> T {{\n    if {condition} {{\n        cap\n    }} else {{\n        v\n    }}\n}}\n\npub fn low_ten(v: u32) -> u32 {{\n    low(v, 10)\n}}\n"
+        )
+    };
+    for (old, new, inputs, class) in [
+        ("v > cap", "cap < v", "11 10 3", "exposed"),
+        ("v < cap", "v > cap", "11 10 3", "exposed"),
+        // One side of the limit is not tested.
+        ("v > cap", "cap < v", "11 10", "infection_unknown"),
+        // Only the limit tells `>` from `>=`, and both sides agree there.
+        ("v > cap", "v >= cap", "11 10 3", "infection_unknown"),
+    ] {
+        let tests: String = inputs
+            .split(' ')
+            .map(|input| {
+                let value = if input == "11" { "10" } else { input };
+                format!("    assert_eq!(low_ten({input}), {value});\n")
+            })
+            .collect();
+        let fixture = changed(
+            &[
+                (".gitignore", "/target\nCargo.lock\n"),
+                ("Cargo.toml", CARGO_TOML),
+                (
+                    "tests/t.rs",
+                    &format!("use m::low_ten;\n\n#[test]\nfn t() {{\n{tests}}}\n"),
+                ),
+            ],
+            "src/lib.rs",
+            &owner(old),
+            &owner(new),
+        )?;
+        let found = class_of(&fixture.0, new)?;
+        assert_eq!(found, class, "{old} -> {new} at {inputs}");
     }
     Ok(())
 }

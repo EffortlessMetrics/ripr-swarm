@@ -358,7 +358,10 @@ disagree. `min > 10` to `min > 20` is observed by a test at 15, and
 `min < 20` to `min > 20` by a test at 25. With no such test input, two integer
 literal limits name one to ask for, and a limit that is a parameter or a
 constant leaves the reading unresolved. `min > 20` to `min >= 20` disagrees at
-the limit alone, so it stays `infection_unknown`.
+the limit alone, so it stays `infection_unknown`. An edit that only turns the
+comparison round (`v < 10` to `v > 10`) or respells it (`v > cap` to
+`cap < v`) keeps its reading when tests pass inputs past the limit on both
+sides.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`

@@ -358,7 +358,7 @@ pub(super) fn python_boundary_evidence(
             .observed_values
             .retain(|fact| !fact.value.contains(" == "));
         evidence.reason = format!(
-            "`{condition}` gives the same result on both sides at its limit, so a test input there does not check the comparison; ripr can't tell yet whether a test checks it past the limit"
+            "`{condition}` gives the same result on both sides at its limit, so a test there checks nothing; ripr can't judge one past it yet"
         );
         return Some(evidence);
     }
