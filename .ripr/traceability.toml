@@ -3896,6 +3896,8 @@ spec = "docs/specs/RIPR-SPEC-0026-language-adapter-contract.md"
 tests = [
   "crates/ripr/tests/generator_header_skip.rs::generator_headed_typescript_and_python_files_have_no_finding_and_are_named",
   "crates/ripr/tests/generator_header_skip.rs::a_header_that_does_not_claim_generation_keeps_the_file_analyzed",
+  "crates/ripr/tests/generator_header_skip.rs::a_migration_that_django_generated_has_no_finding_and_is_named",
+  "crates/ripr/src/analysis/generator_header/django_migration_tests.rs",
   "crates/ripr/src/analysis/generator_header_tests.rs::generator_markers_in_comments_are_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::code_lines_and_partial_markers_are_not_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::only_the_first_five_lines_are_read",
@@ -3973,6 +3975,7 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/analysis/generator_header.rs",
+  "crates/ripr/src/analysis/generator_header/django_migration.rs",
   "crates/ripr/Cargo.toml",
   "crates/ripr/src/config.rs",
   "crates/ripr-contract/src/config/typescript.rs",
@@ -12063,6 +12066,7 @@ tests = [
   "crates/ripr/tests/boundary_weak_oracle_owning_test.rs::boundary_wording_needs_the_weak_oracle_on_the_boundary_test",
   "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::function_owner_line_repeats_the_inspection_step",
   "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::owners_with_another_next_step_keep_the_general_line",
+  "crates/ripr/src/output/human/triage/python_declaration/tests.rs",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording",
@@ -20978,6 +20982,11 @@ tests = [
   "crates/ripr/tests/typescript_wrapped_constructor_receiver.rs::a_construction_passed_through_a_wrapper_does_not_expose_the_owner",
   "crates/ripr/tests/typescript_wrapped_constructor_receiver.rs::a_direct_construction_still_exposes_the_owner",
   "fixtures/typescript_effect_owner_result_local_alias",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::local_holding_a_method_call_result_does_not_confirm_the_side_channel",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::bound_method_result_reads_like_the_inline_method_call",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::side_channel_observers_keep_their_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::a_field_read_off_the_method_result_keeps_its_credit",
+  "fixtures/typescript_effect_method_result_local",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_value_built_only_from_the_owner_call_does_not_observe_its_side_effect",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_value_the_effect_target_also_feeds_still_observes_the_changed_effect",
   "fixtures/typescript_effect_owner_result_derived_values",

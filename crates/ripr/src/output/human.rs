@@ -1647,12 +1647,8 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             s.no_static_path
         )
     };
-    let mut note = if output
-        .findings
-        .iter()
-        .all(no_path_note::offers_first_rust_test)
-    {
-        format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
+    let mut note = if let Some(first) = no_path_note::shared_first_test(&output.findings) {
+        format!("Note: {lead} {scope_summary} {}.", first.no_tests)
     } else {
         format!(
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."

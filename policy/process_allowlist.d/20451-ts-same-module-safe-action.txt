@@ -1,0 +1,2 @@
+crates/ripr/tests/typescript_same_module_safe_action.rs|use std::process::Command|1|typescript-preview|#20451: integration test runs git init/add/commit and the worktree-built ripr binary on a temp TypeScript repo
+crates/ripr/tests/typescript_same_module_safe_action.rs|Command::new|2|typescript-preview|#20451: integration test runs git init/add/commit and the worktree-built ripr binary on a temp TypeScript repo
