@@ -1,0 +1,88 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_equal_answers_all_calls/input
+config: <cwd>/fixtures/python_equal_answers_all_calls/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/lib.py:2
+  id: probe:src_lib.py:python_preview:41b8cd0b
+
+Changed
+  after:      return max(amount, 1)
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:src/lib.py::floor_at_zero
+  gap id (for scripts): gap:python:src/lib.py:floor_at_zero:return_value:return_value:max_amount_1
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `floor_at_zero`
+  - infection weak: Related tests reach the changed line, but every related call returns the same value with the old line and with the new one
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches returned value: return max(amount, 1) (line 2)
+  - related test tests/test_lib.py:4 test_a_positive_amount_is_kept uses strong exact value oracle: assert floor_at_zero(5) == 5
+  - source function argument value floor_at_zero(5) == 5 at line 5
+
+Weakness
+  - A strong Python oracle reaches `floor_at_zero`, but every related call returns the same value with the old line and with the new one (`floor_at_zero(5) == 5` with both); `floor_at_zero(0)` returns `0` with the old line and `1` with the new one. Add a test input where `amount == 0`
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `amount == 0`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/lib.py:floor_at_zero:return_value:return_value:max_amount_1
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: floor_at_zero
+  changed behavior: return_value changed at src/lib.py:2: `return max(amount, 1)`
+  current test evidence: tests/test_lib.py:4 test_a_positive_amount_is_kept currently has oracle_strength=strong, oracle_kind=exact_value: assert floor_at_zero(5) == 5
+  missing discriminator: amount == 0
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `amount == 0`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_lib.py
+  suggested test: test_a_positive_amount_is_kept
+  pytest node: tests/test_lib.py::test_a_positive_amount_is_kept
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_equal_answers_all_calls/input && python -m pytest tests/test_lib.py::test_a_positive_amount_is_kept)
+  verify confidence: high
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_equal_answers_all_calls/input --diff <cwd>/fixtures/python_equal_answers_all_calls/diff.patch --mode fast probe:src_lib.py:python_preview:41b8cd0b
+  ripr context --root <cwd>/fixtures/python_equal_answers_all_calls/input --diff <cwd>/fixtures/python_equal_answers_all_calls/diff.patch --mode fast --at probe:src_lib.py:python_preview:41b8cd0b
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
