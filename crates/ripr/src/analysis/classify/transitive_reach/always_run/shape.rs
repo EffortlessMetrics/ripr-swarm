@@ -9,15 +9,16 @@ use ra_ap_syntax::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// The start offset of the module an item stands in; the file itself is 0.
+/// One past the start offset of the module an item stands in; the file itself
+/// is 0, also when its first item is a module.
 type ModuleStart = u32;
 
 #[derive(Debug, Default)]
 pub(super) struct FileShape {
     /// Per type name, the module of each declaration.
     types: HashMap<String, Vec<ModuleStart>>,
-    /// Per struct name, the fields of each declaration.
-    structs: HashMap<String, Vec<HashMap<String, Option<String>>>>,
+    /// Per struct name, the module and the fields of each declaration.
+    structs: HashMap<String, Vec<(ModuleStart, HashMap<String, Option<String>>)>>,
     type_parameters: HashSet<String>,
     /// Per line of a `fn` keyword, the module of the function.
     function_modules: HashMap<usize, ModuleStart>,
@@ -27,7 +28,7 @@ pub(super) struct FileShape {
     item_macro_words: HashSet<String>,
     /// Lines of the `fn` keywords a `cfg` other than `cfg(test)` may remove.
     gated_functions: HashSet<usize>,
-    /// Names of `mod name;` items such a `cfg` may remove.
+    /// Names of `mod name;` items such a `cfg` may remove, and of their files.
     pub(super) gated_modules: HashSet<String>,
     /// An inner `#![cfg(..)]` may remove the whole file.
     gated: bool,
@@ -65,6 +66,12 @@ impl FileShape {
                     && let Some(name) = item.name()
                 {
                     shape.gated_modules.insert(name.text().to_string());
+                    // `#[path = "unix/mod_a.rs"]` loads a file of another name.
+                    let words = item.attrs().map(|attr| attr.syntax().text().to_string());
+                    shape.gated_modules.extend(words.filter_map(|text| {
+                        let stem = text.split_once(".rs\"")?.0.rsplit(['"', '/']).next()?;
+                        Some(stem.to_string())
+                    }));
                 }
             } else if ast::MacroCall::can_cast(node.kind()) {
                 if node
@@ -88,8 +95,9 @@ impl FileShape {
                     .entry(name.clone())
                     .or_default()
                     .push(module_start(&node));
-                if let Some(item) = ast::Struct::cast(node) {
-                    shape.structs.entry(name).or_default().push(fields(&item));
+                if let Some(item) = ast::Struct::cast(node.clone()) {
+                    let declared = (module_start(&node), fields(&item));
+                    shape.structs.entry(name).or_default().push(declared);
                 }
             }
         }
@@ -119,20 +127,28 @@ impl FileShape {
         self.gated || self.gated_functions.contains(&line)
     }
 
-    pub(super) fn same_module(&self, line: usize, other: usize) -> bool {
-        self.function_modules
-            .get(&line)
-            .is_some_and(|module| self.function_modules.get(&other) == Some(module))
+    /// The module of the function whose `fn` is on `line`.
+    pub(super) fn module_of(&self, line: usize) -> Option<ModuleStart> {
+        self.function_modules.get(&line).copied()
     }
 
-    /// For each `struct holder`, the outermost type name of `field`, or `None`
-    /// where it has no such field or the type has no name.
-    pub(super) fn field_types(&self, holder: &str, field: &str) -> Vec<Option<String>> {
+    pub(super) fn same_module(&self, line: usize, other: usize) -> bool {
+        self.module_of(line)
+            .is_some_and(|module| self.module_of(other) == Some(module))
+    }
+
+    /// For each `struct holder`, its module and the outermost type name of
+    /// `field`, or `None` where it has no such field or the type has no name.
+    pub(super) fn field_types(
+        &self,
+        holder: &str,
+        field: &str,
+    ) -> Vec<(ModuleStart, Option<String>)> {
         self.structs
             .get(holder)
             .into_iter()
             .flatten()
-            .map(|fields| fields.get(field).cloned().flatten())
+            .map(|(module, fields)| (*module, fields.get(field).cloned().flatten()))
             .collect()
     }
 }
@@ -165,7 +181,7 @@ fn module_start(node: &SyntaxNode) -> ModuleStart {
     node.ancestors()
         .skip(1)
         .find(|outer| ast::Module::can_cast(outer.kind()) || ast::Fn::can_cast(outer.kind()))
-        .map_or(0, |outer| outer.text_range().start().into())
+        .map_or(0, |outer| u32::from(outer.text_range().start()) + 1)
 }
 
 /// Whether a `cfg` other than `cfg(test)` stands on the item or around it.

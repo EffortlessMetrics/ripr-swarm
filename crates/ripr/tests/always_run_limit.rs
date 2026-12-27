@@ -509,6 +509,26 @@ fn a_condition_later_on_the_line_keeps_the_gap() -> Result<(), String> {
             "assert_eq!(1 + 1, 2, \"{}\", sum);",
         ),
         (
+            "assertion a cfg removes",
+            "assert_eq!(sum, 7);",
+            "#[cfg(windows)]\n        assert_eq!(sum, 7);\n        let _ = sum;",
+        ),
+        (
+            "caller's macro a cfg removes",
+            "self.settle(extra);",
+            "#[cfg(windows)]\n        assert_eq!(self.settle(extra), ());",
+        ),
+        (
+            "`&&` in a macro",
+            "self.settle(extra);",
+            "let _ = vec![extra > 5 && self.settle(extra) == ()];",
+        ),
+        (
+            "receiver of another type from a pattern",
+            "let sum = basket.total(1);",
+            "struct Fixed;\n        impl Fixed {\n            fn total(&self, _extra: u32) -> u32 {\n                7\n            }\n        }\n        let (basket, _old) = (Fixed, basket);\n        let sum = basket.total(1);",
+        ),
+        (
             "failure message of the caller",
             "self.settle(extra);",
             "assert!(extra > 0, \"{:?}\", self.settle(extra));",
@@ -657,6 +677,11 @@ fn rings() {{
             "import",
             own_set("HashSet<u32>", "use std::collections::HashSet;"),
         ),
+        ("glob", own_set("HashSet<u32>", "use std::collections::*;")),
+        (
+            "prelude",
+            own_set("HashSet<u32>", "use own::*;").replace("HashSet", "Vec"),
+        ),
     ] {
         let findings = findings_on(&lib, &diff(5, &changed.replace("* 3", "* 2"), changed), 5)?;
         if findings.iter().any(withheld_here) {
@@ -675,6 +700,25 @@ fn rings() {{
     )?;
     if findings.iter().any(withheld_here) {
         return Err(format!("parameter: {:#?}", describe(&findings)));
+    }
+    Ok(())
+}
+
+#[test]
+fn tests_the_manifest_switches_off_keep_the_gap() -> Result<(), String> {
+    let settle = "        self.log.push(count * 3 + extra);";
+    let repo = TempRepo::create(BASE, &diff(18, &settle.replace("* 3", "* 2"), settle))?;
+    if !repo.findings()?.iter().any(withheld_here) {
+        return Err("premise: the test counts while the manifest runs it".to_string());
+    }
+    std::fs::write(
+        repo.root.join("Cargo.toml"),
+        "[package]\nname = \"always-run\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ntest = false\n\n[workspace]\n",
+    )
+    .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
+    let findings = repo.findings()?;
+    if findings.iter().any(withheld_here) {
+        return Err(format!("{:#?}", describe(&findings)));
     }
     Ok(())
 }

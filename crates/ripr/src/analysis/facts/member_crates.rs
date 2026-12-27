@@ -1970,6 +1970,48 @@ impl MemberCrates {
         answer
     }
 
+    /// Whether the nearest package manifest may keep plain `cargo test` from
+    /// running the tests of `file`: `test = false`, `harness = false` or any
+    /// `required-features` on `[lib]`, or on a `[[test]]` or `[[bin]]` that
+    /// `file` or a directory around it is named after.
+    pub(crate) fn may_skip_tests_of(&self, file: &Path) -> bool {
+        let Some(root) = self.root.as_deref().map(lexical) else {
+            return false;
+        };
+        let file_abs = lexical(&root.join(file));
+        let Some((package, manifest)) = file_abs.parent().and_then(|directory| {
+            committed_package(self.root.as_deref().unwrap_or(&root), &root, directory)
+        }) else {
+            return false;
+        };
+        let own = file_abs.strip_prefix(&package).unwrap_or(&file_abs);
+        let off = |target: &toml::Value| {
+            ["test", "harness"]
+                .iter()
+                .any(|key| target.get(*key).and_then(toml::Value::as_bool) == Some(false))
+                || target.get("required-features").is_some()
+        };
+        let text = |target: &toml::Value, key: &str| {
+            target
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_string)
+        };
+        manifest.get("lib").is_some_and(off) && own.starts_with("src")
+            || ["test", "bin"]
+                .iter()
+                .filter_map(|kind| manifest.get(*kind).and_then(toml::Value::as_array))
+                .flatten()
+                .filter(|target| off(target))
+                .any(|target| {
+                    text(target, "path").is_some_and(|path| lexical(Path::new(&path)) == own)
+                        || text(target, "name").is_some_and(|name| {
+                            own.ancestors()
+                                .any(|part| part.file_stem().is_some_and(|stem| *stem == *name))
+                        })
+                })
+    }
+
     /// Whether the nearest package manifest names `file` as its `[lib]
     /// path` or its build script (`package.build`, or the default
     /// `build.rs`). A manifest that cannot be read answers yes, so the

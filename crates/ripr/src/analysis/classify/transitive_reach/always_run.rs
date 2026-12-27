@@ -39,12 +39,12 @@ use crate::domain::{
 };
 use ra_ap_syntax::{
     AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize, TokenAtOffset, ast,
-    ast::{HasAttrs, HasLoopBody, HasName},
+    ast::{HasLoopBody, HasName},
 };
 use shape::FileShape;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod shape;
 
@@ -90,6 +90,10 @@ const STAYING_MACROS: [&str; 17] = [
     "writeln",
 ];
 
+/// How many calls and assertions of one function are read. Each is checked
+/// against the whole body, and a table of thousands says no more than its start.
+const SITE_LIMIT: usize = 64;
+
 /// Answers this rule keeps for the whole run.
 #[derive(Default)]
 pub(super) struct Memo {
@@ -100,6 +104,10 @@ pub(super) struct Memo {
     /// Whether a function is the only answer to its name, by id.
     sole: Mutex<HashMap<String, bool>>,
     shapes: Mutex<HashMap<PathBuf, Option<Arc<FileShape>>>>,
+    /// Whether a type name is the workspace's own, by file, module and name.
+    own_names: Mutex<HashMap<(PathBuf, Option<u32>, String), bool>>,
+    /// Known macro names the workspace gives another macro.
+    redefined: OnceLock<Vec<&'static str>>,
 }
 
 /// The memoized answer for `key`. No lock is held while it is computed.
@@ -334,8 +342,17 @@ impl TransitiveReachIndex<'_> {
     }
 
     fn always_run_body(&self, text: &str) -> Option<Body> {
-        let defined = &self.graph().macro_definitions;
-        Body::parse(text, |name| defined.contains_key(name))
+        let redefined = self.always_run.redefined.get_or_init(|| {
+            EAGER_MACROS
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(STAYING_MACROS)
+                .filter(|name| {
+                    self.graph().macro_definitions.contains_key(*name) || self.is_import_alias(name)
+                })
+                .collect()
+        });
+        Body::parse(text, redefined)
     }
 
     fn shape(&self, file: &Path) -> Option<Arc<FileShape>> {
@@ -372,31 +389,52 @@ impl TransitiveReachIndex<'_> {
         places.len() == 1
     }
 
-    /// Whether an unqualified type `name` in `file` is the workspace's own: no
-    /// import takes it from std or a dependency, and the file declares it,
-    /// imports it by name, or sees it through a glob of its own crate.
-    fn names_own_type(&self, file: &Path, name: &str) -> bool {
-        let Some(shape) = self.shape(file) else {
-            return false;
-        };
-        let foreign = self.index.member_crates.foreign_dependency_names(file);
-        let own = |path: &str| {
-            let first = path.split("::").next().unwrap_or("");
-            !matches!(first, "" | "std" | "core" | "alloc") && !foreign.foreign.contains(first)
-        };
-        let mut named = shape
-            .imports
-            .iter()
-            .filter(|import| import.path.rsplit("::").next() == Some(name))
-            .peekable();
-        if named.peek().is_some() {
-            return named.all(|import| own(&import.path));
-        }
-        !shape.type_modules(name).is_empty()
-            || shape
+    /// Whether an unqualified type `name` in a module of `file` is the
+    /// workspace's own: the module declares it, or the file imports it by name.
+    /// A glob of the workspace's own supplies it only where nothing else may:
+    /// no prelude name, no other glob, no std or dependency type of the name
+    /// that some file imports and a glob may hand on.
+    fn names_own_type(&self, file: &Path, module: Option<u32>, name: &str) -> bool {
+        let key = (file.to_path_buf(), module, name.to_string());
+        remember(&self.always_run.own_names, key, || {
+            let Some(shape) = self.shape(file) else {
+                return false;
+            };
+            if module.is_some_and(|module| shape.type_modules(name).contains(&module)) {
+                return true;
+            }
+            if ["Box", "Option", "Result", "String", "Vec"].contains(&name) {
+                return false;
+            }
+            let own = |file: &Path, path: &str| {
+                let first = path.split("::").next().unwrap_or("");
+                let foreign = self.index.member_crates.foreign_dependency_names(file);
+                !matches!(first, "" | "std" | "core" | "alloc") && !foreign.foreign.contains(first)
+            };
+            let is_named = |path: &str| path.rsplit("::").next() == Some(name);
+            let mut named = shape
                 .imports
                 .iter()
-                .any(|import| import.path.ends_with("::*") && own(&import.path))
+                .filter(|import| is_named(&import.path))
+                .peekable();
+            if named.peek().is_some() {
+                return named.all(|import| own(file, &import.path));
+            }
+            let mut globs = shape
+                .imports
+                .iter()
+                .filter(|import| import.path.ends_with("::*"))
+                .filter(|import| !import.path.ends_with("prelude::*") || own(file, &import.path))
+                .peekable();
+            globs.peek().is_some()
+                && globs.all(|import| own(file, &import.path))
+                && !self.shapes_with(name).iter().any(|(path, other)| {
+                    other
+                        .imports
+                        .iter()
+                        .any(|import| is_named(&import.path) && !own(path, &import.path))
+                })
+        })
     }
 
     /// Whether some `use .. as name` binds the name to another item.
@@ -413,15 +451,18 @@ impl TransitiveReachIndex<'_> {
 
     /// Whether a `cfg` other than `cfg(test)` may remove the test: on the
     /// test, around it, on its file, or on the `mod` item that loads the file.
+    /// A manifest may also keep `cargo test` from running it.
     fn test_may_be_removed(&self, test: &TestFact) -> bool {
         self.shape(&test.file)
             .is_none_or(|shape| shape.may_be_removed(test.start_line))
+            || self.index.member_crates.may_skip_tests_of(&test.file)
             || test.file.ancestors().any(|part| {
                 part.file_stem()
                     .and_then(|stem| stem.to_str())
                     .is_some_and(|stem| {
-                        self.shapes_with(&format!("mod {stem};"))
+                        [format!("mod {stem};"), format!("{stem}.rs\"")]
                             .iter()
+                            .flat_map(|needle| self.shapes_with(needle))
                             .any(|(_, shape)| shape.gated_modules.contains(stem))
                     })
             })
@@ -469,6 +510,7 @@ impl TransitiveReachIndex<'_> {
         };
         let masked = mask_comments_and_strings(&caller.body);
         let sites: Vec<usize> = call_sites(&masked, &callee.name)
+            .take(SITE_LIMIT)
             .filter(|&at| self.site_calls(&context, caller_type, &masked, at, callee))
             .collect();
         !sites.is_empty()
@@ -510,7 +552,7 @@ impl TransitiveReachIndex<'_> {
                 );
             }
             return !caller.nested_fn_names.contains(&callee.name)
-                && !binds(&caller.body, &callee.name)
+                && patterns_of(&caller.body, &callee.name).is_empty()
                 && (self.same_file_call(caller, callee)
                     || bare_owner_call_settles_on_owner(self.index, callee, caller)
                     || self.imports_from_workspace(caller, &callee.name));
@@ -519,7 +561,12 @@ impl TransitiveReachIndex<'_> {
         if self
             .shape(&caller.file)
             .is_none_or(|shape| shape.is_type_parameter(self_type))
-            || !self.names_own_type(&caller.file, self_type)
+            || !self.names_own_type(
+                &caller.file,
+                self.shape(&caller.file)
+                    .and_then(|shape| shape.module_of(caller.start_line)),
+                self_type,
+            )
         {
             return false;
         }
@@ -548,7 +595,15 @@ impl TransitiveReachIndex<'_> {
                     .is_some_and(|found| found == *self_type);
             }
         }
-        method_call_site_resolves_to_type_in(caller, masked, at, &callee.name, self_type)
+        // `let (mut conn, rest) = conn.split();` gives `conn` a type that the
+        // binding does not spell.
+        receiver_root(masked, at).is_none_or(|root| {
+            patterns_of(&caller.body, &root).iter().all(|pattern| {
+                pattern.syntax().parent().is_some_and(|outer| {
+                    ast::LetStmt::can_cast(outer.kind()) || ast::Param::can_cast(outer.kind())
+                })
+            })
+        }) && method_call_site_resolves_to_type_in(caller, masked, at, &callee.name, self_type)
     }
 
     /// Whether the caller's file imports `name` by a path that starts neither
@@ -598,10 +653,14 @@ impl TransitiveReachIndex<'_> {
         } else {
             (file, own)
         };
+        let (modules, types): (Vec<_>, Vec<_>) = types.into_iter().unzip();
         let mut types = types.into_iter();
         let first = types.next()??;
-        (types.all(|other| other.as_ref() == Some(&first)) && self.names_own_type(file, &first))
-            .then_some(first)
+        (types.all(|other| other.as_ref() == Some(&first))
+            && modules
+                .into_iter()
+                .all(|module| self.names_own_type(file, Some(module), &first)))
+        .then_some(first)
     }
 
     fn test_checks_outcome(
@@ -622,6 +681,7 @@ impl TransitiveReachIndex<'_> {
         }
         let masked = mask_comments_and_strings(&test.body);
         let sites: Vec<usize> = call_sites(&masked, &entry.name)
+            .take(SITE_LIMIT)
             .filter(|&at| self.site_calls(test, None, &masked, at, entry))
             .collect();
         if sites.is_empty() || self.test_may_be_removed(test) {
@@ -636,6 +696,7 @@ impl TransitiveReachIndex<'_> {
             .filter(|assertion| {
                 assertion.strength == OracleStrength::Strong && assertion.line >= test.start_line
             })
+            .take(SITE_LIMIT)
             .flat_map(|assertion| body.compared_operands(assertion.line - test.start_line, pass))
             .collect();
         sites
@@ -696,16 +757,16 @@ fn is_self_path(before: &str) -> bool {
         .is_some_and(|rest| !rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
 }
 
-/// Whether any pattern of a function binds `name`: a parameter, a `let`, a
-/// loop, an arm or a closure. A call of the name may then run that value.
-fn binds(function: &str, name: &str) -> bool {
+/// The patterns of a function that bind `name`: a parameter, a `let`, a loop,
+/// an arm or a closure.
+fn patterns_of(function: &str, name: &str) -> Vec<ast::IdentPat> {
     SourceFile::parse(function, Edition::CURRENT)
         .tree()
         .syntax()
         .descendants()
         .filter_map(ast::IdentPat::cast)
-        .filter_map(|pattern| pattern.name())
-        .any(|bound| bound.text() == name)
+        .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
+        .collect()
 }
 
 /// Whether an impl is `impl<T> Trait for T`, which any type may answer with.
@@ -881,18 +942,13 @@ struct Body {
 }
 
 impl Body {
-    fn parse(text: &str, is_defined: impl Fn(&str) -> bool) -> Option<Self> {
+    fn parse(text: &str, redefined: &[&'static str]) -> Option<Self> {
         let parsed = SourceFile::parse(text, Edition::CURRENT);
         let function = parsed.tree().syntax().children().find_map(ast::Fn::cast)?;
         Some(Self {
             text: mask_comments_and_strings(text),
             block: function.body()?.syntax().clone(),
-            redefined: EAGER_MACROS
-                .iter()
-                .map(|(name, _)| *name)
-                .chain(STAYING_MACROS)
-                .filter(|name| is_defined(name))
-                .collect(),
+            redefined: redefined.to_vec(),
         })
     }
 
@@ -1138,18 +1194,24 @@ impl Body {
         commas < count
             && !nested
             && !earlier().any(|token| {
-                matches!(
-                    token.kind(),
-                    SyntaxKind::PIPE
-                        | SyntaxKind::PIPE2
-                        | SyntaxKind::AMP2
-                        | SyntaxKind::IF_KW
-                        | SyntaxKind::MATCH_KW
-                        | SyntaxKind::FOR_KW
-                        | SyntaxKind::WHILE_KW
-                        | SyntaxKind::LOOP_KW
-                        | SyntaxKind::ASYNC_KW
-                )
+                // A token tree spells `&&` as two `&`.
+                let doubled = token.kind() == SyntaxKind::AMP
+                    && token
+                        .next_token()
+                        .is_some_and(|next| next.kind() == SyntaxKind::AMP);
+                doubled
+                    || matches!(
+                        token.kind(),
+                        SyntaxKind::PIPE
+                            | SyntaxKind::PIPE2
+                            | SyntaxKind::AMP2
+                            | SyntaxKind::IF_KW
+                            | SyntaxKind::MATCH_KW
+                            | SyntaxKind::FOR_KW
+                            | SyntaxKind::WHILE_KW
+                            | SyntaxKind::LOOP_KW
+                            | SyntaxKind::ASYNC_KW
+                    )
             })
     }
 
@@ -1248,15 +1310,18 @@ fn whole_binding(statement: &SyntaxNode) -> Option<String> {
 }
 
 /// Methods that discard a value or a part of it.
-const DISCARDING_METHODS: [&str; 8] = [
+const DISCARDING_METHODS: [&str; 11] = [
     "clear",
     "clone_from",
     "drain",
     "fill",
+    "iter_mut",
     "pop",
     "retain",
-    "truncate",
     "set",
+    "splice",
+    "take",
+    "truncate",
 ];
 
 /// Whether a statement may give `name` a value of its own: `name = 7`,
@@ -1361,7 +1426,9 @@ fn admits(
     pass: Pass,
     body: &Body,
 ) -> bool {
-    if ast::AnyHasAttrs::cast(node.clone()).is_some_and(|item| item.attrs().next().is_some()) {
+    // Any node: the attribute of `#[cfg(unix)] assert!(..);` is a child of the
+    // expression around the macro call.
+    if node.children().any(|part| ast::Attr::can_cast(part.kind())) {
         return false;
     }
     let is = |part: Option<SyntaxNode>| part.is_some() && part.as_ref() == child;

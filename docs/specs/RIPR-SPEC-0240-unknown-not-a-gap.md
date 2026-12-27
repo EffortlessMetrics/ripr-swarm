@@ -432,9 +432,9 @@ from syntax:
 
 - **the line always runs** when its owner runs: all of the line stands outside
   every `if` branch, match arm, loop body, closure, lazy operand, failure
-  message, `let .. else`, `async` block, nested item and attributed node, and no `return`, `?`, or
-  `break` or `continue` of a loop around it or call of an `exit` function comes
-  before it. A macro other than the usual std and logging ones, or one the
+  message, `let .. else`, `async` block, nested item and attributed node, and no
+  `return`, `?`, call of a function whose name ends in `exit`, or `break` or
+  `continue` of a loop around it comes before it. A macro other than the usual std and logging ones, or one the
   workspace defines itself, may hold a `return`, so it counts as one. A
   bare `assert..(..)` or `assert..!(..)` statement keeps its gap: on inputs that
   pass it, it changes no outcome;
@@ -446,13 +446,17 @@ from syntax:
   caller's file holds or imports. It refuses when another free function, or
   another method on a type of the same name, has the function's name; when two
   modules declare a type of that name; when an import renames something to
-  either name; when std or a dependency supplies the type; when a pattern in the
-  caller binds the function's name; when the name is a type parameter in the
+  either name; when an import or a glob may supply the type from std or a
+  dependency; when a pattern in the caller binds the function's name, or splits a
+  value to bind the receiver; when the name is a type parameter in the
   caller's file; and when configured twins of a struct disagree on the field;
 - **a test always calls** the last of them. In a test an earlier `?` and a loop
   over a non-empty list written in the test do not count as exits. An ignored
   or `#[should_panic]` test never counts, and neither does one that a `cfg`
-  other than `cfg(test)` on the test, its module or its file may remove. A
+  other than `cfg(test)` on the test, its module or its file may remove, or one
+  whose target the manifest gives `test = false`, `harness = false` or
+  `required-features`. Of one function, the first 64 calls and assertions are
+  read. A
   property written in the file's own quickcheck or proptest macro counts as a
   test when that `macro_rules!` takes `fn $name(..) { $($code)* }` items and
   writes each body under `#[test] fn $name()`. A conditional `return` in a
@@ -462,9 +466,12 @@ from syntax:
   compared operands read the call itself, a binding made from it, or the value
   it was called on or handed as `&mut`. A failure message is no operand. The
   value no longer counts once it is assigned, shadowed, borrowed again as `&mut`,
-  or changed by a method that discards it, such as `clear` or `pop`. Reading one field of the outcome counts only when the
-  changed statement names that field, and so does a method of the owner's own
-  type that reads only other fields.
+  or changed by a listed method that discards it, such as `clear` or `pop`.
+  Reading one field of the outcome counts only when the changed statement names
+  that field, and so does a method of the owner's own type that reads only other
+  fields. The list of discarding methods is not complete, so a test can run the
+  line and compare a value that no longer depends on it. Nor does the rule see a
+  process that ends inside a helper or through another name for `exit`.
 
 The finding becomes `static_unknown` under the existing
 `rust_transitive_reach_unresolved` or
