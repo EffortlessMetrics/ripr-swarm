@@ -1505,9 +1505,10 @@ all of the following hold:
   second `store` is not the first, and neither is a `store` of another type or a
   test named `store`. Limits: two functions of one name and place that trade
   places are not told apart; a function emptied and renamed below an edited copy
-  in the same `impl` or module reads as a new empty function beside the edited
-  one; and beside an added twin (another `#[cfg]`) or in an `impl` that changed
-  its type, the function's end stays as Git showed it;
+  in the same `impl` or module (or nested in functions of it) reads as a new
+  empty function beside the edited one; and beside an added twin (another
+  `#[cfg]`) or in an `impl` that changed its type, the function's end stays as
+  Git showed it;
 - every old line from there to the old function's end is unchanged text, and the
   new function ends with exactly those lines;
 - both files parse, and the old file can be rebuilt from the diff.
