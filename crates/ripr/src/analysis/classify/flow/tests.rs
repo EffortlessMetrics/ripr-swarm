@@ -1684,6 +1684,25 @@ fn trailing_vec_comment_keeps_propagation_witness() -> Result<(), String> {
 }
 
 #[test]
+fn mismatched_vec_element_literal_does_not_complete_against_distinct_sink() -> Result<(), String> {
+    let body = "pub fn f(path: &str) -> Vec<String> {\n    vec![\n        \"--quiet\".to_string(),\n        \"--depth=2\".to_string(),\n        path.to_string(),\n    ]\n}\n";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::ReturnValue, "\"--depth=1\".to_string(),", 3);
+    probe.owner = Some(owner.id.clone());
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    let Some(witness) = super::super::propagation_witness::current_path_witness(&probe, &sinks)
+    else {
+        return Ok(());
+    };
+    assert_ne!(
+        witness.completeness,
+        PathCompleteness::Complete,
+        "distinct string literals must not complete through shared `.to_string` overlap alone"
+    );
+    Ok(())
+}
+
+#[test]
 fn predicate_tail_with_a_trailing_comment_still_flows_to_the_returned_value() {
     let owner = tail_owner(
         "pub fn ships_free(items: u32) -> bool {\n    items >= 10 // free-shipping line\n}",

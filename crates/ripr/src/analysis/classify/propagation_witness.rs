@@ -239,11 +239,7 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
             sink,
             declared_error_variant,
             offset_core_is_integer,
-        )
-        || (probe.family == ProbeFamily::ReturnValue
-            && sink.kind == FlowSinkKind::ReturnValue
-            && source_sink_tokens_overlap(&probe.expression, &sink.text))
-    {
+        ) {
         EdgeStatus::Established
     } else {
         edge_status_for_kind(&edge_kind, &source_identity, &sink_identity)
@@ -3581,11 +3577,9 @@ fn follows_operand(masked: &str, original: &str, at: usize) -> bool {
 }
 
 fn source_sink_tokens_overlap(source: &str, sink: &str) -> bool {
-    // Comments are not part of the returned expression; leaving them in would
-    // invent tokens and break overlap (for example a `// shallow` marker on a
-    // changed vec element, #21935).
-    let source = crate::analysis::extract::mask_comments_and_strings(source);
-    let sink = crate::analysis::extract::mask_comments_and_strings(sink);
+    // Trailing line comments are not part of the returned expression (#21935).
+    let source = super::flow::strip_trailing_line_comments(source);
+    let sink = super::flow::strip_trailing_line_comments(sink);
     let source_tokens = semantic_tokens(&source);
     let source_path = qualified_path_identity(&path_identity_text(&source));
     let sink_path = qualified_path_identity(&path_identity_text(&sink));
@@ -3819,7 +3813,7 @@ pub(in crate::analysis) fn changed_behavior_identity(probe: &Probe) -> String {
 }
 
 pub(in crate::analysis) fn flow_sink_identity(text: &str) -> String {
-    normalize_semantic_text(&crate::analysis::extract::mask_comments_and_strings(text))
+    normalize_semantic_text(&super::flow::strip_trailing_line_comments(text))
 }
 
 impl PropagationWitnessV1 {

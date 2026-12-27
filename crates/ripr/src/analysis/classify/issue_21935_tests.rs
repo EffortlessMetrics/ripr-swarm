@@ -95,7 +95,7 @@ impl Drop for Repo {
 
 const LIST_BODY: &str = "pub fn f(path: &str) -> Vec<String> {\n    vec![\n        \"--quiet\".to_string(),\n        \"--depth=2\".to_string(), // shallow\n        path.to_string(),\n    ]\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(f(\"x\"), vec![\"--quiet\", \"--depth=2\", \"x\"]);\n    }\n}\n";
 
-const LIST_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,3 +2,3 @@\n         \"--quiet\".to_string(),\n-        \"--depth=1\".to_string(), // shallow\n+        \"--depth=2\".to_string(), // shallow\n         path.to_string(),\n";
+const LIST_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,3 +3,3 @@\n         \"--quiet\".to_string(),\n-        \"--depth=1\".to_string(), // shallow\n+        \"--depth=2\".to_string(), // shallow\n         path.to_string(),\n";
 
 const MATCH_BODY: &str = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(f(7), 9);\n        std::assert_eq!(1, 1);\n    }\n}\n";
 
@@ -104,13 +104,25 @@ const MATCH_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.r
 #[test]
 fn trailing_comment_on_a_changed_vec_entry_stays_exposed() -> Result<(), String> {
     let repo = Repo::create(LIST_BODY, LIST_PATCH)?;
-    repo.all_exposed_on_line(ProbeFamily::ReturnValue, 3)
+    repo.all_exposed_on_line(ProbeFamily::ReturnValue, 4)
 }
 
 #[test]
 fn unrelated_std_assert_eq_after_glob_import_keeps_match_arm_exposed() -> Result<(), String> {
     let repo = Repo::create(MATCH_BODY, MATCH_PATCH)?;
     repo.all_exposed_on_line(ProbeFamily::MatchArm, 3)
+}
+
+#[test]
+fn same_line_std_assert_eq_before_glob_import_assert_eq_stays_fail_closed() -> Result<(), String> {
+    let body = "pub fn f(x: i32) -> i32 {\n    match x {\n        7 => 9,\n        _ => 0,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(1, 1); assert_eq!(f(7), 9);\n    }\n}\n";
+    let repo = Repo::create(body, MATCH_PATCH)?;
+    let classes = repo.classes_on_line(ProbeFamily::MatchArm, 3)?;
+    assert!(
+        classes.iter().all(|class| *class != ExposureClass::Exposed),
+        "{classes:?}"
+    );
+    Ok(())
 }
 
 #[test]

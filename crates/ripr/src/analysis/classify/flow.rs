@@ -3314,8 +3314,17 @@ fn result_error_text(text: &str) -> String {
     return_sink_text(text)
 }
 
+/// Every line's trailing `//` or `/* */` comment removed; string contents are
+/// kept intact (#21935).
+pub(in crate::analysis) fn strip_trailing_line_comments(text: &str) -> String {
+    text.lines()
+        .map(|line| without_trailing_comment(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(in crate::analysis) fn return_sink_text(text: &str) -> String {
-    without_trailing_comment(text)
+    strip_trailing_line_comments(text)
         .trim()
         .trim_start_matches("return ")
         .trim_end_matches(';')
