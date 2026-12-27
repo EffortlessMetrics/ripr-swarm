@@ -87,6 +87,23 @@ fn a_local_rebuilt_from_the_same_class_stays_bound() -> Result<(), String> {
     Ok(())
 }
 
+/// An expected repr leaves a rebuilt local bound too (#22161), unless a writer
+/// of the file takes its target from data.
+#[test]
+fn a_mention_keeps_a_rebuilt_local_bound() -> Result<(), String> {
+    let body = |target: &str| {
+        format!(
+            "    setattr(clock, {target}, 1)\n    v = Version(5)\n    assert repr(v) == \"Version(major=5)\"\n    v = Version(6)\n    assert v.bump_pre(\"\") == Version(6, \"1\")\n"
+        )
+    };
+    assert_eq!(
+        locals_read_by(&body("\"now\""), true)?,
+        vec!["v".to_string()]
+    );
+    assert!(locals_read_by(&body("name"), true)?.is_empty());
+    Ok(())
+}
+
 /// A rebuilt local names the class at every call but not one instance, so the
 /// list that state and effect readers use leaves it out: `v.add(5); v =
 /// Cls(); assert v.total == 0` reads an instance the call never ran on.

@@ -72,8 +72,10 @@ pub(super) fn names_spelled_as_data(source: &str) -> Vec<String> {
 ///   * `sys.modules[key].attribute`.
 ///
 /// Anything else (`globals()`, `exec`, `patch(target)` in a helper, an alias
-/// of a writer, a writer named in a string) can take a name from any text of
-/// the module, cut or built in a way no rule here follows.
+/// of a writer, a writer named in a string without white space) can take a
+/// name from any text of the module, cut or built in a way no rule here
+/// follows. A writer's name cut out of prose
+/// (`getattr(builtins, "x setattr".split()[1])`) is not seen.
 fn writers_spell_their_targets(tokens: &[(Tok, TextRange)]) -> bool {
     let token = |index: usize| tokens.get(index).map(|(token, _)| token);
     let mut in_import = false;

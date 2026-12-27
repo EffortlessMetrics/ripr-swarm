@@ -1763,8 +1763,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
    name) binds no receiver, so the assertion is not credited `direct`
-   through this branch, #19072; any string of the module spells it for
-   such a write, except that when every writer the module names spells its
+   through this branch, #19072; any string of the module, other than one
+   that is a whole statement (a docstring), spells it for such a write, except that when every writer the module names spells its
    target as a plain literal (`setattr(x, "name", v)`,
    `setattr("path", v)`, the same `delattr` forms, `patch("path")`,
    `patch.object(x, "name")`) or only reads `sys.modules[key].attribute`, a
