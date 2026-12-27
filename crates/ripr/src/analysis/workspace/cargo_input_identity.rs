@@ -282,31 +282,18 @@ fn append_configuration_files(
         }
         // A committed-history run is keyed by the configuration it reads, so
         // an uncommitted edit neither misses nor claims another entry.
-        if let Some(committed) = committed_bytes_at(&path) {
-            match committed {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    append(identity, b"absent");
-                    continue;
-                }
-                Err(_) => return None,
-                Ok(bytes) => {
-                    total = total.checked_add(bytes.len())?;
-                    if bytes.len() > MAX_CONFIG_BYTES || total > MAX_TOTAL_CONFIG_BYTES {
-                        return None;
-                    }
-                    append(identity, b"present");
-                    if relative_to.is_none() {
-                        append(identity, path.as_os_str().as_encoded_bytes());
-                    }
-                    append(identity, &bytes);
-                    continue;
-                }
+        let committed = match committed_bytes_at(&path) {
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                append(identity, b"absent");
+                continue;
             }
-        }
+            committed => committed.transpose().ok()?,
+        };
         // Metadata handles regular files and symlinks to regular files. Refuse
         // device/FIFO/directory inputs before opening, so key acquisition does
         // not block outside the Cargo subprocess deadline.
         match std::fs::metadata(&path) {
+            _ if committed.is_some() => {}
             Ok(metadata) if !metadata.is_file() => return None,
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -315,21 +302,22 @@ fn append_configuration_files(
             }
             Err(_) => return None,
         }
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(_) => return None,
+        let (real, bytes) = match committed {
+            Some(bytes) => (path, bytes),
+            None => {
+                let mut bytes = Vec::new();
+                std::fs::File::open(&path)
+                    .ok()?
+                    .take((MAX_CONFIG_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                (path.canonicalize().ok()?, bytes)
+            }
         };
         append(identity, b"present");
         if relative_to.is_none() {
-            append(
-                identity,
-                path.canonicalize().ok()?.as_os_str().as_encoded_bytes(),
-            );
+            append(identity, real.as_os_str().as_encoded_bytes());
         }
-        let mut bytes = Vec::new();
-        file.take((MAX_CONFIG_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
         if bytes.len() > MAX_CONFIG_BYTES {
             return None;
         }

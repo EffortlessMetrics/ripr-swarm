@@ -73,6 +73,7 @@
 //! specifier.  Building it is on by default and opt-out: `AnalysisOptions::resolve_tsconfig_paths`
 //! must be `true`; otherwise `TsAliasMap::empty()` (no-op) is returned.
 
+use crate::analysis::committed_source::{file_presence_at, is_dir_at, is_file_at, read_dir_at};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -903,7 +904,7 @@ impl TsAliasMap {
         if target_extension.is_empty()
             && self.directory_index
             && names.spells(stem)?
-            && crate::analysis::committed_source::is_dir_at(&self.root.join(&candidate))
+            && is_dir_at(&self.root.join(&candidate))
         {
             let inner = names_in(&self.root.join(&candidate))?;
             if !inner.lists_folded("package.json") {
@@ -930,9 +931,7 @@ impl TsAliasMap {
     ) -> Option<()> {
         for extension in extensions {
             let name = format!("{stem}{extension}");
-            if names.spells(&name)?
-                && crate::analysis::committed_source::is_file_at(&self.root.join(dir).join(&name))
-            {
+            if names.spells(&name)? && is_file_at(&self.root.join(dir).join(&name)) {
                 found.push(dir.join(name));
             }
         }
@@ -988,9 +987,7 @@ impl TsAliasMap {
             }
             let mut pending = vec![dir];
             while let Some(current) = pending.pop() {
-                let Ok(entries) =
-                    crate::analysis::committed_source::read_dir_at(&self.root.join(&current))
-                else {
+                let Ok(entries) = read_dir_at(&self.root.join(&current)) else {
                     "unlisted".hash(&mut hasher);
                     continue;
                 };
@@ -1433,8 +1430,7 @@ fn extends_target_path(root: &Path, config_dir: &Path, target: &str) -> Option<P
     // a second spelling stand in for the file `tsc` would read.
     let chosen = candidates.into_iter().find(|candidate| {
         let path = root.join(candidate);
-        crate::analysis::committed_source::file_presence_at(&path)
-            .unwrap_or_else(|| std::fs::symlink_metadata(&path).is_ok())
+        file_presence_at(&path).unwrap_or_else(|| std::fs::symlink_metadata(&path).is_ok())
     })?;
     regular_file_without_symlinks(root, &chosen).then(|| root.join(chosen))
 }
@@ -1458,7 +1454,7 @@ fn root_relative(root: &Path, path: &Path) -> Option<PathBuf> {
 /// a regular file, so the read cannot leave the workspace.
 fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
     // A file `HEAD` holds sits in real directories there.
-    if let Some(present) = crate::analysis::committed_source::file_presence_at(&root.join(below)) {
+    if let Some(present) = file_presence_at(&root.join(below)) {
         return present;
     }
     let mut current = root.to_path_buf();
@@ -1810,7 +1806,7 @@ impl TsOutDirMap {
         };
         let mut found = extensions.iter().filter(|extension| {
             let path = root.join(format!("{module}.{extension}"));
-            crate::analysis::committed_source::file_presence_at(&path).unwrap_or_else(|| {
+            file_presence_at(&path).unwrap_or_else(|| {
                 std::fs::symlink_metadata(&path)
                     .is_ok_and(|metadata| metadata.file_type().is_file())
             })

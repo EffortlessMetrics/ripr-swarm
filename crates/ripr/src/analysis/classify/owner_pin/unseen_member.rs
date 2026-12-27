@@ -60,9 +60,11 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut mounted = BTreeSet::new();
     for member_dir in &index.workspace_member_dirs {
-        let member_canon = member_dir
-            .canonicalize()
-            .unwrap_or_else(|_| member_dir.to_path_buf());
+        // A member the working tree lost, or replaced with a link, is where
+        // the analysed commit holds it.
+        let member_canon = crate::analysis::committed_source::restored_directory(member_dir)
+            .or_else(|| member_dir.canonicalize().ok())
+            .unwrap_or_else(|| member_dir.to_path_buf());
         let Some(relative) = member_canon
             .strip_prefix(&root_canon)
             .or_else(|_| member_canon.strip_prefix(root))
@@ -163,10 +165,7 @@ fn member_mounts_within(member_dir: &Path, file_cap: usize) -> Option<BTreeSet<P
 /// unparsable manifest. A target that does not exist compiles nothing.
 fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
     let manifest_path = member_dir.join("Cargo.toml");
-    if crate::analysis::committed_source::absent_at_head(&manifest_path) {
-        return Some(Vec::new());
-    }
-    match std::fs::symlink_metadata(&manifest_path) {
+    match crate::analysis::committed_source::entry_kind_at(&manifest_path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => return None,
@@ -202,7 +201,9 @@ fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
         // Cargo joins the declared path verbatim, whitespace included.
         match member_dir.join(&path).canonicalize() {
             Ok(target) if target.starts_with(member_dir) => targets.push(target),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && !crate::analysis::committed_source::is_file_at(&member_dir.join(&path)) => {}
             _ => return None,
         }
     }

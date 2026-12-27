@@ -1181,18 +1181,12 @@ harness=false
 
 /// Commit `dir` as it is, add `path` without a commit, and return the
 /// overlay a committed-history run installs.
-fn overlay_before(
-    dir: &Path,
-    path: &str,
-) -> Result<crate::analysis::committed_source::CommittedSourceOverlay, String> {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+fn overlay_before(dir: &Path, path: &str) -> Result<CommittedSourceOverlay, String> {
+    let options = "-c init.templateDir= -c commit.gpgSign=false -c user.name=t -c user.email=t@e.x";
     for args in ["init -q", "add -A", "commit -qm base"] {
-        let status = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(["-c", "init.templateDir=", "-c", "commit.gpgSign=false"])
-            .args(identity)
-            .args(args.split(' '))
-            .status();
+        let mut git = std::process::Command::new("git");
+        git.current_dir(dir).args(options.split(' '));
+        let status = git.args(args.split(' ')).status();
         assert!(status.is_ok_and(|status| status.success()), "git {args}");
     }
     write_file(dir, path, "")?;

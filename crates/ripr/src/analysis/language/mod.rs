@@ -94,7 +94,12 @@ pub use rust::{
     PartialDiffScope, PartialDiffStopReason,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::TypeScriptAdapter;
+pub(crate) use typescript::{TypeScriptAdapter, presence_input};
+/// Only TypeScript readings ask for a file by its name alone.
+#[cfg(not(feature = "lang-typescript"))]
+pub(crate) fn presence_input(_name: &str) -> bool {
+    false
+}
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration,

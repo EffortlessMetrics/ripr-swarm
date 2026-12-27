@@ -59,31 +59,15 @@ impl HeadCargoRoot {
     /// Rename every path below the copy in a `cargo metadata` document to the
     /// analysis root it stands for.
     pub(crate) fn relocate(&self, value: &mut serde_json::Value) {
-        let (Some(from), Some(to)) = (self.path.to_str(), self.analysed.to_str()) else {
-            return;
+        let escaped = |path: &Path| {
+            let text = serde_json::to_string(path).ok()?;
+            Some(text.trim_matches('"').to_string())
         };
-        relocate(value, from, to);
-    }
-}
-
-fn relocate(value: &mut serde_json::Value, from: &str, to: &str) {
-    match value {
-        serde_json::Value::String(text) => {
-            if text.contains(from) {
-                *text = text.replace(from, to);
-            }
+        if let (Some(from), Some(to)) = (escaped(&self.path), escaped(&self.analysed))
+            && let Ok(moved) = serde_json::from_str(&value.to_string().replace(&from, &to))
+        {
+            *value = moved;
         }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                relocate(item, from, to);
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for field in fields.values_mut() {
-                relocate(field, from, to);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -214,7 +198,11 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
             // Neither Cargo nor this copy knows what such a link resolves to.
             return None;
         } else if mode == LINK_MODE {
-            links.push((path.to_string(), object.to_string()));
+            if links.len() == MAX_LINKS {
+                return None;
+            }
+            let target = git_bytes(&overlay.root, &["cat-file", "blob", object], None).ok()?;
+            links.push((path.to_string(), String::from_utf8(target).ok()?));
         } else if std::fs::metadata(root.join(path)).is_ok_and(|target| target.is_dir()) {
             // A submodule can bring in manifests or sources this copy would
             // silently lack.
@@ -224,16 +212,9 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
             return None;
         }
     }
-    if !files.contains("Cargo.toml") || links.len() > MAX_LINKS {
+    if !files.contains("Cargo.toml") {
         return None;
     }
-    let links = links
-        .into_iter()
-        .map(|(path, object)| {
-            let target = git_bytes(&overlay.root, &["cat-file", "blob", &object], None).ok()?;
-            Some((path, String::from_utf8(target).ok()?))
-        })
-        .collect::<Option<Vec<_>>>()?;
     let mut contents = files
         .into_iter()
         .map(|path| {
@@ -405,15 +386,11 @@ fn committed_bytes(overlay: &CommittedSourceOverlay, root: &Path, path: &str) ->
 /// Whether a directory above the analysis root may own its workspace. The
 /// overlay knows nothing above the root, so the copy could not hold it.
 fn governed_from_above(root: &Path, contents: &[(String, Vec<u8>)]) -> bool {
-    let owns_workspace = contents
-        .iter()
-        .find(|(path, _)| path == "Cargo.toml")
-        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|manifest| manifest.contains_key("workspace"));
-    !owns_workspace
-        && root
-            .ancestors()
-            .skip(1)
-            .any(|above| above.join("Cargo.toml").exists())
+    let owns_workspace = contents.iter().any(|(path, bytes)| {
+        path == "Cargo.toml"
+            && toml::from_slice::<toml::Table>(bytes)
+                .is_ok_and(|manifest| manifest.contains_key("workspace"))
+    });
+    let mut above = root.ancestors().skip(1);
+    !owns_workspace && above.any(|directory| directory.join("Cargo.toml").exists())
 }

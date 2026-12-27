@@ -136,9 +136,9 @@ impl TempRepo {
     /// The same, for edits that do move the working-tree reading.
     fn assert_edits_stay_out(&self, class: &str, edits: &[(&str, &str)]) -> Result<(), String> {
         let clean = self.clean(class)?;
-        for (path, text) in edits {
+        for &(path, text) in edits {
+            self.assert_committed_stays(class, &[(path, Some(text))])?;
             self.with_edit((path, Some(text)), || {
-                assert_eq!(self.findings("--committed")?, clean, "{path}");
                 assert_ne!(self.findings("--worktree")?, clean, "{path} should matter");
                 Ok(())
             })?;
@@ -172,6 +172,8 @@ fn python_fee(by: u8) -> String {
 
 /// A package whose library tests Cargo never runs, and that library.
 const UNRUN: &str = "[package]\nname = \"sums\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\ntest = false\n";
+
+const INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n";
 
 fn sum(by: u8) -> String {
     format!(
@@ -569,12 +571,11 @@ fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), Stri
         ],
         ("src/lib.rs", &sum(2)),
     )?;
-    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n";
     repo.assert_committed_stays(
         "no_static_path",
         &[
-            ("src/draft.rs", Some(include)),
-            ("src/lib.rs", Some(&format!("{include}{}", sum(2)))),
+            ("src/draft.rs", Some(INCLUDE)),
+            ("src/lib.rs", Some(&format!("{INCLUDE}{}", sum(2)))),
             ("src/lib.rs", None),
         ],
     )?;
@@ -594,4 +595,67 @@ fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), Stri
         assert_eq!(repo.findings("--committed")?, clean, "a committed link");
     }
     Ok(())
+}
+
+/// A member that is not indexed can compile an indexed file, so what it holds
+/// decides whether that file's tests are placed.
+#[test]
+fn a_lost_member_still_puts_the_commit_in_doubt() -> Result<(), String> {
+    let package = |name: &str, more: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{more}")
+    };
+    let root =
+        "[workspace]\nmembers = [\"app\", \"tool\"]\nexclude = [\"rayon\"]\nresolver = \"2\"\n";
+    let app = package("app", "\n[dependencies]\nrayon = { path = \"../rayon\" }\n");
+    let weight = |by: u8| {
+        format!("mod par;\nmod suite;\npub fn weight(x: u32) -> u32 {{\n    x * {by}\n}}\n")
+    };
+    let suite = "#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(crate::weight(4), 16);\n}\n";
+    let repo = TempRepo::create(
+        &[
+            ("Cargo.toml", root),
+            ("rayon/Cargo.toml", &package("rayon", "\n[workspace]\n")),
+            ("rayon/src/lib.rs", "pub mod prelude {}\n"),
+            ("app/Cargo.toml", &app),
+            ("app/src/lib.rs", &weight(3)),
+            ("app/src/par.rs", "use rayon::prelude::*;\n"),
+            ("app/src/suite.rs", suite),
+            ("tool/Cargo.toml", &package("tool", "")),
+            ("tool/src/main.rs", INCLUDE),
+        ],
+        ("app/src/lib.rs", &weight(4)),
+    )?;
+    let clean = repo.clean("static_unknown")?;
+    std::fs::remove_dir_all(repo.root.join("tool")).map_err(|error| error.to_string())?;
+    assert_eq!(repo.findings("--committed")?, clean, "a lost member");
+    #[cfg(unix)]
+    {
+        repo.link("app", "tool")?;
+        assert_eq!(repo.findings("--committed")?, clean, "a link");
+    }
+    Ok(())
+}
+
+/// Another runner's configuration can bring in a test that Vitest leaves out.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn an_uncommitted_runner_configuration_runs_no_excluded_test() -> Result<(), String> {
+    const CONFIG: &str =
+        "export default { test: { globals: true, exclude: ['test/m.test.ts'] } };\n";
+    const TEST: &str =
+        "import { price } from '../src/m';\nit('p', () => {\n  expect(price(2)).toBe(12);\n});\n";
+    let source = |by: u8| format!("export function price(n: number) {{\n  return n * {by};\n}}\n");
+    let files = [
+        TYPESCRIPT,
+        ("package.json", "{\"scripts\":{\"test\":\"vitest run\"}}\n"),
+        ("vitest.config.ts", CONFIG),
+        ("src/m.ts", &source(5)),
+        ("test/m.test.ts", TEST),
+    ];
+    let repo = TempRepo::create(&files, ("src/m.ts", &source(6)))?;
+    let names = ["bunfig.toml", ".mocharc.yml", "jest.d/note.txt"];
+    repo.assert_committed_stays("static_unknown", &names.map(|name| (name, Some(""))))?;
+    repo.write(".mocharc.yml", "")?;
+    repo.amend(".mocharc.yml")?;
+    repo.assert_committed_stays("exposed", &[(".mocharc.yml", None)])
 }

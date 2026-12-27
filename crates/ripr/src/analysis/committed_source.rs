@@ -250,13 +250,6 @@ impl CommittedSourceOverlay {
             .is_none_or(|files| files.iter().any(|file| is_below(file, key)))
     }
 
-    /// Whether a committed file below `key` differs or is gone on disk.
-    fn restores_files_in(&self, key: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|(file, content)| content.is_some() && is_below(file, key))
-    }
-
     fn serves(&self, root: &Path) -> bool {
         root == self.root
             || self.canonical_root.as_deref() == Some(root)
@@ -754,9 +747,7 @@ pub(crate) fn committed_bytes_at(path: &Path) -> Option<std::io::Result<Vec<u8>>
     lookup_joined(path, |found| {
         let (overlay, key) = found?;
         if overlay.unsupported_head.contains(key) {
-            return Some(Err(std::io::Error::other(
-                "unsupported committed configuration object",
-            )));
+            return Some(Err(std::io::Error::other("unsupported committed object")));
         }
         match overlay.entries.get(key) {
             Some(Some(bytes)) => Some(Ok(bytes.clone())),
@@ -784,9 +775,7 @@ pub(crate) fn read_text_at(path: &Path) -> std::io::Result<String> {
 pub(crate) fn committed_text_at(path: &Path, limit: u64) -> Option<std::io::Result<String>> {
     Some(committed_bytes_at(path)?.and_then(|bytes| {
         if bytes.len() as u64 > limit {
-            return Err(std::io::Error::other(
-                "committed file is over the size limit",
-            ));
+            return Err(std::io::Error::other("the committed file is too large"));
         }
         utf8_text(bytes)
     }))
@@ -813,15 +802,19 @@ pub(crate) fn is_dir_at(path: &Path) -> bool {
     match file_presence_at(path) {
         Some(true) => false,
         _ if path.is_dir() => !directory_absent_at_head(path),
-        _ => restored_directory(path),
+        _ => restored_directory(path).is_some(),
     }
 }
 
-/// Whether committed files put a directory at a joined `path`, whatever the
-/// disk has there.
-fn restored_directory(path: &Path) -> bool {
+/// The real path of the directory committed files put at a joined `path`,
+/// whatever the disk has there; `None` when the disk answers for it.
+pub(crate) fn restored_directory(path: &Path) -> Option<PathBuf> {
     lookup_joined(path, |found| {
-        found.is_some_and(|(overlay, key)| overlay.restores_files_in(key))
+        let (overlay, key) = found?;
+        let mut entries = overlay.entries.iter();
+        let restored = entries.any(|(file, content)| content.is_some() && is_below(file, key));
+        let root = overlay.canonical_root.as_ref().unwrap_or(&overlay.root);
+        restored.then(|| root.join(key))
     })
 }
 
@@ -830,7 +823,7 @@ fn restored_directory(path: &Path) -> bool {
 pub(crate) fn entry_kind_at(path: &Path) -> std::io::Result<EntryKind> {
     if file_presence_at(path) == Some(true) {
         Ok(EntryKind::File)
-    } else if restored_directory(path) {
+    } else if restored_directory(path).is_some() {
         Ok(EntryKind::Directory)
     } else if absent_at_head(path) || directory_absent_at_head(path) {
         Err(std::io::ErrorKind::NotFound.into())
@@ -1632,13 +1625,17 @@ fn file_name(path: &[u8]) -> Option<&str> {
 
 /// A path whose `HEAD` content the overlay holds when it is dirty: a source,
 /// or a file that decides what is built, collected or imported (#21936). A
-/// configuration `tsconfig.json` extends can have any name.
+/// configuration `tsconfig.json` extends can have any name, and some readings
+/// ask only whether a file of a given name exists.
 fn overlay_input(path: &[u8]) -> bool {
     routed(path)
         || cargo_authority_input(path)
         || cargo_lock_input(path)
         || file_name(path).is_some_and(|name| {
-            name.ends_with(".json") || crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name)
+            name.ends_with(".json")
+                || crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name)
+                || name.starts_with("__init__.")
+                || super::language::presence_input(name)
         })
 }
 

@@ -1321,8 +1321,10 @@ fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, Strin
 
 #[test]
 fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<(), String> {
-    let repo = committed_repo("absent-at-head", &[("kept/a.py", "a = 1\n")])?;
+    let repo = committed_repo("absent-at-head", &[("kept/a.py", ""), ("kept/n.so", "")])?;
     let root = &repo.0;
+    std::fs::remove_file(root.join("kept/n.so")).map_err(|error| error.to_string())?;
+    write(root, "kept/App.vue", "")?;
     write(root, "draft/b.py", "b = 1\n")?;
     write(root, "kept/b.py", "b = 1\n")?;
     let overlay = probe(root, DEADLINE)?.ok_or("the tree is dirty")?;
@@ -1333,7 +1335,9 @@ fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<
         assert!(!directory_absent_at_head(&root.join("kept")));
         assert!(!exists_at(&root.join("draft")));
         assert!(exists_at(&root.join("kept")));
-    });
+        assert_eq!(names_at(&root.join("kept"))?, ["a.py", "n.so"]);
+        Ok::<_, String>(())
+    })?;
     assert!(!absent_at_head(&root.join("kept/b.py")), "no overlay");
     Ok(())
 }

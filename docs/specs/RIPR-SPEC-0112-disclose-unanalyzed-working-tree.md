@@ -189,7 +189,8 @@ direction, and can credit a test the commit does not run:
   `--assume-unchanged` is read from the disk, since Git reports no change.
 - An `include!`d file whose name routes to no language is read from the disk
   (#21828), and so is a text file pytest collects through `--doctest-glob`.
-- A committed symbolic link the working tree has lost or replaced is missing.
+- A committed symbolic link the working tree has lost or replaced is missing. A
+  pipe, socket or empty directory that Git does not report is seen on the disk.
 
 Other behavior:
 

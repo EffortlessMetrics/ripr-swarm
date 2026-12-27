@@ -49,6 +49,7 @@
 //! output — fails closed to `manifest_unavailable`: a registration
 //! grants nothing, never over-credits.
 
+use crate::analysis::committed_source::is_file_at;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -123,7 +124,7 @@ fn build_script_from_manifest(value: &toml::Value, manifest_dir: &Path) -> Optio
         Some(toml::Value::String(path)) => manifest_dir.join(path.trim()),
         Some(toml::Value::Boolean(true)) | None => {
             let default = manifest_dir.join("build.rs");
-            if !crate::analysis::committed_source::is_file_at(&default) {
+            if !is_file_at(&default) {
                 return None;
             }
             default
@@ -750,7 +751,7 @@ impl ManifestInventory {
     }
 
     fn manifest_at(&mut self, dir: &Path) -> OwnedManifest {
-        if !crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")) {
+        if !is_file_at(&dir.join("Cargo.toml")) {
             return OwnedManifest::Absent;
         }
         if let Some(cached) = self.manifests.get(dir) {
@@ -1712,9 +1713,7 @@ where
             // does is the nearest one above.
             let anchored = workspace_root.join(file);
             owning_package_dir(workspace_root, &anchored)
-                .filter(|dir| {
-                    crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml"))
-                })
+                .filter(|dir| is_file_at(&dir.join("Cargo.toml")))
                 .or_else(|| nearest_manifest_dir(workspace_root, &anchored))
         });
     }
@@ -2022,7 +2021,7 @@ pub(super) fn nearest_manifest_dir(workspace_root: &Path, file: &Path) -> Option
     file.ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(workspace_root))
-        .find(|dir| crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")))
+        .find(|dir| is_file_at(&dir.join("Cargo.toml")))
         .map(Path::to_path_buf)
 }
 
@@ -2054,9 +2053,9 @@ fn package_root_of(floor: &Path, file: &Path) -> Option<PathBuf> {
             let owner = parent.parent().map(Path::to_path_buf);
             let target_dir = name != "src";
             if !target_dir
-                || owner.as_ref().is_some_and(|dir| {
-                    crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml"))
-                })
+                || owner
+                    .as_ref()
+                    .is_some_and(|dir| is_file_at(&dir.join("Cargo.toml")))
             {
                 return owner;
             }

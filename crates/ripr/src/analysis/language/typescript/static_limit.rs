@@ -18,6 +18,7 @@
 //!   the fabricated value is observed, not the changed sink)
 
 use super::*;
+use crate::analysis::committed_source::is_file_at;
 
 mod omitted_assertion;
 
@@ -426,9 +427,9 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
-    candidates.iter().any(|candidate| {
-        crate::analysis::committed_source::is_file_at(&workspace_root.join(candidate))
-    })
+    candidates
+        .iter()
+        .any(|candidate| is_file_at(&workspace_root.join(candidate)))
 }
 
 /// Collect `typescript_target_unresolved` limitations from tests that reference

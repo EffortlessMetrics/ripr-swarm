@@ -653,6 +653,7 @@ fn holds_runner_config(directory: &Path) -> bool {
     entries.into_iter().any(|entry| {
         entry.map_or(true, |entry| {
             is_runner_config_name(&entry.file_name().to_string_lossy())
+                && !entry.file_type().is_ok_and(|kind| kind.is_dir())
         })
     })
 }
