@@ -378,11 +378,7 @@ fn owner_call_witnesses_sink(
         (Some(left), Some(right)) if left.0 == right.0 => (left.0, left.1, right.1),
         _ => return false,
     };
-    let Some(config_index) = owner
-        .params
-        .iter()
-        .position(|param| param == &config_param)
-    else {
+    let Some(config_index) = owner.params.iter().position(|param| param == &config_param) else {
         return false;
     };
     let Some(expected) = assertion
