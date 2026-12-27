@@ -378,6 +378,91 @@ fn an_added_length_arm_needs_the_bound_and_an_input_that_enters_it() -> Result<(
 }
 
 #[test]
+fn every_missing_length_of_an_added_condition_is_named_at_once() -> Result<(), String> {
+    let added = |tests: &str| finding(NATURAL, "", "    elif len(ys) > 5:", tests);
+    let found = added(&asserts(&[("[1, 2]", "small")]))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains(
+            "`len(xs) == 5 and, in a second assertion, len(xs) == 6`. No strong related test call places len(xs) equal to 5, and none equal to 6; observed len(xs) values: 2"
+        ),
+        "{}",
+        missing(&found)
+    );
+    // An unread call may pass either one, so neither is the missing input.
+    let found = added(&(asserts(&[("[1, 2]", "small")]) + UNREAD))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found)
+            .contains("none passes len(xs) equal to 5, and none equal to 6 (observed: 2)")
+            && !missing(&found).contains("in a second assertion"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}
+
+#[test]
+fn an_added_inclusive_condition_over_old_code_needs_a_length_that_stays_out() -> Result<(), String>
+{
+    for (condition, tests, expected) in [
+        (
+            "if len(xs) <= 5:",
+            vec![(FIVE, "big")],
+            Some("len(xs) == 6"),
+        ),
+        (
+            "if len(xs) <= 5:",
+            vec![(SIX, "small")],
+            Some("len(xs) == 5"),
+        ),
+        (
+            "if len(xs) <= 5:",
+            vec![(FIVE, "big"), (SIX, "small")],
+            None,
+        ),
+        (
+            "if len(xs) >= 5:",
+            vec![(FIVE, "big")],
+            Some("len(xs) == 4"),
+        ),
+        (
+            "if len(xs) >= 5:",
+            vec![(FIVE, "big"), ("[1]", "small")],
+            None,
+        ),
+        // No length stays out of this one.
+        ("if len(xs) >= 0:", vec![("[]", "big")], None),
+    ] {
+        let line = format!("    {condition}");
+        let read = |extra: &str| finding(&owner(&[], condition), "", &line, extra);
+        let found = match expected {
+            Some(_) => read(&asserts(&tests))?,
+            None => read(&(asserts(&tests) + UNREAD))?,
+        };
+        let class_expected = if expected.is_some() {
+            "weakly_exposed"
+        } else {
+            "exposed"
+        };
+        assert_eq!(
+            class(&found),
+            class_expected,
+            "{condition} {tests:?}: {}",
+            missing(&found)
+        );
+        if let Some(needed) = expected {
+            assert!(
+                missing(&found).contains(&format!("`{needed}`")),
+                "{}",
+                missing(&found)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_earlier_arm_moves_the_length_that_enters_an_added_one() -> Result<(), String> {
     // Six items take the earlier arm, so the nearest input for the new one is
     // seven: the bound alone still never runs it.

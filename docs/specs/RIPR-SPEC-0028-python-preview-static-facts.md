@@ -2194,8 +2194,12 @@ witness when the two comparisons give its length different results. An added
 condition needs the length at the bound, unless an earlier arm takes it, and one
 that enters the new arm: the bound alone may never run it. A strict one inserted
 with its whole body, whose result shows that body, needs only an entering
-length whose new and old result are not computed to be equal (#21929). The first length still
-missing is named (`len(items) == 5`) unless a strong call passes an input the
+length whose new and old result are not computed to be equal (#21929). An inclusive one (`len(items) <= 5`) whose
+body is not all new needs the length at the bound and one that reaches the
+condition and does not enter: the call at the bound may run old code. Every length still
+missing is named at once, so a test that supplies what the finding names closes
+it (#21998): `len(items) == 5`, or, when both are missing,
+`len(items) == 5 and, in a second assertion, len(items) == 6`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
 

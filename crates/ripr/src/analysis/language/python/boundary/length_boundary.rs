@@ -24,6 +24,9 @@
 //! give its length different results. An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
+//! Where the bound itself enters (`<=`, `>=`) and the body may be old code, the
+//! length beside it that stays out is needed too: it alone may read
+//! differently. Every missing length is named at once (#21998).
 //! When the diff inserts the whole arm and the comparison is strict, the length
 //! at the bound runs the old code, so only one that enters is needed (#21929).
 //!
@@ -213,6 +216,8 @@ struct LengthGuard {
     /// The diff inserts the whole arm and its comparison is strict, so the
     /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
     entering_is_enough: bool,
+    /// The diff inserts the whole arm, so no old code is behind the condition.
+    arm_is_new: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -333,6 +338,7 @@ impl LengthGuard {
             earlier,
             may_raise_first,
             entering_is_enough: false,
+            arm_is_new: false,
         })
     }
 
@@ -387,24 +393,53 @@ impl LengthGuard {
                 candidates
                     .into_iter()
                     .find(|length| self.splits(old, *length))
-                    .map_or(Reading::Nothing, Reading::Lacks)
+                    .map_or(Reading::Nothing, |length| Reading::Lacks(vec![length]))
             }
             None => {
                 let Some(enters) = candidates.into_iter().find(entered) else {
                     return Reading::Nothing;
                 };
+                let mut lacking = Vec::new();
                 if !self.entering_is_enough
                     && self.reached(self.new.bound)
                     && !seen.contains(&self.new.bound)
                 {
-                    Reading::Lacks(self.new.bound)
-                } else if !seen.iter().any(entered) {
-                    Reading::Lacks(enters)
-                } else {
+                    lacking.push(self.new.bound);
+                }
+                if !seen.iter().chain(&lacking).any(entered) {
+                    lacking.push(enters);
+                }
+                if let Some(beside) = self.beside_an_entering_bound()
+                    && !seen.iter().any(|length| self.stays_out(*length))
+                {
+                    lacking.push(beside);
+                }
+                if lacking.is_empty() {
                     Reading::Witnessed
+                } else {
+                    Reading::Lacks(lacking)
                 }
             }
         }
+    }
+
+    fn stays_out(&self, length: usize) -> bool {
+        self.reached(length) && self.new.holds(length) == Some(false)
+    }
+
+    /// The length next to an inclusive bound that does not enter the arm, when
+    /// the arm may hold old code: a call at the bound then may run what it ran
+    /// before. None when no call of that length gets to the condition.
+    fn beside_an_entering_bound(&self) -> Option<usize> {
+        if self.arm_is_new {
+            return None;
+        }
+        match self.new.op {
+            CmpOp::LtE => self.new.bound.checked_add(1),
+            CmpOp::GtE => self.new.bound.checked_sub(1),
+            _ => None,
+        }
+        .filter(|length| self.stays_out(*length))
     }
 
     fn is_witness(&self, length: usize) -> bool {
@@ -413,7 +448,8 @@ impl LengthGuard {
             None => {
                 self.reached(length)
                     && ((length == self.new.bound && !self.entering_is_enough)
-                        || self.new.holds(length) == Some(true))
+                        || self.new.holds(length) == Some(true)
+                        || self.beside_an_entering_bound().is_some())
             }
         }
     }
@@ -423,8 +459,9 @@ impl LengthGuard {
 enum Reading {
     /// The tests pass every length the condition needs.
     Witnessed,
-    /// No call passes this length, and one that did would get there.
-    Lacks(usize),
+    /// No call passes these lengths, and calls passing all of them are what
+    /// the condition still needs. One or two.
+    Lacks(Vec<usize>),
     /// No length reaches the condition and tells the versions apart (a
     /// rewrite such as `> 5` -> `>= 6`, or an arm nothing can enter).
     Nothing,
@@ -729,6 +766,7 @@ pub(super) fn evidence(
         .zip(module.as_deref())
         .and_then(|(line, module)| EnteringLength::read(module, line, source, owner));
     guard.entering_is_enough = entering.is_some();
+    guard.arm_is_new = inserted_guard.is_some();
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
@@ -765,7 +803,7 @@ pub(super) fn evidence(
         .collect();
     let missing = match guard.read_calls(&telling) {
         Reading::Witnessed => None,
-        Reading::Lacks(length) => Some(length),
+        Reading::Lacks(lengths) => Some(lengths),
         Reading::Nothing => return None,
     };
     let mut call_counts = BTreeMap::new();
@@ -808,6 +846,10 @@ pub(super) fn evidence(
                 "A strong related test call passes `{}` with a length for which the added `{condition}` holds",
                 guard.parameter
             ),
+            None if guard.beside_an_entering_bound().is_some() => format!(
+                "Strong related test calls pass `{}` with a length at the bound of `{condition}` and with one for which it does not hold",
+                guard.parameter
+            ),
             None => format!(
                 "Strong related test calls pass `{}` with a length at the bound of `{condition}` and with one for which it holds",
                 guard.parameter
@@ -828,14 +870,19 @@ pub(super) fn evidence(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let already = any_same && seen.contains(&needed);
+    let equal_to = needed
+        .iter()
+        .map(|length| format!("equal to {length}"))
+        .collect::<Vec<_>>()
+        .join(", and none ");
+    let already = any_same && needed.iter().any(|length| seen.contains(length));
     let reason = if let Some(channel) = &channel {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
         )
     } else if unread {
         format!(
-            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`; of the calls it can read, none passes {operand} equal to {needed} (observed: {list})"
+            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`; of the calls it can read, none passes {operand} {equal_to} (observed: {list})"
         )
     } else if already {
         format!(
@@ -843,14 +890,19 @@ pub(super) fn evidence(
         )
     } else {
         format!(
-            "No strong related test call places {operand} equal to {needed}; observed {operand} values: {list}"
+            "No strong related test call places {operand} {equal_to}; observed {operand} values: {list}"
         )
     };
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: ObservedCalls::default(),
-        discriminator: (channel.is_none() && !unread && !already)
-            .then(|| format!("{operand} == {needed}")),
+        discriminator: (channel.is_none() && !unread && !already).then(|| {
+            needed
+                .iter()
+                .map(|length| format!("{operand} == {length}"))
+                .collect::<Vec<_>>()
+                .join(" and, in a second assertion, ")
+        }),
         observed_values,
         reason,
     })

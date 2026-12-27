@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: when an added condition on a list's length needs a test on both sides (`if len(items) > 5:` around code that was there before), ripr names both lengths at once. The guided repair used to ask for five items, refuse the finished test, and then ask for six. An added `<=` or `>=` around old code now also needs the length that stays out, because the one at the bound can pass on the old code (#21998).

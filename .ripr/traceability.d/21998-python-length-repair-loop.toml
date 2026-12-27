@@ -1,0 +1,9 @@
+# A guided repair accepts the lengths it asks for (#21998).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::every_missing_length_of_an_added_condition_is_named_at_once",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_added_inclusive_condition_over_old_code_needs_a_length_that_stays_out",
+  "crates/ripr/tests/python_length_repair_loop.rs::the_lengths_a_repair_asks_for_close_it_in_one_round",
+  "crates/ripr/tests/python_length_repair_loop.rs::a_test_that_supplies_less_than_was_asked_stays_open",
+]
