@@ -269,7 +269,9 @@ that ineligibility and remains the sole packet-readiness authority.
   one the shape would repeat, so `!ser("c")`, `ser("c") === false`, `ser("c")!`
   and `ser("c") as T` are judged by `ser("c")`. Not decided: `undefined`, which a
   default may replace, an argument that is left out, any other spelling of a
-  value (`NaN`, `1.0`, a template, `[1]`), a call with type arguments, a result
+  value (`NaN`, `1.0`, a template, `[1]`), an argument behind one that is no plain literal and holds
+  `/`, `<` or a backtick (its commas may hide the position), a call with type
+  arguments, a result
   held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the

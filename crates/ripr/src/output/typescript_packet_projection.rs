@@ -1340,10 +1340,11 @@ fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> b
     {
         return false;
     }
-    // A comma in a regular expression (`/a,b/`) or in type arguments
-    // (`x as Map<a, b>`) splits one argument in two, so the position is unknown.
+    // A comma in a regular expression (`/a,b/`), in type arguments
+    // (`x as Map<a, b>`) or in a nested template splits one argument in two,
+    // so behind such text the position is unknown.
     if call.args.iter().take(index).any(|argument| {
-        argument.contains(['/', '<']) && parse_static_literal(argument.trim()).is_none()
+        argument.contains(['/', '<', '`']) && parse_static_literal(argument.trim()).is_none()
     }) {
         return false;
     }
