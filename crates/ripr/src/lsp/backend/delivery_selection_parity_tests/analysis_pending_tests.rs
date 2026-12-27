@@ -37,9 +37,12 @@ fn assert_pending_marker_with_recovery(
         ));
     }
     let marker = &items[0];
-    if marker["severity"] != 3 {
+    // A running first analysis needs nothing from the user, so only that
+    // state is a Hint.
+    let severity = if recovery == "analysis_running" { 4 } else { 3 };
+    if marker["severity"] != severity {
         return Err(format!(
-            "marker must be Information (3), got {}",
+            "{recovery}: marker severity must be {severity}, got {}",
             marker["severity"]
         ));
     }
@@ -254,6 +257,7 @@ fn push_marker_recovery_shows_running_when_a_retry_starts_after_a_failure() {
     let failed = AnalysisPendingRecovery::AnalysisFailed {
         kind: AnalysisFailureKind::AnalysisError,
         detail: "workspace analysis failed: not a Git work tree.".to_string(),
+        next_step: None,
     };
     assert_eq!(
         Backend::push_marker_recovery(failed.clone(), true),

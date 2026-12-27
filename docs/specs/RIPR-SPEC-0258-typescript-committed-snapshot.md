@@ -386,13 +386,37 @@ existing rules and limits.
   checks are `lstat`-based and a junction may not read as a symlink there.
 - Configs reached through environment variables or `.yarnrc` indirection are
   not seen.
-- Configs above the analysis root are read from the working tree. Within the
-  same Git worktree, a committed-history run withholds credit if such a config
-  differs from `HEAD`, including a deleted config.
+- Configs above the analysis root are looked for in the working tree, but
+  the reader opens files only under the root, so a runner config or
+  `package.json` present above it currently refuses whatever it says
+  (#20847). So a verified superproject can read strong only when no such
+  file exists above the root.
+- Within the same Git worktree, a committed-history run also withholds credit
+  when `git status` reports such a config as differing from `HEAD`, including
+  a deleted config. It does not see a config that the analysed repository's
+  own index marks skip-worktree or assume-unchanged: removing or editing one
+  behind either bit can still read strong (#20846).
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A parent config across a separate repository boundary has no revision in
-  the analyzed repository’s `HEAD`.
+- When the walk crosses a submodule pointer, a committed-history run
+  checks the superproject’s `HEAD` for a gitlink to the exact child commit
+  and checks the ancestor runner configs against that superproject revision.
+  A missing or mismatched gitlink, a changed config, a config the parent
+  index marks skip-worktree or assume-unchanged (`git status` cannot see
+  it change), or an unresolved superproject keeps the snapshot medium. The
+  same 16-level bound covers the entire walk across nested submodules.
+- Ordinary submodule development, where the child's `HEAD` is ahead of the
+  superproject's gitlink, therefore keeps snapshots medium until the
+  superproject commits the new revision.
+- A `git worktree add` checkout of a submodule always stays medium: Git
+  reports no superproject for it. A submodule analysed with `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `GIT_COMMON_DIR` set (for example from
+  a Git hook) also stays medium.
+- The superproject check goes upward only. A submodule below the analysis
+  root is not checked against its own `HEAD`. Its `.snap`
+  files are absent from the root repository's tracked list, so they stay
+  medium; when that list is unavailable (for example with `GIT_INDEX_FILE`
+  set), a runner config removed there without a commit can read strong.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
@@ -475,7 +499,12 @@ existing rules and limits.
    `rootDir` option: strong. A package whose `.git` file is a submodule
    pointer (`gitdir: ../../.git/modules/app`) under a superproject whose
    `jest.config.js` sets a `snapshotResolver`: medium; the same package with a
-   worktree pointer (`gitdir: ../.git/worktrees/app`): strong.
+   worktree pointer (`gitdir: ../.git/worktrees/app`): strong. In a
+   committed-history run, removing a superproject resolver locally keeps
+   the child’s snapshot medium, as does removing it behind skip-worktree or
+   assume-unchanged. Committing its removal with the correct child revision,
+   leaving no runner config or `package.json` above the analysis root, reads
+   strong.
 9. Rule 3, effect seam (`queue.push("shipped " + id)` in `enqueue`, or in
    `Outbox.send`): `expect(enqueue([], 7))`, `const r = enqueue([], 7);
    expect(r)` and `const box = new Outbox(); expect(box.send(7))` with a
@@ -542,7 +571,16 @@ existing rules and limits.
 - `crates/ripr/src/analysis/committed_source/tests.rs`:
   `porcelain_parser_records_unrouted_snapshot_inputs` and
   `snapshot_inputs_differ_only_in_their_own_directory` pin the
-  committed-history record example 6 reads.
+  committed-history record example 6 reads;
+  `committed_parent_runner_config_is_checked_for_a_nested_analysis_root`
+  pins the same-worktree parent check;
+  `submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink`
+  and `submodule_snapshot_credit_requires_a_verified_superproject` pin the
+  superproject check of example 8,
+  `nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject`
+  pins it across two submodule levels, and
+  `linked_worktree_snapshot_is_verified_however_the_root_is_spelled` pins its
+  plain linked worktree control.
 - `fixtures/typescript-verdict-corpus` labels each example with runtime
   truth: `jest-spec0234-ex03` (example 1) and
   `jest-spec0258-ex02-describe-title` (example 2) read `credited`;

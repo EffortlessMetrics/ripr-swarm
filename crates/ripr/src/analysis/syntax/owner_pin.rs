@@ -23,8 +23,11 @@ mod macro_exit;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
-    constant_table_call_column, direct_literal_call_column, owner_reference_count,
+    EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
+    may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
+mod process_readings;
+pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
@@ -828,6 +831,15 @@ impl MacroBindingCandidates {
             // `anyhow` is a forwarding-only candidate: no assertion or
             // reference-count consumer reads it (#10357).
             Self::Names(names) => names.iter().any(|name| name != "anyhow"),
+        }
+    }
+
+    /// [`Self::may_bind_any_trusted`] with `vec` set aside, for a caller
+    /// that separately refuses every `vec` macro definition (#6501).
+    pub(crate) fn may_bind_any_trusted_but_vec(&self) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Names(names) => names.iter().any(|name| name != "anyhow" && name != "vec"),
         }
     }
 }
@@ -5111,7 +5123,18 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    let read = || {
+        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    };
+    // #13754: a long-lived server reads each unchanged file once.
+    process_readings::reading_through(
+        process_readings::process_readings(),
+        source,
+        trusted,
+        matches_context,
+        default_features,
+        read,
+    )
 }
 
 /// An attribute that changes nothing in a test build: a `cfg_attr` whose

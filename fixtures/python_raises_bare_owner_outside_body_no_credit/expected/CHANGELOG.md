@@ -134,3 +134,16 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_raises_bare_owner_outside_body_no_credit (13)
+
+Reason:
+RIPR-SPEC-0238: a caught error compared with a value that follows it (#20586)
+
+Command:
+`cargo xtask goldens bless python_raises_bare_owner_outside_body_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

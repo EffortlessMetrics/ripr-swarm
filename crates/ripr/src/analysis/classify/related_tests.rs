@@ -279,6 +279,8 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// The files the diff changes (#20375). Empty in a run without a diff.
+    changed_files: super::ChangedRustFiles,
     /// #18826: every changed file's added and removed line counts; `None`
     /// (not computed) credits no rendering.
     changed_line_counts: Option<super::ChangedLineCounts>,
@@ -475,6 +477,19 @@ impl RelatedTestCandidateIndex {
     ) -> Self {
         self.diff_touched = diff_touched;
         self
+    }
+
+    /// Record the files the diff changes (#20375).
+    pub(in crate::analysis) fn with_changed_files(
+        mut self,
+        files: super::ChangedRustFiles,
+    ) -> Self {
+        self.changed_files = files;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_files(&self) -> &super::ChangedRustFiles {
+        &self.changed_files
     }
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {
@@ -8001,6 +8016,26 @@ pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
     index: &RustIndex,
 ) -> Option<&'a str> {
     parse_dispatch::sole_std_impl_type(owner, index)
+}
+
+/// #5334: whether `assertion` of a test that reaches `owner` only by
+/// `.parse::<T>()` compares something other than the parse result.
+pub(in crate::analysis) fn assertion_misses_parse_result(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion_line: usize,
+    assertion_text: &str,
+    changed_expression: &str,
+) -> bool {
+    parse_dispatch::assertion_misses_parse_result(
+        index,
+        owner,
+        test,
+        assertion_line,
+        assertion_text,
+        changed_expression,
+    )
 }
 
 /// #5334: whether `test` calls the associated-function `entry` as the spelled

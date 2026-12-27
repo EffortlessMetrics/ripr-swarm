@@ -103,6 +103,23 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
+/// Test seam for the committed-source tests: the strength of each assertion
+/// in `source` after committed-snapshot promotion under the current overlay.
+#[cfg(test)]
+pub(crate) fn committed_snapshot_strengths(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+    source: &str,
+) -> Vec<crate::domain::OracleStrength> {
+    let mut tests = extract_tests(relative, source);
+    promote_committed_snapshots(root, relative, source, &mut tests);
+    tests
+        .iter()
+        .flat_map(|test| &test.assertions)
+        .map(|assertion| assertion.oracle_strength.clone())
+        .collect()
+}
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
@@ -140,6 +157,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod react_hook_edit;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
@@ -234,6 +252,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
+mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -293,6 +312,7 @@ mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
+mod rewritten_owner;
 mod rounding_mode_guard;
 mod row_discriminator;
 #[cfg(test)]
@@ -304,6 +324,7 @@ mod row_miss_tests;
 mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
+mod runtime_skip;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
@@ -327,6 +348,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -367,6 +389,7 @@ mod throw_boundary_tests;
 pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
+mod vitest_context;
 mod workspace_packages;
 
 // Re-export all submodule items unconditionally so that every sibling
@@ -462,7 +485,7 @@ impl PendingFactStore {
     }
 }
 pub(crate) use collapsed_observation_guard::{
-    TypeScriptChangedReturnLiteral, ts_changed_return_literal,
+    TypeScriptChangedReturnLiteral, ts_changed_return_field, ts_changed_return_literal,
 };
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;
@@ -526,6 +549,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    math_patched_elsewhere: bool,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -542,6 +566,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        math_patched_elsewhere,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -551,6 +576,7 @@ fn changed_owner_line_context<'a>(
         relation_index,
         module_graph.alias_map,
     );
+    context.math_patched_elsewhere = math_patched_elsewhere;
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
     // The classifier reads it only when no test relates the owner: the
@@ -1565,6 +1591,16 @@ impl TypeScriptAdapter {
                 && alias_load_gap.is_none()
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
+        // #21469: a file no test names (a setup file, a helper, a module the
+        // owner calls) may replace `Math.floor` for the whole run. Each file
+        // with tests of its own is read where its assertion is.
+        let math_patched_elsewhere = {
+            let with_tests: std::collections::HashSet<&Path> =
+                all_tests.iter().map(|test| test.file.as_path()).collect();
+            source_cache.iter().any(|(file, source)| {
+                !with_tests.contains(file.as_path()) && literal_eval::may_replace_math(source)
+            })
+        };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if owner.class_name.is_none()
@@ -2091,6 +2127,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    math_patched_elsewhere,
                                 },
                                 &module_graph,
                             );
@@ -2105,6 +2142,17 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.several_owner_lines_changed = rewritten_owner::rewritten_body(
+                                owner,
+                                changed
+                                    .added_lines
+                                    .iter()
+                                    .filter(|added| {
+                                        !added.text.trim().is_empty()
+                                            && !added_without_code.contains(&added.line)
+                                    })
+                                    .map(|added| added.line),
+                            );
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,
@@ -2369,6 +2417,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                math_patched_elsewhere,
                             },
                             &module_graph,
                         );

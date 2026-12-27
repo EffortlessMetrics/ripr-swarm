@@ -1,0 +1,3 @@
+crates/ripr/src/analysis/workspace/project_root.rs|resolve implicit project root from {} failed: {error}
+crates/ripr/src/analysis/workspace/project_root.rs|resolve implicit workspace root from {} failed: {error}
+crates/ripr/src/analysis/workspace/project_root.rs|{error}; cannot verify implicit Git root at {}

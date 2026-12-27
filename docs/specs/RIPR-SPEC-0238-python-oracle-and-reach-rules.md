@@ -442,6 +442,22 @@ one changed raise only (#12952); the general class-only table row stays weak.
    specifier), an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
+   An added or multi-line `raise` (#21288) gives no old and new message on one
+   line. The whole statement is then read from the owner's source: when no
+   literal `match=` pattern of the strong related tests can match its message,
+   and each can match another `raise` of the owner's own body, or misses the
+   old message as well, the edit is `weakly_exposed`. A pattern that the old
+   message may satisfy fails on the new one when the test reaches the
+   statement, so an edit loses credit to it only when every owner call of the
+   test is read to miss the statement. A reach that cannot be read keeps the
+   existing verdict. An added `raise` has no old message, and a test that
+   passed before it ended in another `raise`; there an unread reach is
+   `weakly_exposed` too, unless the assertion's own calls are read to reach the
+   statement or to miss every other `raise` the pattern can match.
+   The conditions on the class, the enclosing blocks and the test's own code
+   are those above. A pattern that may match across an interpolated value, a
+   pattern no readable raise of the owner answers, an assertion without
+   `match=` and a message that is only a value keep the existing verdict.
    Same-message sibling reach (#17016): a literal pattern that matches the old
    message and rejects the new one can pass on an unchanged sibling `raise` of
    the same exception that still carries the old message, without executing
@@ -1675,6 +1691,30 @@ This reverses the legacy no-token observing exception (#7526), which could
 credit an unrelated strong assertion. Ordinary module-import links retain their
 heuristic relation and do not gain oracle eligibility from this change.
 
+The changed-sink-token branch credits a word only where the changed line and
+the assertion use it alike (#21274). A name in the changed code is read by the
+same name in the assertion's code, by a string that is that name
+(`info["help"]`, `"config.port"`), or by a label in a printed value
+(`"<Item count=2>"`, `'{"count": 2}'`). A word that stands only inside a string
+of the changed line is read by an assertion that repeats the text
+(`match="must be a URI"`) or three words of it in a row, or, when the string
+is one name, by that name in the assertion's code. So a warning that says
+`Content-Location` earns no credit from `headers["Content-Length"] == "12"`,
+which passes whatever the warning says. The expressions of an f-string are code. An error assertion on a changed condition
+keeps its word, because it reads which branch ran, and a line or an assertion
+whose quotes do not close keeps the credit it had.
+
+No branch credits a changed constructor argument from a field it does not
+decide (#21283). When the changed line is `ctx = Context("server")` or
+`return Context("server")`, an assertion that compares only fields of the
+result with literals earns no credit if each field it reads is set by a later
+statement of the same block (`ctx.check_name = False`), or is filled by a class
+of the same file from another argument or a constant. The function may only
+build the object, set its fields and return it, and the test may only bind the
+result and read its fields. The class has no base, hook, property of that name
+or computed use of the changed argument, and the argument is a name or a
+literal in both versions. Anything else keeps the credit.
+
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
 value that merely spells the name (`labels["render"] == "string"`,
@@ -1706,7 +1746,23 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495; an exact-value operand may also name a
+   leaves that binding intact, #17495; `v` may be assigned more than once
+   when every binding is a `v = Cls(...)` statement of the test function
+   itself, with that call as the whole value: a binding under `if`, a loop,
+   `with`, `try` or `match`, any other value or binding form of `v`, a
+   parameter `v`, a body that binds `Cls`, a body with the letters
+   `nonlocal` or `global`, a `;`, a line ending in `\`, or a control
+   character or blank other than a space, a tab and a line feed (with its
+   carriage return) anywhere, strings and comments included, or
+   a construction that does not start its own line as `v = ...` leaves it
+   unbound; such a rebuilt `v` fixes the
+   class a `v.m(` call runs on, not one instance, so a read of state or an
+   effect the call left on `v` still needs the single assignment, while the
+   gates that withhold result credit for a changed print, file write,
+   collaborator call or unread store count the rebuilt receiver's call as
+   an owner call and never count a later mention of `v` as a read of it,
+   #20533; an
+   exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
@@ -2031,8 +2087,26 @@ the rule; ripr still reports only what the static shape shows.
     list or starred target or by a walrus, or call a method on `N` or on
     such an attribute, or pass either to a call other than `str`, `repr`, `len`, `type` or
     `isinstance` (`setattr(N.value, ...)`), or assign a value that reads
-    `N` (`msg = str(N.value)` would alias it); a compound statement in
-    between also ends the search. The joined comparison text omits its failure message. A comparison inside the `with` body
+    `N`; a compound statement in between also ends the search. One such
+    assignment is read (#20586): `name = <read>`, with a plain local name and
+    one of the reads above. The comparison may then use `name` for the read,
+    or, when `name` holds the error itself, `str(name)`, `repr(name)`,
+    `name.args` or a literal index of it. The bounds on `N` apply to `name`
+    too, the other operand is a literal, and only such assignments and
+    assertions that call nothing but pure builtins stand between the `with`
+    and the comparison. It counts only when the literal is what the changed
+    `raise` gives in that part of the error on exactly one side of the edit:
+    `err.args[0] == 404` says nothing about a changed second argument, and the
+    text of another raise says nothing about this one (#21947). The other
+    operand must not follow the error (#20586): a call of a plain function,
+    which may call the owner again, another caught error (`str(other.value)`,
+    with `other` bound in a `raises` header), or a name assigned from one of
+    these after the `with` promotes nothing. A class, a method such as
+    `.format(...)`, a pure builtin, a name imported from the standard library
+    on one line (`dedent`) and a helper of the test file that calls only these
+    may build it. A helper imported from another file is not read. `return`, `pytest.skip`,
+    `pytest.xfail`, `pytest.exit`, `self.skipTest` and a rebound `str` or
+    `repr` end the search. A name assigned before the `with` is not followed. The joined comparison text omits its failure message. A comparison inside the `with` body
     does not count: it runs only when nothing is raised. Rule 1 applies
     to that comparison first: a tautology does not promote. The value
     assertion keeps its own table row. The promoted item, its `with`

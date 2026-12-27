@@ -62,9 +62,10 @@ mod multi_site_tests;
 #[cfg(test)]
 mod receiver_shape_tests;
 mod receiver_value;
-pub(in crate::analysis) use receiver_value::single_tuple_field_type;
+pub(in crate::analysis) use receiver_value::{ChangedRustFiles, single_tuple_field_type};
 pub(in crate::analysis::classify) use receiver_value::{
-    integer_max, is_receiver_cell, project_receiver_field, receiver_cell_value,
+    ReceiverSides, RecordType, integer_literal, integer_max, is_integer_type, is_receiver_cell,
+    project_receiver_field, receiver_cell_value,
 };
 mod selected_inherent_call;
 pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
@@ -1610,9 +1611,9 @@ const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 /// `to_string_as` neither binds nor blocks.
 ///
 /// Fail closed: the chain declines, with the multi-caller edge named, when
-/// no caller is reached, when two callers are both reached (the tests'
-/// call path to the callee is ambiguous), or when the callee has more than
-/// [`MAX_MULTI_CALLER_BINDINGS`] callers. A reached caller whose hop does
+/// no caller is reached, or when the callee has more than
+/// [`MAX_MULTI_CALLER_BINDINGS`] callers. Two callers that are both reached
+/// carry reach only (#21668): which one a test enters through decides a value. A reached caller whose hop does
 /// not bind carries its own stop edge instead of a chain.
 fn resolve_multi_caller(
     callee_name: &str,
@@ -1708,6 +1709,34 @@ fn resolve_multi_caller(
             if let Some(first) = non_test.first() {
                 return (*first).clone();
             }
+        }
+    }
+    // #21668 (glob-match): tests enter one private function through two public
+    // ones. A test that runs either caller runs the callee, whatever each call
+    // passes, so the first production caller stands with its hop reach only.
+    // Higher up such a hop would unbind the single calls below it (#14918),
+    // and a test that calls the callee itself has a relation of its own.
+    if visited.is_empty()
+        && reached.len() > 1
+        && reached.iter().all(|(chain, is_test)| {
+            let caller = chain.hops.first().map(|hop| &hop.caller.source_role);
+            !is_test && caller == Some(&crate::analysis::facts::FunctionSourceRole::Production)
+        })
+    {
+        let place = |chain: &HelperChain| {
+            let hop = chain.hops.first();
+            hop.map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+        };
+        let mut chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
+        chains.sort_by_key(|chain| place(chain));
+        if let Some(first) = chains.first() {
+            let mut chain = (*first).clone();
+            if let Some(hop) = chain.hops.first_mut() {
+                hop.multi_site = true;
+                hop.arguments = Vec::new();
+                hop.receiver = None;
+            }
+            return chain;
         }
     }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();
@@ -1848,6 +1877,8 @@ fn chain_through_caller(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
+    let as_plain_calls = without_turbofish(caller, callee_name);
+    let caller = as_plain_calls.as_ref().unwrap_or(caller);
     // #19010: a callee whose name other types' methods share binds only
     // through a receiver declared as exactly its own type. The free-call,
     // qualified and `self.` routes below read the callee by name alone, so a
@@ -1957,6 +1988,71 @@ fn chain_through_caller(
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     };
     extend_chain(hop, callee_name, index, workspace_complete, visited)
+}
+
+/// `caller` with `callee::<u8>(x)` read as `callee(x)` (#21668), or `None`
+/// where it holds no such call. The types that a call names choose no other
+/// function, so the hop is the one that the plain call makes.
+fn without_turbofish(caller: &FunctionSummary, callee_name: &str) -> Option<FunctionSummary> {
+    let body = plain_calls(&caller.body, callee_name)?;
+    let mut plain = caller.clone();
+    plain.body = crate::analysis::facts::SourceText::owned(body);
+    for call in &mut plain.calls {
+        if call.name == callee_name
+            && let Some(text) = plain_calls(&call.text, callee_name)
+        {
+            call.text = text.as_str().into();
+        }
+    }
+    Some(plain)
+}
+
+/// `text` without the type arguments, on one line, of each call of `name`.
+fn plain_calls(text: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}::<");
+    if !text.contains(&needle) {
+        return None;
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut plain = String::new();
+    let mut kept = 0usize;
+    for (at, _) in masked.match_indices(&needle) {
+        let open = at + needle.len() - 1;
+        if at < kept || masked[..at].chars().next_back().is_some_and(is_word) {
+            continue;
+        }
+        let Some(close) = closing_angle(&masked, open) else {
+            continue;
+        };
+        if !masked[close + 1..].starts_with('(') {
+            continue;
+        }
+        plain.push_str(text.get(kept..at + name.len())?);
+        kept = close + 1;
+    }
+    plain.push_str(text.get(kept..)?);
+    (kept > 0).then_some(plain)
+}
+
+/// Where the `<` at `open` closes, on its own line. A block, which may compare
+/// with `>`, and the arrow of a function type give no answer.
+fn closing_angle(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, character) in masked.char_indices().skip_while(|(at, _)| *at < open) {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            '{' | '-' | '\n' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `caller` and the one function named `callee_name` are items of two
@@ -2355,44 +2451,64 @@ fn ufcs_first_argument(masked: &str, open: usize) -> Option<&str> {
     None
 }
 
-/// #17810: the tuple field `field` (a bare index such as `0`) each receiver of
-/// `entry` on the call line `line` was constructed with, read through the one
-/// receiver-value authority ([`receiver_cell_value`]).
+/// The receiver of the one `.<entry>(` call on `line`, and the text of that
+/// call's arguments (#17810, #20375).
 ///
-/// Whole-line fail closed: `None` unless every `.<entry>(` on the line has a
-/// receiver the test built as the entry's own impl type
-/// ([`receivers_are_entry_type`]) AND a constructor shape the authority reads
-/// exactly (`Type(<int>)`, or `Type::ctor(<int>)` for a unique `const fn`
-/// whose whole body is `Type(<product of its parameters>)`). A receiver that
-/// is a binding, a field, a chained call or an unreadable constructor refuses
-/// the line, so one readable call never vouches for an unreadable sibling.
-pub(in crate::analysis::classify) fn receiver_field_values_at_entry_calls(
+/// `None` unless the receiver is a value the test built as the entry's own impl
+/// type ([`receivers_are_entry_type`]). A receiver the test binds by one
+/// immutable `let` in its own block reads as the value it was bound to: with no
+/// `mut` and only plain integers read out of it, nothing can change it before
+/// the call. A `let` that holds a `&mut` borrow can, so it is not read.
+pub(in crate::analysis::classify) fn entry_receiver_and_arguments(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
-    field: &str,
-    binding: &dyn Fn(&str) -> Option<String>,
-) -> Option<Vec<String>> {
+    let_bound: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, Vec<String>)> {
     if !receivers_are_entry_type(index, test, entry, line) {
         return None;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(line);
     let needle = format!(".{}(", entry.name);
-    let mut values = Vec::new();
-    for (dot, _) in masked.match_indices(&needle) {
-        let receiver = receiver_expression(&masked, dot)?;
-        // #19131: `receivers_are_entry_type` above established each receiver's
-        // type through the owner-pin reader, in this test's file.
-        let cell = receiver_value::receiver_cell_value_typed_in(
-            &receiver,
-            index,
-            binding,
-            Some(&test.file),
-        )?;
-        values.push(project_receiver_field(&cell, field)?);
+    let mut dots = masked.match_indices(&needle).map(|(dot, _)| dot);
+    let dot = dots.next()?;
+    if dots.next().is_some() || masked.len() != line.len() {
+        return None;
     }
-    (!values.is_empty()).then_some(values)
+    let receiver = receiver_expression(&masked, dot)?;
+    // The masked text blanks string literals; the raw text keeps them.
+    let end = masked[..dot].trim_end().len();
+    let receiver = line.get(end - receiver.len()..end)?;
+    let arguments = split_call_arguments_text(line.get(dot + 1..)?, &entry.name)?;
+    let receiver = if is_identifier(receiver) {
+        let_bound(receiver).filter(|bound| {
+            let compact: String = bound.split_whitespace().collect();
+            !compact.contains("&mut") && !compact.contains("&raw")
+        })?
+    } else {
+        receiver.to_string()
+    };
+    Some((receiver, arguments))
+}
+
+/// The tuple field `field` (a bare index such as `0`) that `receiver` was
+/// constructed with, read through the one receiver-value authority
+/// ([`receiver_cell_value`]): `Type(<int>)`, or `Type::ctor(<int>)` for a
+/// unique `const fn` whose whole body is `Type(<product of its parameters>)`.
+///
+/// #19131: [`entry_receiver_and_arguments`] established the receiver's type
+/// through the owner-pin reader, in this test's file.
+pub(in crate::analysis::classify) fn receiver_tuple_field(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    receiver: &str,
+    field: &str,
+    binding: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let cell =
+        receiver_value::receiver_cell_value_typed_in(receiver, index, binding, Some(&test.file))?;
+    project_receiver_field(&cell, field)
 }
 
 /// The receiver expression ending at the `.` at `dot`: an identifier, or a

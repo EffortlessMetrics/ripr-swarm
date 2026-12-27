@@ -5,6 +5,10 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod editor_next_step;
+pub(crate) use editor_next_step::{
+    editor_next_step_for_unresolved_base, editor_next_step_outside_git,
+};
 mod outside_git;
 pub(crate) use outside_git::root_is_outside_git;
 mod binary_rendering;

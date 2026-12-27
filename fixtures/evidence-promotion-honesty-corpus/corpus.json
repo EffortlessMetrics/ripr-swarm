@@ -134,6 +134,27 @@
       ]
     },
     {
+      "id": "rust_receiver_rival_trait_answers_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_receiver_rival_trait_answers",
+      "vector": "boundary_receiver_whose_call_another_crates_by_value_trait_method_answers",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_field_collection_wrapped_unrun_receiver",
       "language": "rust",
       "tier": "pure",
@@ -10331,6 +10352,20 @@
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "reachable_unrevealed"}
+      ]
+    },
+    {
+      "id": "rust_error_type_argument_is_not_a_variant_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/error_type_argument_not_a_variant",
+      "vector": "turbofish_or_discarded_element_names_the_error_type_without_comparing_a_variant",
+      "probe_family": "error_path",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
       ]
     },
     {
@@ -25421,6 +25456,54 @@
       "tier": "pure",
       "source_fixture": "fixtures/rust_forwarding_wrapper_discriminating_input",
       "vector": "a_forwarding_wrapper_pinned_where_the_helper_change_differs",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_wrapper_fixed_argument",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_wrapper_fixed_argument",
+      "vector": "a_wrapper_that_always_hands_the_helper_an_agreeing_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_wrapper_fixed_argument_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_wrapper_fixed_argument_control",
+      "vector": "a_wrapper_that_always_hands_the_helper_a_separating_input",
       "probe_family": "return_value",
       "assertions": [
         {
