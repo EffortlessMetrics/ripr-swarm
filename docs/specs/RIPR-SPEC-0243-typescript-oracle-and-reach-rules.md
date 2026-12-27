@@ -2371,9 +2371,11 @@ reported as one. Fixtures: `javascript_indexed_write_replaces_owner` and
 `javascript_fresh_object_write_control`. Not read: a module read back out of
 another object or an array (`const o = { x }; o.x.owner = fake`), `Reflect.set`,
 `Object.defineProperties`, a local helper run through `.call`, a
-replacement made by a helper in another file, and a restore before a sibling
-test's call (that sibling loses its relation). The fact is text-level and can
-only withhold.
+replacement made by a helper in another file, a class constructor called with
+the module, a function called where it is written, `for (const o of [x])` and
+`[x].forEach(..)`, `(0, x)`, a module loaded by a computed path
+(`require(path.join(..))`), and a restore before a sibling test's call (that
+sibling loses its relation). The fact is text-level and can only withhold.
 
 **Rule 5. A default import anchors only a default-exported owner.** A bare
 call `local(` through `import local from "<owner module>"` has a declaration

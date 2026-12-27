@@ -12,6 +12,11 @@
 //! method of this file called with the plain name `ns`. Only a write on the
 //! object itself is carried: `o.store.x = 1` and `put(ns.store)` write a value
 //! the module holds.
+//!
+//! Not followed: a class constructor called with the module, a function called
+//! where it is written, `for (const o of [ns])` and `[ns].forEach(..)`,
+//! `(0, ns)`, and a module loaded by a computed path. RIPR-SPEC-0243 lists
+//! them with the other limits.
 
 use super::function_replacement::{WHOLE_MODULE_ANY, loaded_module_name};
 use oxc_ast::ast::{
@@ -23,6 +28,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bindings followed from a written name back to the object it holds.
@@ -52,6 +58,49 @@ pub(super) fn flowing_writes(program: &Program<'_>, calls: Vec<CallWrite>) -> BT
     flow.entries(calls)
 }
 
+/// The declarations of one name, the enclosing ones first. Scopes nest, so the
+/// innermost one that covers an offset is found by walking outwards from the
+/// last one that starts before it.
+struct Bindings {
+    sorted: Vec<Binding>,
+    /// The declaration around each one in `sorted`.
+    enclosing: Vec<Option<usize>>,
+}
+
+impl Bindings {
+    fn new(mut declared: Vec<Binding>) -> Self {
+        declared.sort_by_key(|binding| (binding.scope.start, Reverse(binding.scope.end)));
+        declared.dedup_by_key(|binding| binding.scope);
+        let mut enclosing: Vec<Option<usize>> = Vec::with_capacity(declared.len());
+        for (index, binding) in declared.iter().enumerate() {
+            let mut around = index.checked_sub(1);
+            while let Some(outer) = around
+                && declared[outer].scope.end <= binding.scope.start
+            {
+                around = enclosing[outer];
+            }
+            enclosing.push(around);
+        }
+        Self {
+            sorted: declared,
+            enclosing,
+        }
+    }
+
+    fn at(&self, at: usize) -> Option<usize> {
+        let mut found = self
+            .sorted
+            .partition_point(|binding| offset(binding.scope) <= at)
+            .checked_sub(1);
+        while let Some(index) = found
+            && self.sorted[index].scope.end as usize <= at
+        {
+            found = self.enclosing[index];
+        }
+        found
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Scope {
     span: Span,
@@ -69,12 +118,24 @@ struct Binding {
 /// A name read or written at an offset.
 type Use = (String, usize);
 
+/// A parameter position of every function of one name: what the calls of that
+/// name hand over there reaches the parameter of each.
+type Position<'a> = (&'a (String, bool), usize);
+
 /// The binding a use resolves to; a name the file does not declare (an import
 /// statement's local included) stands for itself.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
     Declared(String, usize),
     Undeclared(String),
+}
+
+impl Place {
+    fn name(&self) -> &str {
+        match self {
+            Self::Declared(name, _) | Self::Undeclared(name) => name,
+        }
+    }
 }
 
 struct LocalFunction {
@@ -198,90 +259,73 @@ impl Flow {
         }
     }
 
-    fn binding(&self, name: &str, at: usize) -> Option<(usize, &Binding)> {
-        self.bindings
-            .get(name)?
-            .iter()
-            .enumerate()
-            .filter(|(_, binding)| offset(binding.scope) <= at && at < binding.scope.end as usize)
-            .min_by_key(|(_, binding)| binding.scope.size())
-    }
-
-    fn place(&self, (name, at): &Use) -> Place {
-        match self.binding(name, *at) {
-            Some((index, _)) => Place::Declared(name.clone(), index),
-            None => Place::Undeclared(name.clone()),
-        }
-    }
-
-    /// Whether the file's import list may mean this use of the name.
-    fn may_be_import(&self, (name, at): &Use) -> bool {
-        self.binding(name, *at)
-            .is_none_or(|(_, binding)| binding.may_be_import)
-    }
-
     fn entries(mut self, calls: Vec<CallWrite>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
+        if self.writes.is_empty() && calls.is_empty() {
+            return found;
+        }
+        let names = Names::new(std::mem::take(&mut self.bindings));
         let entry = |name: &str, member: &Option<String>| {
             format!("{name}.{}", member.as_deref().unwrap_or(WHOLE_MODULE_ANY))
         };
-        for (place, member) in &self.writes {
-            if self.may_be_import(place) {
-                found.insert(entry(&place.0, member));
+        for (name, member) in &self.writes {
+            let place = names.place(name);
+            if names.may_be_import(&place) {
+                found.insert(entry(place.name(), member));
             }
-        }
-        let mut edges: BTreeMap<Place, BTreeSet<Use>> = BTreeMap::new();
-        for (name, value) in &self.aliases {
-            edges
-                .entry(self.place(name))
-                .or_default()
-                .insert(value.clone());
-        }
-        for call in &self.calls {
-            for function in self.functions.get(&call.callee).into_iter().flatten() {
-                for (parameter, argument) in function.parameters.iter().zip(&call.arguments) {
-                    if let (Some(parameter), Some(argument)) = (parameter, argument) {
-                        edges
-                            .entry(self.place(&(parameter.clone(), function.start)))
-                            .or_default()
-                            .insert(argument.clone());
-                    }
-                }
-            }
-        }
-        if edges.is_empty() {
-            return found;
         }
         self.writes.extend(
             calls
                 .into_iter()
                 .map(|call| ((call.name, call.at), call.member)),
         );
+        let links = Links::new(&self, &names);
+        if links.values.is_empty() && links.arguments.is_empty() {
+            return found;
+        }
         let mut frontier: BTreeSet<(Place, Option<String>)> = self
             .writes
             .iter()
-            .map(|(name, member)| (self.place(name), member.clone()))
+            .map(|(name, member)| (names.place(name), member.clone()))
             .collect();
         let mut seen = frontier.clone();
+        // What a position holds is carried once for each member.
+        let mut handed_over = BTreeSet::new();
         for _ in 0..MAX_ALIAS_HOPS {
             let mut next = BTreeSet::new();
             for (place, member) in &frontier {
-                for value in edges.get(place).into_iter().flatten() {
-                    if self.may_be_import(value) {
-                        found.insert(entry(&value.0, member));
+                let arguments = links
+                    .positions
+                    .get(place)
+                    .into_iter()
+                    .flatten()
+                    .filter(|position| handed_over.insert((**position, member.clone())))
+                    .filter_map(|position| links.arguments.get(position))
+                    .flatten();
+                for value in links
+                    .values
+                    .get(place)
+                    .into_iter()
+                    .flatten()
+                    .chain(arguments)
+                {
+                    if names.may_be_import(value) {
+                        found.insert(entry(value.name(), member));
                     }
-                    let step = (self.place(value), member.clone());
+                    let step = (value.clone(), member.clone());
                     if seen.insert(step.clone()) {
                         next.insert(step);
                     }
                 }
                 if seen.len() > MAX_CARRIED_WRITES {
                     found.extend(
-                        edges
+                        links
+                            .values
                             .values()
+                            .chain(links.arguments.values())
                             .flatten()
-                            .filter(|value| self.may_be_import(value))
-                            .map(|(name, _)| entry(name, &None)),
+                            .filter(|value| names.may_be_import(value))
+                            .map(|value| entry(value.name(), &None)),
                     );
                     return found;
                 }
@@ -292,6 +336,94 @@ impl Flow {
             frontier = next;
         }
         found
+    }
+}
+
+/// Every name the file declares.
+struct Names(BTreeMap<String, Bindings>);
+
+impl Names {
+    fn new(declared: BTreeMap<String, Vec<Binding>>) -> Self {
+        Self(
+            declared
+                .into_iter()
+                .map(|(name, declared)| (name, Bindings::new(declared)))
+                .collect(),
+        )
+    }
+
+    fn place(&self, (name, at): &Use) -> Place {
+        match self.0.get(name).and_then(|bindings| bindings.at(*at)) {
+            Some(index) => Place::Declared(name.clone(), index),
+            None => Place::Undeclared(name.clone()),
+        }
+    }
+
+    /// Whether the file's import list may mean this name.
+    fn may_be_import(&self, place: &Place) -> bool {
+        match place {
+            Place::Declared(name, index) => self
+                .0
+                .get(name)
+                .and_then(|bindings| bindings.sorted.get(*index))
+                .is_none_or(|binding| binding.may_be_import),
+            Place::Undeclared(_) => true,
+        }
+    }
+}
+
+/// From a binding back to the objects it may hold. Test files repeat a helper
+/// name in block after block, so a parameter is linked to its position and the
+/// position to the arguments, never each function to each call.
+struct Links<'a> {
+    values: BTreeMap<Place, BTreeSet<Place>>,
+    positions: BTreeMap<Place, BTreeSet<Position<'a>>>,
+    arguments: BTreeMap<Position<'a>, BTreeSet<Place>>,
+}
+
+impl<'a> Links<'a> {
+    fn new(flow: &'a Flow, names: &Names) -> Self {
+        let mut links = Self {
+            values: BTreeMap::new(),
+            positions: BTreeMap::new(),
+            arguments: BTreeMap::new(),
+        };
+        for (name, value) in &flow.aliases {
+            links
+                .values
+                .entry(names.place(name))
+                .or_default()
+                .insert(names.place(value));
+        }
+        let mut read = BTreeSet::new();
+        for (callee, functions) in &flow.functions {
+            for function in functions {
+                for (index, parameter) in function.parameters.iter().enumerate() {
+                    if let Some(parameter) = parameter {
+                        read.insert((callee, index));
+                        links
+                            .positions
+                            .entry(names.place(&(parameter.clone(), function.start)))
+                            .or_default()
+                            .insert((callee, index));
+                    }
+                }
+            }
+        }
+        for call in &flow.calls {
+            for (index, argument) in call.arguments.iter().enumerate() {
+                if let Some(argument) = argument
+                    && let Some(position) = read.get(&(&call.callee, index))
+                {
+                    links
+                        .arguments
+                        .entry(*position)
+                        .or_default()
+                        .insert(names.place(argument));
+                }
+            }
+        }
+        links
     }
 }
 
@@ -493,3 +625,6 @@ impl<'a> Visit<'a> for Flow {
         walk::walk_simple_assignment_target(self, target);
     }
 }
+
+#[cfg(test)]
+mod tests;
