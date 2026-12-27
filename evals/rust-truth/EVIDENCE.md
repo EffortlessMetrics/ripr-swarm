@@ -5,9 +5,32 @@ It answers [#21212](https://github.com/EffortlessMetrics/ripr-swarm/issues/21212
 for Rust. Third-party projects ran in a disposable container; nothing was sent
 to them.
 
-## 1. The ten Rust pull requests of the first panel
+## 1. Rust pull requests of the first panel
 
-_Being measured; filled in before this pull request leaves draft._
+| Pull request | Findings | Actionable gap | Misleading gap | Cannot tell, real gap | Cannot tell, tested | Old code passes | No answer | Removed code | Repeats | Seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| axum 3926 | 12 | 1 | 3 | 0 | 1 | 0 | 5 | 2 | 2 | 162 |
+| bat 4313 | 11 | 0 | 0 | 0 | 0 | 7 | 0 | 4 | 7 | 234 |
+| clap 6575 | 5 | 0 | 0 | 0 | 0 | 4 | 0 | 1 | 3 | 123 |
+| fd 2243 | 5 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 154 |
+| http 892 | 42 | 0 | 4 | 0 | 4 | 2 | 27 | 5 | 10 | 173 |
+| indexmap 456 | 22 | 8 | 4 | 4 | 0 | 0 | 6 | 0 | 7 | 44 |
+| jiff 803 | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 6 | 90 |
+| reqwest 3171 | 14 | 0 | 0 | 0 | 0 | 0 | 6 | 8 | 7 | 144 |
+| toml 1274 | 6 | 0 | 0 | 0 | 0 | 0 | 2 | 4 | 3 | 54 |
+| **Total** | **124** | **9** | **11** | **4** | **5** | **20** | **51** | **24** | **45** | |
+
+Repeats overlap the other columns. syn 2090 is left out: its full test suite did
+not build with the current compiler, and part of a suite proves nothing.
+
+"Old code passes" is not a gap by itself: clap 6575 and jiff 803 are speed-ups,
+so it is the right result there.
+
+Of the nine Rust lines the panel calls useful, seven come back as gaps (axum
+`strip_prefix.rs` 204; indexmap `map.rs` 1287 and `set.rs` 972, 999, 1001, 1033,
+1035). On axum 203 a test catches the version tried here, and indexmap `map.rs`
+230 has no answer. The four indexmap lines `ripr` leads with (`inner.rs` 162 to
+165) are caught, as the panel says.
 
 ## 2. How the panel was scored
 
@@ -81,7 +104,13 @@ Rows without names are in [held-out-rows.json](held-out-rows.json).
 
 ## 4. Independent checks of the instrument
 
-_Being measured; filled in before this pull request leaves draft._
+cargo-mutants 27.1.0, run by itself on axum, http, jiff and toml with lints
+capped, gives the same answer for all 32 mutants it lists there: 25 caught, 1
+missed (axum 204), 1 timeout, 5 that do not build (one of those skipped here
+after three failed guesses for the same body). It is also quicker: 73 s against
+173 s on http, 81 s against 162 s on axum. The extra time buys old code put
+back, deleted statements, lines no test runs, the name of the test that noticed,
+and the check that a program changed.
 
 A second agent, working before this instrument existed, hand-wrote 20 wrong
 edits on indexmap 456. They leave the same seven lines as real gaps that the
@@ -96,7 +125,24 @@ that already fails on the head version.
 
 ## 5. RIPR's own merged changes
 
-_Being measured; filled in before this pull request leaves draft._
+| Change | What it does | Tests | Settled | Result |
+| --- | --- | --- | --- | --- |
+| #19436 | Queue admission and the qualification plan | 550 | 6 of 271; the 400 s budget ran out | 3 unnoticed removals, 29 lines no test runs |
+| #19908 | Strips `merge-ready` after a refusal | 538 | 6 of 6 | all caught |
+| #20978 | Coverage run limits | 568 | 3 of 4, the other is a comment | all caught |
+
+On #19436 one removal is a false-green path. Without
+`paths.extend(delta.changes..)` in `qualification.rs`, a pull request that
+changes Rust behind a docs-only scope is planned as docs-only and skips the Rust
+jobs, and all 550 tests stay green. The code on main is right; no test held it.
+This pull request adds that test and one for the "duplicate obligation" refusal.
+Each fails with its line broken and passes on main's code. `ripr check` opened
+the same change with a different line of that file, among 644 findings.
+
+Cost is not small: this suite takes about 100 s a pass, so a change here takes 9
+to 14 minutes, most of it in tests, not builds. That suits an occasional check
+of queue and admission code, not every edit. No saving in queue time has been
+measured.
 
 ## 6. Order of the five bets
 
