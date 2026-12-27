@@ -172,7 +172,7 @@ impl ReExportIndex {
 /// module can install custom resolvers or plugins without naming an alias.
 /// `workspace_root` scopes the committed-input read of `package.json`; a
 /// directory above the workspace is its own root.
-fn default_runner_directory(workspace_root: &Path, dir: &Path) -> bool {
+pub(in super::super) fn default_runner_directory(workspace_root: &Path, dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };

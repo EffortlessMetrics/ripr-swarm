@@ -774,6 +774,9 @@ boundary without changing the guards (#4104 E):
   Only plain, unaliased imports and up to 16 direct registrations in one
   test file in the root package qualify. The source scan must be complete,
   with no runner configuration, nested package or custom test command.
+  For a package selected with `--root`, ripr checks ancestor runner
+  configurations up to the repository boundary or the 16-level limit
+  of RIPR-SPEC-0258. An unresolved boundary withholds credit.
   The tests must agree on the expected value at equality and
   check the common result at every other input. The preview card and
   oracle evidence identify the assertion at equality.

@@ -5,6 +5,7 @@ use super::tsconfig::{TsAliasMap, TsOutDirMap, config_file_owns_paths, load_out_
 use super::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
+pub(super) use default_spy_modules::default_runner_directory;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 

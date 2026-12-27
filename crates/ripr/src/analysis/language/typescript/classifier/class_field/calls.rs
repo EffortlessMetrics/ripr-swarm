@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_CHECKS: usize = 16;
 
 /// Restrict the proof to the root package and ordinary Vitest discovery.
@@ -31,6 +34,19 @@ fn plain_package(root: &Path, owner: &Path, test: &Path) -> Option<()> {
                 return None;
             }
         }
+    }
+    // Vitest can load a config above a package selected with --root.
+    // Check the same bounded repository ancestors as the module resolver.
+    let parents = committed_snapshot::directories_above_root(
+        root,
+        crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,
+    )?;
+    if !related_tests::default_runner_directory(root, root)
+        || parents
+            .iter()
+            .any(|dir| !related_tests::default_runner_directory(dir, dir))
+    {
+        return None;
     }
     let source = bounded_read::read_small_source(root, Path::new("package.json"))?;
     let value: serde_json::Value = serde_json::from_str(&source).ok()?;
@@ -240,21 +256,4 @@ fn check(
         input: integer(input)?,
         expected: integer(expected)?,
     })
-}
-
-#[test]
-fn a_locally_deleted_runner_config_can_still_override_the_method() -> std::io::Result<()> {
-    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    std::fs::write(root.join("package.json"), "{}")?;
-    let check = || plain_package(root, Path::new("src/m.ts"), Path::new("test/m.test.ts"));
-    assert_eq!(check(), Some(()));
-    let overlay =
-        CommittedSourceOverlay::from_entries(root, []).with_snapshot_inputs(&["vitest.config.ts"]);
-    assert_eq!(
-        with_overlay(Some(std::sync::Arc::new(overlay)), check),
-        None
-    );
-    Ok(())
 }
