@@ -147,31 +147,56 @@ impl MovedEnd {
     }
 }
 
-/// Whether `line` holds the whole test of an `if`, a `while` or an
-/// `a if test else b` of `source`: not one line of a longer condition, not an
-/// `elif (` whose keyword is on the line above, and not text in a string.
+/// Whether `line`, wherever `source` holds it, is the whole test of an `if`, a
+/// `while` or a returned or assigned `a if test else b`, up to a `not` around it: not one line of a
+/// longer condition, not an `elif (` whose keyword is on the line above, and
+/// not text in a string.
 pub(super) fn holds_a_whole_test(line: &str, source: &str) -> bool {
-    let Some(read) = links(&predicate_condition(strip_trailing_comment(line))) else {
+    let Some((_, read)) = links(&predicate_condition(strip_trailing_comment(line))) else {
         return false;
     };
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
         return false;
     };
-    let is_read =
-        |test: &Expr| links(&text_for_range(source, test.range())).as_ref() == Some(&read);
-    let mut whole = false;
-    visit_statements(&module.body, &mut |statement| match statement {
-        Stmt::If(node) => {
-            whole |=
-                is_read(&node.test) && !text_for_range(source, node.range()).starts_with("elif");
+    let mut places: BTreeSet<usize> = BTreeSet::new();
+    let mut start = 0_usize;
+    for text in source.split_inclusive('\n') {
+        if text.trim() == line.trim() {
+            places.insert(start);
         }
-        Stmt::While(node) => whole |= is_read(&node.test),
-        _ => {}
+        start += text.len();
+    }
+    let found = !places.is_empty();
+    let holds = |test: &Expr| {
+        links(&text_for_range(source, test.range())).is_some_and(|(_, links)| links == read)
+    };
+    let mut tests = Vec::new();
+    visit_statements(&module.body, &mut |statement| {
+        // Code around a smaller ternary may drop the difference (#22189).
+        let value = match statement {
+            Stmt::Return(node) => node.value.as_deref(),
+            Stmt::Assign(node) => Some(node.value.as_ref()),
+            Stmt::AnnAssign(node) => node.value.as_deref(),
+            _ => None,
+        };
+        let test = match (statement, value) {
+            (Stmt::If(node), _) => &node.test,
+            (Stmt::While(node), _) => &node.test,
+            (_, Some(Expr::IfExp(node))) => &node.test,
+            _ => return,
+        };
+        if holds(test) && !text_for_range(source, statement.range()).starts_with("elif") {
+            tests.push(test.range());
+        }
     });
-    visit_exprs_in_statements(&module.body, &mut |expr| {
-        whole |= matches!(expr, Expr::IfExp(node) if is_read(&node.test));
-    });
-    whole
+    for test in tests {
+        let (from, to) = (usize::from(test.start()), usize::from(test.end()));
+        places.retain(|start| {
+            let end = start + source[*start..].find('\n').unwrap_or(source.len() - start);
+            end < from || *start >= to
+        });
+    }
+    found && places.is_empty()
 }
 
 /// Whether `<` reads `literal`: both versions of `None < None` raise.

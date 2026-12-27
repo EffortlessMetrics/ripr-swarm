@@ -278,6 +278,7 @@ fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
         )
     };
     let edit = ("0 <= value < 10", "0 <= value <= 10");
+    let twin = "\n\ndef other(value):\n    if 0 <= value <= 10:\n        return 1\n    return 2\n";
     let text = "def words(value):\n    text = '''\n    CHECK\n    '''\n    return str(text.count(\"if\"))\n";
     for (module, edit, call, result, class) in [
         (multi("if", ""), edit, "10, True", "in", "exposed"),
@@ -288,6 +289,26 @@ fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
             "in",
             "weakly_exposed",
         ),
+        // The same condition elsewhere in the file does not stand in for it.
+        (
+            multi("if", "or force") + twin,
+            edit,
+            "10, True",
+            "in",
+            "weakly_exposed",
+        ),
+        // What is around the ternary drops the difference.
+        (
+            "def words(value):\n    return min(\n        CHECK,\n        3,\n    )\n".to_owned(),
+            (
+                "5 if 0 <= value < 10 else 9",
+                "5 if 0 <= value <= 10 else 9",
+            ),
+            "10",
+            "3",
+            "weakly_exposed",
+        ),
+        (multi("if not", ""), edit, "10, True", "out", "exposed"),
         (multi("elif", ""), edit, "10", "ten", "weakly_exposed"),
         (
             text.to_owned(),
@@ -307,7 +328,8 @@ fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
             "exposed",
         ),
     ] {
-        let test = format!("def test_words():\n    assert demo.words({call}) == \"{result}\"\n");
+        let test =
+            format!("def test_words():\n    assert str(demo.words({call})) == \"{result}\"\n");
         assert_reads(&module, edit, &[&test], class, "")?;
     }
     Ok(())
