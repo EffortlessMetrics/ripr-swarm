@@ -12876,6 +12876,7 @@ fn classify_resolved_owner_once(
             old_line_text,
             owner,
             related_candidates,
+            sources.filter(|_| context.collection_member_scan.workspace_read_complete),
             alias_map,
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),

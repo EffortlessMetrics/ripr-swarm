@@ -20,18 +20,30 @@
 //! non-literal argument, a regex, an optional chain, a shadowed owner, or a
 //! test file that may bind or replace the `Math` or `parseInt` it reads.
 //!
+//! The assertions read here must also hold every mention of the owner's name
+//! in the workspace, its declaration, exports and imports aside. A helper of
+//! the test file (`const chk = (a, b) => expect(f(a)).toBe(b)`), a hook, a
+//! callback argument, a thrown check or another source that calls the owner
+//! can notice the edit without an assertion this reader sees.
+//!
 //! A bare local is read through its initializer
 //! (`const cents = Math.round(tax(10)); expect(cents).toBe(2)`) under the
 //! conditions the one-hop owner-call reading uses: one declaration, never
 //! rewritten or handed to another call, and bound in the assertion's scope.
 
+use std::collections::HashMap;
+
+use super::super::returned_literal_pin_guard::{
+    import_lines, no_other_source_names_owner, owner_named_once_in_code, quotes_the_name,
+    snapshot_text,
+};
 use super::{
-    Path, TsAliasMap, TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate,
+    Path, PathBuf, TsAliasMap, TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate,
     TypeScriptTest, changed_return_expressions, declaration_scope_binds,
     innermost_scope_containing, is_ident_byte, literal_eval,
     local_identifier_declared_in_test_body, observed_without_comments, scan_body_lexical_facts,
     single_local_initializer, ts_mask_literals_and_comments, ts_test_local_is_mutated,
-    unshadowed_owner_namespace_receivers,
+    unshadowed_owner_namespace_receivers, word_occurrences,
 };
 
 /// Globals the projection reader folds; a test file that binds, replaces or
@@ -50,6 +62,7 @@ pub(super) fn ts_projected_read_hides_change(
     old_line_text: Option<&str>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: Option<&HashMap<PathBuf, String>>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     other_credit_present: bool,
@@ -75,6 +88,7 @@ pub(super) fn ts_projected_read_hides_change(
         return false;
     }
     let mut hidden = false;
+    let mut read_files: Vec<ReadFile<'_>> = Vec::new();
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
             continue;
@@ -94,6 +108,19 @@ pub(super) fn ts_projected_read_hides_change(
         }
         let receivers =
             unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
+        let at = read_files
+            .iter()
+            .position(|file| file.test.file == candidate.test.file)
+            .unwrap_or_else(|| {
+                read_files.push(ReadFile {
+                    test: candidate.test,
+                    texts: Vec::new(),
+                });
+                read_files.len() - 1
+            });
+        let Some(read_file) = read_files.get_mut(at) else {
+            return false;
+        };
         for assertion in &candidate.test.assertions {
             // A weaker assertion beside the exact one can fail on one version
             // alone (`expect(f(10)).toBeLessThan(2.05)`), so it is read too.
@@ -113,7 +140,25 @@ pub(super) fn ts_projected_read_hides_change(
                 return false;
             }
             let local = observed_local_initializer(candidate.test, assertion);
-            let observed = local.as_deref().unwrap_or(observed);
+            let (observed, place) = match &local {
+                Some((initializer, name_start)) => (
+                    initializer.as_str(),
+                    ReadPlace::Local(candidate.test.line, *name_start),
+                ),
+                None => (
+                    observed,
+                    assertion
+                        .observed_start
+                        .map_or(ReadPlace::Line(assertion.line), ReadPlace::Offset),
+                ),
+            };
+            // One place can be read for several rows of a table, or by several
+            // assertions on one local.
+            if !read_file.texts.iter().any(|(seen, _)| *seen == place) {
+                let mentions =
+                    word_occurrences(&ts_mask_literals_and_comments(observed), &owner.name);
+                read_file.texts.push((place, mentions));
+            }
             // The global the read folds is the built-in one only when nothing
             // in the test file declares, replaces or hands it on.
             let masked = ts_mask_literals_and_comments(observed);
@@ -143,7 +188,72 @@ pub(super) fn ts_projected_read_hides_change(
             }
         }
     }
-    hidden
+    hidden && every_mention_is_read(owner, &read_files, sources, workspace_root)
+}
+
+/// Where a read text stands: the observed argument of an assertion by its
+/// offset in the file, or by its line when a table row was substituted into
+/// it, and a local's initializer by its test and the offset of its name.
+#[derive(PartialEq)]
+enum ReadPlace {
+    Offset(u32),
+    Line(usize),
+    Local(usize, usize),
+}
+
+/// One test file, and how often each text read in it names the owner.
+struct ReadFile<'a> {
+    test: &'a TypeScriptTest,
+    texts: Vec<(ReadPlace, usize)>,
+}
+
+/// Whether every mention of the owner's name in the workspace, its
+/// declaration, exports and imports aside, stands in a text read above.
+/// Sources that were not all read, a default export and a file that cannot
+/// be read give `false`, which keeps the credit.
+fn every_mention_is_read(
+    owner: &TypeScriptOwner,
+    read_files: &[ReadFile<'_>],
+    sources: Option<&HashMap<PathBuf, String>>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let (Some(root), Some(sources)) = (workspace_root, sources) else {
+        return false;
+    };
+    let Some(module) = snapshot_text(root, &owner.file) else {
+        return false;
+    };
+    // A default export can be imported under any name.
+    if module.contains("export default")
+        || module.contains("export =")
+        || module.contains(&format!("module.exports = {}", owner.name))
+        || quotes_the_name(&module, &owner.name)
+        || !owner_named_once_in_code(owner, &module)
+    {
+        return false;
+    }
+    read_files.iter().all(|file| {
+        let Some(source) = snapshot_text(root, &file.test.file) else {
+            return false;
+        };
+        let masked = ts_mask_literals_and_comments(&source);
+        let names = [owner.name.as_str()];
+        let Some(imports) = import_lines(&source, &masked, file.test, &owner.name, &names) else {
+            return false;
+        };
+        let mentions: usize = masked
+            .lines()
+            .zip(&imports)
+            .filter(|(_, import)| !**import)
+            .map(|(line, _)| word_occurrences(line, &owner.name))
+            .sum();
+        let read: usize = file.texts.iter().map(|(_, mentions)| mentions).sum();
+        mentions == read && !quotes_the_name(&source, &owner.name)
+    }) && no_other_source_names_owner(
+        owner,
+        read_files.iter().map(|file| file.test.file.as_path()),
+        sources,
+    ) && !super::super::discovery::workspace_may_hold_component_sources(root)
 }
 
 /// Whether every use of the global `name` in the test file is a plain call of
@@ -223,13 +333,14 @@ pub(super) fn identifier_offsets(code: &str, name: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The initializer of the bare local the assertion observes, when the local
+/// The initializer of the bare local the assertion observes and the offset of
+/// the local's name in the test body, when the local
 /// is declared once, never rewritten or escaped, and bound where the
 /// assertion reads it. `None` for any other observed expression.
 fn observed_local_initializer(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
-) -> Option<String> {
+) -> Option<(String, usize)> {
     let ident = assertion.observed_expression.as_deref()?.trim();
     let bytes = ident.as_bytes();
     let bare = bytes
@@ -251,12 +362,13 @@ fn observed_local_initializer(
     }
     let initializer = observed_without_comments(&init.initializer);
     let initializer = initializer.trim();
-    Some(
+    Some((
         initializer
             .strip_prefix("await ")
             .map_or(initializer, str::trim)
             .to_string(),
-    )
+        init.name_start,
+    ))
 }
 
 /// Where the assertion's own line reads `ident`, its declaration aside.

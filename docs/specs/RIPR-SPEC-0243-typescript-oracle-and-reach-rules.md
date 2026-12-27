@@ -4346,8 +4346,12 @@ arguments, then the expression around that result. `Math.round(tax(10))` is
 `greet("a b").split(" ")[0]` is `"a"` for `name + "!"` and for `name + "?"`,
 so those assertions pass on both versions. The finding reads `weakly_exposed`
 when every assertion of every oracle-eligible related test is read this way, a
-weaker one beside the exact one included, none evaluates to another value after the edit, and at least one
-hides a changed result. A bare local is read through its single initializer
+weaker one beside the exact one included, none evaluates to another value after
+the edit, and at least one hides a changed result. Those assertions must also
+hold every mention of the owner's name in the workspace, its declaration,
+exports and imports aside: a helper or a hook in the test file, `[10].map(f)`,
+a thrown check, a caller in another source or a default export keeps the
+reading the finding had, because a check behind it may notice the edit. A bare local is read through its single initializer
 (`const cents = Math.round(tax(10))`).
 
 The expression may use literals, arithmetic, comparisons, the bitwise
