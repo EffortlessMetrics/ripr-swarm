@@ -891,6 +891,27 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         return None;
     }
     let baseline = current.replacen(after, before, 1);
+    // #20229: an owner that calls itself is run again at each such call.
+    // Both versions must read that way, or neither does. Assertions that are
+    // not equalities keep the owner as it is written.
+    let (written_current, written_baseline) = (current, baseline.clone());
+    let recursive = (discriminants.is_none() && helpers.is_some_and(FoldHelpers::reads_self_calls))
+        .then(|| {
+            recursive_owner::fold_form(owner, current)
+                .zip(recursive_owner::fold_form(owner, &baseline))
+        })
+        .flatten()
+        // A payload peeled out of a wrapper is not the owner's value, so the
+        // owner's calls of itself cannot be read through it.
+        .filter(|(current_form, baseline_form)| {
+            shared_constructor_payloads(current, &baseline).is_none()
+                && shared_constructor_payloads(current_form, baseline_form).is_none()
+        })
+        .map(|forms| (forms, FoldHelpers::for_self_calls(&owner.name)));
+    let (current, baseline, helpers) = match &recursive {
+        Some(((current, baseline), own)) => (current.as_str(), baseline.clone(), Some(own)),
+        None => (current, baseline, helpers),
+    };
     // #17347: a receiver used only as its discriminant is one integer
     // parameter; both versions must read that way or neither does.
     let discriminant_forms = discriminants.and_then(|discriminants| {
@@ -1017,7 +1038,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 // #17347: a relational assertion is not read at a variant.
                 Some(_) if discriminants.is_some() => return None,
                 Some(relational) => {
-                    if !relational.truth_unchanged(current, &baseline) {
+                    if !relational.truth_unchanged(written_current, &written_baseline) {
                         return None;
                     }
                     relational_seen = true;
@@ -1094,10 +1115,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     .map(|value| (None, vec![value.to_string()])),
                 Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
-                None => owner_call_arguments(actual, &owner.name)
-                    .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
-                    .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
-                    .map(|arguments| (None, arguments)),
+                None => {
+                    invisible_call_arguments(actual, &owner.name).map(|arguments| (None, arguments))
+                }
             };
             let Some((receiver, call_arguments)) = read else {
                 // #17872: the call sits inside other arithmetic
@@ -1108,7 +1128,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     && transformed_operand_folds_equal(
                         actual,
                         &owner.name,
-                        current,
+                        written_current,
                         &current_fold,
                         &baseline_fold,
                     );
@@ -2365,8 +2385,9 @@ fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOper
 /// integer type; see [`call_wrapper_peel`].
 fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String, String)> {
     let constructor_peel = || {
-        let (current_constructor, current_payload) = constructor_payload_function(current)?;
-        let (baseline_constructor, baseline_payload) = constructor_payload_function(baseline)?;
+        let (current_constructor, current_payload) = constructor_payload_function(current, false)?;
+        let (baseline_constructor, baseline_payload) =
+            constructor_payload_function(baseline, false)?;
         (current_constructor == baseline_constructor).then_some((current_payload, baseline_payload))
     };
     constructor_peel()
@@ -2401,8 +2422,9 @@ fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
 }
 
 /// One function text's constructor name and its payload-returning rewrite;
-/// see [`shared_constructor_payloads`].
-fn constructor_payload_function(body: &str) -> Option<(String, String)> {
+/// see [`shared_constructor_payloads`]. `method` admits a `self` parameter,
+/// which the rewrite keeps; only [`item_receiver_change`] reads one.
+fn constructor_payload_function(body: &str, method: bool) -> Option<(String, String)> {
     let parse = parse_clean_source_file(body)?;
     let function = parse
         .tree()
@@ -2413,7 +2435,7 @@ fn constructor_payload_function(body: &str) -> Option<(String, String)> {
         return None;
     }
     let param_list = function.param_list()?;
-    if param_list.self_param().is_some() {
+    if param_list.self_param().is_some() && !method {
         return None;
     }
     let block = function.body()?;
@@ -3185,6 +3207,24 @@ fn invisible_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<Strin
     owner_call_arguments(operand, owner_name)
         .or_else(|| wrapped_owner_call_arguments(operand, owner_name))
         .or_else(|| qualified_owner_call_arguments(operand, owner_name))
+        .or_else(|| unwrapped_owner_call_arguments(operand, owner_name))
+}
+
+/// #20377: the owner call's arguments when `operand` is `owner(..).unwrap()`
+/// or `owner(..).expect("..")`. The unwrapped value is the call's `Some` /
+/// `Ok` payload, so two versions that return the same value at the call also
+/// unwrap to the same value. Invisibility only, as
+/// [`qualified_owner_call_arguments`]: reading the call through the unwrap can
+/// only withhold credit.
+fn unwrapped_owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<String>> {
+    let operand = operand.trim();
+    let call = operand.strip_suffix(".unwrap()").or_else(|| {
+        let (call, message) = operand.strip_suffix(')')?.rsplit_once(".expect(")?;
+        let message = message.trim();
+        (message.len() >= 2 && message.starts_with('"') && message.ends_with('"')).then_some(call)
+    })?;
+    owner_call_arguments(call, owner_name)
+        .or_else(|| qualified_owner_call_arguments(call, owner_name))
 }
 
 /// #19069: the value one version of the owner returns at the call `operand`
@@ -3601,6 +3641,7 @@ mod file_shadow;
 #[cfg(test)]
 mod file_shadow_tests;
 mod helper_call;
+mod item_receiver_change;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
@@ -3612,6 +3653,7 @@ pub(in crate::analysis) use literal_range_input::{
 mod module_const_inline;
 mod operand_change;
 mod owner_fold;
+mod recursive_owner;
 mod row_argument;
 mod transformed_call;
 mod tuple_guard;
@@ -5243,8 +5285,12 @@ impl<'a> Parser<'a> {
                 // call to a resolved helper (#18353).
                 match self.peek_symbol() {
                     Some("(") => {
-                        let body = self.helpers?.body(&name)?;
-                        return self.parse_helper_call(body);
+                        let helpers = self.helpers?;
+                        if let Some(own) = helpers.self_calls().filter(|own| own.is_named(&name)) {
+                            let arguments = self.parse_call_arguments()?;
+                            return own.fold(&arguments, helpers);
+                        }
+                        return self.parse_helper_call(helpers.body(&name)?);
                     }
                     Some("::") => return None,
                     _ => {}
@@ -5265,6 +5311,12 @@ impl<'a> Parser<'a> {
     /// integer and the helper's own text at those values. The helper is
     /// folded without helpers of its own, under its own declared widths.
     fn parse_helper_call(&mut self, body: &str) -> Option<Value> {
+        let arguments = self.parse_call_arguments()?;
+        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
+    }
+
+    /// The parenthesized arguments of a call, each folded to an integer.
+    fn parse_call_arguments(&mut self) -> Option<Vec<i128>> {
         self.expect_symbol("(")?;
         let mut arguments = Vec::new();
         while !self.eat_symbol(")") {
@@ -5277,7 +5329,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
+        Some(arguments)
     }
 
     /// The `if` keyword has been consumed; parse the condition, the taken

@@ -368,6 +368,10 @@ Top-level decision derivation order:
 The evaluator may return a non-zero exit code only for `blocked` or
 `config_error`.
 
+The PR guidance warning `preview_language_findings_not_projected` is copied
+verbatim into `warnings[]` (#20346), so the status is never `pass`. It is
+warning-only: no candidate is added, changed or blocked because of it.
+
 The Markdown report discloses the one case where `advisory` says nothing about
 findings (#7445): when the mode is `visible-only`, the status is `advisory`,
 no advisory, suppressed or unknown-confidence candidate and no warning was

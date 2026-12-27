@@ -2760,9 +2760,19 @@ fn evaluate_doctor_core_with_probe_for_detection(
     if let Some(refusal) = &output_refusal {
         record_output_location_refusal(&mut report, refusal);
     }
+    let empty_languages = config
+        .as_ref()
+        .ok()
+        .and_then(|config| crate::config::empty_enabled_languages_advisory(config, root));
     match &config {
-        Ok(config) if !config.load_warnings.is_empty() => {
-            report.add_advisory_check("config", config.load_warnings.join("; "))
+        Ok(config) if !config.load_warnings.is_empty() || empty_languages.is_some() => {
+            let warnings: Vec<&str> = config
+                .load_warnings
+                .iter()
+                .chain(&empty_languages)
+                .map(String::as_str)
+                .collect();
+            report.add_advisory_check("config", warnings.join("; "))
         }
         Ok(config) => report.add_check(
             "config",
@@ -2969,16 +2979,19 @@ fn doctor_tool_command(tool: impl AsRef<OsStr>) -> std::process::Command {
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let pathext = std::env::var("PATHEXT").ok();
-        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+        // A relative entry would name a shim inside the analyzed checkout.
+        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .collect();
         if let Some(shim) =
             resolve_windows_batch_shim(tool, &dirs, pathext.as_deref(), &|p| p.is_file())
         {
-            // A relative PATH entry was checked against this process's
-            // directory; pin that before a probe moves the child's cwd.
-            program = std::path::absolute(&shim).unwrap_or(shim).into_os_string();
+            program = shim.into_os_string();
         }
     }
-    std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
+    command
 }
 
 /// Resolve a Windows batch shim (`<tool>.cmd`/`<tool>.bat`) on PATH for a bare

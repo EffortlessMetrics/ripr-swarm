@@ -974,7 +974,7 @@ fn bounded_activation(
 /// Most related-test rows one gap document carries, in producer order; the
 /// same per-finding cap as the check JSON (`MAX_RELATED_TESTS_PER_FINDING_JSON`).
 /// `related_tests_total` keeps the full count, so the omission stays disclosed.
-pub(crate) const MAX_RELATED_TESTS: usize = 8;
+pub(crate) const MAX_RELATED_TESTS: usize = crate::output::related_test_window::MAX_RELATED_TESTS;
 
 /// The producer's `evidence` lines without the per-test lines of related tests
 /// this document does not retain, and how many lines were dropped. A Python
@@ -990,28 +990,37 @@ fn bounded_evidence(
     related_tests: &[crate::domain::RelatedTest],
     retained: usize,
 ) -> (Vec<String>, usize) {
-    let kept_rows = || related_tests.iter().take(retained);
-    let dropped: std::collections::BTreeSet<&str> = related_tests
-        .iter()
-        .skip(retained)
-        .map(|test| test.name.as_str())
-        .filter(|name| !kept_rows().any(|kept| kept.name == *name))
-        .collect();
-    if dropped.is_empty() {
-        return (evidence.to_vec(), 0);
-    }
-    let per_omitted_test = |line: &str| {
-        line.strip_suffix(')')
-            .and_then(|body| body.rsplit_once(" ("))
-            .is_some_and(|(_, name)| dropped.contains(name))
-    };
-    let kept: Vec<String> = evidence
-        .iter()
-        .filter(|line| !per_omitted_test(line))
-        .cloned()
-        .collect();
-    let omitted = evidence.len() - kept.len();
-    (kept, omitted)
+    let rows = related_tests.iter().take(retained).collect::<Vec<_>>();
+    crate::output::related_test_window::bounded_evidence(evidence, related_tests, &rows)
+}
+
+/// The evidence lines with a nested package's verify command spelled as it
+/// runs from the server root (#20433). The TypeScript and Python producers
+/// write the command relative to the package and name the directory on another
+/// line; `ripr check` prints the two joined, and an agent that runs the bare
+/// line from the server root finds no such test file. A root-level command and
+/// every other line are kept as produced.
+fn runnable_evidence(finding: &Finding, evidence: Vec<String>) -> Vec<String> {
+    const TYPESCRIPT: &str = "typescript_verify_command: ";
+    const PYTHON: &str = "suggested_verify_command: ";
+    let typescript_cwd =
+        crate::output::typescript_preview_card::typescript_nested_verify_cwd(finding);
+    let python_cwd = crate::output::python_repair_card::python_nested_verify_cwd(finding);
+    evidence
+        .into_iter()
+        .map(|line| {
+            for (prefix, cwd) in [(TYPESCRIPT, &typescript_cwd), (PYTHON, &python_cwd)] {
+                if let (Some(command), Some(dir)) = (line.strip_prefix(prefix), cwd) {
+                    let rooted = crate::output::python_repair_card::rooted_verify_display(
+                        Some(dir),
+                        command,
+                    );
+                    return format!("{prefix}{rooted}");
+                }
+            }
+            line
+        })
+        .collect()
 }
 
 /// Producer-owned evidence fields, projected once per finding. Fields the
@@ -1027,6 +1036,7 @@ fn gap_evidence_core(
     let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
     let (evidence, evidence_omitted) =
         bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
+    let evidence = runnable_evidence(finding, evidence);
     let related_tests = finding
         .related_tests
         .iter()
@@ -1157,6 +1167,23 @@ fn gap_evidence_core(
     // producer named exactly one removed line, as in check JSON.
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
+    }
+    // #20438: a preview-language finding carries the grade `ripr check --format
+    // json` reports for it, under the same names, so an agent never reads
+    // advisory evidence as Rust-grade. Rust findings have no preview status and
+    // keep their evidence bytes.
+    if let (Some(status), Some(object)) = (finding.language_status, core.as_object_mut()) {
+        object.insert("language_status".to_string(), Value::from(status.as_str()));
+        // Two decimals, as the check JSON writes it.
+        object.insert(
+            "confidence".to_string(),
+            json!((f64::from(finding.confidence) * 100.0).round() / 100.0),
+        );
+        if let Some(line) =
+            crate::domain::why_capped_line(&finding.confidence_basis, finding.language)
+        {
+            object.insert("confidence_why_capped".to_string(), Value::from(line));
+        }
     }
     Ok(core)
 }

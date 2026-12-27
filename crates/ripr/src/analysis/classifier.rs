@@ -25,6 +25,7 @@ use super::classify::{
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
 use crate::domain::*;
+pub(in crate::analysis) use owner::same_source_file;
 
 #[cfg(test)]
 pub fn classify_probe(
@@ -168,6 +169,8 @@ struct ClassifiedReading {
     pre_cap_syntax_only: Option<bool>,
     /// Some test is related to the change, by a relation or a rendered row.
     relates_a_test: bool,
+    /// An owner-return pin matched an assertion on the owner's own call.
+    owner_pin_credited: bool,
 }
 
 /// The generated-function reading of an ownerless probe on an owner-macro
@@ -256,8 +259,19 @@ fn classify_with_owner(
             finding: test_input_generator::finding(probe),
             pre_cap_syntax_only: None,
             relates_a_test: false,
+            owner_pin_credited: false,
         };
     }
+    // #20644: a one-line tail that replaces its old tail and lines that could
+    // not decide the old return is read as the one-line change it is, so the
+    // readers below compare the old tail with the new one.
+    let one_line_change = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| super::classify::one_line_tail_change(probe, owner, changed));
+    let (probe, changed_file) = match &one_line_change {
+        Some((probe, changed)) => (probe, Some(changed)),
+        None => (probe, changed_file),
+    };
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
@@ -794,6 +808,48 @@ fn classify_with_owner(
             .map(|line| line.new_side_line)
             .collect()
     });
+    // #5305: an inserted guard is read with the one return it holds. The
+    // return's probe is not a predicate, so this recurses once at most. The
+    // owner pin rules out another exit that returns the same error, and it
+    // must be credited: the return's class alone may rest on an assertion
+    // that names the error of another function (#20273).
+    context.guarded_return_exposed = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| {
+            let returned = super::classify::inserted_guard_return_probe(probe, owner, changed)?;
+            super::classify::OwnerReturnPin::establish_for_diff(
+                &returned,
+                owner,
+                index,
+                None,
+                context.owner_file_changed_lines.as_deref(),
+                None,
+            )?;
+            Some(returned)
+        })
+        .is_some_and(|returned| {
+            // A test only a helper-built value relates is never `exposed`
+            // (#5334), so this question is asked without that route.
+            let read_trace = super::probe_read_trace::Scope::begin(&returned);
+            let reading = classify_with_owner(
+                &returned,
+                owner_fn,
+                index,
+                workspace_complete,
+                dependency_edges,
+                candidate_index,
+                transitive_reach,
+                None,
+                None,
+                scip_bindings,
+                workspace_root,
+                None,
+                changed_file,
+                false,
+            );
+            read_trace.finish();
+            reading.owner_pin_credited && reading.finding.class == ExposureClass::Exposed
+        });
     // Only a diff that changes the owner beyond the probe's line reads it.
     context.owner_old_body = changed_file
         .zip(owner_fn)
@@ -826,6 +882,11 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
+    context.whole_body_tail_unpaired = !bare_name_tail
+        && context.owner_removes_unpaired
+        && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+            super::classify::whole_body_tail_lost_its_old_return(probe, owner, changed)
+        });
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,
@@ -929,6 +990,7 @@ fn classify_with_owner(
 
     let complete_proximity_oracles_only = evidence.complete_proximity_oracles_only;
     let direct_rows = std::mem::take(&mut evidence.direct_rows);
+    let owner_pin_credited = evidence.owner_pin_credited;
     let mut finding = build_finding_with_origins(&context, class, evidence, value_origins);
     #[cfg(feature = "lang-rust")]
     if context.tier_flow.is_some() {
@@ -958,6 +1020,7 @@ fn classify_with_owner(
         finding,
         pre_cap_syntax_only,
         relates_a_test,
+        owner_pin_credited,
     }
 }
 

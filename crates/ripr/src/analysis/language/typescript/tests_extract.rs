@@ -138,19 +138,37 @@ pub(crate) fn try_extract_tests_with_expansion(
     // #17557: a test's inline `require("<literal>").member` becomes a
     // file-level namespace binding appended after the last line, so the
     // ordinary import reader links it. No line moves.
-    let hoisted = if source.contains("require(") {
+    // #20704: a call bound in a `describe` body or at file level is copied into
+    // the tests that read it, on the line that opens each test.
+    let suite_values = super::suite_value::may_bind_suite_value(source);
+    let hoisted = if suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             let ret = Parser::new(allocator, source, source_type_for(file)).parse();
             if !ret.errors.is_empty() {
                 return None;
             }
-            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
-            // A rewrite that fails to parse degrades to the original source.
-            Parser::new(allocator, &hoisted, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-                .then_some(hoisted)
+            // A rewrite that fails to parse degrades to the source before it.
+            let parses = |text: &String| {
+                Parser::new(allocator, text, source_type_for(file))
+                    .parse()
+                    .errors
+                    .is_empty()
+            };
+            let copied = suite_values
+                .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
+                .flatten()
+                .filter(parses);
+            if !source.contains("require(") {
+                return copied;
+            }
+            let hoisted = match &copied {
+                Some(copied) => {
+                    let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
+                    super::inline_require::hoist_inline_requires(&ret.program, copied)
+                }
+                None => super::inline_require::hoist_inline_requires(&ret.program, source),
+            };
+            hoisted.filter(parses).or(copied)
         }) {
             Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
             Ok(hoisted) => hoisted,
@@ -431,7 +449,35 @@ fn extract_tests_expanding_suite_factories(
             .into_iter()
             .collect::<Vec<_>>()
             .into();
-        let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
+        // A `let` that only ever loads one module's export is that import,
+        // not a binding that hides it (#21253).
+        let loaded = if source.contains("import(") {
+            super::hook_import::hook_assigned_imports(&ret.program.body)
+        } else {
+            Vec::new()
+        };
+        if !loaded.is_empty() {
+            let is_loaded = |binding: &TypeScriptScopeBinding| {
+                loaded.iter().any(|import| import.local == binding.name)
+            };
+            for test in &mut tests {
+                if test.scope_bindings.iter().any(is_loaded) {
+                    let kept: Vec<TypeScriptScopeBinding> = test
+                        .scope_bindings
+                        .iter()
+                        .filter(|binding| !is_loaded(binding))
+                        .cloned()
+                        .collect();
+                    test.scope_bindings = kept.into();
+                }
+            }
+        }
+        let shared_imports: Shared<TypeScriptImport> = imports
+            .iter()
+            .cloned()
+            .chain(loaded)
+            .collect::<Vec<_>>()
+            .into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
@@ -2343,11 +2389,20 @@ fn collect_hook_assignment(
         }
         _ => {}
     }
-    let mut strings = StringLiteralSpans::default();
-    oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
-    for name in assigned_names_outside_strings(source, stmt.span(), &strings) {
-        out.push((name, ScopeValue::Other));
-    }
+    // From the tree, not the text: `try { const { cart: other } = load(); }`
+    // declares names and writes none (#21253).
+    let written = if runs_text_as_code(source, stmt.span()) {
+        let mut strings = StringLiteralSpans::default();
+        oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
+        assigned_names_outside_strings(source, stmt.span(), &strings)
+    } else {
+        let mut names: Vec<String> = super::owners::identifier_writes(std::slice::from_ref(stmt))
+            .into_iter()
+            .collect();
+        names.sort();
+        names
+    };
+    out.extend(written.into_iter().map(|name| (name, ScopeValue::Other)));
 }
 
 /// The writes a call statement with callback arguments makes to names outside
@@ -2426,6 +2481,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for StringLiteralSpans {
     }
 }
 
+/// A string handed to `eval` or `Function` is code, so a write inside it must
+/// stay visible (fail closed).
+fn runs_text_as_code(source: &str, span: oxc_span::Span) -> bool {
+    source
+        .get(span.start as usize..span.end as usize)
+        .is_some_and(|text| {
+            ["eval", "Function"]
+                .iter()
+                .any(|name| identifier_occurrences(text, name).next().is_some())
+        })
+}
+
 /// [`assigned_identifier_names`] over the source slice `span`, with the
 /// contents of `strings` blanked (#10820): a quoted `"test=1"` argument made
 /// the hook-write scan read the runner `test` as reassigned and withheld
@@ -2439,11 +2506,7 @@ fn assigned_names_outside_strings(
     let Some(text) = source.get(start..end) else {
         return Vec::new();
     };
-    // A string handed to `eval` or `Function` is code, so a write inside it
-    // must stay visible (fail closed).
-    if identifier_occurrences(text, "eval").next().is_some()
-        || identifier_occurrences(text, "Function").next().is_some()
-    {
+    if runs_text_as_code(source, span) {
         return assigned_identifier_names(text);
     }
     let relative: Vec<std::ops::Range<usize>> = strings
