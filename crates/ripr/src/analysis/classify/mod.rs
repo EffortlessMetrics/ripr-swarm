@@ -25,6 +25,7 @@ mod const_readers;
 mod context;
 mod custom_eq;
 mod decision;
+mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
 mod display_text_flow;
@@ -83,6 +84,7 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
 mod tolerance_macro;
@@ -96,6 +98,7 @@ mod targeted_calls;
 mod text;
 mod transitive_reach;
 mod unary_tail;
+mod uncalled_chain;
 mod unpolled_future;
 mod value_transfer;
 mod variant_field_pattern;
@@ -163,7 +166,7 @@ pub(in crate::analysis) use const_flow::{
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
-    WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
+    WRAPPER_ERROR_BINDING_NEXT_STEP, asserted_error_next_step, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
     exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
     recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
@@ -255,7 +258,7 @@ pub(in crate::analysis) use owner_pin::{
     offset_core_is_primitive_integer, owner_builds_declared_error_variant,
     owner_file_keeps_integer_names, owner_uses_rebound_integer_name, pin_scope_needs,
     returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
-    targeted_type_name_is_unresolved, trait_impl_self_type_names,
+    targeted_type_name_is_unresolved, trait_impl_self_type_names, whole_word_offsets,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
@@ -287,6 +290,7 @@ pub(in crate::analysis) use propagation_witness::{
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
+pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
@@ -304,22 +308,26 @@ pub(in crate::analysis) use refusal_miss::{
     RefusalMemo, assertion_refusal_counts_as_analyzer_limit, name_forwarded_callback_limits,
     split_assertion_not_credited_misses,
 };
+pub(in crate::analysis) use related_tests::DependentPackageAdmission;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex,
     assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
     body_contains_owner_call, call_text_may_call_free_function, changes_only_string_literals,
-    companion_scope_admits, declared_dependent_package_calls_owner,
-    find_related_tests_with_candidate_index, free_helper_call_resolves, impl_self_type_name,
-    inherent_owner_call_resolves, is_display_fmt_owner, is_drop_destructor,
+    companion_scope_admits, find_related_tests_with_candidate_index, free_helper_call_resolves,
+    impl_self_type_name, inherent_owner_call_resolves, is_display_fmt_owner, is_drop_destructor,
     is_free_function_call_at, is_partial_eq_method, manifests_with_unindexed_files,
     method_call_resolves_to_impl, module_stem, own_crate_qualified_owner_path,
     owner_call_is_direct, owner_call_selects_generic_sibling, owner_call_text,
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
+pub(in crate::analysis) use removed_owner_lines::{
+    one_line_tail_change, whole_body_tail_lost_its_old_return,
+};
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
+pub(in crate::analysis) use uncalled_chain::UncalledChain;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;

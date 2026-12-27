@@ -677,6 +677,7 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
+                        callback_factory: None,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
@@ -862,6 +863,7 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
+                        callback_factory: None,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: None,
@@ -3445,46 +3447,15 @@ pub(crate) fn related_test_candidates<'a>(
     }
     // Same-module entry reach is admitted only when no test calls the owner
     // itself, so a direct relation's oracle alone decides exposure.
-    if candidates.is_empty() && !owner.module_entries.is_empty() {
-        // Each entry's stand-in owner has its own name/import keys. Index the
-        // entries by the tests that can relate to them, so each test checks
-        // only the entries it could call (entries x tests never runs), and
-        // build every stand-in once per owner instead of once per test.
-        let stand_ins = module_entry_stand_ins(owner);
-        let mut entries_by_test: std::collections::BTreeMap<u32, Vec<usize>> =
-            std::collections::BTreeMap::new();
-        for (position, stand_in) in stand_ins.iter().enumerate() {
-            for index in relation_index.candidate_indices(stand_in, all_tests.len()) {
-                entries_by_test.entry(index).or_default().push(position);
-            }
-        }
-        candidates = entries_by_test
-            .into_iter()
-            .filter_map(|(index, positions)| {
-                let test = &all_tests[index as usize];
-                let reached = reaching_module_entry_positions(
-                    test,
-                    owner,
-                    &stand_ins,
-                    &positions,
-                    reexport_index,
-                    alias_map,
-                    package_scope.as_ref(),
-                );
-                let relation = module_entry_relation_kind(owner, &reached)?;
-                Some(
-                    related_candidate(
-                        test,
-                        relation,
-                        owner,
-                        reexport_index,
-                        alias_map,
-                        workspace_root,
-                    )
-                    .with_reached_entries(entry_position_mask(&reached)),
-                )
-            })
-            .collect();
+    if candidates.is_empty() {
+        candidates = module_entry_candidates(
+            owner,
+            all_tests,
+            workspace_root,
+            reexport_index,
+            alias_map,
+            relation_index,
+        );
     }
     if candidates.is_empty()
         && let (Some(map), Some(scope)) = (alias_map, &package_scope)
@@ -3522,6 +3493,121 @@ pub(crate) fn related_test_candidates<'a>(
     }
     sort_related_candidates(&mut candidates, &owner.file);
     candidates
+}
+
+/// The tests that reach `owner` through one of its module entries: an export
+/// of the same module, or of another one, whose call runs the owner.
+fn module_entry_candidates<'a>(
+    owner: &TypeScriptOwner,
+    all_tests: &'a [TypeScriptTest],
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    relation_index: &RelationIndex,
+) -> Vec<TypeScriptRelatedCandidate<'a>> {
+    if owner.module_entries.is_empty() {
+        return Vec::new();
+    }
+    let package_scope = workspace_root.map(|root| OwnerPackageScope::new(&owner.file, root));
+    // Each entry's stand-in owner has its own name/import keys. Index the
+    // entries by the tests that can relate to them, so each test checks
+    // only the entries it could call (entries x tests never runs), and
+    // build every stand-in once per owner instead of once per test.
+    let stand_ins = module_entry_stand_ins(owner);
+    let mut entries_by_test: std::collections::BTreeMap<u32, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (position, stand_in) in stand_ins.iter().enumerate() {
+        for index in relation_index.candidate_indices(stand_in, all_tests.len()) {
+            entries_by_test.entry(index).or_default().push(position);
+        }
+    }
+    entries_by_test
+        .into_iter()
+        .filter_map(|(index, positions)| {
+            let test = &all_tests[index as usize];
+            let reached = reaching_module_entry_positions(
+                test,
+                owner,
+                &stand_ins,
+                &positions,
+                reexport_index,
+                alias_map,
+                package_scope.as_ref(),
+            );
+            let relation = module_entry_relation_kind(owner, &reached)?;
+            Some(
+                related_candidate(
+                    test,
+                    relation,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+                .with_reached_entries(entry_position_mask(&reached)),
+            )
+        })
+        .collect()
+}
+
+/// Whether the assertion may depend on a call of its test: it names
+/// something, be it the call, a local, or state that the call may have
+/// changed (`g(5); expect(store.total).toBe(11)`). `expect(1 + 1).toBe(2)`
+/// holds whatever the call did.
+fn may_read_a_call(assertion: &TypeScriptAssertion) -> bool {
+    let Some(observed) = assertion.observed_expression.as_deref() else {
+        return true;
+    };
+    [Some(observed), assertion.dynamic_expected_text.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|text| {
+            text.contains("${")
+                || mask_comments_and_strings_text(text)
+                    .split(|c: char| !super::mock_payload_guard::is_identifier_part(c))
+                    .any(|word| {
+                        word.starts_with(|c: char| !c.is_ascii_digit())
+                            && !matches!(word, "true" | "false" | "null" | "undefined" | "NaN")
+                    })
+        })
+}
+
+/// Exports that call `owner` and that a test calls and asserts on, beside
+/// the tests that call the owner itself. `candidates` holds only the latter
+/// when there are any, so a rule that finds them blind to an edit reads this
+/// before it says that no test notices.
+pub(crate) fn tested_callers(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    relation_index: &RelationIndex,
+) -> Vec<String> {
+    if !candidates.iter().any(|candidate| {
+        candidate.relation.uses_oracle()
+            && candidate.relation != TypeScriptRelationKind::ModuleEntryCall
+    }) {
+        return Vec::new();
+    }
+    let callers: std::collections::BTreeSet<String> = module_entry_candidates(
+        owner,
+        all_tests,
+        workspace_root,
+        reexport_index,
+        alias_map,
+        relation_index,
+    )
+    .iter()
+    .filter(|candidate| candidate.test.assertions.iter().any(may_read_a_call))
+    .flat_map(|candidate| {
+        candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
+    })
+    .filter(|entry| entry.decorated.is_none())
+    .map(TypeScriptModuleEntry::display_name)
+    .collect();
+    callers.into_iter().collect()
 }
 
 /// Only the source relationship is known. Reuse the direct-call binding guards
@@ -3572,27 +3658,26 @@ fn build_entry_call(
     None
 }
 
+/// What decides the order of related tests before any tie-break: how the test
+/// is related to the owner, then its strongest assertion.
+pub(super) fn candidate_rank(candidate: &TypeScriptRelatedCandidate<'_>) -> (u8, u8) {
+    (
+        candidate.relation.rank(),
+        strongest_assertion(&candidate.test.assertions)
+            .map_or(0, |assertion| assertion.oracle_strength.rank()),
+    )
+}
+
 pub(crate) fn sort_related_candidates(
     candidates: &mut [TypeScriptRelatedCandidate<'_>],
     owner_file: &Path,
 ) {
     candidates.sort_by(|left, right| {
-        right
-            .relation
-            .rank()
-            .cmp(&left.relation.rank())
-            .then_with(|| {
-                // Candidate ordering has no changed line here, so it keeps
-                // the strength-only rank (#5525 changes the row projection,
-                // not the related-test ranking).
-                let left_rank = strongest_assertion(&left.test.assertions)
-                    .map(|assertion| assertion.oracle_strength.rank())
-                    .unwrap_or(0);
-                let right_rank = strongest_assertion(&right.test.assertions)
-                    .map(|assertion| assertion.oracle_strength.rank())
-                    .unwrap_or(0);
-                right_rank.cmp(&left_rank)
-            })
+        // Candidate ordering has no changed line here, so it keeps the
+        // strength-only rank (#5525 changes the row projection, not the
+        // related-test ranking).
+        candidate_rank(right)
+            .cmp(&candidate_rank(left))
             // #15626: among equally related, equally strong tests, the
             // owner's own module directory comes before a sibling module's
             // tests, so the first row and the `verify:` target name the
@@ -4263,6 +4348,19 @@ fn reaching_module_entry_positions(
             {
                 return None;
             }
+            if entry.callback_factory.as_ref().is_some_and(|factory| {
+                callback_product_passed(
+                    test,
+                    owner,
+                    stand_in,
+                    factory,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+            }) {
+                return Some(position);
+            }
             let receiver = entry
                 .cross_module
                 .as_ref()
@@ -4309,6 +4407,130 @@ fn reaching_module_entry_positions(
                 .then_some(position)
         })
         .collect()
+}
+
+/// A test passes the product of `factory(owner)` to another call (#18334).
+/// The consumer may invoke the callback. This is only a closure path.
+fn callback_product_passed(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    entry: &TypeScriptOwner,
+    factory: &super::module_entries::CallbackFactory,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) || test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        || test.member_replacements_in_file.iter().any(|name| {
+            name == super::tests_extract::MEMBER_REPLACEMENT_ANY
+                || name == &owner.name
+                || name == &entry.name
+                || name == &factory.name
+        })
+    {
+        return false;
+    }
+    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+    let masked = super::classifier::ts_mask_literals_and_comments(body);
+    test.imports_in_file.iter().any(|import| {
+        if !import_source_matches_owner(import, &test.file, entry, alias_map, workspace_root)
+            || !callback_import_is_stable(test, &masked, &import.local)
+        {
+            return false;
+        }
+        let binding = if import.namespace && !entry.commonjs_whole_function {
+            format!("{}.{}", import.local, entry.name)
+        } else if !import.namespace && import.imported.as_deref() == Some(&entry.name) {
+            import.local.clone()
+        } else {
+            return false;
+        };
+        masked.match_indices(&binding).any(|(start, _)| {
+            let head = masked[..start].trim_end();
+            let tail = masked[start + binding.len()..].trim_start();
+            head.ends_with('(')
+                && (tail.starts_with([')', ','])
+                    && factory.result == super::module_entries::CallbackProductKind::Callback
+                    && class_entries::callback_runs_synchronously(head)
+                    || tail.starts_with(',')
+                        && match_pattern_slot(
+                            head,
+                            &masked,
+                            test,
+                            reexport_index,
+                            alias_map,
+                            workspace_root,
+                        ))
+        })
+    })
+}
+
+fn callback_import_is_stable(test: &TypeScriptTest, masked: &str, local: &str) -> bool {
+    !enclosing_scope_shadows(test, local)
+        && !local_identifier_declared_in_test_body(masked, local)
+        && !super::tests_extract::identifier_written_strictly(masked, local)
+        && !test
+            .written_locals_in_file
+            .iter()
+            .any(|written| written == local)
+}
+
+/// The first pattern in `match(input).with(pattern, handler)`. A plain
+/// `.with` on an array or a test-local object is a different consumer.
+fn match_pattern_slot(
+    head: &str,
+    masked: &str,
+    test: &TypeScriptTest,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(receiver) = head
+        .strip_suffix('(')
+        .and_then(|head| head.trim_end().strip_suffix("with"))
+        .and_then(|head| head.trim_end().strip_suffix('.'))
+        .map(str::trim_end)
+        .filter(|head| head.ends_with(')'))
+    else {
+        return false;
+    };
+    let Some(open) = class_entries::matching_open_paren(receiver, receiver.len() - 1) else {
+        return false;
+    };
+    let callee = class_entries::before_type_arguments(receiver[..open].trim_end());
+    test.imports_in_file.iter().any(|import| {
+        if import.namespace
+            || import.imported.as_deref() != Some("match")
+            || !callee.ends_with(&import.local)
+            || !has_member_call_boundary(callee, callee.len() - import.local.len())
+            || callee[..callee.len() - import.local.len()]
+                .trim_end()
+                .ends_with('.')
+            || !callback_import_is_stable(test, masked, &import.local)
+            || test
+                .member_replacements_in_file
+                .iter()
+                .any(|name| name == "with" || name == "match" || name == &import.local)
+        {
+            return false;
+        }
+        let Some(module) = normalized_relative_import_module(
+            &test.file,
+            &import.source,
+            alias_map,
+            workspace_root,
+        ) else {
+            return false;
+        };
+        let mocked = |module: &str| test_mocks_module(test, module, alias_map, workspace_root);
+        matches!(
+            reexport_index.resolve_export(&module, "match", 0, &mut Vec::new(), &mocked),
+            ExportResolution::Found(_, _)
+        )
+    })
 }
 
 /// Whether `test` calls `property` of the exported object `stand_in` names
@@ -5362,9 +5584,10 @@ fn factory_built_getter_read(
 
 /// Ordinary method owner called on a receiver a factory of the owner's class
 /// built (#15924): `const c = makeCart(); c.apply(...)` or `const c =
-/// Cart.make(); c.apply(...)`. Every identity gate is
-/// [`factory_built_receivers`]'s; the call may sit anywhere in the test body,
-/// as it may for a receiver bound to `new Class(...)`.
+/// Cart.make(); c.apply(...)`, or called directly on the factory call
+/// (`makeCart().apply(...)`, `match<T>(x)\n.with(...)`, #18389). Every
+/// identity gate is [`factory_built_receivers`]'s; the call may sit anywhere
+/// in the test body, as it may for a receiver bound to `new Class(...)`.
 fn factory_built_method_call(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -5375,9 +5598,29 @@ fn factory_built_method_call(
         return false;
     }
     let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
-    factory_built_receivers(test, owner, &masked, alias_map, workspace_root)
+    let callees = owner_factory_callees(test, owner, &masked, alias_map, workspace_root);
+    if factory_receivers_for_callees(test, &masked, &callees)
         .iter()
         .any(|receiver| contains_member_call_name(&masked, receiver, &owner.name))
+    {
+        return true;
+    }
+    // The method called straight on the factory call (#18389): `match(1)
+    // .with(...)` reads as `const m = match(1); m.with(...)` does, through the
+    // same callee gates.
+    // Type arguments exist only in a TypeScript test file: in JavaScript
+    // `makeCart < limit > (other).apply()` compares values.
+    let type_arguments = test
+        .file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"));
+    super::inline_new_receiver::contains_inline_factory_member_call(
+        &masked,
+        &callees,
+        &owner.name,
+        type_arguments,
+    )
 }
 
 /// Whether the owner's module establishes any factory of the owner's class.
@@ -5394,6 +5637,42 @@ fn has_instance_factory(owner: &TypeScriptOwner) -> bool {
 /// test body with literals and comments masked. See
 /// [`factory_built_getter_read`] for the gates.
 fn factory_built_receivers(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    body: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let callees = owner_factory_callees(test, owner, body, alias_map, workspace_root);
+    factory_receivers_for_callees(test, body, &callees)
+}
+
+/// The unshadowed locals `body` binds once to a bare call of one of
+/// `callees` (see [`factory_built_receivers`]).
+fn factory_receivers_for_callees(
+    test: &TypeScriptTest,
+    body: &str,
+    callees: &[String],
+) -> Vec<String> {
+    if callees.is_empty() {
+        return Vec::new();
+    }
+    factory_receiver_names(body, callees)
+        .into_iter()
+        .filter(|receiver| {
+            !enclosing_scope_shadows(test, receiver)
+                && !body_binds_shadow_identifier(&test.body_text, receiver)
+                && !method_parameter_binds(body, receiver)
+        })
+        .collect()
+}
+
+/// The callee spellings (`makeCart`, `build`, `shop.makeCart`, `Cart.make`)
+/// by which the test calls a factory of the owner's class, after every
+/// identity, replacement and rebinding gate of [`factory_built_receivers`].
+/// Empty when the test may replace the owner member or no factory is reached.
+/// `body` is the test body with literals and comments masked.
+fn owner_factory_callees(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     body: &str,
@@ -5478,17 +5757,7 @@ fn factory_built_receivers(
                 source_is_owner_module(test, source, owner, alias_map, workspace_root)
             })
     });
-    if callees.is_empty() {
-        return Vec::new();
-    }
-    factory_receiver_names(body, &callees)
-        .into_iter()
-        .filter(|receiver| {
-            !enclosing_scope_shadows(test, receiver)
-                && !body_binds_shadow_identifier(&test.body_text, receiver)
-                && !method_parameter_binds(body, receiver)
-        })
-        .collect()
+    callees
 }
 
 /// `true` when any `spyOn(` call (call-through included, accessor spies such as
@@ -5760,13 +6029,18 @@ pub(crate) fn owner_method_receiver_names(
             for constructor in &constructor_names {
                 push_unique_string(&mut receivers, format!("new {constructor}"));
             }
-            // A receiver a factory of the owner's class built (#15924).
+            // A receiver a factory of the owner's class built (#15924), and
+            // an inline `factory(...).method()` call, listed as `factory()`
+            // (#18389).
             if owner.method_kind == TypeScriptMethodKind::Ordinary && has_instance_factory(owner) {
                 let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
-                for receiver in
-                    factory_built_receivers(test, owner, &masked, alias_map, workspace_root)
-                {
+                let callees =
+                    owner_factory_callees(test, owner, &masked, alias_map, workspace_root);
+                for receiver in factory_receivers_for_callees(test, &masked, &callees) {
                     push_unique_string(&mut receivers, receiver);
+                }
+                for callee in &callees {
+                    push_unique_string(&mut receivers, format!("{callee}()"));
                 }
             }
             receivers
@@ -9745,6 +10019,11 @@ struct RunResolverCache {
     /// `MAX_RUN_SHADOW_INDEXES`; past it bodies fall back to the exact
     /// per-identifier path.
     shadow_indexes: HashMap<String, std::rc::Rc<super::shadow_index::BodyShadowIndex>>,
+    /// Masked texts (#11613), keyed by the text itself so a hit can never
+    /// answer for different source. Bounded by `MAX_RUN_MASK_BYTES`; past it
+    /// a new text is masked on every call.
+    masks: HashMap<String, std::rc::Rc<str>>,
+    mask_bytes: usize,
     /// Resolved import modules (#14364), one table per (alias map, root)
     /// pair the run used, keyed inside by importer path then specifier.
     import_modules: Vec<ImportModuleTable>,
@@ -9764,6 +10043,9 @@ type NestedAliasVerdict = Option<std::rc::Rc<TsAliasMap>>;
 
 const MAX_RUN_SHADOW_INDEXES: usize = 4096;
 
+/// Bytes of text and mask one run may keep.
+const MAX_RUN_MASK_BYTES: usize = 32 * 1024 * 1024;
+
 #[cfg(test)]
 thread_local! {
     /// Alias-map resolutions actually computed (not served from the run memo).
@@ -9771,6 +10053,9 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     /// Import modules actually resolved (not served from the run memo).
     pub(crate) static IMPORT_MODULES_COMPUTED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// Texts actually masked (not served from the run memo).
+    pub(crate) static MASKS_COMPUTED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
 }
 
@@ -9817,6 +10102,35 @@ fn run_cached_shadow_index(
             .insert(body_text.to_string(), std::rc::Rc::clone(&index));
         Some(index)
     })
+}
+
+/// `mask(text)`, computed once per text and analysis run (#11613). Outside a
+/// [`DirectoryModuleCacheScope`] or past the byte bound nothing is stored.
+pub(super) fn run_cached_mask(text: &str, mask: impl FnOnce(&str) -> String) -> String {
+    let cached = RUN_RESOLVER_CACHE.with(|cache| {
+        let cache = cache.try_borrow().ok()?;
+        cache.as_ref()?.masks.get(text).cloned()
+    });
+    if let Some(masked) = cached {
+        return masked.to_string();
+    }
+    #[cfg(test)]
+    MASKS_COMPUTED.with(|count| count.set(count.get() + 1));
+    let masked = mask(text);
+    RUN_RESOLVER_CACHE.with(|cache| {
+        if let Ok(mut cache) = cache.try_borrow_mut()
+            && let Some(cache) = cache.as_mut()
+        {
+            let bytes = text.len() + masked.len();
+            if cache.mask_bytes + bytes <= MAX_RUN_MASK_BYTES {
+                cache.mask_bytes += bytes;
+                cache
+                    .masks
+                    .insert(text.to_string(), std::rc::Rc::from(masked.as_str()));
+            }
+        }
+    });
+    masked
 }
 
 /// Memoize `compute` for one analysis run, keyed by `key`, in the field

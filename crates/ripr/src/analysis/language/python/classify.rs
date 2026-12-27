@@ -215,9 +215,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// a class statement over builtin exceptions, never an alias of a builtin
     /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
     pub(super) imported_raise_class_distinct: bool,
-    /// This owner's loop header changed in a multi-line diff. Without an
-    /// isolated old-body witness, sibling edits cannot borrow oracle credit.
-    pub(super) compound_loop_edit: bool,
+    /// What a multi-line diff does to this owner's loop headers. Without an
+    /// isolated old-body witness, sibling edits cannot borrow oracle credit
+    /// from a replaced header.
+    pub(super) loop_edit: super::range_activation::LoopEdit,
     /// The changed line is a deleted decorator of the function owner it is
     /// classified for (`deleted_lines::decorated_owner`, #18097).
     pub(super) removed_decorator: bool,
@@ -537,6 +538,31 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     mut value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
+    // Beside an added or moved loop, a strong oracle still observes the line,
+    // but the changed iteration leaves a gap undecided (#21212).
+    if no_behavior.loop_edit == super::range_activation::LoopEdit::AddedOrMoved {
+        let mut recorded = crate::value_origins::ValueOrigins::default();
+        let ordinary = classify_change_for_owner_with_value_origins(
+            site.clone(),
+            line_text,
+            old_line_text,
+            owners,
+            all_tests,
+            PythonNoBehaviorContext {
+                loop_edit: super::range_activation::LoopEdit::None,
+                ..no_behavior
+            },
+            owner_source,
+            Some(&mut recorded),
+            related.as_deref_mut(),
+        )?;
+        if ordinary.class == ExposureClass::Exposed {
+            if let Some(real) = value_origins {
+                real.extend(recorded);
+            }
+            return Some(ordinary);
+        }
+    }
     let mut scratch = value_origins
         .as_deref()
         .map(|_| crate::value_origins::ValueOrigins::default());
@@ -1570,7 +1596,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             no_behavior.sole_line_replacement,
-            no_behavior.compound_loop_edit,
+            no_behavior.loop_edit,
         )
     })
     // A pinned lambda body edit or dataclass default edit is read by the
@@ -2800,8 +2826,11 @@ fn classify_change_for_owner_inner<'a>(
                     }) =>
                 {
                     format!(
-                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
-                        owner.name, entry.test.name, owner.name
+                        "No related Python test calls `{}` directly; the related tests {} (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `{}` with an exact-value assertion only if none does.",
+                        owner.name,
+                        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER,
+                        entry.test.name,
+                        owner.name
                     )
                 }
                 _ => format!(
@@ -4206,6 +4235,33 @@ fn classify_change_for_owner_inner<'a>(
     {
         placement.location_reason = "add the missing input case to the related test";
     }
+    // #20225: the class build in the selected test's exception assertion has
+    // other code beside it, which withholds the constructor-raise credit; a
+    // stronger `match=` alone leaves that code in place.
+    let runs_first = matches!(class, ExposureClass::WeaklyExposed)
+        .then(|| {
+            owner_source
+                .zip(repair_placement.as_ref())
+                .and_then(|(source, placement)| {
+                    super::constructor_raise::placement_runs_first(
+                        owner,
+                        source,
+                        &focus,
+                        placement,
+                        &related_candidates,
+                    )
+                })
+        })
+        .flatten();
+    let recommended = match (runs_first, missing_discriminators.first()) {
+        (Some(runs_first), Some(missing)) if missing_branch.is_none() => Some(format!(
+            "Python preview: {}, so the related test's exception assertion is not shown to reach the constructor; {}, then check `{}`.",
+            runs_first.what(),
+            runs_first.repair(),
+            missing.value
+        )),
+        _ => recommended,
+    };
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
     // changes nothing; name the exit instead. Wording only: the class and the
@@ -4396,6 +4452,14 @@ fn classify_change_for_owner_inner<'a>(
         ));
         if let Some(exit) = &placement.suggested_test_early_exit {
             evidence.push(format!("suggested_test_early_exit: {exit}"));
+        }
+        // #20225: the class build in the selected test's exception assertion
+        // has other code beside it, so the card says to move that code out.
+        if let Some(runs_first) = runs_first {
+            evidence.push(format!(
+                "suggested_test_raises_first: {}",
+                runs_first.as_str()
+            ));
         }
     }
     // The unread-owner-result-field fact is evidence only: it never changes
