@@ -566,8 +566,8 @@ fn eol_flip_with_forced_text_is_skipped_even_for_binary_content() -> Result<(), 
     Ok(())
 }
 
-struct GitFixture {
-    root: PathBuf,
+pub(super) struct GitFixture {
+    pub(super) root: PathBuf,
 }
 
 struct ExternalFixture {
@@ -586,7 +586,7 @@ impl Drop for ExternalFixture {
     }
 }
 
-fn git_fixture(name: &str) -> Result<GitFixture, String> {
+pub(super) fn git_fixture(name: &str) -> Result<GitFixture, String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|err| format!("clock before UNIX_EPOCH: {err}"))?
@@ -1641,7 +1641,11 @@ fn build_ignore_precondition_refuses_child_wildcards_with_reincluded_output() ->
     Ok(())
 }
 
-fn write_fixture_file(fixture: &GitFixture, rel: &str, contents: &str) -> Result<(), String> {
+pub(super) fn write_fixture_file(
+    fixture: &GitFixture,
+    rel: &str,
+    contents: &str,
+) -> Result<(), String> {
     let path = fixture.root.join(rel);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

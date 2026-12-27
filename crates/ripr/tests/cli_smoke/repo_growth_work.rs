@@ -9,7 +9,9 @@
 //!
 //! - more files in the repository, one of them changed: no more Git
 //!   processes, and no file opened more often;
-//! - more changed files in the same repository: no more Git processes.
+//! - more changed files in the same repository: no more Git processes;
+//! - more uncommitted files beside a finding with a repair start, whose commit
+//!   step names them all: no more Git processes (#22092).
 //!
 //! Git processes are read from `GIT_TRACE` on every platform. File opens are
 //! read from inotify, so only on Linux; Git's own opens are in the count.
@@ -267,6 +269,89 @@ fn a_typescript_check_does_not_start_more_git_or_reread_files_as_the_repo_grows(
 #[test]
 fn a_python_check_does_not_start_more_git_or_reread_files_as_the_repo_grows() -> TestResult {
     assert_work_does_not_follow_size(&PYTHON)
+}
+
+/// Git processes of one cold `check --worktree` where `changed` of eight
+/// modules have an uncommitted edit in a private-value function, the shape
+/// whose repair start prints a commit step.
+#[cfg(feature = "lang-rust")]
+fn commit_step_git(changed: usize) -> TestResult<Vec<String>> {
+    let module = |i: usize, added: usize| {
+        (
+            format!("src/m{i}.rs"),
+            format!(
+                "use super::*;\npub fn mk{i}() -> Duration {{\n    Duration::new(5)\n}}\n\
+                 pub fn f{i}(x: u64) -> u64 {{\n    x + {added}\n}}\n\
+                 #[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        \
+                 assert_eq!(mk{i}().as_secs(), 5);\n    }}\n}}\n"
+            ),
+        )
+    };
+    let modules: String = (0..CHANGED).map(|i| format!("pub mod m{i};\n")).collect();
+    let workspace = Workspace(super::unique_temp_workspace("commit-step-growth"));
+    let root = workspace.0.join("repo");
+    for file in (RUST.fixed)(0).into_iter().take(1) {
+        write(&root, file)?;
+    }
+    let duration = "#[derive(Debug, PartialEq)]\npub struct Duration {\n    s: u64,\n}\n\
+                    impl Duration {\n    pub fn new(s: u64) -> Self {\n        Self { s }\n    }\n    \
+                    pub fn as_secs(&self) -> u64 {\n        self.s\n    }\n}\n";
+    write(
+        &root,
+        ("src/lib.rs".to_string(), format!("{duration}{modules}")),
+    )?;
+    write(&root, (".gitignore".to_string(), "target\n".to_string()))?;
+    for index in 0..CHANGED {
+        write(&root, module(index, 1))?;
+    }
+    git(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    git(&root, &["config", "user.email", "t@example.com"])?;
+    git(&root, &["config", "user.name", "t"])?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
+    for index in 0..changed {
+        write(&root, module(index, 2))?;
+    }
+    let trace = workspace.0.join("git.trace");
+    let cache = root.join("target/ripr/cache");
+    let output = run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        &root,
+        &["check", "--base", "HEAD", "--worktree", "--format", "json"],
+        &[
+            ("GIT_TRACE", &trace.to_string_lossy()),
+            ("RIPR_CACHE_DIR", &cache.to_string_lossy()),
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(format!("check: {}", String::from_utf8_lossy(&output.stderr)).into());
+    }
+    let git: Vec<String> = std::fs::read_to_string(&trace)?
+        .lines()
+        .filter_map(|line| line.split_once("trace: built-in: git "))
+        .map(|(_, command)| command.to_string())
+        .collect();
+    // Without the read this test is about, equal counts would mean nothing.
+    let every_file = format!("src/m{}.rs", changed - 1);
+    assert!(
+        git.iter()
+            .any(|command| command.starts_with("hash-object") && command.contains(&every_file)),
+        "no commit step was checked: {git:?}"
+    );
+    Ok(git)
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn a_commit_step_does_not_start_more_git_for_more_uncommitted_files() -> TestResult {
+    let few = commit_step_git(2)?;
+    let many = commit_step_git(CHANGED)?;
+    assert_eq!(
+        few.len(),
+        many.len(),
+        "Git processes grew from 2 to {CHANGED} uncommitted files: {many:?}"
+    );
+    Ok(())
 }
 
 /// File opens seen by inotify.
