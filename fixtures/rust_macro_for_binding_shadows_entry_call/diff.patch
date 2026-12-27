@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,7 +3,7 @@
+ }
+ 
+ fn scale(x: i32) -> i32 {
+-    if x > 0 {
++    if x >= 0 {
+         x + 1
+     } else {
+         0

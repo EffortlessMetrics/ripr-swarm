@@ -263,6 +263,10 @@ pub(crate) fn projected_preview_actionability_evidence(finding: &Finding) -> Vec
         Some(line.as_str()) != witness
                 // Producer-internal binding proof for packet projection.
                 && !line.starts_with("typescript_repair_file_binding: ")
+                // What the projected shape must await; the shape shows it.
+                && !line.starts_with("typescript_repair_call_result: ")
+                && !line.starts_with("typescript_repair_observed_result: ")
+                && !line.starts_with("typescript_repair_boundary_result: ")
     });
     let Some(actionability) =
         preview_actionability_for(finding).filter(|row| row.repair_packet_ready)

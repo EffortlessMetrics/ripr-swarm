@@ -2533,6 +2533,8 @@ golden fixtures/typescript_typeof_kind_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_compound_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_other_kind_exposed/expected human.txt
 golden fixtures/typescript_untaken_arm_reachable_unrevealed/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_awaited_async_owner_control/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_unawaited_async_owner/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unpinned_literal_arm_return/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unused_default_parameter/expected human-full.txt human.txt
 golden fixtures/typescript_witness_dead_argument/expected human.txt

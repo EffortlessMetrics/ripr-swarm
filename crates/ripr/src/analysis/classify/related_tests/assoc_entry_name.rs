@@ -36,7 +36,10 @@ pub(super) fn test_calls_entry_by_type_name(
     entry: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    if !super::super::helper_transfer::LinkReading::follows_added_links() {
+    // The `from_str` of a trait impl (#20723) is an entry by its path only.
+    if !super::super::helper_transfer::LinkReading::follows_added_links()
+        || !matches!(entry.item.container, FunctionContainer::Inherent { .. })
+    {
         return false;
     }
     let Some(ty) = super::super::helper_transfer::impl_self_type(entry) else {

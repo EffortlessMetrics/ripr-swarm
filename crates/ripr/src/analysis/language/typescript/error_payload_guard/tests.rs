@@ -1056,6 +1056,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }],
         reach_body_text: None,
