@@ -1360,7 +1360,7 @@ impl NamesRead<'_> {
             .change
             .changed
             .iter()
-            .any(|(changed, _, _)| *changed as f64 == index.value);
+            .any(|(changed, _, _)| index.value.to_string() == changed.to_string());
         other
             && match without_marks(&member.object) {
                 Expression::ComputedMemberExpression(call) => {
