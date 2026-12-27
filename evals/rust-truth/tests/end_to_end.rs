@@ -760,10 +760,32 @@ fn code_that_coverage_cannot_see_is_not_called_unrun() -> Outcome<()> {
         new: &main("1 + 2"),
         mutants: &[],
     };
-    let (receipt, _) = case.shop()?.measure("first", &["--coverage"])?;
+    let (receipt, said) = case.shop()?.measure("first", &["--coverage"])?;
+    assert!(said.contains("coverage may be blind there"), "{said}");
     assert_eq!(receipt["coverage"]["state"], "measured", "{receipt:#}");
     let not_run = |receipt: &Value| receipt["lines_not_run"].to_string().contains("not_run");
     assert!(!not_run(&receipt), "{receipt:#}");
+
+    // A program that no test starts leaves no doubt.
+    let case = Case {
+        name: "unstarted",
+        manifest: NO_DOCTESTS,
+        same: &[
+            ("src/lib.rs", "pub mod idle;\npub fn f() {}\n"),
+            ("examples/ex.rs", "fn main() { shop::f(); }\n"),
+            ("tests/t.rs", "#[test]\nfn t() { shop::f(); }\n"),
+        ],
+        file: "src/idle.rs",
+        old: "pub fn idle(x: u32) -> u32 {\n    x\n}\n",
+        new: "pub fn idle(x: u32) -> u32 {\n    x + 1\n}\n",
+        mutants: &[],
+    };
+    let (receipt, said) = case.shop()?.measure("first", &["--coverage"])?;
+    assert!(not_run(&receipt), "{receipt:#}");
+    assert!(
+        said.contains("Changed code no test runs: src/idle.rs:2-2"),
+        "{said}"
+    );
 
     let case = Case {
         name: "const",

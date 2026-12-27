@@ -620,6 +620,26 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Whether anything in the project's Rust code looks like starting another
+    /// program. Only then can a program end before it writes its coverage.
+    fn tests_start_programs(&self) -> Result<bool, String> {
+        let mut search = Command::new("git");
+        search.arg("-C").arg(&self.root).args([
+            "grep",
+            "--quiet",
+            "--extended-regexp",
+            r"Command\b|CARGO_BIN_EXE|cargo_bin|assert_cmd|snapbox|trycmd|escargot|xshell|duct::",
+            "--",
+            "*.rs",
+        ]);
+        let done = proc::run(&mut search, &self.scratch, Duration::from_secs(60))?;
+        match done.status.and_then(|status| status.code()) {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(format!("git grep failed: {}", tail(&done.stderr))),
+        }
+    }
+
     /// Which changed lines the tests run, and up to three tests for each of
     /// `wanted`. It explains answers; it never decides which tests to run.
     fn reach(
@@ -743,6 +763,7 @@ impl<'a> Session<'a> {
             .filter(|(_, ran)| **ran)
             .map(|((file, _), _)| file)
             .collect();
+        let started = !programs.is_empty() && self.tests_start_programs()?;
         let in_macro_crate = |file: &str| {
             products.iter().any(|p| {
                 p.label.contains(":proc-macro:") && self.root.join(file).starts_with(&p.harness_dir)
@@ -752,7 +773,7 @@ impl<'a> Session<'a> {
         for (file, line) in &not_run {
             let source = std::fs::read_to_string(self.root.join(file)).unwrap_or_default();
             if noticed.contains(&(file.clone(), *line))
-                || (!programs.is_empty() && !ran.contains(file))
+                || (started && !ran.contains(file))
                 || in_macro_crate(file)
                 || variant::in_const_fn(&source, *line)
             {

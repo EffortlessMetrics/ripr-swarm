@@ -342,6 +342,13 @@ pub fn render(cards: &[Value], receipt: &Value) -> String {
         format!("{stable} tests (doc tests not run)")
     };
     let mut end = undone_note(receipt).unwrap_or_default();
+    let open = receipt["lines_not_run"].as_array().into_iter().flatten();
+    let open = open.filter(|line| line["state"] == "open").count();
+    if open > 0 {
+        end.push_str(&format!(
+            "No test is seen to run {open} changed lines, but coverage may be blind there.\n"
+        ));
+    }
     if receipt["coverage"]["state"] == "unavailable" {
         let why = text(&receipt["coverage"], "why")
             .lines()
@@ -352,7 +359,9 @@ pub fn render(cards: &[Value], receipt: &Value) -> String {
     if cards.is_empty() {
         let variants = receipt["variants"].as_array().into_iter().flatten();
         let (mut caught, mut silent, mut hung) = (0, 0, 0);
-        for verdict in variants.map(|v| text(v, "verdict")) {
+        // The whole change put back has its own line at the end.
+        let specific = variants.filter(|v| text(v, "kind") != "revert_change");
+        for verdict in specific.map(|v| text(v, "verdict")) {
             caught += usize::from(is_noticed(verdict));
             silent += usize::from(!is_noticed(verdict) && !is_gap(verdict));
             hung += usize::from(verdict == "timeout");
@@ -683,7 +692,7 @@ mod tests {
         receipt["variants"][2]["verdict"] = json!("tests_do_not_build");
         let said = render(&cards(&receipt, 2), &receipt);
         assert!(!said.contains("undone"), "{said}");
-        assert!(said.contains("caught: 2. Missed: none"), "{said}");
+        assert!(said.contains("caught: 1. Missed: none"), "{said}");
     }
 
     #[test]
