@@ -558,7 +558,7 @@ pub(in crate::analysis) fn bool_field_assertion(
     };
     // A nested `fn owner` or a local named `owner` (`let opts = |n| ..;`)
     // makes `owner(..)` in the test another function.
-    if super::reveal::test_body_shadows_owner(test, owner) {
+    if super::arm_selection::test_shadows_owner(test, owner) {
         return false;
     }
     if read

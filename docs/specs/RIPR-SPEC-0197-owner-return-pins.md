@@ -2033,6 +2033,13 @@ as does an unparseable declaring file. Limit:
 the declarations inside a target file are not followed, so every file under
 its directory is gated.
 
+(#20462) An owner pin accepts a `cfg` gate on the owner that a plain
+`cargo test` turns on: `cfg(feature = "x")` with `x` in the package's default
+features, directly or through another feature, and `any`/`all` over such
+gates. A feature outside that set, a missing feature table, a target the gate
+leaves open, a `cfg_attr` and any gate that names `test` keep the pin
+withheld, so the function a default build leaves out earns nothing.
+
 ### Format owner tails (#6578)
 
 `format_tail_witness` in `classify/propagation_witness.rs` completes a

@@ -755,6 +755,11 @@ fn advice_names_jest_matchers_only_for_jest_style_assertions() {
             true,
         ),
         (
+            "jest awaited rejection matcher",
+            "import { expect, it } from 'vitest'\nit('s', async () => { await expect(score(1)).rejects.toThrow() })\n",
+            true,
+        ),
+        (
             "node:assert",
             "import assert from 'node:assert/strict'\nit('s', () => { assert.notEqual(score(1), 0) })\n",
             false,
