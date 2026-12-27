@@ -24,14 +24,16 @@
 //! = ...`) can hand a later `require` any substitute module, so either one
 //! replaces every member of every object.
 //!
-//! A write through another name for the module is carried to the import:
-//! `const o = ns`, or a parameter of a function declaration called with `ns`
-//! (#21857). An index write on the local (`ns[key] = fake`) is read too.
+//! A write that needs the syntax tree is read by [`super::replacement_flow`]
+//! (#21857): an index write (`ns[key] = fake`) and a write through another
+//! binding of the module (`const o = ns`, or a parameter of a local helper
+//! called with `ns`).
 //!
 //! Not modeled: a module object read back out of another object
-//! (`const o = { ns }; o.ns.owner = fake` records `o`), a replacement made by
-//! a helper in another file, and a restore that returns the real function before a sibling test calls it
-//! (that sibling loses its relation).
+//! (`const o = { ns }; o.ns.owner = fake`) or array, `Reflect.set`,
+//! `Object.defineProperties`, a helper run through `.call`, a replacement made
+//! by a helper in another file, and a restore that returns the real function
+//! before a sibling test calls it (that sibling loses its relation).
 
 use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
@@ -48,8 +50,26 @@ pub(crate) const FUNCTION_REPLACEMENT_ANY: &str = "*";
 /// every name.
 const MAX_ARGUMENT_BYTES: usize = 8192;
 
-/// Bindings followed from a written local back to the import it holds.
-const MAX_ALIAS_HOPS: usize = 4;
+/// Member of an entry whose member name is not read and whose object must be
+/// the owner's module (#21857): `data[key] = 1` on another module's object
+/// replaces nothing here.
+pub(super) const WHOLE_MODULE_ANY: &str = "[]";
+
+/// Start of the object part of an entry on a module loaded in place. The
+/// specifier follows with each `.` written as `,`, so that every reader of
+/// `local.member` still splits the entry at the member.
+const LOADED_MODULE: &str = "require(";
+
+/// The object part of an entry on the module `specifier` loads.
+pub(super) fn loaded_module_name(specifier: &str) -> String {
+    format!("{LOADED_MODULE}{})", specifier.replace('.', ","))
+}
+
+/// The specifier [`loaded_module_name`] was given.
+fn loaded_module_specifier(local: &str) -> Option<String> {
+    let specifier = local.strip_prefix(LOADED_MODULE)?.strip_suffix(')')?;
+    Some(specifier.replace(',', "."))
+}
 
 /// Members the test file replaces with a substitute implementation.
 ///
@@ -65,6 +85,11 @@ const MAX_ALIAS_HOPS: usize = 4;
 /// - `local.*`: the object reached through `local` is stubbed whole
 ///   (`sinon.stub(local)`) or through a member name that is not a plain string
 ///   literal;
+/// - `local.[]`: an index write with a key that is not read, or an unread
+///   member written through another binding of `local` (#21857). It counts
+///   only when `local` holds the owner's module;
+/// - `require(<specifier>).member` and `.[]`: the same on a module loaded in
+///   place;
 /// - [`FUNCTION_REPLACEMENT_ANY`]: the same, on a target that is not rooted
 ///   at an identifier.
 ///
@@ -84,10 +109,15 @@ const MAX_ALIAS_HOPS: usize = 4;
 /// `_.replace(['a'], item, match)`, and an array written in the call is never
 /// the module that holds the owner, whichever function `replace` names. Any
 /// other target the text does not place keeps the "any member" entry. A target
-/// written as any other new literal is skipped the same way (#20913).
-pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
+/// written as any other literal that can neither hold nor name a module is
+/// skipped the same way (#20913).
+pub(crate) fn replaced_function_member_names(
+    source: &str,
+    program: &oxc_ast::ast::Program<'_>,
+) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
-    record_object_assign_writes(source, &mut names);
+    let mut calls = Vec::new();
+    record_object_assign_writes(source, &mut names, &mut calls);
     if writes_module_table_or_loader(source) {
         names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
     }
@@ -146,10 +176,15 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
             if !replaces {
                 continue;
             }
-            if arguments
-                .first()
-                .is_some_and(|target| is_new_literal(target))
-            {
+            if arguments.first().is_some_and(|target| {
+                // `Object.defineProperty` writes the literal itself; a
+                // helper may write what the literal holds or names.
+                let itself = word == "defineProperty"
+                    && ["Object.", "Reflect."]
+                        .iter()
+                        .any(|object| source[..idx].ends_with(object));
+                is_literal(target) && (itself || !may_lead_to_a_module(target))
+            }) {
                 continue;
             }
             let target = arguments.first().copied().and_then(root_identifier);
@@ -160,10 +195,12 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
             {
                 continue;
             }
+            if let Some(first) = arguments.first() {
+                record_call_write(source, first, member, &mut calls);
+            }
             names.insert(replacement_entry(target, member));
         }
     }
-    record_index_writes(source, &mut names);
     for (idx, _) in source.match_indices('.') {
         let rest = &source[idx + 1..];
         let len: usize = rest
@@ -179,7 +216,7 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
             Some(&rest[..len]),
         ));
     }
-    carry_writes_through_aliases(source, &mut names);
+    names.extend(super::replacement_flow::flowing_writes(program, calls));
     names.into_iter().collect()
 }
 
@@ -252,17 +289,29 @@ pub(crate) fn owner_function_replacement(
             }
             continue;
         };
-        let applies = (member == "*" || names_owner(member))
-            && !(member == "default" && graph.is_other_default_spy(test, owner, local))
-            && (test
-                .imports_in_file
-                .iter()
-                .any(|import| import.local == local)
-                || awaited_import_bindings(&test.body_text).any(|binding| binding == local));
+        let whole = member == WHOLE_MODULE_ANY;
+        let applies = if let Some(specifier) = loaded_module_specifier(local) {
+            (whole || member == "*" || names_owner(member))
+                && graph.module_may_hold_owner(&test.file, &specifier, &owner.file)
+        } else if whole {
+            test.imports_in_file.iter().any(|import| {
+                import.local == local
+                    && (import.namespace || import.imported.as_deref() == Some("default"))
+                    && graph.module_may_hold_owner(&test.file, &import.source, &owner.file)
+            })
+        } else {
+            (member == "*" || names_owner(member))
+                && !(member == "default" && graph.is_other_default_spy(test, owner, local))
+                && (test
+                    .imports_in_file
+                    .iter()
+                    .any(|import| import.local == local)
+                    || awaited_import_bindings(&test.body_text).any(|binding| binding == local))
+        };
         if !applies {
             continue;
         }
-        if member != "*" {
+        if !whole && member != "*" {
             return Some(OwnerReplacement::Named);
         }
         found = Some(OwnerReplacement::NotRuledOut);
@@ -270,15 +319,10 @@ pub(crate) fn owner_function_replacement(
     found
 }
 
-/// Whether `target` is an array, object, string or number literal (#20913): a
-/// new value, never an imported module object. An index or a member of one
-/// (`[lib][0]`) may still be such an object.
-fn is_new_literal(target: &str) -> bool {
-    let mut target = target.trim();
-    // `({})` is the literal; `({}, lib)` is `lib` and stays unread.
-    while let Some(inner) = target.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
-        target = inner.trim();
-    }
+/// Whether `target` is an array, object, string or number literal (#20913).
+/// An index or a member of one (`[lib][0]`) is not.
+fn is_literal(target: &str) -> bool {
+    let target = without_parentheses(target);
     let masked = ts_mask_literals_and_comments(target);
     if masked.len() != target.len() {
         return false;
@@ -291,12 +335,107 @@ fn is_new_literal(target: &str) -> bool {
         || (!target.is_empty() && target.chars().all(|digit| digit.is_ascii_digit()))
 }
 
+/// Whether a helper given the literal `target` may reach a module through it
+/// (#21857): a string that can be a specifier (`stub('../src/m', ..)`), or an
+/// array or object that holds a name or such a string
+/// (`stub({ mod: m, size: fake })`).
+fn may_lead_to_a_module(target: &str) -> bool {
+    let target = without_parentheses(target);
+    if let Some(text) = plain_string_literal(target) {
+        return may_be_specifier(text);
+    }
+    if !target.starts_with(['[', '{']) {
+        return false;
+    }
+    // Quoted text, then what the mask leaves of the code.
+    let masked = ts_mask_literals_and_comments(target);
+    if masked.len() != target.len() || masked.contains('`') {
+        return true;
+    }
+    let mut opened: Option<(usize, char)> = None;
+    for (at, ch) in masked.char_indices() {
+        match opened {
+            Some((start, quote)) if ch == quote => {
+                let key = masked[at + 1..].trim_start().starts_with(':');
+                if !key && may_be_specifier(&target[start + 1..at]) {
+                    return true;
+                }
+                opened = None;
+            }
+            None if matches!(ch, '\'' | '"') => opened = Some((at, ch)),
+            _ => {}
+        }
+    }
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(is_javascript_identifier_char) {
+        let word = &rest[start..];
+        let len = word
+            .find(|ch| !is_javascript_identifier_char(ch))
+            .unwrap_or(word.len());
+        let (word, after) = word.split_at(len);
+        let plain = word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "true" | "false" | "null" | "undefined")
+            || after.trim_start().starts_with(':');
+        if !plain {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Whether a string can name a module: a path or a package, with no space.
+fn may_be_specifier(text: &str) -> bool {
+    text.starts_with(['.', '/', '@', '#', '~'])
+        || (text.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && !text.contains(char::is_whitespace))
+}
+
+/// `target` without the parentheses around all of it: `({})` is `{}`, and
+/// `({}, lib)` is left as `{}, lib`, which is no literal.
+fn without_parentheses(target: &str) -> &str {
+    let mut target = target.trim();
+    while let Some(inner) = target.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        target = inner.trim();
+    }
+    target
+}
+
+/// Note a replacement call on a plain name, for the bindings that hold the
+/// same object. `argument` is a slice of `source`.
+fn record_call_write(
+    source: &str,
+    argument: &str,
+    member: Option<&str>,
+    calls: &mut Vec<super::replacement_flow::CallWrite>,
+) {
+    let Some(name) = root_identifier(argument) else {
+        return;
+    };
+    let whole = argument
+        .split(" as ")
+        .next()
+        .is_some_and(|object| !object.contains('.'));
+    let start = argument.as_ptr() as usize - source.as_ptr() as usize;
+    if let (true, Some(at)) = (whole, argument.find(name)) {
+        calls.push(super::replacement_flow::CallWrite {
+            at: start + at,
+            name: name.to_string(),
+            member: member.map(str::to_string),
+        });
+    }
+}
+
 /// Record the members each `Object.assign(target, source, ...)` writes on a
 /// target rooted at an identifier (#17990), or on an inline `require(...)`
 /// (#21857). Any other target (`{}`, a call result) builds a new value or is
 /// not an imported module object, so it records nothing:
 /// `Object.assign({}, defaults, options)` is ordinary code.
-fn record_object_assign_writes(source: &str, names: &mut std::collections::BTreeSet<String>) {
+fn record_object_assign_writes(
+    source: &str,
+    names: &mut std::collections::BTreeSet<String>,
+    calls: &mut Vec<super::replacement_flow::CallWrite>,
+) {
     const CALL: &str = "Object.assign";
     for (idx, _) in source.match_indices(CALL) {
         let before = source[..idx].chars().next_back();
@@ -316,201 +455,28 @@ fn record_object_assign_writes(source: &str, names: &mut std::collections::BTree
         } else {
             top_level_arguments(&inner[..end])
         };
-        let target = arguments.first().copied().and_then(root_identifier);
-        if target.is_none()
-            && !arguments
-                .first()
-                .is_some_and(|first| first.starts_with("require("))
-        {
+        let Some(&first) = arguments.first() else {
             continue;
-        }
+        };
+        let loaded = without_parentheses(first)
+            .strip_prefix("require(")
+            .and_then(|call| call.strip_suffix(')'))
+            .and_then(|specifier| plain_string_literal(specifier.trim()))
+            .map(loaded_module_name);
+        let Some(target) = root_identifier(first).or(loaded.as_deref()) else {
+            continue;
+        };
         for written in arguments.iter().skip(1) {
-            match object_literal_keys(written) {
-                Some(keys) => {
-                    for key in keys {
-                        names.insert(replacement_entry(target, Some(key)));
-                    }
-                }
-                None => {
-                    names.insert(replacement_entry(target, None));
-                }
-            }
-        }
-    }
-}
-
-/// Record `local[key] = ...` and `local['name'] = ...` (#21857). Only an
-/// index written directly on an identifier is read: `process.env[key] = ...`
-/// writes a nested object, not a module object.
-fn record_index_writes(source: &str, names: &mut std::collections::BTreeSet<String>) {
-    for (close, _) in source.match_indices(']') {
-        if !assignment_follows(&source[close + 1..]) || in_comment_line(source, close) {
-            continue;
-        }
-        // The nearest `[`: a nested index (`local[keys[0]]`) leaves text with
-        // no identifier before it, so step out while brackets are unbalanced.
-        let mut depth = 0usize;
-        let floor = source[..close].rfind('\n').map_or(0, |at| at + 1);
-        let Some(open) = source[floor..close]
-            .char_indices()
-            .rev()
-            .find_map(|(at, ch)| match ch {
-                ']' => {
-                    depth += 1;
-                    None
-                }
-                '[' if depth == 0 => Some(floor + at),
-                '[' => {
-                    depth -= 1;
-                    None
-                }
-                _ => None,
-            })
-        else {
-            continue;
-        };
-        let before = &source[..open];
-        let Some(local) = trailing_identifier(before) else {
-            continue;
-        };
-        // `a.local[...]` indexes a member, and `const x: Props['size'] = 1`
-        // or `const rows: Row[] = []` is a type: only an index that starts a
-        // statement or an expression writes through a local.
-        let head = before[..before.len() - local.len()].trim_end_matches([' ', '\t']);
-        let starts = head.ends_with("else")
-            || head
-                .chars()
-                .next_back()
-                .is_none_or(|ch| matches!(ch, '\n' | ';' | '{' | '}' | '(' | ')' | '>' | '='));
-        let key = source[open + 1..close].trim();
-        if !starts || key.is_empty() {
-            continue;
-        }
-        names.insert(replacement_entry(Some(local), plain_string_literal(key)));
-    }
-}
-
-/// The identifier `text` ends with, no space between.
-fn trailing_identifier(text: &str) -> Option<&str> {
-    let len: usize = text
-        .chars()
-        .rev()
-        .take_while(|ch| is_javascript_identifier_char(*ch))
-        .map(char::len_utf8)
-        .sum();
-    (len > 0).then(|| &text[text.len() - len..])
-}
-
-/// Carry each recorded write on `o` to the local `o` was bound from (#21857):
-/// `const o = lib`, a later `o = lib`, and a parameter `o` of a function
-/// declaration the file calls with `lib` in that position. Names are matched
-/// in the whole file, with no scopes, so this can only add entries.
-fn carry_writes_through_aliases(source: &str, names: &mut std::collections::BTreeSet<String>) {
-    if !names.iter().any(|entry| entry.contains('.')) {
-        return;
-    }
-    let masked = ts_mask_literals_and_comments(source);
-    let code = masked.as_str();
-    let mut aliases: Vec<(&str, &str)> = Vec::new();
-    for (at, _) in code.match_indices('=') {
-        let Some(name) = trailing_identifier(code[..at].trim_end()) else {
-            continue;
-        };
-        let value = code[at + 1..].trim_start();
-        let len = value
-            .find(|ch| !is_javascript_identifier_char(ch))
-            .unwrap_or(value.len());
-        let ends = value[len..]
-            .trim_start_matches([' ', '\t'])
-            .chars()
-            .next()
-            .is_none_or(|ch| matches!(ch, ';' | ',' | ')' | '}' | '\r' | '\n'));
-        // `const r = lib` with `.call()` on the next line binds the result.
-        let chained = value[len..].trim_start().starts_with('.');
-        if len > 0 && ends && !chained && !assigned_member(code[..at].trim_end(), name) {
-            aliases.push((name, &value[..len]));
-        }
-    }
-    for (at, keyword) in code.match_indices("function ") {
-        let rest = &code[at + keyword.len()..];
-        let len = rest
-            .find(|ch| !is_javascript_identifier_char(ch))
-            .unwrap_or(rest.len());
-        let name = &rest[..len];
-        let Some(parameters) = call_arguments(&rest[len..]) else {
-            continue;
-        };
-        if name.is_empty() || parameters.is_empty() {
-            continue;
-        }
-        // Only a function whose parameter is written needs its calls read.
-        let written: Vec<(usize, &str)> = parameters
-            .iter()
-            .enumerate()
-            .filter_map(|(position, parameter)| {
-                let len = parameter
-                    .find(|ch| !is_javascript_identifier_char(ch))
-                    .unwrap_or(parameter.len());
-                let parameter = &parameter[..len];
-                names
-                    .iter()
-                    .any(|entry| entry.split_once('.').is_some_and(|(l, _)| l == parameter))
-                    .then_some((position, parameter))
-            })
-            .collect();
-        if written.is_empty() {
-            continue;
-        }
-        for (call, _) in code.match_indices(name) {
-            if code[..call]
-                .chars()
-                .next_back()
-                .is_some_and(is_javascript_identifier_char)
-                || code[..call].ends_with("function ")
-            {
-                continue;
-            }
-            let Some(arguments) = call_arguments(&code[call + name.len()..]) else {
-                continue;
+            let members = match object_literal_keys(written) {
+                Some(keys) => keys.into_iter().map(Some).collect(),
+                None => vec![None],
             };
-            for (position, parameter) in &written {
-                if let Some(local) = arguments.get(*position).copied().and_then(root_identifier) {
-                    aliases.push((*parameter, local));
-                }
+            for member in members {
+                record_call_write(source, first, member, calls);
+                names.insert(replacement_entry(Some(target), member));
             }
         }
     }
-    // Each round follows one more binding; a longer chain is not followed.
-    for _ in 0..MAX_ALIAS_HOPS {
-        let carried: Vec<String> = names
-            .iter()
-            .filter_map(|entry| entry.split_once('.'))
-            .flat_map(|(local, member)| {
-                aliases
-                    .iter()
-                    .filter(move |(name, value)| *name == local && *value != local)
-                    .map(move |(_, value)| format!("{value}.{member}"))
-            })
-            .collect();
-        let before = names.len();
-        names.extend(carried);
-        if names.len() == before {
-            break;
-        }
-    }
-}
-
-/// Whether `text` ends in a member (`a.name`) rather than the local `name`.
-fn assigned_member(text: &str, name: &str) -> bool {
-    text[..text.len() - name.len()].trim_end().ends_with('.')
-}
-
-/// The top-level arguments when `text` starts with a parenthesised list of
-/// readable length.
-fn call_arguments(text: &str) -> Option<Vec<&str>> {
-    let inner = text.trim_start().strip_prefix('(')?;
-    let end = super::classifier::balanced_close_offset(inner)?;
-    (end <= MAX_ARGUMENT_BYTES).then(|| top_level_arguments(&inner[..end]))
 }
 
 /// The keys of an object literal's top-level properties: `a` for `a: 1`,

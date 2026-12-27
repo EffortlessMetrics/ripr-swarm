@@ -2,7 +2,12 @@
 //! module object (#15939). The relation and rendered-finding proofs run the
 //! built binary in `crates/ripr/tests/typescript_replaced_owner_function.rs`.
 
-use super::super::function_replacement::replaced_function_member_names;
+/// The entries of a CommonJS test file.
+fn replaced_function_member_names(source: &str) -> Vec<String> {
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::ts()).parse();
+    super::super::function_replacement::replaced_function_member_names(source, &parsed.program)
+}
 
 #[test]
 fn replacement_names_record_the_documented_entry_forms() {
@@ -35,12 +40,28 @@ fn replacement_names_record_the_documented_entry_forms() {
         "_.replace([1, [2]], 2, fn);",
         "_.replace([{ a: 1 }], { a: 2 }, fn);",
         "_.replace({ a: 1 }, key, fn);",
-        "_.replace('a', key, fn);",
+        "_.replace('Hi Fred', key, fn);",
+        "_.stub({ a: 1, 'b': [true, null, 'two words'] });",
         "_.replace(12, key, fn);",
     ] {
         assert_eq!(names(call), nothing, "{call}");
     }
     assert_eq!(names("sinon.replace([ns][0], key, fake);"), ["*"]);
+    // #21857: a helper may load the module a string names, or write the
+    // module a literal holds.
+    for call in [
+        "stub('../src/m', { run: fake });",
+        "h.replace('../src/m', key, fake);",
+        "h.stub({ mod: ns, run: fake });",
+        "h.stub({ ns });",
+        "h.stub({ path: '../src/m' });",
+        "stub([ns], key, fake);",
+        "stub(`../src/${name}`, fake);",
+    ] {
+        assert_eq!(names(call), ["*"], "{call}");
+    }
+    assert_eq!(names("h.replace('../src/m', 'run', fake);"), ["run"]);
+    assert_eq!(names("mock.method('../src/m', 'run', fake);"), ["run"]);
     assert_eq!(names("sinon.replace({ ns }.ns, 'run', fake);"), ["run"]);
     assert_eq!(names("text.replace('run', 'walk');"), nothing);
     assert_eq!(names("mock.method(ns, 'run');"), nothing);
@@ -104,8 +125,8 @@ fn a_replace_over_an_array_literal_is_not_a_stubbing_call() {
     assert_eq!(names("_.replace([m].at(0), key, fake);"), ["*"]);
     assert_eq!(names("_.replace([] && m, key, fake);"), ["*"]);
     assert_eq!(names("_.replace([] as T && m, key, fake);"), ["*"]);
-    // Other verbs write to the new array too, not to the module in it (#20913).
-    assert_eq!(names("_.stub([m], key);"), nothing);
+    assert_eq!(names("_.stub([1], key);"), nothing);
+    assert_eq!(names("_.stub([m], key);"), ["*"]);
     assert_eq!(names("_.stub([m][0], key);"), ["*"]);
 }
 
@@ -161,6 +182,7 @@ fn a_fresh_object_target_replaces_nothing() {
         "Object.defineProperty({ a: 1 }, k, { value: 1 });",
         "Object.defineProperty(({}), k, { value: 1 });",
         "Reflect.defineProperty([], k, { value: 1 });",
+        "Object.defineProperty({ a: ns }, k, { value: 1 });",
         "Object.assign({}, { run: 1 }, ns);",
         "Object.assign(({}), ns);",
     ] {
@@ -177,7 +199,11 @@ fn a_fresh_object_target_replaces_nothing() {
     }
     assert_eq!(
         names("Object.assign(require('../src/m'), { run: fake });"),
-        ["run"]
+        ["require(,,/src/m).run"]
+    );
+    assert_eq!(
+        names("Object.assign(require('../src/m'), fakes);"),
+        ["require(,,/src/m).*"]
     );
 }
 
@@ -186,32 +212,85 @@ fn writes_through_an_index_or_another_name_reach_the_import() {
     // #21857.
     let names = |source: &str| replaced_function_member_names(source);
     let nothing: [&str; 0] = [];
-    assert_eq!(names("ns[k] = fake;"), ["ns.*"]);
-    assert_eq!(names("ns[keys[0]] = fake;"), ["ns.*"]);
+    for source in [
+        "ns[k] = fake;",
+        "ns[keys[0]] = fake;",
+        "ns[k] /* swap */ = fake;",
+        "ns[\n  k\n] &&= fake;",
+        "(ns as any)[k] = fake;",
+        "before(() => { return ns[k] = fake; });",
+        "let z = 0;\nz = 1, ns[k] = fake;",
+        "[ns[k]] = [fake];",
+        "({ f: ns[k] } = { f: fake });",
+    ] {
+        assert_eq!(names(source), ["ns.[]"], "{source}");
+    }
     assert_eq!(names("ns['run'] = fake;"), ["ns.run"]);
+    assert_eq!(names("ns[`run`] = fake;"), ["ns.run"]);
     for source in [
         "process.env[k] = 'x';",
+        "ns.store[k] = 1;",
+        "ns[0] = 1;",
         "const v = ns[k];",
         "const rows: Row[] = [];",
         "const size: Props['size'] = 1;",
         "if (ns[k] === fake) {}",
+        // Text, not code.
+        "const text = `\nns[k] = 1;\n`;",
+        "/* sample:\nns[k] = 1;\n*/",
+        // The function's own `ns`.
+        "function f(ns) { ns[k] = 1; }",
     ] {
         assert_eq!(names(source), nothing, "{source}");
     }
-    assert_eq!(names("const o = ns;\no.run = fake;"), ["ns.run", "o.run"]);
-    assert_eq!(
-        names("let o = {};\no = ns;\nObject.defineProperty(o, k, d);"),
-        ["ns.*", "o.*"]
-    );
+    let run = |source: &str| names(source).contains(&"ns.run".to_string());
+    for source in [
+        "const o = ns;\no.run = fake;",
+        "const o = ns || {};\no.run = fake;",
+        "let o;\no = ns;\no.run = fake;",
+        "const a = ns;\nconst b = a;\nconst c = b;\nconst d = c;\nconst e = d;\ne.run = fake;",
+        "function put(o = ns) { o.run = fake; }\nput();",
+        "function put(o) { o.run = fake; }\nfunction outer(p) { put(p); }\nouter(ns);",
+        "const put = (o) => { o.run = fake; };\nput(ns);",
+        "const put = o => o.run = fake;\nput(ns);",
+        "const put = function (o) { o.run = fake; };\nput(ns);",
+        "const h = { put(o) { o.run = fake; } };\nh.put(ns);",
+        "const h = { put: (o) => { o.run = fake; } };\nh.put(ns);",
+        "class H { static put(o) { o.run = fake; } }\nH.put(ns);",
+        "function put(o) { sinon.stub(o, 'run'); }\nput(ns);",
+    ] {
+        assert!(run(source), "{source}");
+    }
     assert_eq!(
         names("function put(o, k) { Object.defineProperty(o, k, d); }\nput(ns, 'run');"),
-        ["ns.*", "o.*"]
+        ["ns.[]", "o.*"]
     );
-    // A fresh local, a fresh argument and a call result name no import.
-    assert_eq!(names("const o = {};\no.run = fake;"), ["o.run"]);
     assert_eq!(
-        names("function put(o) { o.run = fake; }\nput({});"),
-        ["o.run"]
+        names("function put(o) { o.run = fake; }\nput(require('../src/m'));"),
+        ["o.run", "require(,,/src/m).run"]
     );
-    assert_eq!(names("const o = ns\n  .make();\no.run = 1;"), ["o.run"]);
+    // A fresh local, a fresh argument, a call result, a value the module
+    // holds and another function's `o` name no import.
+    for source in [
+        "const o = {};\no.run = fake;",
+        "function put(o) { o.run = fake; }\nput({});",
+        "function put(o) { o.run = fake; }\nput(ns.store);",
+        "const o = ns\n  .make();\no.run = 1;",
+        "function f() { const o = ns; return o.read(); }\nfunction g() { const o = {}; o.run = 1; }",
+        "function put(o) { o.run = 1; }\nfunction show(o) { return o; }\nshow(ns); put({});",
+    ] {
+        assert!(!run(source), "{source}");
+    }
+}
+
+#[test]
+fn many_carried_writes_fall_back_to_an_unread_name() {
+    // #21857: the work stays bounded for a generated file.
+    let mut source = String::new();
+    for index in 0..300 {
+        source.push_str(&format!("o = ns{index};\no.k{index} = 1;\n"));
+    }
+    let names = replaced_function_member_names(&source);
+    assert!(names.contains(&"ns299.[]".to_string()));
+    assert!(names.len() < 30_000, "{}", names.len());
 }

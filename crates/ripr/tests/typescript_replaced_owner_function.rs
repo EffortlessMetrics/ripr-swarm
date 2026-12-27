@@ -563,6 +563,12 @@ fn a_write_to_a_fresh_object_leaves_the_owner_related() -> Result<(), String> {
         "const o = {}; Object.defineProperty(o, k, { value: 1 });",
         "const o: Record<string, unknown> = {}; o[k] = pricing;",
         "process.env[k] = 'x';",
+        // An index write on another module, or on a value this one holds.
+        "require('node:os')[k] = 1;",
+        "const os = require('node:os'); os[k] = 1;",
+        "pricing.rates[k] = 1;",
+        "function put(o) { o[k] = 1; } function show(o) { return o; } show(pricing); put({});",
+        "const text = `\npricing[k] = 1;\n`;",
     ] {
         let finding = tape_finding("", statement)?;
         assert_eq!(
@@ -595,9 +601,25 @@ fn a_write_that_may_reach_the_module_is_withheld_with_its_certainty() -> Result<
         (
             "",
             "Object.assign(require('../src/discount'), { applyDiscount: () => 90 });",
-            false,
+            true,
         ),
         (put, "put(pricing, k);", false),
+        (
+            "const swap = (o, f) => { o.applyDiscount = f; };",
+            "swap(pricing, () => 90);",
+            true,
+        ),
+        // The helper loads the module the string names.
+        (
+            "const h = require('./help');",
+            "h.replace('../src/discount', k, () => 90);",
+            false,
+        ),
+        (
+            "const h = require('./help');",
+            "h.stub({ mod: pricing, applyDiscount: () => 90 });",
+            false,
+        ),
     ] {
         let finding = tape_finding(helpers, statement)?;
         assert_ne!(
