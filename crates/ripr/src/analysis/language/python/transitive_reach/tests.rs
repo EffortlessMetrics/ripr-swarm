@@ -511,23 +511,59 @@ fn returned_closure_finding(tests: &str) -> Result<Finding, String> {
     )
 }
 
-/// #17437 / #21866: an inline `factory(...)(...)` that runs a nested function
-/// the factory returns relates like assigning the result to a local first.
+/// #17437: a nested function its enclosing function only returns runs when
+/// the test calls that return value, which no static edge follows. A test
+/// related to the factory names the limitation instead of "add a test".
 #[test]
-fn returned_closure_inline_factory_call_relates_the_nested_owner() -> Result<(), String> {
+fn returned_closure_names_the_enclosing_factory_limitation() -> Result<(), String> {
     let finding = returned_closure_finding(
         "from src.floats import make_safe\n\ndef test_rejects_list():\n    with pytest.raises(ValueError):\n        make_safe(lambda s: [])(\"0.1\")\n",
     )?;
-    assert_ne!(finding.class, ExposureClass::NoStaticPath);
-    assert!(
-        !finding.related_tests.is_empty(),
-        "inline factory call must relate the nested owner: {:?}",
-        finding
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
     );
     assert!(
-        finding.static_limit_kind.is_none(),
-        "a related test must not attach the enclosing-factory limitation: {:?}",
         finding
+            .evidence
+            .iter()
+            .any(|line| line == PYTHON_ENCLOSING_FACTORY_MESSAGE)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("entry `make_safe`")
+                && line.contains("a function value the enclosing function may return or pass on")),
+        "the unresolved edge names the factory: {:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("analysis/python-enclosing-factory-reach"))
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No Python test references")),
+        "{:?}",
+        finding.missing
+    );
+    // The human limitation section reads its cause and next step from this
+    // line, so the recovery names the returned function, not a class instance.
+    let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with(cause) && line.ends_with(next)),
+        "{:?}",
+        finding.missing
     );
     Ok(())
 }

@@ -3896,49 +3896,20 @@ pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &Pytho
     let Some(factory) = nested_parent_bare_name(owner, parent_path) else {
         return false;
     };
-    if test_imports_enclosing_factory(test, owner, factory)
-        && body_has_inline_chained_factory_call(&test.body_text, None, factory)
-    {
-        return true;
+    let mut callees = module_callees_named(test, owner, factory, true);
+    if callees.is_empty() && !test_binds_local(test, factory) {
+        callees.push(factory.to_string());
     }
-    for alias in module_aliases_importing_owner(test, owner) {
-        if body_has_inline_chained_factory_call(&test.body_text, Some(alias), factory) {
-            return true;
-        }
-    }
-    false
-}
-
-fn test_imports_enclosing_factory(test: &PythonTest, owner: &PythonOwner, factory: &str) -> bool {
-    test.imports.iter().any(|import| {
-        let binds_factory = import_binds_factory_name(import, factory);
-        binds_factory
-            && (imports_owner_module(import, owner)
-                || module_contains_owner(&import.source_module, owner)
-                || (import.imported == factory
-                    && import_source_module_matches_owner(import, owner, &test.file)))
-    })
-}
-
-fn import_binds_factory_name(import: &PythonImport, factory: &str) -> bool {
-    import.imported == factory || import.alias == factory
-}
-
-fn module_aliases_importing_owner<'a>(
-    test: &'a PythonTest,
-    owner: &'a PythonOwner,
-) -> impl Iterator<Item = &'a str> + 'a {
-    test.imports.iter().filter_map(|import| {
-        if imports_owner_module(import, owner)
-            || module_contains_owner(&import.source_module, owner)
-        {
-            Some(if import.alias.is_empty() {
-                import.imported.as_str()
-            } else {
-                import.alias.as_str()
-            })
+    callees.into_iter().any(|callee| {
+        if let Some((receiver, factory_name)) = callee.rsplit_once('.') {
+            factory_name == factory
+                && body_has_inline_chained_factory_call(
+                    &test.body_text,
+                    Some(receiver),
+                    factory_name,
+                )
         } else {
-            None
+            body_has_inline_chained_factory_call(&test.body_text, None, &callee)
         }
     })
 }

@@ -99,6 +99,7 @@ pub(super) fn collect_owners_from_statements(
                         owner.nested_result_discarded =
                             reading.result_discarded || parent_result_discarded;
                         owner.nested_returned_by_parent = !reading.called
+                            && !reading.rebinds
                             && enclosing_returns_nested_name(
                                 statements,
                                 &function.name,
@@ -134,6 +135,7 @@ pub(super) fn collect_owners_from_statements(
                         owner.nested_result_discarded =
                             reading.result_discarded || parent_result_discarded;
                         owner.nested_returned_by_parent = !reading.called
+                            && !reading.rebinds
                             && enclosing_returns_nested_name(
                                 statements,
                                 &function.name,
@@ -274,9 +276,9 @@ struct PythonOwnerContext<'a> {
     module_constants: &'a [PythonModuleConstant],
 }
 
-/// Whether the enclosing body returns the nested def by bare name on some path
-/// and never returns a sibling nested def (`return conv`, #21866). Other
-/// return shapes (`return float`, `return safe(...)`) do not block the fact.
+/// Whether the enclosing body returns only the nested def by bare name
+/// (`return conv`, #21866): some path returns the target, no path returns a
+/// sibling nested def, and no path returns another bare name (`return float`).
 fn enclosing_returns_nested_name(
     body: &[Stmt],
     nested_name: &str,
@@ -284,6 +286,7 @@ fn enclosing_returns_nested_name(
 ) -> bool {
     let mut returns_target = false;
     let mut returns_sibling = false;
+    let mut returns_other_named_value = false;
     enclosing_own_scope_returns(body, &mut |value| {
         let Some(Expr::Name(name)) = value else {
             return;
@@ -295,9 +298,11 @@ fn enclosing_returns_nested_name(
             .any(|sibling| sibling == name.id.as_str())
         {
             returns_sibling = true;
+        } else {
+            returns_other_named_value = true;
         }
     });
-    returns_target && !returns_sibling
+    returns_target && !returns_sibling && !returns_other_named_value
 }
 
 fn sibling_nested_names(body: &[Stmt], nested_name: &str) -> Vec<String> {
@@ -441,6 +446,7 @@ fn body_calls_nested_def(source: &str, statements: &[Stmt], name: &str) -> Neste
         && calls == raw_name_uses(source, statements, name);
     NestedCallReading {
         called,
+        rebinds,
         result_discarded,
     }
 }
@@ -478,6 +484,8 @@ fn raw_name_uses(source: &str, statements: &[Stmt], name: &str) -> usize {
 struct NestedCallReading {
     /// The statements that run with the enclosing body call the nested def.
     called: bool,
+    /// The enclosing body rebinds the nested name before any call.
+    rebinds: bool,
     /// Every such call is an expression statement, so the nested function's
     /// result reaches nothing the enclosing function returns or exposes.
     result_discarded: bool,

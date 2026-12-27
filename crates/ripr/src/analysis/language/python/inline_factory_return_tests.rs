@@ -85,6 +85,42 @@ fn factory_call_without_chained_invoke_does_not_link() -> Result<(), String> {
 }
 
 #[test]
+fn imported_factory_alias_uses_local_spelling() -> Result<(), String> {
+    let mut owners = extract_owners(Path::new("m.py"), OPTIONAL_SOURCE);
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("test_m.py"),
+        "from m import optional as opt\n\n\ndef test_conv():\n    assert opt(int)(\"\") is None\n",
+    );
+    let owner = conv_owner(&owners)?;
+    assert_eq!(
+        related_test_relation(&tests[0], owner),
+        Some(PythonRelationKind::InlineFactoryReturn)
+    );
+    Ok(())
+}
+
+#[test]
+fn rebound_closure_before_return_stays_unlinked() -> Result<(), String> {
+    let source = concat!(
+        "def optional(f):\n",
+        "    def conv(v):\n",
+        "        return f(v)\n",
+        "    conv = str\n",
+        "    return conv\n"
+    );
+    let mut owners = extract_owners(Path::new("m.py"), source);
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("test_m.py"),
+        "from m import optional\n\n\ndef test_conv():\n    assert optional(int)(3) == \"3\"\n",
+    );
+    let owner = conv_owner(&owners)?;
+    assert_eq!(related_test_relation(&tests[0], owner), None);
+    Ok(())
+}
+
+#[test]
 fn sibling_nested_function_not_returned_stays_unlinked() -> Result<(), String> {
     let source = concat!(
         "def optional(f):\n",
