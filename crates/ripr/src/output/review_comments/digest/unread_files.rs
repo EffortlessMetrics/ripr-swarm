@@ -37,19 +37,24 @@ fn unread_files(limitation: &Value) -> Option<String> {
             ))
         }
         "language_adapter_unavailable" => {
-            let (language, rest) = detail.split_once(" changed ")?;
-            let setting = match language {
-                "python" => "python",
-                "typescript" | "javascript" => "typescript",
-                _ => return None,
-            };
-            if !rest.ends_with(" preview adapter was not enabled or available") {
+            // A binary built without the adapter names another recovery:
+            // `ripr.toml` cannot turn that one on.
+            let recovery = limitation["recovery"]["detail"].as_str()?;
+            if !recovery.starts_with("Enable the ") {
                 return None;
             }
-            let name = match language {
-                "python" => "Python",
-                "typescript" => "TypeScript",
-                _ => "JavaScript",
+            // "python changed 1 file(s), …", or "1 changed JavaScript
+            // file(s), …" once a JavaScript file is among them.
+            let (files, adapter) = detail.split_once(" file(s), but the ")?;
+            if !adapter.ends_with("preview adapter was not enabled or available") {
+                return None;
+            }
+            let (name, setting) = match files.split_once(" changed ")? {
+                ("python", _) => ("Python", "python"),
+                ("typescript", _) => ("TypeScript", "typescript"),
+                (_, "JavaScript") => ("JavaScript", "typescript"),
+                (_, "TypeScript/JavaScript") => ("TypeScript/JavaScript", "typescript"),
+                _ => return None,
             };
             Some(format!(
                 "{name} is not turned on (add `{setting}` to `enabled` under `[languages]` in `ripr.toml`)"

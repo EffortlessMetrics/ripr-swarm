@@ -1,4 +1,4 @@
-//! #20297: a pull request that changes Rust and also a Go file. The Rust
+//! #20297: a pull request that changes Rust and also a Go or JavaScript file. The Rust
 //! analysis finished, so its review cards stand and `ripr first-pr` starts
 //! from them. It used to refuse the cards as `incomplete` and ask for a
 //! regeneration that gave the same report again.
@@ -13,7 +13,12 @@ mod common;
 use common::fixture_git::fixture_git_ok;
 
 const OWNER: &str = "pub fn shipping(total: u32) -> u32 {\n    if total > 50 {\n        0\n    } else {\n        5\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn free_shipping_for_large_orders() {\n        assert_eq!(shipping(100), 0);\n        assert_eq!(shipping(10), 5);\n    }\n}\n";
-const GO: &str = "package infra\n\nfunc Port() int {\n\treturn 80\n}\n";
+/// A file in a language RIPR has no reader for, and one whose reader is off.
+const GO: (&str, &str) = (
+    "infra/port.go",
+    "package infra\n\nfunc Port() int {\n\treturn 80\n}\n",
+);
+const JAVASCRIPT: (&str, &str) = ("web/port.js", "export function port() {\n  return 80;\n}\n");
 
 struct Repo(PathBuf);
 
@@ -24,7 +29,7 @@ impl Drop for Repo {
 }
 
 impl Repo {
-    fn create(owner: &str) -> Result<Self, String> {
+    fn create(owner: &str, (other, text): (&str, &str)) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let repo = Self(std::env::temp_dir().join(format!(
             "ripr-first-pr-other-language-{}-{}",
@@ -37,7 +42,7 @@ impl Repo {
             "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )?;
         repo.write("src/lib.rs", owner)?;
-        repo.write("infra/port.go", GO)?;
+        repo.write(other, text)?;
         let root = &repo.0;
         fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
         fixture_git_ok(root, &["config", "core.autocrlf", "false"])?;
@@ -48,7 +53,7 @@ impl Repo {
         fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
         fixture_git_ok(root, &["checkout", "-q", "-b", "feature"])?;
         repo.write("src/lib.rs", &owner.replace("total > 50", "total >= 50"))?;
-        repo.write("infra/port.go", &GO.replace("80", "81"))?;
+        repo.write(other, &text.replace("80", "81"))?;
         fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
         Ok(repo)
     }
@@ -97,7 +102,7 @@ impl Repo {
             serde_json::from_str(&report).map_err(|error| error.to_string())?;
         if report["status"] != "incomplete" {
             return Err(format!(
-                "the Go file must leave the report incomplete, got {}",
+                "the unread file must leave the report incomplete, got {}",
                 report["status"]
             ));
         }
@@ -124,22 +129,26 @@ impl Repo {
 }
 
 #[test]
-fn a_go_file_beside_a_rust_gap_does_not_block_the_repair_start() -> Result<(), String> {
-    let text = Repo::create(OWNER)?.start_here()?;
-    if !text.contains("State: top gap") || !text.contains("Start repair: `ripr repair ") {
-        return Err(format!("expected the repair start:\n{text}"));
+fn an_unread_file_beside_a_rust_gap_does_not_block_the_repair_start() -> Result<(), String> {
+    for other in [GO, JAVASCRIPT] {
+        let text = Repo::create(OWNER, other)?.start_here()?;
+        if !text.contains("State: top gap") || !text.contains("Start repair: `ripr repair ") {
+            return Err(format!("{}: expected the repair start:\n{text}", other.0));
+        }
     }
     Ok(())
 }
 
-/// With no Rust gap left, the unread Go file still keeps the packet from
+/// With no Rust gap left, the unread file still keeps the packet from
 /// saying there is nothing to do.
 #[test]
-fn a_go_file_is_never_covered_by_a_clean_rust_result() -> Result<(), String> {
+fn an_unread_file_is_never_covered_by_a_clean_rust_result() -> Result<(), String> {
     let tested = OWNER.replace("shipping(100), 0", "shipping(50), 0");
-    let text = Repo::create(&tested)?.start_here()?;
-    if text.contains("State: no actionable gap") || !text.contains("State: blocked artifact") {
-        return Err(format!("expected a blocked packet:\n{text}"));
+    for other in [GO, JAVASCRIPT] {
+        let text = Repo::create(&tested, other)?.start_here()?;
+        if text.contains("State: no actionable gap") || !text.contains("State: blocked artifact") {
+            return Err(format!("{}: expected a blocked packet:\n{text}", other.0));
+        }
     }
     Ok(())
 }
