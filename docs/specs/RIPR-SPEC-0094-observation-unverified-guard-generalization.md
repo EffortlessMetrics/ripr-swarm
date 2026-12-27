@@ -1176,7 +1176,7 @@ a lock, a static, `unsafe`) or uses a macro of its own keeps its reading, and
 so does an assertion that is not one macro call on its line, or a test that
 names the owner as a value (`let f = Opts::named;`) or through anything but its
 type (`<Opts>::named(..)`), or that hands such a local to a call whose effect the
-locals do not show (`sender.send(x)`, `x.save(&path)`).
+locals do not show (`sender.send(x)`, `x.save(&path)`, `x.save();`).
 
 The rule only withdraws credit. Not judged here: a test whose input gives the
 same field under both versions (`x.named("a")` above), a second call that

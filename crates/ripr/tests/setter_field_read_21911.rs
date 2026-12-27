@@ -19,7 +19,7 @@ const BORROWED: &str = "pub fn named(&mut self, name: &str) {";
 const BY_VALUE: &str = "pub fn named(mut self, name: &str) -> Self {";
 
 /// What the tests put an `Opts` into.
-const APP: &str = "impl Opts {\n    pub fn save(&self, out: &mut Vec<String>) {\n        out.push(self.name.clone());\n    }\n}\npub struct Editor<'a>(pub &'a mut Opts);\nimpl Editor<'_> {\n    pub fn rename(&mut self, name: &str) {\n        self.0.named(name);\n    }\n}\n#[derive(Default)]\npub struct App {\n    pub opts: Opts,\n    pub n: u32,\n}\n";
+const APP: &str = "static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());\npub fn last() -> String {\n    LAST.lock().unwrap().clone()\n}\nimpl Opts {\n    pub fn publish(&self) {\n        *LAST.lock().unwrap() = self.name.clone();\n    }\n    pub fn save(&self, out: &mut Vec<String>) {\n        out.push(self.name.clone());\n    }\n}\npub struct Editor<'a>(pub &'a mut Opts);\nimpl Editor<'_> {\n    pub fn rename(&mut self, name: &str) {\n        self.0.named(name);\n    }\n}\npub struct Wrap {\n    pub size: Opts,\n}\n#[derive(Default)]\npub struct App {\n    pub opts: Opts,\n    pub n: u32,\n}\n";
 
 /// Whether some finding of the changed line reads `exposed`.
 fn exposed(signature: &str, more: &str, test: &str) -> Result<bool, String> {
@@ -55,7 +55,9 @@ fn exposed(signature: &str, more: &str, test: &str) -> Result<bool, String> {
     )?;
     write(
         "tests/it.rs",
-        &format!("use app::{{App, Editor, Opts}};\n#[test]\nfn checks() {{\n    {test}\n}}\n"),
+        &format!(
+            "use app::{{App, Editor, Opts, Wrap}};\n#[test]\nfn checks() {{\n    {test}\n}}\n"
+        ),
     )?;
     let context: String = head.lines().map(|line| format!(" {line}\n")).collect();
     let count = head.lines().count() + 1;
@@ -157,6 +159,9 @@ fn a_test_that_reaches_the_field_by_another_way_keeps_its_reading() -> Result<()
         "let mut x = Opts::default();\n    Editor(&mut x).rename(\" a \");\n    assert_eq!(x.name, \"a\");",
         "let mut x = Opts::default();\n    x.named(\" a \");\n    let mut name = Vec::new();\n    x.save(&mut name);\n    assert_eq!(name[0], \"a\");",
         "let mut x = Opts::default();\n    let (sender, receiver) = std::sync::mpsc::channel();\n    x.named(\" a \");\n    sender.send(x).unwrap();\n    let got = receiver.recv().unwrap();\n    assert_eq!(got.name, \"a\");",
+        "let mut x = Opts::default();\n    x.named(\" a \");\n    x.publish();\n    let name = app::last();\n    assert_eq!(name, \"a\");",
+        "let mut v = vec![Opts::default()];\n    let mut each = v.iter_mut();\n    let o = each.next().unwrap();\n    o.named(\" a \");\n    assert_eq!(v[0].name, \"a\");",
+        "let mut x = Opts::default();\n    x.named(\" a \");\n    let w = Wrap { size: x };\n    assert_eq!(w.size.name, \"a\");",
         "use std::fmt::Write;\n    let mut x = Opts::default();\n    x.named(\" a \");\n    let mut name = String::new();\n    write!(name, \"{}\", x.name).unwrap();\n    assert_eq!(name, \"a\");",
     ] {
         // A plain call beside it relates the test to the setter.

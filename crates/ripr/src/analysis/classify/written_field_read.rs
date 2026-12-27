@@ -87,6 +87,9 @@ pub(in crate::analysis) struct WrittenField {
     lending: BTreeSet<String>,
     /// Every function of the crate, by name.
     functions: BTreeSet<String>,
+    /// Those that return nothing or a `Result`: they are called for what they
+    /// do.
+    acting: BTreeSet<String>,
 }
 
 impl WrittenField {
@@ -104,25 +107,30 @@ impl WrittenField {
             });
         }
         beside.retain(|field| path.split('.').all(|part| part != field));
-        let lending = index.functions().iter().filter(|function| {
+        let mut lending = BTreeSet::new();
+        let mut functions = BTreeSet::new();
+        let mut acting = BTreeSet::new();
+        for function in index.functions().iter() {
             let head = function.body.split('{').next().unwrap_or_default();
             let returned = head.split_once("->").map(|(_, returned)| returned);
-            // `-> Editor<'_>` holds one.
+            // `-> Editor<'_>` holds a borrow.
             let borrows = ["mut ", "Mut", "<'"];
-            returned.is_some_and(|returned| borrows.iter().any(|part| returned.contains(part)))
-        });
-        let lending = lending.map(|function| function.name.clone()).collect();
+            if returned.is_some_and(|returned| borrows.iter().any(|part| returned.contains(part))) {
+                lending.insert(function.name.clone());
+            }
+            if returned.is_none_or(|returned| returned.contains("Result")) {
+                acting.insert(function.name.clone());
+            }
+            functions.insert(function.name.clone());
+        }
         Self {
             path: path.to_string(),
             owner: owner_name,
             leading: LeadingCalls::of(owner, index),
             beside,
             lending,
-            functions: index
-                .functions()
-                .iter()
-                .map(|function| function.name.clone())
-                .collect(),
+            functions,
+            acting,
         }
     }
 
@@ -490,10 +498,15 @@ impl Holders<'_> {
         if arguments.iter().any(holds) {
             return true;
         }
+        if !receiver.as_ref().is_some_and(holds) {
+            return false;
+        }
         let plain = |argument: &ast::Expr| matches!(argument, ast::Expr::Literal(_));
-        receiver.as_ref().is_some_and(holds)
-            && !arguments.is_empty()
-            && (self.written.functions.contains(&called) || !arguments.iter().all(plain))
+        if !self.written.functions.contains(&called) {
+            return !arguments.iter().all(plain);
+        }
+        // `x.save();` may store the value, or write a field beside this one.
+        !arguments.is_empty() || self.written.acting.contains(&called) || is_dropped(node)
     }
 
     /// The locals that `node` binds to a mutable borrow, each with a local it
@@ -519,6 +532,11 @@ impl Holders<'_> {
             return Vec::new();
         };
         let mut lenders = self.borrowed_in(&source);
+        // `it.next()` of `let mut it = v.iter_mut();`.
+        lenders.extend(root_local(&source).filter(|root| {
+            let mut borrowers = self.lent.iter().map(|(borrower, _)| borrower);
+            borrowers.any(|borrower| borrower == root)
+        }));
         let by_pattern = patterns.iter().any(|pattern| {
             let mut bindings = pattern
                 .syntax()
@@ -546,9 +564,7 @@ impl Holders<'_> {
                 ast::Expr::MethodCallExpr(call) => call.name_ref().is_some_and(|name| {
                     let name = name.text();
                     // `m.entry(1).or_default()` borrows from the map.
-                    name.ends_with("_mut")
-                        || name == "entry"
-                        || self.written.lending.contains(&*name)
+                    name.ends_with("_mut") || name == "entry" || self.written.lending.contains(name)
                 }),
                 _ => false,
             })
@@ -658,7 +674,14 @@ impl Holders<'_> {
                 let (name, rest) = member.split_at(end);
                 let rest = rest.trim_start();
                 let called = rest.starts_with('(') || rest.starts_with("::");
-                called || !self.written.beside.contains(name)
+                // `size` of another struct may hold the value: `w.size.name`.
+                let mut parts = self.written.path.split('.');
+                let leads_to_it = parts.any(|part| {
+                    rest.match_indices(part).any(|(at, _)| {
+                        rest[..at].ends_with('.') && !rest[at + part.len()..].starts_with(is_ident)
+                    })
+                });
+                called || leads_to_it || !self.written.beside.contains(name)
             })
     }
 
@@ -694,6 +717,24 @@ impl Holders<'_> {
     }
 }
 
+/// Whether nothing takes the value of the call `node`: `x.save();`,
+/// `x.save().unwrap();` or `let _ = x.save();`.
+fn is_dropped(node: &SyntaxNode) -> bool {
+    let mut around = node.ancestors().skip(1).skip_while(|around| {
+        ast::MethodCallExpr::can_cast(around.kind())
+            || ast::TryExpr::can_cast(around.kind())
+            || ast::AwaitExpr::can_cast(around.kind())
+            || ast::ParenExpr::can_cast(around.kind())
+    });
+    around.next().is_some_and(|around| {
+        ast::ExprStmt::can_cast(around.kind())
+            || ast::StmtList::can_cast(around.kind())
+            || ast::LetStmt::cast(around)
+                .and_then(|bound| bound.pat())
+                .is_some_and(|pattern| matches!(pattern, ast::Pat::WildcardPat(_)))
+    })
+}
+
 /// The receiver and the arguments of a call.
 fn call_parts(node: &SyntaxNode) -> Option<(Option<ast::Expr>, Vec<ast::Expr>)> {
     if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
@@ -708,7 +749,7 @@ fn call_parts(node: &SyntaxNode) -> Option<(Option<ast::Expr>, Vec<ast::Expr>)> 
 fn written_text(node: &SyntaxNode) -> Option<Store> {
     let invoked = ast::MacroCall::cast(node.clone())?;
     let name = invoked.path()?.segment()?.name_ref()?;
-    if !matches!(&*name.text(), "write" | "writeln") {
+    if !matches!(name.text(), "write" | "writeln") {
         return None;
     }
     let mut arguments = macro_arguments(&invoked)?.into_iter();
