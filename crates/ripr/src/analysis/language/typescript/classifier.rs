@@ -7676,12 +7676,6 @@ struct SingleLocalInitializer {
     name_start: usize,
 }
 
-/// The text of [`single_local_initializer`]. The caller judges whether the
-/// local is written or handed on afterwards.
-pub(super) fn ts_single_initializer(test: &TypeScriptTest, ident: &str) -> Option<String> {
-    single_local_initializer(test, ident).map(|declaration| declaration.initializer)
-}
-
 fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
@@ -7741,6 +7735,12 @@ fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<Single
         return None;
     }
     declarations.into_iter().next()
+}
+
+/// The text of [`single_local_initializer`]. The caller judges whether the
+/// local is written or handed on afterwards.
+pub(super) fn ts_single_initializer(test: &TypeScriptTest, ident: &str) -> Option<String> {
+    single_local_initializer(test, ident).map(|declaration| declaration.initializer)
 }
 
 /// Crude comment guard for declaration scans: `true` when the byte offset's
