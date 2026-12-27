@@ -361,11 +361,12 @@ fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a s
     Some(raw)
 }
 
+/// Keep a parsed scalar even for a grouped matcher operand. It can rule
+/// out a duplicate suggestion without changing oracle admission (#7647).
 fn exact_pair(check: &TypeScriptAssertion) -> Option<(String, String)> {
     if check.oracle_kind != OracleKind::ExactValue
         || check.oracle_strength != OracleStrength::Strong
         || !matches!(check.matcher.as_str(), "toBe" | "toEqual" | "toStrictEqual")
-        || check.has_dynamic_matcher_arg
         || check.mock_payload.is_some()
         || check.error_payload.is_some()
     {
@@ -373,7 +374,11 @@ fn exact_pair(check: &TypeScriptAssertion) -> Option<(String, String)> {
     }
     Some((
         check.observed_expression.clone()?,
-        check.expected_value_or_variant.clone()?,
+        check
+            .expected_value_or_variant
+            .as_ref()
+            .or(check.dynamic_expected_text.as_ref())?
+            .clone(),
     ))
 }
 
@@ -555,7 +560,8 @@ impl Guard {
         };
         for check in &test.assertions {
             let call = self.checks.get(&exact_pair(check)?)?;
-            if call.member.is_some()
+            if check.has_dynamic_matcher_arg
+                || call.member.is_some()
                 || !names.contains(&call.local.as_str())
                 || !(call.matches(call.old) || call.matches(call.new))
             {
@@ -753,7 +759,6 @@ impl Guard {
                     .filter_map(|pair| proof.checks.get(&pair))
                     .any(|call| {
                         call.input.to_bits() == (*example as f64).to_bits()
-                            && (call.matches(call.old) || call.matches(call.new))
                             && call.imported_from(test, owner, alias_map, workspace_root)
                     })
             })

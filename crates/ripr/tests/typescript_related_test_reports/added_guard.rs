@@ -1,18 +1,9 @@
 //! RIPR-SPEC-0027 / #21930. An inserted return guard needs an asserted call that both enters
 //! the guard and tells the two results apart. Exercise the real CLI and packet.
-#![cfg(feature = "lang-typescript")]
 
+use super::rows;
 use serde_json::Value;
 use std::fs;
-
-#[path = "common/mod.rs"]
-mod common;
-#[expect(
-    dead_code,
-    reason = "policy:21930-guard-cli: reuse the TypeScript CLI runner with independent guard fixtures"
-)]
-#[path = "support/typescript_related_rows.rs"]
-mod rows;
 
 fn inspect(old: &str, new: &str, tail: &str, assertions: &str) -> Result<Vec<Value>, String> {
     inspect_after("", old, new, tail, assertions)
@@ -564,7 +555,6 @@ fn grouping_and_signs_preserve_the_checked_numeric_value() -> Result<(), String>
         "expect((f(-1))).toBe(0);",
         "expect(f(- 1)).toBe(+0);",
         "expect(f(-1 as number)).toBe(0e0);",
-        "expect(f(-1)).toBe((0));",
     ] {
         for finding in added("v < 0", "0", "v * 2", test)? {
             assert_eq!(finding["classification"], "exposed", "{test}");
@@ -587,5 +577,27 @@ fn a_check_of_another_import_does_not_supply_this_example() -> Result<(), String
     );
     let findings = run_check(source, test.to_owned(), diff, 2)?;
     advises(&findings[0], -1);
+    Ok(())
+}
+
+#[test]
+fn an_existing_check_with_a_refused_expected_value_is_not_a_missing_input() -> Result<(), String> {
+    // #7647 keeps grouped expected operands unresolved. A literal that
+    // fails both versions also cannot prove a changed outcome.
+    for test in [
+        "expect(f(-1)).toBe((0));",
+        "expect(f(-1)).toBe(0 as number);",
+        "expect(f(-1)).toBe(99);",
+    ] {
+        for finding in added("v < 0", "0", "v * 2", test)? {
+            assert_ne!(finding["classification"], "exposed", "{test}");
+            assert_eq!(
+                finding["missing_discriminators"],
+                serde_json::json!([]),
+                "{test}"
+            );
+            assert!(finding["typescript_repair_packet"].is_null(), "{test}");
+        }
+    }
     Ok(())
 }

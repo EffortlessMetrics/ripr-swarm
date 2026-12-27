@@ -659,8 +659,7 @@ exports and possible reassignments supply no witness. The guard compares
 the parameter with a finite decimal literal, on either side of `<`, `<=`,
 `>` or `>=`. For an integer bound the preview tries the bound and the two
 nearest safe integers on each side, keeping only inputs that enter
-the guard. It suggests an input
-only if evaluating the two numeric returns at that input gives distinct
+the guard. It suggests an input only if the two returns give distinct
 finite results in the safe range. An unsupported expression, another
 possible exit or equal results on all samples supply no example.
 
@@ -672,15 +671,17 @@ order. Earlier checks must pass on both versions to credit a later one.
 Opposite signed zeros alone never count. The guard and its separate
 return share that requirement. A nested return or method can rule out
 credit without supplying a witness. An exact check already comparing
-the suggested call with one of the two results is never a missing example,
-even when its execution is uncertain. Grouping, unary signs and erased
-type annotations preserve a numeric literal. A check against a different
-imported function cannot fill that gap. Preview repair still requires the
+the suggested call with a numeric literal rules out a duplicate example,
+even when its execution is uncertain or the value matches neither result.
+Grouping, unary signs and erased type annotations preserve a numeric
+input. A grouped matcher operand can rule out a duplicate but stays
+unresolved for observation (#7647). A check against a different imported
+function cannot fill that gap. Preview repair still requires the
 existing module and packet checks and leaves the expected value to the
 test author. For a validated packet, compact agent explain
 keeps the missing check even if the related test already uses an exact
 matcher on another input. Existing comparison edits keep their own rules.
-`crates/ripr/tests/typescript_added_guard.rs` checks both paths.
+`crates/ripr/tests/typescript_related_test_reports/added_guard.rs` checks both paths.
 
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
