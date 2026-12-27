@@ -279,6 +279,8 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// The files the diff changes (#20375). Empty in a run without a diff.
+    changed_files: super::ChangedRustFiles,
     /// #18826: every changed file's added and removed line counts; `None`
     /// (not computed) credits no rendering.
     changed_line_counts: Option<super::ChangedLineCounts>,
@@ -475,6 +477,19 @@ impl RelatedTestCandidateIndex {
     ) -> Self {
         self.diff_touched = diff_touched;
         self
+    }
+
+    /// Record the files the diff changes (#20375).
+    pub(in crate::analysis) fn with_changed_files(
+        mut self,
+        files: super::ChangedRustFiles,
+    ) -> Self {
+        self.changed_files = files;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_files(&self) -> &super::ChangedRustFiles {
+        &self.changed_files
     }
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {
@@ -1617,20 +1632,18 @@ fn find_related_tests_with_candidates<'a>(
                 })
                 .map(|(_, hop)| &hop.caller)
                 .filter(|caller| {
-                    matches!(caller.item.container, FunctionContainer::Inherent { .. })
-                        && !caller.item.has_self_param
+                    !caller.item.has_self_param
                         && !caller.source_role.is_evidence_role()
                         && !caller
                             .attrs
                             .iter()
                             .chain(&caller.impl_attrs)
                             .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
-                        && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
                 })
                 .filter_map(|caller| {
                     Some(AssocEntryHop {
                         caller,
-                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
+                        identity: assoc_entry_identity(index, caller)?,
                     })
                 })
                 .collect()
@@ -7994,6 +8007,43 @@ fn helper_borne_method_entry(
     })
 }
 
+/// The type binding of a chain entry a test calls as `Type::name(..)`: the one
+/// inherent associated function of its name on its type (#5334), or the
+/// `from_str` of the one standard `impl FromStr for T` with no other `from_str`
+/// a spelled `T::from_str(..)` could run (#20723).
+fn assoc_entry_identity(
+    index: &RustIndex,
+    entry: &FunctionSummary,
+) -> Option<super::call_identity::OwnerCallIdentity> {
+    if matches!(entry.item.container, FunctionContainer::Inherent { .. }) {
+        return super::helper_transfer::inherent_entry_type_is_unambiguous(index, entry)
+            .then(|| super::call_identity::assoc_entry_type_identity(index, entry))
+            .flatten();
+    }
+    let self_type = sole_std_from_str_impl_type(entry, index)?;
+    if !from_str_names_only_std_or_inherent(index) {
+        return None;
+    }
+    super::call_identity::from_str_entry_type_identity(index, entry, self_type)
+}
+
+/// Whether no trait but `FromStr` puts a `from_str` in the workspace. A trait
+/// declaration or a foreign-trait impl of that name could be what a test's
+/// `Type::from_str(..)` runs when the test imports that trait instead.
+fn from_str_names_only_std_or_inherent(index: &RustIndex) -> bool {
+    index
+        .functions()
+        .iter()
+        .filter(|function| function.name.trim_start_matches("r#") == "from_str")
+        .all(|function| match &function.item.container {
+            FunctionContainer::Free
+            | FunctionContainer::Local
+            | FunctionContainer::Inherent { .. } => true,
+            FunctionContainer::TraitImpl { .. } => parse_dispatch::has_parse_shape(function),
+            FunctionContainer::Trait { .. } | FunctionContainer::Unknown => false,
+        })
+}
+
 /// The self type of the one standard `impl FromStr for T` whose `from_str` is
 /// `owner` (#5334), by the `str::parse` dispatch's standard-impl authority.
 pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
@@ -8001,6 +8051,26 @@ pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
     index: &RustIndex,
 ) -> Option<&'a str> {
     parse_dispatch::sole_std_impl_type(owner, index)
+}
+
+/// #5334: whether `assertion` of a test that reaches `owner` only by
+/// `.parse::<T>()` compares something other than the parse result.
+pub(in crate::analysis) fn assertion_misses_parse_result(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion_line: usize,
+    assertion_text: &str,
+    changed_expression: &str,
+) -> bool {
+    parse_dispatch::assertion_misses_parse_result(
+        index,
+        owner,
+        test,
+        assertion_line,
+        assertion_text,
+        changed_expression,
+    )
 }
 
 /// #5334: whether `test` calls the associated-function `entry` as the spelled
@@ -8044,7 +8114,12 @@ pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
             && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
     });
     spelled
-        && identity.binds_assoc_entry_type(test, index, &entry.name)
+        && match entry.item.container {
+            FunctionContainer::TraitImpl { .. } => {
+                identity.binds_from_str_entry_type(test, index, entry)
+            }
+            _ => identity.binds_assoc_entry_type(test, index, &entry.name),
+        }
         && !impl_identity_is_shadowed(
             test,
             entry,

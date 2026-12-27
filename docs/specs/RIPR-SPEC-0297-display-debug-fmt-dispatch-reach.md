@@ -169,24 +169,67 @@ changed message read "No reachable tests were found". The pin is credited, as
   about it.
 - Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
-  name to one of those. `f` is a free function declared in the same item list as
-  the `impl`, returns `Result<_, T>` (or a plain alias of it declared there) with
-  the `impl`'s bare self type, and is the function the test's call reaches (the
-  RIPR-SPEC-0197 call identity). No workspace type but an alias is named `Result`,
-  and no alias of that name is in the declaring file.
+  name to one of those. The call runs a workspace function that returns
+  `Result<_, T>` for the `impl`'s bare self type `T`, itself or through an alias. The function is one of:
+  - a free function declared in the item list of the `impl` that the test's call
+    reaches (the RIPR-SPEC-0197 call identity);
+  - any other free function;
+  - an inherent `Type::name(..)` that the test may call, which wins over any
+    trait's function;
+  - the `from_str` of the standard `FromStr` impl of `Type`, for
+    `"..".parse::<Type>()` on a string literal.
+- Names. Outside the first form, every name (the function, `Type`, `Result`, the
+  error in the signature and the self type of the `impl`) is followed from a
+  crate root down its `mod` items and through its `use` items and aliases to
+  one declaration. An explicit, ungated binding that the asking module may see
+  settles a name in its namespace: a second one in the same module does not
+  compile, and it wins over globs and the prelude. A name without one is read
+  through the module's globs, each re-export of which must be visible to every
+  module on the way, only when none of the modules read holds a gated binding of
+  the name, a gated glob, an item macro call, an `extern` block, or an attribute
+  or derive macro whose name is not a well-known one. A name that ends in a gated item,
+  a macro's item, a block's item or a crate outside the workspace is unknown, and
+  so is a `Type` with parameters.
+- Build. In the first form a `cfg` on the way to the `impl` refuses the credit.
+  In the others the walk from the crate root has shown that every module on the
+  way, the `impl` and its `fmt` are built as written. `cfg_attr` counts as written
+  when all it adds is inert (`no_std`, `doc(..)`, `derive(..)`, `serde(..)`).
 - Formatting. One side is `v.to_string()`, or the test's only, immutable binding
   of a name to that, to `format!("{}", v)` or to `format!("{v}")`. The other side
   is a string literal, or `.to_string()` or `.to_owned()` of one. No `to_string`
-  of the type or of a workspace trait competes, and no macro can declare one.
+  of the type or of a workspace trait competes, and no macro can declare one, and the diff
+  removes none from the file.
 - Execution. The assertion is a statement of the test's own body, in a test with
   no `return`, and passes the RIPR-SPEC-0197 assertion admission. A `?` or a
   process exit before it is not read.
 
 Recorded limits, which keep the reading they had:
 
-- the function is in another file or module than the `impl`, is an associated
-  function or `str::parse`, is called through a `pub use`, or shares its name with
-  another workspace function;
+- `Type::from_str(..)` of the trait's function, an `async` function, a function or
+  type with parameters that the error depends on, and a name that ends where the
+  Names rule stops: under a `cfg` other than `cfg(test)`, in a macro, in an
+  edition-2015 crate, in a module file of a test target (`tests/suite/main.rs`
+  too), or in a file that both `lib.rs` and `main.rs` declare;
+- the test is in another file of a binary crate without a library, in `src/bin/`, or in a
+  `#[cfg(test)] #[path]` module, or a library's own unit test calls a
+  dev-dependency;
+- a sibling module calls a `pub(super)` function, or the function's module names the
+  error's variants through `use Error::*;`;
+- the same diff also changes what the pin reached before in another way: the
+  function's error type, an alias, an import, a manifest, the function that the
+  path names, or a `to_string` removed from another file. The pin then
+  held before the change too, though it does notice the text alone;
+- a dependency on a workspace member and one on a crate outside it take the same
+  name on different platforms: the member is read;
+- a derive or attribute in the module of the function that is not a well-known one,
+  or an item macro call there, since either could make a `Result`;
+- the root brings a `write!` of its own in with `#[macro_use] extern crate`, or the
+  library sets `harness = false`: neither is read;
+- a name that needs more than 20,000 item lists;
+- a derive macro adds a `to_string` to the error type itself: it wins over the
+  `Display` one and is not seen;
+- a trait of a crate outside the workspace has a by-value `to_string(self)` and is
+  imported by the test: it wins over the `Display` one and is not seen;
 - a `match` or `map_err` takes the error out, or the match is partial, such as
   `contains`;
 - only the tail's text around a selected literal changed, the tail's literal has
@@ -194,7 +237,8 @@ Recorded limits, which keep the reading they had:
   without a quote;
 - a branch writes only a placeholder, as `write!(f, "{inner}")` does for a wrapped
   error, since it may write any text;
-- the declaring file has a `type Result<T> = ..` alias or a standard-library glob,
+- for a function in the item list of the `impl` that the Names rule does not
+  settle either, the declaring file has a `type Result<T> = ..` alias or a standard-library glob,
   or the `impl` is beside a macro call or a workspace glob while some workspace
   macro may declare a `Result`;
 - a free `to_string` function is anywhere in the workspace.
@@ -372,6 +416,8 @@ removes reach; it never raises a class.
 
 - `crates/ripr/tests/display_error_text.rs`: the pinned error text (#5334) and
   the texts, functions and branches that do not count.
+- `crates/ripr/tests/display_error_text_producers.rs`: the functions that may
+  return the error, and values of other types that print the same text (#5334).
 - `crates/ripr/tests/fmt_dispatch_live_reach.rs`: public-API controls for
   dropped, conditional and provably dead formatting calls.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live/tests.rs`: the `tests`
@@ -403,7 +449,9 @@ removes reach; it never raises a class.
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/classify/display_text_flow.rs`:
-  `evaluate_display_text_flow` (#5334).
+  `evaluate_display_text_flow` (#5334); `display_text_flow/raised.rs` reads the
+  call and its error type, `display_text_flow/names.rs` follows names to their
+  declarations.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live.rs`: `live_body`,
   `line_is_dead`, `calls_only_in_dead_code`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:

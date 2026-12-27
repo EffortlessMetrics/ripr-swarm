@@ -482,6 +482,10 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A line that also holds code keeps its place (#21952): a header with
+its body on the same line (`def add(x): return x + 1`), a closing line that goes
+on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
+imports nothing (`from error` of a wrapped `raise`, SQL text).
 
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
@@ -817,10 +821,11 @@ other parameters from an existing test instead of leaving them as labelled
 above the inputs and an `Other inputs:` line name the test they came from, and
 the expected value stays a `todo!()`. The values are copied only when:
 
-- the owner is a free function and the stub goes into an existing inline test
-  module;
+- the owner is a free function, or a method or associated function of an
+  inherent impl (#17454; a trait impl method takes no copy), and the stub goes
+  into an existing inline test module;
 - the call is the first one in that module, in source order, that meets
-  every condition here: it goes through the owner's bare name with one
+  every condition here: it targets the owner (see below) with one
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
@@ -830,7 +835,7 @@ the expected value stays a `todo!()`. The values are copied only when:
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before
   it in the test (an earlier macro's tokens included) or inside the
   assertion holding it;
-- the owner and any module around it carry only plain attributes (lint
+- the owner, its impl and any module around it carry only plain attributes (lint
   levels, `doc`, `inline`, `must_use`, `cfg`), since an attribute macro may
   rewrite the body;
 - the owner has no `mut` parameter and the file never names
@@ -853,8 +858,52 @@ the expected value stays a `todo!()`. The values are copied only when:
   may read a copied value without naming it), and the comparison's own statement is not a
   `let`, does not hold the comparison inside an assignment (a tail one included), a closure or an
   `async` block, and names a copied value only after the comparison;
+- a free owner is called by its bare name; a method or associated function as
+  `Type::name(..)` (a method takes its receiver first, as a local, call or
+  struct literal that may be borrowed; it is not copied), or a method as
+  `receiver.name(..)` where the receiver is provably `Type`: a `Type { .. }`
+  literal or `Type::constructor(..)` call, or a local the test binds exactly
+  once, by a top-level `let` before the call that is annotated `Type` or
+  initialized with one of those (a constructor is one the receiver rules
+  above admit, with any arguments). A spelling with generic arguments or a
+  turbofish takes no copy;
+- a method or associated function takes a copy only when the module holding
+  its impl also declares the type, with no type or const parameter, so no
+  other instantiation can hold a method of the same name;
+- `receiver.name(..)` takes no copy for a `&mut self` owner: method lookup
+  tries by-value and `&` receivers first, so a trait `&self` method, possibly
+  a default method declared in another file, wins over it (the
+  `Type::name(&mut x, ..)` form is still copied). For a `&self` owner it takes
+  no copy when the file declares or implements a trait method of that name, or
+  implements, for any type, a trait other than `Clone`, `Copy`, `Debug`,
+  `Default`, `Display`, `Drop`, `Eq`, `From`, `FromStr`, `Hash`, `Into`,
+  `Ord`, `PartialEq`, `PartialOrd` or `TryFrom` (which type an impl is for is
+  not read, since an alias or a rename can make it the owner's). Those names
+  count only when written bare or from `std`/`core` (so `fmt::Display` after
+  `use std::fmt;` takes no copy), and the file neither declares a trait of
+  that name nor imports the name, or a glob at any depth of a `use` group,
+  from outside `std`/`core`; only a `super::*` or `self::*` glob inside an
+  inline module is exempt. A `use std::.. as Name` rename counts as importing
+  `Name`. In a file that may itself bind the name `std` or `core` (a module, a
+  `use` or `extern crate` rename, or a `use` outside `std`/`core` that names
+  `std` or `core` anywhere in its path, such as `use crate::core::Engine;`)
+  no trait name counts as standard. One case
+  stays unverified: a by-value trait method of the same name whose impl sits
+  in another file or comes from a macro or derive. It needs a name clash with
+  the inherent method, and the stub's own call resolves the same way the
+  copied test call does: a test whose own body holds a `use` takes no
+  `receiver.name(..)` copy, since that import would not reach the stub. A
+  path with a leading `::` (`::Type::name(..)`) takes no copy either;
+- for a method or associated function, the test module itself imports the
+  owner's module or type (`use super::*;`, `use super::Type;` or
+  `use super::Type::{self};`) as a plain item of the module, with no
+  attribute, and the copied call sits in no nested module: an import inside
+  a function body, under a `cfg` or in the parent of a nested module may not
+  reach the call, which may then spell a prelude type of the same name, such
+  as `Vec`;
 - nothing in the module declares, binds, imports or renames another item of
-  the owner's name (a local inside a test ripr wrote cannot reach another
+  the owner's name (for a method or associated function, of its type's name)
+  (a local inside a test ripr wrote cannot reach another
   test's call, so it does not count);
 - the module calls only standard macros (`assert_eq!`, `vec!`, `println!` and
   the like), since another macro or `include!` may emit a function of the
@@ -927,6 +976,43 @@ variant of a file-local enum (inline test module only), `None`, a tuple of
 constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
+
+With `--was CONDITION` (#21814), a predicate-boundary stub picks its inputs
+by evaluating both conditions. `CONDITION` is the old comparison, `false` for
+an added guard or `||` operand, or `true` for an added `&&` operand; text that
+is not one Rust expression is a usage error, as is a `--kind` other than
+`predicate`. Integer parameters and `&str` lengths compared with an integer
+literal, a file-root constant or each other are tried at the new limit, the
+old limit, up to two steps from each, then next to the function's other integer
+literals, inside the parameter type's range. A length in characters and one in
+bytes are not compared with each other. No argument is copied from an existing
+test, and the receiver is left open when the comparison is one part of a longer
+condition. The new limit keeps the text described above. Otherwise:
+
+- the `expected` label reads "with the old `C` it returns `N`", or "without
+  this condition it returns `N`", instead of naming the neighbor operator;
+- an input for which ripr can tell that the owner returns the same value
+  either way is skipped: equal constants, equal integer arithmetic that stays
+  in its type's range, or a return reached before the comparison. When none is
+  left the stub is refused as `same_old_output`. A result ripr cannot evaluate
+  (a helper call, a `let`, an input the stub leaves open) is not checked;
+- an input at which another operand of the same `&&`/`||` already decides the
+  condition is skipped too, and one that such an operand reads in a way ripr
+  cannot evaluate (`s.len() > 1 && s.starts_with('0')`, or a local variable) is
+  stated, not written, unless that operand also reads an input still open;
+- `x.is_empty()` is read as `x.len() == 0` for a parameter of a standard
+  string, slice or collection type;
+- two conditions that agree for every value are refused as `same_condition`;
+- an input that cannot be written as a value states the condition in its
+  fill-in label, and two conditions that cannot be compared are named
+  together ("so that `A` and the old `B` give different results"). It never
+  falls back to the new boundary.
+
+Without `--was`, a predicate-boundary stub's `warnings` (and human output) say
+that its inputs sit on the new boundary and how to name the old condition. A
+`--was` that leaves the inputs unchanged is disclosed the same way. So is one
+compared with a single part of a longer `&&`/`||` condition, and a `true` or
+`false` for a whole one, since another part may be what changed.
 
 Direct JSON stub refusals distinguish an absent selector (`seam_not_found`)
 from a suffix naming several files or disjoint same-kind seams that tie
@@ -1653,6 +1739,15 @@ producer's display limit cut any, only the headline test is listed and
   prints a suppression `stop=`. A `--from` replay combined with
   `--suppression-policy` is refused for this format because the replay cannot
   apply the policy.
+
+An `open=` record says what to write. When ripr read an assertion and refused
+it, `not_credited=TEXT` names the assertion and the reason, the text human
+output labels `Not credited`. A Rust record without a concrete discriminator
+prints `advice=TEXT`, the hand-written test default `check` output describes
+for the changed line's kind, on the same conditions. A TypeScript/JavaScript
+record prints its `Missing check` text as `advice=`, unless ripr could not
+follow the related tests: that text says what they miss. Neither line changes
+the class or the terminal.
 
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It

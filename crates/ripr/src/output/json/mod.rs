@@ -18,6 +18,7 @@ pub(crate) use context_packet::render_context_packet_dto;
 #[cfg(test)]
 pub(crate) use report::FindingsBudgetSource;
 pub use report::render;
+pub(crate) use report::typescript_repair_packet_value;
 pub(crate) use report::{
     CHECK_FINDINGS_BYTES_ENV, FINDINGS_BOUND_RUN_STATUS, check_findings_byte_budget,
     render_with_config,
