@@ -24,6 +24,34 @@ fn an_independent_call_on_the_other_side_still_confirms_the_owner_name() {
 }
 
 #[test]
+fn both_sides_calling_the_owner_do_not_confirm_from_incidental_names() {
+    assert!(!method_owner_name_confirms_probe(
+        "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), Pair::with(Vec::new(), Vec::new()).capacity());",
+        "capacity"
+    ));
+}
+
+#[test]
+fn a_turbofish_method_call_head_is_not_an_outside_mention() {
+    assert!(!names_owner_outside_asserted_method_calls(
+        "assert_eq!(value.count::<u8>(), 0);",
+        "count"
+    ));
+}
+
+#[test]
+fn an_empty_owner_name_never_confirms() {
+    assert!(!names_owner_outside_asserted_method_calls(
+        "assert_eq!(x, 0);",
+        ""
+    ));
+    assert!(!method_owner_name_confirms_probe(
+        "assert_eq!(x.capacity(), 0);",
+        ""
+    ));
+}
+
+#[test]
 fn a_bare_name_or_a_path_segment_still_mentions_the_owner() {
     for (text, owner) in [
         ("assert_eq!(count, 3);", "count"),

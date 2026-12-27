@@ -2804,15 +2804,16 @@ impl Net {
         if self.0.is_empty() {
             0
         } else {
-            self.0.iter().skip(1).count()
+            let count = 0;
+            count + self.0.iter().count()
         }
     }
 }
 ";
-    const OLD: &str = "            self.0.iter().count()";
+    const OLD: &str = "            count + self.0.iter().skip(1).count()";
     let items = findings_at(
         LIB,
-        12,
+        13,
         OLD,
         "use invisible::Net;
 

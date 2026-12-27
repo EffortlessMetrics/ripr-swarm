@@ -15,6 +15,9 @@ use crate::analysis::extract::mask_comments_and_strings;
 /// True when `text` names `owner` somewhere other than as a method call head
 /// after a dot (`.owner(`). Comments and string contents are masked.
 pub(super) fn names_owner_outside_asserted_method_calls(text: &str, owner: &str) -> bool {
+    if owner.is_empty() || !text.contains(owner) {
+        return false;
+    }
     let masked = mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -28,8 +31,9 @@ pub(super) fn names_owner_outside_asserted_method_calls(text: &str, owner: &str)
         if !whole_word {
             continue;
         }
+        let after = masked[end..].trim_start();
         let method_head = masked[..start].trim_end().ends_with('.')
-            && masked[end..].trim_start().starts_with('(');
+            && (after.starts_with('(') || after.starts_with("::"));
         if !method_head {
             return true;
         }
@@ -47,15 +51,16 @@ pub(super) fn method_owner_name_confirms_probe(text: &str, owner: &str) -> bool 
         return false;
     };
     let other = if super::calls_owner(&left, owner, false) {
-        right
+        right.as_str()
     } else if super::calls_owner(&right, owner, false) {
-        left
+        left.as_str()
     } else {
         return false;
     };
-    super::called_names(&other)
-        .iter()
-        .any(|name| name != owner)
+    if super::calls_owner(other, owner, false) {
+        return false;
+    }
+    super::called_names(other).iter().any(|name| name != owner)
 }
 
 #[cfg(test)]
