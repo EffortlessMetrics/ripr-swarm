@@ -696,7 +696,7 @@ no lower rule joins. Otherwise, first match wins:
 
 | The check | Entry |
 | --- | --- |
-| Reports the id as `exposed`, and the same condition (language, behavior kind, probe kind and discriminator) as an open gap with no baseline entry | not evaluated, naming that gap |
+| Reports the id as `exposed`, and the same condition (language, behavior kind, probe kind and discriminator; for TypeScript, the probe family and the changed line) as an open gap with no baseline entry | not evaluated, naming that gap |
 | Reports the id only as `exposed`, once or more per entry | `resolved`, whatever builds are recorded |
 | Reports the id with a class it could not decide | not evaluated |
 | Reports nothing in the entry's file, which is not shown to be gone | not evaluated |
@@ -715,8 +715,13 @@ Limits:
   time takes a form ripr cannot classify therefore reads as `resolved`.
 - Gaps without an id are compared by number, so one that was fixed since the
   baseline was made can hide one that lost its id.
-- If tested code takes over the old name and the renamed gap's condition was
-  edited too, the entry is removed and the renamed gap is counted as new.
+- If tested code takes over the old name, the entry is removed when the renamed
+  gap's condition was edited too, when it now has a form ripr cannot classify, or
+  when it moved into a file that `ripr.toml` or `.gitattributes` leaves out. A
+  renamed gap ripr still reports is counted as new.
+- `baseline create` accepts a check narrowed by `--exclude`, but this comparison
+  does not, and the full check lists the excluded gaps as new, which can hold
+  entries back. `excluded_file_patterns` in `ripr.toml` applies to both.
 
 The fifth row is there because a rename, a move or a reformat gives an open gap
 a new id. A gap id that has more open findings than entries counts as a gap with

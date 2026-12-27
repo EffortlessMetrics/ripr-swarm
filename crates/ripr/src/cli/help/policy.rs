@@ -251,7 +251,8 @@ Diff options:
                      .ripr/gate-baseline.json.
   --current PATH     Current evidence: gate-decision JSON from `ripr gate
                      evaluate`, or, for a baseline made with --from-check, the
-                     same whole-repository check run again.
+                     same whole-repository check run again, without --path
+                     or --exclude.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -273,7 +274,8 @@ Update options:
                                 gate evaluate`, or, for a baseline made with
                                 --from-check, the same whole-repository check
                                 run again. A decision with status config_error
-                                or a scoped or incomplete check is refused.
+                                or a scoped or incomplete check is refused,
+                                and so is one narrowed by --path or --exclude.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with

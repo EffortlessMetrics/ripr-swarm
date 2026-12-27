@@ -229,23 +229,23 @@ fn refuse_requested_scope(check: &Value) -> Result<(), String> {
     ))
 }
 
-/// What a gap id says apart from where the code is: a rename or a move keeps it.
-fn gap_condition(finding: &Value) -> Option<[String; 4]> {
-    let field = |name: &str| {
-        Some(
-            finding
-                .get("canonical_gap")?
-                .get(name)?
-                .as_str()?
-                .to_string(),
-        )
+/// What the gap is about, apart from where the code is: a rename or a move
+/// keeps it. TypeScript findings carry no structured gap, so their changed line
+/// stands in for the discriminator.
+fn gap_condition(finding: &Value) -> Option<Vec<String>> {
+    let read = |pointers: &[&str]| {
+        pointers
+            .iter()
+            .map(|pointer| Some(finding.pointer(pointer)?.as_str()?.trim().to_string()))
+            .collect::<Option<Vec<_>>>()
     };
-    Some([
-        field("language")?,
-        field("behavior_kind")?,
-        field("probe_kind")?,
-        field("normalized_discriminator")?,
+    read(&[
+        "/canonical_gap/language",
+        "/canonical_gap/behavior_kind",
+        "/canonical_gap/probe_kind",
+        "/canonical_gap/normalized_discriminator",
     ])
+    .or_else(|| read(&["/probe/family", "/probe/expression"]))
 }
 
 fn place(path: Option<&str>, line: Option<&Value>) -> String {

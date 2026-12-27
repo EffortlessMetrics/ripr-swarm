@@ -174,6 +174,23 @@ fn an_exposed_id_stays_while_the_same_condition_is_an_unlisted_open_gap() -> Res
         );
         let shrunk = shrink(&entries(), &current)?;
         assert_eq!(shrunk.kept.len(), kept, "{condition}");
+        // The same without a structured gap, as TypeScript reports it.
+        let line = |mut finding: Value, expression: &str| {
+            finding["probe"]["family"] = json!("predicate");
+            finding["probe"]["expression"] = json!(expression);
+            finding
+        };
+        let typescript = check(
+            Some("b1"),
+            vec![
+                line(finding("exposed", "gap:fee", FILE, 3), "  if (x==10) {"),
+                line(
+                    finding("weakly_exposed", "gap:charge", "src/lib.rs", 9),
+                    &format!("if ({condition}) {{"),
+                ),
+            ],
+        );
+        assert_eq!(shrink(&entries(), &typescript)?.kept.len(), kept);
         if kept == 1 {
             assert!(
                 shrunk.warnings[0].contains("src/lib.rs:9"),
