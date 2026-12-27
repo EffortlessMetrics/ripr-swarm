@@ -49,9 +49,12 @@ pub(crate) fn expand_generator_yield_for_of(
             let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
                 continue;
             };
-            let helper = generators
+            let Some(helper) = generators
                 .iter()
-                .find(|forwarder| forwarder.name == callee.name.as_str())?;
+                .find(|forwarder| forwarder.name == callee.name.as_str())
+            else {
+                continue;
+            };
             if !literal_arguments_match_params(call) {
                 continue;
             }
@@ -200,7 +203,7 @@ fn loop_body_statement<'a>(body: &'a Statement<'a>) -> Option<&'a Statement<'a>>
 fn loop_bound_test(counter: &str, test_text: &str) -> Option<(&'static str, String)> {
     let trimmed = test_text.trim();
     let after = trimmed.strip_prefix(counter)?.trim_start();
-    for op in ["<", "<="] {
+    for op in ["<=", "<"] {
         if let Some(bound) = after.strip_prefix(op) {
             return Some((op, bound.trim().to_string()));
         }
@@ -231,6 +234,9 @@ fn yield_argument_source(expression: &Expression<'_>, source: &str) -> Option<St
     let Expression::YieldExpression(yielded) = expression else {
         return None;
     };
+    if yielded.delegate {
+        return None;
+    }
     let arg = yielded.argument.as_ref()?;
     let text = source.get(arg.span().start as usize..arg.span().end as usize)?;
     if !is_forwarded_owner_call(arg) {
@@ -313,13 +319,27 @@ struct LoopBodyObserver<'a> {
 }
 
 impl<'a> Visit<'a> for LoopBodyObserver<'a> {
+    fn visit_statement(&mut self, stmt: &Statement<'a>) {
+        if matches!(
+            stmt,
+            Statement::IfStatement(_) | Statement::SwitchStatement(_) | Statement::TryStatement(_)
+        ) {
+            self.bad = true;
+            return;
+        }
+        walk::walk_statement(self, stmt);
+    }
+
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        if matches!(&call.callee, Expression::Identifier(id) if id.name == "expect")
-            && let Some(Argument::Identifier(id)) = call.arguments.first()
-        {
-            self.saw_assertion = true;
-            if id.name.as_str() != self.loop_name {
-                self.bad = true;
+        if matches!(&call.callee, Expression::Identifier(id) if id.name == "expect") {
+            match call.arguments.first() {
+                Some(Argument::Identifier(id)) => {
+                    self.saw_assertion = true;
+                    if id.name.as_str() != self.loop_name {
+                        self.bad = true;
+                    }
+                }
+                _ => self.bad = true,
             }
         }
         walk::walk_call_expression(self, call);

@@ -37,3 +37,41 @@ fn refuses_when_the_assertion_does_not_use_the_loop_variable() {
     let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield pick(a, b); }\ntest(\"same value\", () => { let x = 0; for (const v of many(10, 10)) { expect(x).toBe(10); } });\n";
     assert!(expand(source).is_none());
 }
+
+#[test]
+fn still_rewrites_when_an_unrelated_for_of_appears_in_the_same_test() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield pick(a, b); }\nfunction* other() { yield 1; }\ntest(\"same value\", () => { for (const x of other()) { void x; } for (const v of many(10, 10)) { expect(v).toBe(10); } });\n";
+    assert!(
+        expand(source)
+            .as_ref()
+            .is_some_and(|text| text.contains("expect(pick(10, 10)).toBe(10)"))
+    );
+}
+
+#[test]
+fn accepts_a_less_or_equal_counting_loop_bound() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i <= 2; i++) yield pick(a, b); }\ntest(\"same value\", () => { for (const v of many(10, 10)) { expect(v).toBe(10); } });\n";
+    assert!(
+        expand(source)
+            .as_ref()
+            .is_some_and(|text| text.contains("expect(pick(10, 10)).toBe(10)"))
+    );
+}
+
+#[test]
+fn refuses_yield_star_delegation() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield* pick(a, b); }\ntest(\"same value\", () => { for (const v of many(10, 10)) { expect(v).toBe(10); } });\n";
+    assert!(expand(source).is_none());
+}
+
+#[test]
+fn refuses_member_access_in_expect() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield pick(a, b); }\ntest(\"same value\", () => { for (const v of many(10, 10)) { expect(v.prop).toBe(10); } });\n";
+    assert!(expand(source).is_none());
+}
+
+#[test]
+fn refuses_a_conditional_assertion_in_the_loop_body() {
+    let source = "import { expect, test } from \"vitest\";\nimport { pick } from \"../src/m\";\nfunction* many(a: number, b: number) { for (let i = 0; i < 3; i++) yield pick(a, b); }\ntest(\"same value\", () => { for (const v of many(10, 10)) { if (v) { expect(v).toBe(10); } } });\n";
+    assert!(expand(source).is_none());
+}
