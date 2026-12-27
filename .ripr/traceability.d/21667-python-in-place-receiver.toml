@@ -1,0 +1,25 @@
+# RIPR-SPEC-0028 and RIPR-SPEC-0201: a method called on an object built in place is reached by the tests that reach the calling function (#21667).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_an_object_built_where_its_method_is_called_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_an_in_place_object_of_an_undetermined_class_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_an_object_the_module_binds_once_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_module_object_that_may_be_another_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_function_called_by_a_method_run_on_a_built_object_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_method_that_does_not_run_the_function_then_no_edge_is_made",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/receiver_attribute_calls.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_reached_through_an_object_built_in_place_names_the_value_reference",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_the_built_objects_call_does_not_reach_stays_silent",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/transitive_reach.rs",
+]

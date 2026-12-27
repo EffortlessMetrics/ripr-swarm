@@ -977,6 +977,22 @@ scope. A module that names `setattr`, `delattr`, `vars`, `__setattr__`,
 `__delattr__`, `__dict__` or `__class__`, or whose bindings cannot be
 enumerated, yields no such edge.
 
+A method the function calls on an object it builds in place relates the same
+way (#21667): `return Parser().run(text)`. `Parser` is a class of the module
+under the conditions above, or a class name imported once, that no parameter,
+binding or nested scope of the function names again.
+So does a method called on an object the module binds once: `_p = Parser()` as
+a plain assignment of the module's own body, then `return _p.run(text)`. The
+name is bound nowhere else in the module, under no `global` declaration, and no
+parameter, binding or nested scope of the function names it again.
+A function owner that such a method calls in its own scope relates to the tests
+of the same callers: `parse` returns `Parser().run(text)`, and `run` calls
+`convert(text)`. The evidence names the method between them, and the relation
+stays the weak `helper_owner_call`. The method itself makes the call to the
+owner, or to functions of the module that lead to it; a method that gets there
+through `self.` is not followed for a call, nor is a second object built on the
+way.
+
 A method that makes the call is not taken as a caller, since a test's
 `x.method(...)` is matched on the method name alone. The call site is still
 known, so it counts as an unfollowed path for the call-variant and

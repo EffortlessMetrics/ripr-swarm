@@ -1019,6 +1019,67 @@ fn dispatch_table_read_by_a_reached_function_names_limitation() -> Result<(), St
     Ok(())
 }
 
+/// #21667: `parse` runs a method of an object it builds in place, and the
+/// method that holds `convert` as a value is that method or one it calls.
+const CONV_CLASS_SOURCE: &str = "from functools import partial
+
+
+def convert(x, scale):
+    return x * scale
+
+
+class Parser:
+    def run(self, x, scale):
+        return self.inner(x, scale)
+
+    def inner(self, x, scale):
+        fn = partial(convert, scale=scale)
+        return fn(x)
+
+    def spare(self):
+        return 0
+
+
+def parse(x, scale):
+    return Parser().run(x, scale)
+";
+const CONV_CLASS_TESTS: &str =
+    "from pkg.conv import parse\n\n\ndef test_parse():\n    assert parse(3, 2) == 6\n";
+
+#[test]
+fn a_method_reached_through_an_object_built_in_place_names_the_value_reference()
+-> Result<(), String> {
+    let line = "    return x * scale";
+    let finding = conv_finding(CONV_CLASS_SOURCE, CONV_CLASS_TESTS, line)?;
+    assert_value_reference_limitation(&finding, "Parser.inner");
+
+    let direct = CONV_CLASS_SOURCE.replace("Parser().run(", "Parser().inner(");
+    assert_ne!(direct, CONV_CLASS_SOURCE);
+    let finding = conv_finding(&direct, CONV_CLASS_TESTS, line)?;
+    assert_value_reference_limitation(&finding, "Parser.inner");
+    Ok(())
+}
+
+#[test]
+fn a_method_the_built_objects_call_does_not_reach_stays_silent() -> Result<(), String> {
+    let line = "    return x * scale";
+    for (written, replacement) in [
+        // The called method never calls the one that holds the value.
+        ("Parser().run(x, scale)", "Parser().spare()"),
+        ("return self.inner(x, scale)", "return x + scale"),
+        // The object is of another class.
+        (
+            "def parse(x, scale):\n    return Parser()",
+            "class Other:\n    def run(self, x, scale):\n        return x\n\n\ndef parse(x, scale):\n    return Other()",
+        ),
+    ] {
+        let source = CONV_CLASS_SOURCE.replace(written, replacement);
+        assert_ne!(source, CONV_CLASS_SOURCE, "the fixture edit must apply");
+        assert_silent(&conv_finding(&source, CONV_CLASS_TESTS, line)?);
+    }
+    Ok(())
+}
+
 #[test]
 fn value_reference_in_an_unreached_function_stays_silent() -> Result<(), String> {
     let finding = conv_finding(
