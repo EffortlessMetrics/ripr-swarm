@@ -10128,6 +10128,8 @@ pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
             '(' | '[' | '{' => depth += 1,
             ')' => {
                 if depth == 0 {
+                    #[cfg(test)]
+                    CLOSE_SEARCH_BYTES_READ.with(|bytes| bytes.set(bytes.get() + offset + 1));
                     return Some(offset);
                 }
                 depth -= 1;
@@ -10136,7 +10138,17 @@ pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
             _ => {}
         }
     }
+    #[cfg(test)]
+    CLOSE_SEARCH_BYTES_READ.with(|bytes| bytes.set(bytes.get() + inner.len()));
     None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes this thread's [`balanced_close_offset`] searches have read: up
+    /// to and including the close found, or the whole input when none is.
+    pub(super) static CLOSE_SEARCH_BYTES_READ: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Expected-side liveness for a witnessed boundary assertion (#4102).
@@ -11179,6 +11191,13 @@ pub(crate) fn strongest_family_matching_oracle(
                 (Some(payload), _)
                     if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                         && (!error_payload_credits(payload, error_facts)
+                            || (matched_object_misses_edit(payload, error_facts)
+                                && payload_is_owner_call(
+                                    &candidate.test.body_text,
+                                    assertion.observed_expression.as_deref(),
+                                    owner_name,
+                                    &owner_aliases,
+                                ))
                             || !payload_call_may_reach_owner(
                                 &candidate.test.body_text,
                                 assertion.observed_expression.as_deref(),
@@ -12421,6 +12440,26 @@ fn classify_resolved_owner_once(
             .as_ref()
             .map(|_| owner.source_start_line()),
     );
+    // #20319: only a `rejects.toMatchObject` payload asks which properties of
+    // the thrown error the edit moves.
+    let matches_rejected_object = context.single_line_replacement
+        && related_candidates.iter().any(|candidate| {
+            candidate.test.assertions.iter().any(|assertion| {
+                assertion.error_payload.as_ref().is_some_and(|payload| {
+                    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+                })
+            })
+        });
+    let error_facts = if matches_rejected_object {
+        error_facts.with_moved_error_keys(&owner.file, line, old_line_text, line_text, || {
+            crate::analysis::committed_source::read_source_bytes(workspace_root?, &owner.file)
+                .ok()
+                .flatten()
+                .and_then(super::decode_source_bytes)
+        })
+    } else {
+        error_facts
+    };
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(
@@ -14123,10 +14162,10 @@ fn classify_resolved_owner_once(
             candidate_observes_owner_call(candidate)
                 && candidate.test.assertions.iter().any(|assertion| {
                     matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
-                        && assertion
-                            .error_payload
-                            .as_ref()
-                            .is_some_and(|payload| error_payload_credits(payload, &error_facts))
+                        && assertion.error_payload.as_ref().is_some_and(|payload| {
+                            error_payload_credits(payload, &error_facts)
+                                && !matched_object_misses_edit(payload, &error_facts)
+                        })
                 })
         });
     if named_object_site.is_some() {

@@ -120,6 +120,9 @@ pub(crate) struct RepairTransaction {
     pub(crate) attempt_id: String,
     pub(crate) snapshot_id: String,
     pub(crate) canonical_id: String,
+    /// The id that reads exactly the prepared item (#20431): equal to
+    /// `canonical_id` unless several items share it.
+    pub(crate) item_address: String,
     pub(crate) root_identity: Option<String>,
     pub(crate) created_unix_ms: u64,
     /// The exact bounded packet document `ripr_prepare_repair` returned at
@@ -1080,7 +1083,7 @@ fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
         "test_goal": super::repair_card::prepared_test_goal(snapshot, item),
         "after_editing_tests": { "mcp": { "tool": "ripr_refresh", "arguments": recheck } },
         "close_out": {
-            "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": item.canonical_id } },
+            "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": item.address() } },
         },
     })
 }
@@ -1208,7 +1211,7 @@ fn refusal_next(
     next
 }
 
-fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
+fn cli_gap_repair_next(route: &GapRepairRoute, address: &str) -> Value {
     json!({
         "kind": "run_cli_repair",
         "reason": super::repair_admission::SEAM_NOT_FOUND,
@@ -1220,7 +1223,7 @@ fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
             "base": route.base,
             "phase": "before",
         },
-        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": route.gap_id } },
+        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": address } },
         "after_editing_tests": Value::Null,
     })
 }
@@ -1285,7 +1288,7 @@ fn item_seam_id(
     let Some(binding) = producers
         .bindings
         .iter()
-        .find(|binding| binding.item_canonical_id == item.canonical_id)
+        .find(|binding| binding.item_finding_id == item.finding_id)
     else {
         return Err(AttemptFailure::new(
             super::repair_card::CODE_SEAM_NOT_FOUND,
@@ -1386,7 +1389,7 @@ pub(super) fn verify_item_sources_unchanged(
     if let Some(binding) = producers
         .bindings
         .iter()
-        .find(|binding| binding.item_canonical_id == item.canonical_id)
+        .find(|binding| binding.item_finding_id == item.finding_id)
     {
         // Seam evidence paths are native already: passed unchanged.
         super::repair_card::verify_consumed_source_custody(
@@ -1538,7 +1541,7 @@ impl WorkspaceSession {
         canonical_id: &str,
     ) -> Option<&str> {
         self.repairs.values().find_map(|transaction| {
-            (transaction.snapshot_id == snapshot_id && transaction.canonical_id == canonical_id)
+            (transaction.snapshot_id == snapshot_id && transaction.item_address == canonical_id)
                 .then_some(transaction.attempt_id.as_str())
         })
     }
@@ -1563,7 +1566,7 @@ impl WorkspaceSession {
         let durable = match root {
             Some(root) => {
                 let snapshot = self.active_snapshot(requested)?;
-                let item = snapshot.require_item(canonical_id)?;
+                let item = snapshot.require_single_item(canonical_id)?;
                 let custody_notes = prepare_custody(Some(root), snapshot, item)?;
                 Some(DurableCheck {
                     snapshot_id: snapshot.snapshot_id.clone(),
@@ -1614,7 +1617,7 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<DurableLookup, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         let seam_id = if item.repair_readiness.ready {
             Some(item_seam_id(snapshot, item)?)
         } else {
@@ -1658,7 +1661,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": snapshot_id })));
         }
         // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         // #15240: the consumed-source custody check, read before readiness,
         // replay and creation on every route (see [`prepare_custody`]). A
         // store-aware prepare ran it off the session lock, for the snapshot
@@ -1679,12 +1682,12 @@ impl WorkspaceSession {
                 .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
                 .map(|(_, route)| route);
             let mut next = if let Some(route) = cli_gap_route {
-                cli_gap_repair_next(route)
+                cli_gap_repair_next(route, item.address())
             } else {
                 refusal_next(
                     reason,
                     item.class(),
-                    &item.canonical_id,
+                    item.address(),
                     item.stub_route.as_ref(),
                     item.stub_seam_id.as_deref(),
                     item.terminal_static_limit().as_ref(),
@@ -1801,7 +1804,7 @@ impl WorkspaceSession {
                     "the durable attempt's liveness is the CLI's own awaiting-at-current-HEAD reading, taken when this tool ran",
                 ],
                 "links": {
-                    "gap": format!("ripr://gap/{}", item.canonical_id),
+                    "gap": format!("ripr://gap/{}", item.address()),
                     "snapshot": format!("ripr://snapshot/{snapshot_id}"),
                     "repair_attempt": format!("ripr://repair-attempt/{existing_id}"),
                     "receipt": format!("ripr://receipt/{existing_id}"),
@@ -1813,7 +1816,7 @@ impl WorkspaceSession {
 
         // Ready: replay the identical transaction when one exists for this
         // snapshot, item, and root; otherwise create it once.
-        let attempt_id = session_attempt_id(&snapshot_id, &item.canonical_id, root_identity)?;
+        let attempt_id = session_attempt_id(&snapshot_id, item.address(), root_identity)?;
         if let Some(transaction) = self.repairs.get(&attempt_id) {
             return stale_marked_within_bound(transaction.packet.clone(), self);
         }
@@ -1831,6 +1834,7 @@ impl WorkspaceSession {
             attempt_id: attempt_id.clone(),
             snapshot_id: snapshot_id.clone(),
             canonical_id: item.canonical_id.clone(),
+            item_address: item.address().to_string(),
             root_identity: root_identity.map(str::to_string),
             created_unix_ms,
             packet: Value::Null,
@@ -1894,7 +1898,7 @@ impl WorkspaceSession {
                 .collect::<Vec<String>>(),
             "non_claims": NON_CLAIMS,
             "links": {
-                "gap": format!("ripr://gap/{}", item.canonical_id),
+                "gap": format!("ripr://gap/{}", item.address()),
                 "snapshot": format!("ripr://snapshot/{snapshot_id}"),
                 "repair_attempt": format!("ripr://repair-attempt/{attempt_id}"),
                 "receipt": format!("ripr://receipt/{attempt_id}"),
@@ -1969,10 +1973,15 @@ impl WorkspaceSession {
     /// snapshot, the one route that gives a fresh transaction. It claims
     /// nothing about whether the edit helped: that is the receipt's job.
     fn superseded_data(&self, transaction: &RepairTransaction, current: Option<&str>) -> Value {
-        let in_current = self
-            .last_good
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.item(&transaction.canonical_id).is_some());
+        // A source edit can renumber finding ids, so a shared-id address
+        // that no longer resolves falls back to the canonical id (#20431).
+        let target = self.last_good.as_ref().and_then(|snapshot| {
+            [&transaction.item_address, &transaction.canonical_id]
+                .into_iter()
+                .find(|id| snapshot.item(id).is_some())
+        });
+        let in_current = target.is_some();
+        let target = target.unwrap_or(&transaction.canonical_id);
         json!({
             "current_snapshot_id": current,
             "canonical_id": transaction.canonical_id,
@@ -1983,11 +1992,11 @@ impl WorkspaceSession {
                     "detail": "the session transaction is bound to the snapshot it was prepared against and a refresh replaced that snapshot. To judge a test edit, read the gap (close_out); prepare a fresh transaction only to start another repair",
                     "mcp": {
                         "tool": "ripr_prepare_repair",
-                        "arguments": { "canonical_id": transaction.canonical_id },
+                        "arguments": { "canonical_id": target },
                     },
                     "close_out": {
                         "tool": "ripr_get_gap",
-                        "arguments": { "canonical_id": transaction.canonical_id },
+                        "arguments": { "canonical_id": target },
                     },
                 })
             } else {

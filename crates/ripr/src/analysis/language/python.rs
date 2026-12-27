@@ -40,6 +40,7 @@ mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
 mod teardown;
 mod workspace_reach;
+mod wrapped_statement;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -315,6 +316,7 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
+mod chosen_return_lists;
 mod class_attr_pin;
 mod class_attr_reader;
 mod class_field_default;
@@ -1065,6 +1067,12 @@ struct PythonTest {
     /// and so never run (#19498). Named by the repair card and next step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     taken_exit: Option<oracles::taken_exit::TakenExit>,
+    /// The pytest configuration may turn a warning into a failure
+    /// (`filterwarnings = error`, `-W`), so an edit that only adds a
+    /// `SyntaxWarning` fails every test (#20843). Filled by the workspace
+    /// pass (`collection_config.rs`); `false` until then.
+    #[serde(skip)]
+    warning_may_fail: bool,
 }
 
 impl PythonTest {
@@ -2664,6 +2672,7 @@ impl PythonAdapter {
             .map(|test| (test.file.clone(), test.line))
             .collect();
         let mut findings: Vec<Finding> = Vec::new();
+        let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
@@ -2950,6 +2959,7 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
             for (added_index, added) in changed.added_lines.iter().enumerate() {
@@ -3117,7 +3127,7 @@ impl PythonAdapter {
                         .unwrap_or_default(),
                     removed_decorator: false,
                 };
-                if let Some(mut finding) = classify_change_with_value_origins(
+                if let Some(finding) = classify_change_with_value_origins(
                     &changed.path,
                     added.line,
                     &added.text,
@@ -3132,21 +3142,61 @@ impl PythonAdapter {
                     &mut value_origins,
                     Some(&mut related_memo),
                 ) {
-                    let original = finding.probe.clone();
-                    if let Some(normalized) = identity_context
-                        .as_ref()
-                        .and_then(|context| context.normalize_line(added.line, &added.text))
-                    {
-                        reidentify_python_finding(&mut finding, &normalized);
-                        value_origins.rebind_probe(&original, &finding.probe);
-                    }
-                    stamp_related_tests_changed_in_diff(
-                        &mut finding,
-                        &changed_test_files,
-                        &doctest_prompts,
-                    );
-                    publish_production_finding(&mut findings, finding);
+                    additions.push((finding, no_behavior));
                 }
+            }
+            // Physical candidate lines remain counted even when several of
+            // them describe one probe. Base deletions don't enter this count.
+            candidate_line_count += additions.len();
+            let Some(context) = identity_context.as_ref() else {
+                continue;
+            };
+            let statements = wrapped_statement::additions(
+                context,
+                &brackets,
+                &changed.added_lines,
+                &counterparts,
+            );
+            let mut rows = additions.into_iter();
+            while let Some((mut finding, no_behavior)) = rows.next() {
+                let line = finding.probe.location.line;
+                let original = finding.probe.clone();
+                if let Some(statement) = statements.get(&line)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                    && let Some(joined) = wrapped_statement::group(
+                        statement,
+                        owner,
+                        &finding,
+                        &mut rows,
+                        &value_origins,
+                        |text, origins| {
+                            classify_change_with_value_origins(
+                                &changed.path,
+                                line,
+                                text,
+                                None,
+                                &all_owners,
+                                &all_tests,
+                                no_behavior,
+                                Some(context.source),
+                                origins,
+                                Some(&mut related_memo),
+                            )
+                        },
+                    )
+                {
+                    finding = joined;
+                }
+                if let Some(normalized) = context.normalize(line, &finding.probe.expression) {
+                    reidentify_python_finding(&mut finding, &normalized);
+                    value_origins.rebind_probe(&original, &finding.probe);
+                }
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
+                publish_production_finding(&mut findings, finding);
             }
             classify::number_colliding_candidates(
                 &mut findings[file_start..],
@@ -3261,7 +3311,7 @@ impl PythonAdapter {
             findings,
             harness_projections: Vec::new(),
             changed_files: changed_count,
-            candidate_line_count: 0,
+            candidate_line_count,
             changed_files_by_language: Vec::new(),
             partial_scope: None,
             skipped_files,

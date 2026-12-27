@@ -1039,7 +1039,7 @@ fn observed_discriminator_values(
     // #17955: a call whose literal arguments take an earlier return never
     // evaluates the changed comparison, so it is no boundary row.
     let call_values =
-        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values);
+        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values, index);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -8025,6 +8025,9 @@ pub(super) fn rebound_scan(
     module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
 ) -> ReboundSites {
     let mut found = ReboundSites::default();
+    // #11613: a file whose text a stored scan holds is not parsed again, so
+    // a repeat check after an edit reads the edited files.
+    let reuse = super::owner_pin::stored_macro_scans(index);
     for (path, file) in index.files().iter() {
         if file
             .macro_candidates
@@ -8033,7 +8036,8 @@ pub(super) fn rebound_scan(
         {
             continue;
         }
-        for (_, site) in crate::analysis::syntax::trusted_macro_binding_sites(
+        for (_, site) in super::owner_pin::stored_macro_binding_sites(
+            reuse.as_deref(),
             &file.source,
             index.macro_scope_crates(),
             names,

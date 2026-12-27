@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0047"
 tests = [
-  "crates/ripr/src/bounded_input/tests.rs::repository_artifact_leaf_is_regular_file_matches_symlink_metadata",
-  "crates/ripr/src/bounded_input/tests.rs::repository_artifact_leaf_rejects_fifo_and_symlink_without_following",
+  "crates/ripr-contract/src/bounded_input/tests.rs::repository_artifact_leaf_is_regular_file_matches_symlink_metadata",
+  "crates/ripr-contract/src/bounded_input/tests.rs::repository_artifact_leaf_rejects_fifo_and_symlink_without_following",
   "crates/ripr/src/output/ci_summary/tests.rs::non_regular_summary_artifacts_do_not_block_render",
   "crates/ripr/src/output/ci_summary/jq/tests.rs::non_regular_artifact_reads_as_broken_without_blocking",
   "crates/ripr/src/output/report_packet_index/tests.rs::non_regular_declared_artifact_specs_fail_closed_without_blocking",
@@ -17,7 +17,7 @@ tests = [
   "crates/ripr/src/mcp/repair_freshness_tests.rs::durable_command_routes_refuse_fifo_packet_without_blocking",
 ]
 code = [
-  "crates/ripr/src/bounded_input.rs",
+  "crates/ripr-contract/src/bounded_input.rs",
   "crates/ripr/src/output/ci_summary.rs",
   "crates/ripr/src/output/ci_summary/gate_verdict.rs",
   "crates/ripr/src/output/ci_summary/jq.rs",
