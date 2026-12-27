@@ -45,8 +45,8 @@ use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-mod other_tests;
-pub(crate) use other_tests::{loads_modules_dynamically, module_loaded_by_other_tests};
+mod module_loads;
+pub(crate) use module_loads::{loads_modules_dynamically, module_loaded_by_other_tests};
 
 /// Most modules one import-closure walk reads before it stops and keeps the
 /// mock.

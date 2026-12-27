@@ -18,15 +18,12 @@ impl Drop for Workspace {
 
 fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
     let path = root.join(relative);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
-    }
+    let parent = path.parent().ok_or("a file needs a folder")?;
+    fs::create_dir_all(parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
     fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// A whole-file unified diff that replaces the lines `from` with `to` in
-/// `src/m.ts`.
+/// A whole-file diff that replaces the lines `from` with `to` in `src/m.ts`.
 fn diff(old: &str, from: &str, to: &str) -> Result<String, String> {
     let (before, after) = old
         .split_once(from)
