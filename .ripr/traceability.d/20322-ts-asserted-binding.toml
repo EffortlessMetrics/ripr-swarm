@@ -1,0 +1,27 @@
+# Registers the asserted-binding reading (#20322, #20323) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_asserted_binding.rs::an_expected_side_with_the_same_owner_call_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_asserted_binding.rs::an_expected_side_the_edit_does_not_move_keeps_its_credit",
+  "crates/ripr/tests/typescript_asserted_binding.rs::an_asserted_name_with_a_nearer_written_value_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_asserted_binding.rs::the_nearest_declaration_that_holds_the_result_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_expected_side_same_owner_call",
+  "fixtures/typescript_expected_side_literal_control",
+  "fixtures/typescript_asserted_name_redeclared",
+  "fixtures/typescript_asserted_name_inner_result_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/asserted_binding_guard.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_expected_side_same_owner_call",
+  "fixtures/typescript_expected_side_literal_control",
+  "fixtures/typescript_asserted_name_redeclared",
+  "fixtures/typescript_asserted_name_inner_result_control",
+]

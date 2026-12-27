@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_asserted_binding.rs|Command::new|1|typescript-preview|#20322: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare assertions bound to the owner's own result or to a nearer written value with controls that keep their credit; no shell, network, or user-repository mutation.
