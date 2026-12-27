@@ -1,0 +1,101 @@
+//! `assert f(x) is expect` when every parametrize row supplies `True`, `False`,
+//! or `None` (#21865).
+//!
+//! A literal `is True` / `is False` / `is None` already grades exact during
+//! extraction. A direct pytest parametrize argname whose recorded rows are all
+//! one of those singletons pins the same value once the body does not rebind it.
+
+use super::approx_band::parse_expression;
+use super::parametrize::PythonParametrizeCases;
+use super::sink_alignment::binds_by_walrus;
+use super::{PythonAssertion, PythonOracleShape};
+use crate::domain::{OracleKind, OracleStrength};
+use rustpython_parser::ast::{self, Expr, Stmt};
+
+/// Re-read weak `is <param>` identity assertions against settled parametrize rows.
+pub(super) fn credit_parametrized_singleton_identity(
+    assertions: &mut [PythonAssertion],
+    body: &[Stmt],
+    function_text: &str,
+    cases: Option<&PythonParametrizeCases>,
+    takes_value: impl Fn(&str) -> bool,
+) {
+    let Some(unbound) = cases.and_then(|cases| cases.clone().excluding_body_bindings(body)) else {
+        return;
+    };
+    if unbound.cases.is_empty() {
+        return;
+    }
+    for assertion in assertions {
+        if assertion.oracle_strength == OracleStrength::Strong {
+            continue;
+        }
+        if assertion.oracle_kind != OracleKind::RelationalCheck {
+            continue;
+        }
+        let Some(param) = parametrized_singleton_param(
+            &assertion.gate_text,
+            &unbound,
+            &takes_value,
+            function_text,
+        ) else {
+            continue;
+        };
+        if !unbound.cases.iter().all(|case| {
+            case.get(param.as_str())
+                .is_some_and(|value| is_singleton_argvalue_text(value))
+        }) {
+            continue;
+        }
+        assertion.oracle_kind = OracleKind::ExactValue;
+        assertion.oracle_strength = OracleStrength::Strong;
+        assertion.oracle_shape = PythonOracleShape::ExactAssertion;
+    }
+}
+
+fn parametrized_singleton_param(
+    gate_text: &str,
+    cases: &PythonParametrizeCases,
+    takes_value: &impl Fn(&str) -> bool,
+    function_text: &str,
+) -> Option<String> {
+    let expr_text = gate_text.strip_prefix("assert ")?.trim();
+    let Expr::Compare(compare) = parse_expression(expr_text)? else {
+        return None;
+    };
+    let ([ast::CmpOp::Is], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let param = match (compare.left.as_ref(), right) {
+        (Expr::Name(name), other) | (other, Expr::Name(name))
+            if !is_singleton_literal_expr(other) =>
+        {
+            name.id.as_str()
+        }
+        _ => return None,
+    };
+    if !cases.binds(param)
+        || !takes_value(param)
+        || binds_by_walrus(function_text, param)
+        || function_text.contains(":=")
+    {
+        return None;
+    }
+    Some(param.to_string())
+}
+
+fn is_singleton_literal_expr(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Bool(_) | ast::Constant::None,
+            ..
+        })
+    )
+}
+
+/// Source text of one argvalue, as stored by `parametrize.rs`.
+fn is_singleton_argvalue_text(text: &str) -> bool {
+    matches!(text.trim(), "True" | "False" | "None")
+}
