@@ -423,7 +423,6 @@ mod positional_only_marker;
 mod probe_shape;
 mod property_read;
 mod raised_local;
-mod raising_calls;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
@@ -3321,6 +3320,7 @@ mod parse_budget_limitation_tests;
 #[cfg(test)]
 mod property_assertion_tests;
 
+mod raising_calls;
 #[cfg(test)]
 mod raising_calls_tests;
 
