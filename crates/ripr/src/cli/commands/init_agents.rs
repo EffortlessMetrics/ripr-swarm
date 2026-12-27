@@ -101,10 +101,12 @@ impl AgentLanguages {
     /// languages `enabled` (the effective `[languages].enabled`) turns on.
     /// Nothing covered means Rust, the primary language.
     ///
-    /// The marker scan is shallow. When it finds no Rust but `ripr check` would
-    /// still analyze Rust ([`crate::domain::enablement_tip_keeps_rust`], for
-    /// example `crates/core/Cargo.toml` with no root manifest), Rust is added to
-    /// `found` when `[languages].enabled` names it (#21849). When it finds no Rust
+    /// The marker scan is shallow. When it finds no Rust but a nested Cargo
+    /// manifest still makes `ripr check` analyze Rust
+    /// ([`crate::domain::enablement_tip_nested_cargo`], for example
+    /// `crates/core/Cargo.toml` with no root manifest), Rust is added to `found`
+    /// when `[languages].enabled` names it (#21849). Stray `.rs` files without a
+    /// crate manifest do not count. When it finds no Rust
     /// and `enabled` does not name `rust`, the enabled preview languages count
     /// as found too, so a repository `ripr init` enabled from its deeper source
     /// (#20301) is not given the Rust instructions. That branch trusts the written
@@ -129,7 +131,7 @@ impl AgentLanguages {
     ) {
         if enabled.contains(&LanguageId::Rust)
             && !found.contains(&LanguageId::Rust)
-            && crate::domain::enablement_tip_keeps_rust(root)
+            && crate::domain::enablement_tip_nested_cargo(root)
         {
             found.insert(0, LanguageId::Rust);
         }

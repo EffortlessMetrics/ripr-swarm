@@ -565,6 +565,19 @@ fn detect_python_only_repo_stays_python_only() -> Result<(), String> {
 }
 
 #[test]
+fn detect_python_only_ignores_generated_rust_under_build() -> Result<(), String> {
+    let root = temp_root("python-build-rs")?;
+    std::fs::create_dir_all(root.join("build")).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    std::fs::write(root.join("build/bindings.rs"), "fn main() {}\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON, "build/*.rs must not restore Rust notes");
+    Ok(())
+}
+
+#[test]
 fn detect_rust_only_nested_crate_stays_rust() -> Result<(), String> {
     let root = temp_root("rust-nested")?;
     std::fs::create_dir_all(root.join("crates/core")).map_err(|err| err.to_string())?;
