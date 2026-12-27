@@ -1997,7 +1997,10 @@ values defined in RIPR-SPEC-0026:
   answer is last read, the test may only set up more patches, mocks, locals and
   functions from values that run no code, or stand in a patch's `with`,
   `pytest.raises`, `self.assertRaises` or `self.subTest()`: any other code may
-  skip the test on the patched name. What runs before the first patch is free.
+  skip the test on the patched name. `new_callable`, `**options`, an assertion
+  message that runs code and a dotted name that may be a property count as such
+  code. What runs before the first patch is free. Not read: the import a second
+  patch's string target causes, and a builtin the test file redefines.
   The substitution then cannot stand in for the owner. An owner that leaves
   its file keeps this limit, because code there may reach the patched name.
   Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,

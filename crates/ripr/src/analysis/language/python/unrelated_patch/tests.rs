@@ -121,7 +121,7 @@ fn patched(target: &str) -> String {
 fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
     let test = |value: &str, body: &str| {
         format!(
-            "from unittest.mock import patch\n\n\ndef test_tax(self, monkeypatch):\n    monkeypatch.setattr(subject, \"greet\", {value})\n{body}"
+            "import subject\nfrom unittest.mock import patch\n\n\ndef test_tax(self, monkeypatch):\n    monkeypatch.setattr(subject, \"greet\", {value})\n{body}"
         )
     };
     let call = "tax_for(10, \"x\")";
@@ -206,6 +206,36 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
             "    with patch(\"src.subject.Bad\", Exception):\n        with pytest.raises(subject.Bad):\n            {}\n",
         ),
         ("fake", "    assert {} == approx(30)\n"),
+        ("fake", "    assert {} == 30, need()\n"),
+        ("fake", "    f'{{}:{need()}}'\n    assert {} == 30\n"),
+        (
+            "fake",
+            "    patch(\"src.subject.other\", new_callable=need).start()\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    patch(\"src.subject.other\", None, None, None, None, need).start()\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    patch(\"src.subject.other\", **options).start()\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    with patch.object(self.ready, \"x\", 1):\n        assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    with patch.object(subject.guard.ready, \"x\", 1):\n        assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    with self.assertRaises(self.err):\n        {}\n",
+        ),
+        (
+            "fake",
+            "    def repr(v):\n        need()\n        return v\n    repr({})\n    assert {} == 30\n",
+        ),
         // Names that no longer mean what they say.
         (
             "fake",
@@ -234,7 +264,9 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
         assert!(!exempt(&source)?, "{source}");
     }
     for body in [
-        "    assert {} == 30, subject.greet()\n",
+        "    assert {} == 30, \"no\"\n",
+        "    got = {}\n    assert got == 30, f\"{got:>3}\"\n",
+        "    patch.object(subject.Rates, \"other\", new=1, create=True).start()\n    assert {} == 30\n",
         "    got = {}\n    assert got == 30 and got > 1\n",
         "    self.assertEqual({}, 30)\n",
         "    assert str({}).strip() == \"30\"\n",

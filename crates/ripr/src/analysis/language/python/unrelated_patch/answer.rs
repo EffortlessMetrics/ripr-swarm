@@ -12,8 +12,10 @@
 //! before the first patch, no patch can change.
 
 use super::own_file::{BUILTINS, VALUE_METHODS, every_expr, every_part};
-use super::{PythonOwner, PythonTest, expr_full_name, mock_kind};
-use rustpython_parser::ast::{Expr, ExprCall, ExprContext, Keyword, Stmt, WithItem};
+use super::{MockKind, PythonOwner, PythonTest, expr_full_name, mock_kind};
+use crate::analysis::language::python::PythonImport;
+use crate::analysis::language::python::module_constants::visit_statements;
+use rustpython_parser::ast::{Expr, ExprCall, ExprContext, Stmt, WithItem};
 use std::collections::BTreeSet;
 
 /// The checks of `unittest.TestCase` that compare values.
@@ -64,6 +66,18 @@ pub(super) fn read_alone(
             rebound.insert(name.id.to_string());
         }
     });
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::FunctionDef(node) => {
+            rebound.insert(node.name.to_string());
+        }
+        Stmt::AsyncFunctionDef(node) => {
+            rebound.insert(node.name.to_string());
+        }
+        Stmt::ClassDef(node) => {
+            rebound.insert(node.name.to_string());
+        }
+        _ => {}
+    });
     let body = match body {
         [Stmt::FunctionDef(test)] => &test.body,
         [Stmt::AsyncFunctionDef(test)] => &test.body,
@@ -71,6 +85,7 @@ pub(super) fn read_alone(
     };
     Answer {
         owner: &owner.name,
+        imports: &test.imports,
         patched: targets
             .iter()
             .filter_map(|target| target.rsplit('.').next())
@@ -89,6 +104,7 @@ pub(super) fn read_alone(
 
 struct Answer<'a> {
     owner: &'a str,
+    imports: &'a [PythonImport],
     patched: BTreeSet<&'a str>,
     /// Whether the file imports `approx` from pytest.
     approx: bool,
@@ -131,7 +147,7 @@ impl Answer<'_> {
         if held {
             return self.reads(stmt);
         }
-        self.steered |= self.patching && !quiet(stmt);
+        self.steered |= self.patching && !self.quiet(stmt);
         true
     }
 
@@ -139,8 +155,10 @@ impl Answer<'_> {
     fn reads(&mut self, stmt: &Stmt) -> bool {
         match stmt {
             Stmt::Expr(node) => self.plain(&node.value),
-            // The message is read only once the check has said no.
-            Stmt::Assert(node) => self.plain(&node.test),
+            // A message can skip the test once the check has said no.
+            Stmt::Assert(node) => {
+                self.plain(&node.test) && node.msg.as_deref().is_none_or(|msg| self.plain(msg))
+            }
             Stmt::Assign(node) => match node.targets.as_slice() {
                 [Expr::Name(target)] => self.keep(&target.id, &node.value),
                 _ => false,
@@ -219,7 +237,13 @@ impl Answer<'_> {
                 .flatten()
                 .all(|part| self.plain(part)),
             Expr::JoinedStr(node) => all(&node.values),
-            Expr::FormattedValue(node) => self.plain(&node.value),
+            Expr::FormattedValue(node) => {
+                self.plain(&node.value)
+                    && node
+                        .format_spec
+                        .as_deref()
+                        .is_none_or(|spec| self.plain(spec))
+            }
             Expr::Call(call) => {
                 self.plain_callee(&call.func)
                     && all(&call.args)
@@ -260,24 +284,126 @@ impl Answer<'_> {
         let Expr::Call(call) = expr else {
             return false;
         };
-        quiet_patch(call)
+        self.quiet_patch(call)
             || match (
                 expr_full_name(&call.func).as_deref(),
                 call.args.as_slice(),
                 call.keywords.as_slice(),
             ) {
                 (Some("pytest.raises" | "self.assertRaises"), [error], keywords) => {
-                    expr_full_name(error).is_some_and(|name| {
-                        name.rsplit('.')
-                            .next()
-                            .is_some_and(|last| !self.patched.contains(last))
-                    }) && keywords
-                        .iter()
-                        .all(|word| matches!(word.value, Expr::Constant(_)))
+                    self.names_attribute(error)
+                        && expr_full_name(error).is_some_and(|name| {
+                            name.rsplit('.')
+                                .next()
+                                .is_some_and(|last| !self.patched.contains(last))
+                        })
+                        && keywords
+                            .iter()
+                            .all(|word| matches!(word.value, Expr::Constant(_)))
                 }
                 (Some("self.subTest"), [], []) => true,
                 _ => false,
             }
+    }
+
+    /// Whether running `stmt` can neither end the test nor read a patched name.
+    fn quiet(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Pass(_) => true,
+            Stmt::Expr(node) => self.quiet_value(&node.value),
+            Stmt::Assign(node) => {
+                node.targets.iter().all(|target| match target {
+                    Expr::Name(_) => true,
+                    // What a mock answers when something calls it.
+                    Expr::Attribute(node) => {
+                        matches!(node.attr.as_str(), "return_value" | "side_effect")
+                            && matches!(node.value.as_ref(), Expr::Name(_))
+                    }
+                    _ => false,
+                }) && self.quiet_value(&node.value)
+            }
+            Stmt::FunctionDef(node) => {
+                let mut loud = !node.decorator_list.is_empty() || node.returns.is_some();
+                // The body runs only when something calls it.
+                let args = &node.args;
+                for arg in args
+                    .posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                {
+                    loud |= arg.def.annotation.is_some()
+                        || arg.default.as_deref().is_some_and(|value| !inert(value));
+                }
+                for arg in args.vararg.iter().chain(&args.kwarg) {
+                    loud |= arg.annotation.is_some();
+                }
+                !loud
+            }
+            _ => false,
+        }
+    }
+
+    /// A value that runs no code, a mock, or a patch made and started from such
+    /// values.
+    fn quiet_value(&self, expr: &Expr) -> bool {
+        let Expr::Call(call) = expr else {
+            return inert(expr);
+        };
+        if let Expr::Attribute(node) = call.func.as_ref()
+            && node.attr.as_str() == "start"
+            && call.args.is_empty()
+            && call.keywords.is_empty()
+        {
+            return matches!(node.value.as_ref(), Expr::Call(patch) if self.quiet_patch(patch));
+        }
+        self.quiet_patch(call) || quiet_mock(call)
+    }
+
+    /// A patch whose arguments run no code. `new_callable` and `**options` can
+    /// call what they are given.
+    fn quiet_patch(&self, call: &ExprCall) -> bool {
+        let most = match expr_full_name(&call.func).and_then(|name| mock_kind(&name)) {
+            Some(MockKind::StringTarget) => 2,
+            Some(MockKind::ObjectTarget | MockKind::SetAttr) => 3,
+            None => return false,
+        };
+        call.args.len() <= most
+            && call
+                .args
+                .iter()
+                .enumerate()
+                .all(|(at, arg)| quiet_argument(arg) || (at == 0 && self.names_attribute(arg)))
+            && call.keywords.iter().all(|word| match word.arg.as_deref() {
+                Some("new" | "return_value" | "side_effect") => quiet_argument(&word.value),
+                Some("autospec" | "create" | "raising") => {
+                    matches!(word.value, Expr::Constant(_))
+                }
+                _ => false,
+            })
+    }
+
+    /// A name, or a dotted name that reads modules only up to its last part:
+    /// `self.ready` and `guard.ready` may be properties.
+    fn names_attribute(&self, expr: &Expr) -> bool {
+        if matches!(expr, Expr::Name(_)) {
+            return true;
+        }
+        let Some(dotted) = expr_full_name(expr) else {
+            return false;
+        };
+        self.imports.iter().any(|import| {
+            import.source_module.is_empty()
+                && import.imported != "*"
+                && [&import.alias, &import.imported].into_iter().any(|module| {
+                    dotted.strip_prefix(module.as_str()).is_some_and(|rest| {
+                        rest.is_empty()
+                            || rest
+                                .strip_prefix('.')
+                                .is_some_and(|name| !name.contains('.'))
+                    })
+                })
+        })
     }
 }
 
@@ -291,81 +417,17 @@ fn patches(stmt: &Stmt) -> bool {
     patches
 }
 
-/// Whether running `stmt` can neither end the test nor read a patched name.
-fn quiet(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Pass(_) => true,
-        Stmt::Expr(node) => quiet_value(&node.value),
-        Stmt::Assign(node) => {
-            node.targets.iter().all(|target| match target {
-                Expr::Name(_) => true,
-                // What a mock answers when something calls it.
-                Expr::Attribute(node) => {
-                    matches!(node.attr.as_str(), "return_value" | "side_effect")
-                        && matches!(node.value.as_ref(), Expr::Name(_))
-                }
-                _ => false,
-            }) && quiet_value(&node.value)
-        }
-        Stmt::FunctionDef(node) => {
-            let mut loud = !node.decorator_list.is_empty() || node.returns.is_some();
-            // The body runs only when something calls it.
-            let args = &node.args;
-            for arg in args
-                .posonlyargs
-                .iter()
-                .chain(&args.args)
-                .chain(&args.kwonlyargs)
-            {
-                loud |= arg.def.annotation.is_some()
-                    || arg.default.as_deref().is_some_and(|value| !inert(value));
-            }
-            for arg in args.vararg.iter().chain(&args.kwarg) {
-                loud |= arg.annotation.is_some();
-            }
-            !loud
-        }
-        _ => false,
-    }
-}
-
-/// A value that runs no code, a mock, or a patch made and started from such
-/// values.
-fn quiet_value(expr: &Expr) -> bool {
-    let Expr::Call(call) = expr else {
-        return inert(expr);
-    };
-    if let Expr::Attribute(node) = call.func.as_ref()
-        && node.attr.as_str() == "start"
-        && call.args.is_empty()
-        && call.keywords.is_empty()
-    {
-        return matches!(node.value.as_ref(), Expr::Call(patch) if quiet_patch(patch));
-    }
-    quiet_patch(call) || quiet_mock(call)
-}
-
-fn quiet_patch(call: &ExprCall) -> bool {
-    expr_full_name(&call.func).is_some_and(|name| mock_kind(&name).is_some())
-        && call.args.iter().enumerate().all(|(at, arg)| {
-            // The object whose attribute is patched may be dotted.
-            quiet_argument(arg) || (at == 0 && expr_full_name(arg).is_some())
-        })
-        && quiet_keywords(&call.keywords)
-}
-
 fn quiet_mock(call: &ExprCall) -> bool {
     expr_full_name(&call.func).is_some_and(|name| {
         matches!(
             name.as_str(),
             "Mock" | "MagicMock" | "AsyncMock" | "mock.Mock" | "mock.MagicMock" | "mock.AsyncMock"
         )
-    }) && call.args.iter().all(quiet_argument)
-        && quiet_keywords(&call.keywords)
-}
-
-fn quiet_keywords(keywords: &[Keyword]) -> bool {
-    keywords.iter().all(|word| quiet_argument(&word.value))
+    }) && call.args.is_empty()
+        && call.keywords.iter().all(|word| {
+            matches!(word.arg.as_deref(), Some("return_value" | "side_effect"))
+                && quiet_argument(&word.value)
+        })
 }
 
 fn quiet_argument(expr: &Expr) -> bool {
