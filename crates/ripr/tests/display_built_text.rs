@@ -345,6 +345,22 @@ fn a_branch_that_may_print_the_text_keeps_it_open() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "a widened pattern above an arm that writes the same text",
+                shape: "use std::fmt;\npub enum Shape {\n    Num(u8),\n    Last,\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            Self::Num(OLD),\n            Self::Last => f.write_str(\"last\"),\n            _ => write!(f, \"no {}\", \"shape\"),\n        }\n    }\n}\n",
+                text: (
+                    "_) => f.write_str(\"no shape\"",
+                    "0) => f.write_str(\"zero\"",
+                ),
+                body: "let shape = Shape::Num(2);\n    assert_eq!(shape.to_string(), \"no shape\");",
+                ..ROW
+            },
+            Row {
+                name: "a constant that stands in for a variant this build leaves out",
+                shape: "use std::fmt;\n#[derive(PartialEq, Eq)]\npub enum Shape {\n    #[cfg(any())]\n    Empty,\n    Last,\n}\n#[cfg(not(any()))]\n#[allow(non_upper_case_globals)]\nimpl Shape {\n    pub const Empty: Shape = Shape::Last;\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match *self {\n            Shape::Last => write!(f, \"no {}\", \"shape\"),\n            Shape::Empty => f.write_str(\"OLD\"),\n        }\n    }\n}\n",
+                body: "let shape = Shape::Empty;\n    assert_eq!(shape.to_string(), \"no shape\");",
+                ..ROW
+            },
+            Row {
                 name: "a function whose variant is not spelled",
                 imports: "use demo::named;",
                 body: r#"assert_eq!(named().to_string(), "no shape");"#,

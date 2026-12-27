@@ -10,8 +10,8 @@ use super::names::{Builds, Declared, Namespace, Target, plain, segments, type_pa
 use super::raised::{DISPLAY, asking_module, called_function, implementing_type, plain_type};
 use crate::analysis::facts::TestSummary;
 use crate::analysis::rust_index::RustIndex;
-use ra_ap_syntax::ast;
-use ra_ap_syntax::ast::HasName;
+use ra_ap_syntax::ast::{HasAttrs, HasName};
+use ra_ap_syntax::{AstNode, ast};
 use std::path::Path;
 
 /// The value a test formats, without its `&`.
@@ -140,9 +140,15 @@ fn variant(owner: &Declared, name: &str) -> Option<Variant> {
     let ast::Item::Enum(item) = &owner.item else {
         return None;
     };
+    // Another item may answer for a variant that this build leaves out.
     let declared: Vec<String> = item
         .variant_list()?
         .variants()
+        .filter(|variant| {
+            !variant
+                .attrs()
+                .any(|attr| attr.syntax().text().to_string().contains("cfg"))
+        })
         .map(|variant| Some(plain(variant.name()?.text())))
         .collect::<Option<_>>()?;
     declared.iter().any(|own| own == name).then(|| Variant {

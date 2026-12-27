@@ -112,8 +112,19 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
     let (type_name, display) = impl_of_owner(&file, owner, &facts.source)?;
-    let new = writers(&base.new_text, base.new_first_line, &type_name)?;
-    let old = writers(&base.old_text, base.old_first_line, &type_name)?;
+    let mut new = writers(&base.new_text, base.new_first_line, &type_name)?;
+    let mut old = writers(&base.old_text, base.old_first_line, &type_name)?;
+    // With one line put back, an arm whose pattern the diff changed may leave the
+    // value to an arm below it.
+    if !new
+        .iter()
+        .map(|writer| &writer.path)
+        .eq(old.iter().map(|writer| &writer.path))
+    {
+        for writer in new.iter_mut().chain(&mut old) {
+            writer.taken_before.clear();
+        }
+    }
     let mut on_line = new.iter().filter(|writer| {
         writer
             .lines
@@ -316,7 +327,8 @@ struct Writer {
     /// The variants of the type that the outermost arm takes, when the body is a
     /// `match` on `self` and the arm's pattern names nothing else.
     takes: Option<Vec<String>>,
-    /// The variants that an earlier arm of that `match` always takes.
+    /// The variants that an earlier arm of that `match` always takes; empty when
+    /// the diff changes which value comes to which branch.
     taken_before: Vec<String>,
     /// The patterns and conditions that select it.
     path: String,
@@ -406,7 +418,7 @@ impl Writer {
     }
 }
 
-/// The variant a test spells, and all that its type declares.
+/// The variant a test spells, and all that its type declares in every build.
 #[derive(Clone)]
 struct Variant {
     name: String,
