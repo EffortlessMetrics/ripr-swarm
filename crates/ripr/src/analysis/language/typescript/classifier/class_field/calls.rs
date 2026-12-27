@@ -19,6 +19,11 @@ fn plain_package(root: &Path, owner: &Path, test: &Path) -> Option<()> {
             return None;
         }
         for dir in path.parent()?.ancestors() {
+            // Discovery walks the disk. A locally deleted runner config
+            // may still install a setup file in the committed version.
+            if crate::analysis::committed_source::snapshot_inputs_differ_in(root, dir) {
+                return None;
+            }
             if dir.as_os_str().is_empty() {
                 break;
             }
@@ -235,4 +240,21 @@ fn check(
         input: integer(input)?,
         expected: integer(expected)?,
     })
+}
+
+#[test]
+fn a_locally_deleted_runner_config_can_still_override_the_method() -> std::io::Result<()> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::write(root.join("package.json"), "{}")?;
+    let check = || plain_package(root, Path::new("src/m.ts"), Path::new("test/m.test.ts"));
+    assert_eq!(check(), Some(()));
+    let overlay =
+        CommittedSourceOverlay::from_entries(root, []).with_snapshot_inputs(&["vitest.config.ts"]);
+    assert_eq!(
+        with_overlay(Some(std::sync::Arc::new(overlay)), check),
+        None
+    );
+    Ok(())
 }

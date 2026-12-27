@@ -410,6 +410,7 @@ fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(
         assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
     }
     for (source, operand, receiver) in [
+        (APP.to_owned(), "this . max", "new App()"),
         (
             APP.replace("max = 10", "static max = 10")
                 .replace("  handle(", "  static handle("),
@@ -429,23 +430,25 @@ fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(
         ),
     ] {
         let source = source.replace("this.max", operand);
-        let test = format!("{IMPORTS}{AT}").replace("new App()", receiver);
-        let finding = predicate(&source, &test)?;
-        assert_eq!(
-            finding["classification"], "weakly_exposed",
-            "{source}: {finding}"
-        );
-        assert!(
-            finding["missing"][0]
-                .as_str()
-                .is_some_and(|text| text.contains(operand) && text.contains("cannot")),
-            "{finding}"
-        );
-        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
-        assert!(
-            !finding.to_string().contains("boundary_input_not_matched"),
-            "{finding}"
-        );
+        for case in [AT, BELOW] {
+            let test = format!("{IMPORTS}{case}").replace("new App()", receiver);
+            let finding = predicate(&source, &test)?;
+            assert_eq!(
+                finding["classification"], "weakly_exposed",
+                "{source}: {finding}"
+            );
+            assert!(
+                finding["missing"][0]
+                    .as_str()
+                    .is_some_and(|text| text.contains(operand) && text.contains("cannot")),
+                "{finding}"
+            );
+            assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+            assert!(
+                !finding.to_string().contains("boundary_input_not_matched"),
+                "{finding}"
+            );
+        }
     }
     Ok(())
 }

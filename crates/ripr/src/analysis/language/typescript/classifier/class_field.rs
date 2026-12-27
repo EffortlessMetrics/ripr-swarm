@@ -161,7 +161,7 @@ pub(super) fn assess<'a>(
     let Some(bound) = sources
         .get(&owner.file)
         .filter(|source| {
-            receiver == "this"
+            member.strip_prefix("this.") == Some(key)
                 && masked.is_none()
                 && text.trim().replacen(op, reverse, 1) == old.trim()
                 && source.len() as u64 <= bounded_read::MAX_WITNESS_SOURCE_BYTES
