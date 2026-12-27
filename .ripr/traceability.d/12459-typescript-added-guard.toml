@@ -9,7 +9,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/assertion_helper/tests.rs::a_destructured_or_imported_free_name_bound_again_is_refused",
 ]
 fixtures = [
-  "fixtures/typescript_added_string_guard_pinned",
+  "fixtures/typescript_string_prefix_guard_entered",
   "fixtures/typescript_added_string_guard_same_old_result",
 ]
 code = [
@@ -20,6 +20,6 @@ code = [
 [[extend]]
 id = "RIPR-SPEC-0108"
 fixtures = [
-  "fixtures/typescript_added_string_guard_pinned",
+  "fixtures/typescript_string_prefix_guard_entered",
   "fixtures/typescript_added_string_guard_same_old_result",
 ]

@@ -6529,7 +6529,7 @@ keys); do not take the next number.
   credited guards and 38 withheld ones, one owner and one test each. The
   withheld rows are tests that pass on both versions, fail on both, would pass
   with the guard deleted, or state no exact value;
-  `fixtures/typescript_added_string_guard_pinned` and
+  `fixtures/typescript_string_prefix_guard_entered` and
   `fixtures/typescript_added_string_guard_same_old_result` pin the rendered
   credited and withheld findings, both in the evidence-promotion-honesty
   corpus.

@@ -5,7 +5,7 @@ Spec: RIPR-SPEC-0108
 
 ## Given
 
-The `typescript_added_string_guard_pinned` edit, tested with an empty protocol.
+The guard of `typescript_string_prefix_guard_entered`, tested with an empty protocol.
 
 ## When
 

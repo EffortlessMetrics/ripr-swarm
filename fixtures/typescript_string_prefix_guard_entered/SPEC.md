@@ -1,6 +1,7 @@
 # Fixture: typescript_string_prefix_guard_entered
 
 Spec: RIPR-SPEC-0243
+Spec: RIPR-SPEC-0108
 
 Control for `typescript_string_prefix_guard_unentered` (#20152).
 
