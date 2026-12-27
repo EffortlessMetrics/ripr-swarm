@@ -518,13 +518,8 @@ fn hoisted_return<'e>(call: &'e CallExpression<'_>) -> Option<&'e Expression<'e>
         [Statement::ExpressionStatement(statement)] if arrow.expression => {
             Some(&statement.expression)
         }
-        _ => arrow.body.statements.iter().find_map(|statement| {
-            if let Statement::ReturnStatement(statement) = statement {
-                statement.argument.as_ref()
-            } else {
-                None
-            }
-        }),
+        [Statement::ReturnStatement(statement)] => statement.argument.as_ref(),
+        _ => None,
     }
 }
 
@@ -537,33 +532,48 @@ fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<S
             let Expression::ObjectExpression(object) = body.get_inner_expression() else {
                 return None;
             };
-            let mock_entries: Vec<_> = object
-                .properties
-                .iter()
-                .filter_map(|property| {
-                    let ObjectPropertyKind::ObjectProperty(property) = property else {
-                        return None;
-                    };
-                    let key = property.key.static_name()?;
-                    is_mock_factory(&property.value).then_some(key.into_owned())
-                })
-                .collect();
-            if mock_entries.len() != 1 {
-                return None;
+            let mut mock_key: Option<String> = None;
+            let mut seen_keys = Vec::new();
+            for property in &object.properties {
+                match property {
+                    ObjectPropertyKind::SpreadProperty(_) => return None,
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        if property.computed {
+                            return None;
+                        }
+                        let Some(key) = property.key.static_name() else {
+                            return None;
+                        };
+                        if seen_keys.iter().any(|seen| seen == &key) {
+                            return None;
+                        }
+                        seen_keys.push(key.clone());
+                        if is_mock_factory(&property.value) {
+                            if mock_key.is_some() {
+                                return None;
+                            }
+                            mock_key = Some(key.into_owned());
+                        }
+                    }
+                }
             }
-            let key = mock_entries[0].as_str();
+            let key = mock_key?;
+            let mut bound: Option<String> = None;
             for property in &pattern.properties {
                 if property.computed {
-                    continue;
+                    return None;
                 }
                 let BindingPattern::BindingIdentifier(local) = &property.value else {
                     continue;
                 };
-                if property.key.static_name().as_deref() == Some(key) {
-                    return Some(local.name.to_string());
+                if property.key.static_name().as_deref() == Some(key.as_str()) {
+                    if bound.is_some() {
+                        return None;
+                    }
+                    bound = Some(local.name.to_string());
                 }
             }
-            None
+            bound
         }
         _ => None,
     }
@@ -1247,3 +1257,6 @@ fn constructed_name<'e>(made: &'e NewExpression<'_>) -> Option<&'e str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

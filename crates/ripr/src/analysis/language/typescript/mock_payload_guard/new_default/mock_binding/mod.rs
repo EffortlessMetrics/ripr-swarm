@@ -56,6 +56,9 @@ fn binding_site_is_mock(masked: &str, at: usize, mock: &str) -> bool {
     let Some(property) = destructured_property_for_mock(&pattern, mock) else {
         return false;
     };
+    if !object_pattern_binds_mock_key_once(&pattern, property) {
+        return false;
+    }
     hoisted_object_mock_is_exclusive(hoisted_body, property)
 }
 
@@ -132,16 +135,34 @@ fn hoisted_object_mock_is_exclusive(hoisted_body: &str, property: &str) -> bool 
     let Some(inner) = hoisted_object_literal_inner(hoisted_body) else {
         return false;
     };
-    let mock_factories = inner.matches("vi.fn").count() + inner.matches("jest.fn").count();
-    if mock_factories != 1 {
+    let entries = top_level_commas(inner);
+    if entries.is_empty() {
         return false;
     }
+    let mut mock_factories = 0u32;
     let needle = format!("{property}:");
-    inner.split(',').any(|entry| {
+    let mut property_mock = false;
+    let mut seen_keys = Vec::new();
+    for entry in entries {
         let entry = entry.trim();
-        entry.starts_with(&needle)
-            && direct_mock_factory(entry.split_once(':').map_or(entry, |(_, v)| v).trim())
-    })
+        if entry.starts_with("...") || entry.starts_with('[') {
+            return false;
+        }
+        let Some((key, value)) = static_object_entry(entry) else {
+            return false;
+        };
+        if seen_keys.iter().any(|seen| seen == key) {
+            return false;
+        }
+        seen_keys.push(key.to_string());
+        if direct_mock_factory(value) {
+            mock_factories += 1;
+            if key == property && entry.starts_with(&needle) {
+                property_mock = true;
+            }
+        }
+    }
+    mock_factories == 1 && property_mock
 }
 
 fn hoisted_object_literal_inner(hoisted_body: &str) -> Option<&str> {
@@ -179,19 +200,129 @@ fn hoisted_callback_body(init: &str) -> Option<&str> {
         .trim_start();
     let close = paren_group_end(tail)?;
     let inside = tail[1..close].trim();
-    inside
+    let body = inside
         .strip_prefix("() =>")
         .or_else(|| inside.strip_prefix("function()"))
-        .or_else(|| inside.strip_prefix("function ()"))
-        .map(str::trim)
+        .or_else(|| inside.strip_prefix("function ()"))?
+        .trim();
+    if body.starts_with('{') {
+        let inner = braced_inner(body)?;
+        let statement = inner.trim();
+        let value = statement.strip_prefix("return")?;
+        Some(value.trim())
+    } else if top_level_statement_break(body) {
+        None
+    } else {
+        Some(body)
+    }
 }
 
 fn direct_mock_factory(text: &str) -> bool {
     let text = text.trim();
-    ["vi.fn", "jest.fn"].iter().any(|factory| {
-        text.strip_prefix(factory)
-            .is_some_and(|rest| rest.starts_with(['(', '<']))
-    })
+    for factory in ["vi.fn", "jest.fn"] {
+        let Some(rest) = text.strip_prefix(factory) else {
+            continue;
+        };
+        if !(rest.starts_with('(') || rest.starts_with('<')) {
+            continue;
+        }
+        let Some(consumed) = mock_factory_call_suffix(rest) else {
+            continue;
+        };
+        if rest[consumed..].trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn mock_factory_call_suffix(rest: &str) -> Option<usize> {
+    let mut index = 0;
+    if rest.starts_with('<') {
+        let close = rest.find('>')?;
+        index = close + 1;
+    }
+    if rest[index..].starts_with('(') {
+        let close = paren_group_end(&rest[index..])?;
+        return Some(index + close + 1);
+    }
+    None
+}
+
+fn static_object_entry(entry: &str) -> Option<(&str, &str)> {
+    if entry.starts_with("...") || entry.starts_with('[') {
+        return None;
+    }
+    let (key, value) = entry.split_once(':')?;
+    Some((key.trim(), value.trim()))
+}
+
+fn object_pattern_binds_mock_key_once(pattern: &str, key: &str) -> bool {
+    let Some(inner) = pattern
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    let mut matches = 0u32;
+    for part in inner.split(',') {
+        let part = part.trim();
+        if part == key {
+            matches += 1;
+            continue;
+        }
+        if let Some((property, _)) = part.split_once(':')
+            && property.trim() == key
+        {
+            matches += 1;
+        }
+    }
+    matches == 1
+}
+
+fn top_level_statement_break(text: &str) -> bool {
+    let mut depth_paren = 0u32;
+    let mut depth_brace = 0u32;
+    let mut depth_bracket = 0u32;
+    for ch in text.chars() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' if depth_paren > 0 => depth_paren -= 1,
+            '{' => depth_brace += 1,
+            '}' if depth_brace > 0 => depth_brace -= 1,
+            '[' => depth_bracket += 1,
+            ']' if depth_bracket > 0 => depth_bracket -= 1,
+            ';' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth_paren = 0u32;
+    let mut depth_brace = 0u32;
+    let mut depth_bracket = 0u32;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' if depth_paren > 0 => depth_paren -= 1,
+            '{' => depth_brace += 1,
+            '}' if depth_brace > 0 => depth_brace -= 1,
+            '[' => depth_bracket += 1,
+            ']' if depth_bracket > 0 => depth_bracket -= 1,
+            ',' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 => {
+                parts.push(text[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts
 }
 
 fn top_level_char(text: &str, ch: char) -> Option<usize> {

@@ -74,6 +74,62 @@ fn hoisted_non_fn_refused() {
 }
 
 #[test]
+#[test]
+fn hoisted_conditional_return_refused() {
+    let source = "const { m } = vi.hoisted(() => { if (true) return { m: vi.fn() }; return { m: vi.fn() }; });";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "m"
+    ));
+}
+
+#[test]
+fn mock_factory_prefix_with_and_refused() {
+    let source = "const m = vi.fn() && existing;";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "m"
+    ));
+}
+
+#[test]
+fn hoisted_spread_refused() {
+    let source = "const { m } = vi.hoisted(() => ({ ...o, m: vi.fn() }));";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "m"
+    ));
+}
+
+#[test]
+fn duplicate_destructure_alias_refused() {
+    let source = "const { m, m: record } = vi.hoisted(() => ({ m: vi.fn() }));";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "m"
+    ));
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "record"
+    ));
+}
+
+#[test]
+fn computed_hoisted_key_refused() {
+    let source = "const { m } = vi.hoisted(() => ({ [m]: vi.fn() }));";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "m"
+    ));
+}
+
+#[test]
 fn mention_inside_mock_factory_is_not_a_binding() {
     let source = "const { setPositionMock } = vi.hoisted(() => ({ setPositionMock: vi.fn() }));\nvi.mock('m', () => ({ fn() { this.setPosition = setPositionMock; } }));";
     assert!(is_file_mock_binding(

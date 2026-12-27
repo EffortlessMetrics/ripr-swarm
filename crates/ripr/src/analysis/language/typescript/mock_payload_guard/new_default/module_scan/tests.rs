@@ -1,0 +1,39 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+use super::ModuleScan;
+use std::path::Path;
+
+fn file_mocks(source: &str) -> Vec<String> {
+    ModuleScan::read(Path::new("mock.test.ts"), source, "method")
+        .map(|scan| scan.file_mocks)
+        .unwrap_or_default()
+}
+
+#[test]
+fn hoisted_destructure_registers_mock() {
+    let source = "const { m } = vi.hoisted(() => ({ m: vi.fn() }));";
+    assert_eq!(file_mocks(source), ["m"]);
+}
+
+#[test]
+fn hoisted_block_with_conditional_return_ignored() {
+    let source = "const { m } = vi.hoisted(() => { if (true) return { m: vi.fn() }; return { m: vi.fn() }; });";
+    assert!(file_mocks(source).is_empty());
+}
+
+#[test]
+fn hoisted_object_spread_ignored() {
+    let source = "const { m } = vi.hoisted(() => ({ ...o, m: vi.fn() }));";
+    assert!(file_mocks(source).is_empty());
+}
+
+#[test]
+fn hoisted_duplicate_destructure_key_ignored() {
+    let source = "const { m, m: alias } = vi.hoisted(() => ({ m: vi.fn() }));";
+    assert!(file_mocks(source).is_empty());
+}
+
+#[test]
+fn let_mock_not_registered() {
+    let source = "let m = vi.fn();";
+    assert!(file_mocks(source).is_empty());
+}
