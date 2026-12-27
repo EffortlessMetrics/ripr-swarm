@@ -742,8 +742,8 @@ impl<'a> Session<'a> {
                 (&made, &variant.probe, originals.first())
                 && row["verdict"] == NO_DIFFERENCE
             {
-                std::fs::write(path, probe).map_err(io(path))?;
-                made = self.build(&[]).map(|(built, _)| {
+                let written = std::fs::write(path, probe).map_err(io(path));
+                made = written.and_then(|()| self.build(&[])).map(|(built, _)| {
                     if built.success() {
                         row["verdict"] = json!("not_in_this_build");
                     } else if crate::coverage::diagnostics(&built.stdout).contains(variant::UNKNOWN)

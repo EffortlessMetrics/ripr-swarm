@@ -64,7 +64,10 @@ pub fn from_messages(stream: &str, root: &Path) -> Result<Vec<Product>, String> 
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter(|path| path.ends_with(".so"))
+                .filter(|path| {
+                    let extension = Path::new(path).extension();
+                    extension.is_some_and(|e| e == "so" || e == "dylib" || e == "dll")
+                })
                 .collect(),
         };
         let dir = manifest.parent().unwrap_or(root).to_path_buf();

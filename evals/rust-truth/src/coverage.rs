@@ -18,6 +18,8 @@ pub fn counts(lcov: &str, root: &Path) -> Vec<((String, usize), bool)> {
         } else if let Some((line, count)) = line.strip_prefix("DA:").and_then(|d| d.split_once(','))
             && let Ok(line) = line.parse()
         {
+            // A checksum may follow the count.
+            let count = count.split(',').next().unwrap_or(count);
             counts.push(((file.clone(), line), count != "0"));
         }
     }
@@ -79,7 +81,7 @@ mod tests {
 
     #[test]
     fn a_line_without_code_is_absent_and_an_unrun_one_is_false() {
-        let lcov = "SF:/r/src/a.rs\nDA:1,0\nDA:3,7\nend_of_record\n";
+        let lcov = "SF:/r/src/a.rs\nDA:1,0,abc\nDA:3,7\nend_of_record\n";
         let at = |line| ("src/a.rs".to_string(), line);
         let want = vec![(at(1), false), (at(3), true)];
         assert_eq!(counts(lcov, Path::new("/r")), want);
