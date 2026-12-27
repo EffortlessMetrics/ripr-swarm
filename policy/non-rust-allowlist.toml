@@ -1077,6 +1077,15 @@ reason = "Sample JSON packets proving portable verification schemas are executab
 covered_by = ["cargo xtask check-verification-contracts"]
 
 [[allow]]
+glob = "crates/ripr/src/analysis/language/go/facts/*.go"
+kind = "go_facts_helper"
+owner = "analysis/go"
+surface = "rust"
+classification = "production"
+reason = "Go source of the helper that ripr embeds and builds with the user's own Go toolchain; only the Go standard library can type-check Go code (ADR 0030). Its behavior is tested by the `analysis::language::go` library tests in a lang-go build."
+covered_by = ["cargo check -p ripr --features lang-go", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/src/app/kani_import/fixtures/*.json"
 kind = "kani_import_contract_fixture"
 owner = "verification/kani-import"

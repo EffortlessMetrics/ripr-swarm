@@ -81,10 +81,10 @@ fork is permitted.
 Additive optional fields:
 
 - `language`: one of `rust`, `typescript`, `javascript`, `python`, `perl`
-  for adapters that exist today. `julia` and `go` are future values reserved
-  by their proposed per-language specs (RIPR-SPEC-0405, RIPR-SPEC-0414);
-  no adapter emits them yet, and `languages.enabled` rejects them as
-  unknown until the corresponding adapter lands. Omitted when unknown.
+  for adapters in every build, and `go` in builds with the `lang-go` feature
+  (RIPR-SPEC-0414). `julia` is a future value reserved by its proposed spec
+  (RIPR-SPEC-0405); no adapter emits it yet, and `languages.enabled` rejects
+  it as unknown until the adapter lands. Omitted when unknown.
 - `language_status`: `stable` or `preview`. Omitted when `rust`.
 - `probe.owner`: stable owner identifier when a preview adapter can map the
   changed line to an owner. Per-language specs define the identifier shape.
@@ -153,11 +153,10 @@ Routing rules:
   opt-in) once that adapter lands with a `lang-julia` feature (see
   RIPR-SPEC-0405). Until then `.jl` stays an unanalyzed source language
   with a typed limitation, and `languages.enabled` rejects `julia`.
-- Future, not yet routed: `*.go` will route to a Go adapter (preview,
-  opt-in) once that adapter lands with a `lang-go` feature; `*_test.go`
-  will be test source (see RIPR-SPEC-0414). Until the adapter lands `.go`
-  stays an unanalyzed source language with a typed limitation, and
-  `languages.enabled` rejects `go`.
+- `*.go` routes to the Go adapter (preview, opt-in) only in builds with the
+  `lang-go` feature; `*_test.go` is test source (see RIPR-SPEC-0414). In every
+  other build `.go` stays an unanalyzed source language with a typed
+  limitation.
 - Perl fact-packet preview is a producer/consumer path, not a live Perl parser
   route in this contract slice. A configured Perl language value must fail
   closed unless the binary was built with `lang-perl`, and `ripr check` must not

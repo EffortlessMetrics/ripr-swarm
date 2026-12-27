@@ -30,6 +30,9 @@ pub fn route(path: &Path) -> Option<LanguageId> {
         _ if is_ts_js_source_extension(ext) => Some(LanguageId::TypeScript),
         "py" => Some(LanguageId::Python),
         "pm" | "pl" | "t" | "psgi" => Some(LanguageId::Perl),
+        // Without its adapter, Go stays with the source languages ripr does
+        // not analyze (RIPR-SPEC-0414).
+        "go" if LanguageId::Go.is_available() => Some(LanguageId::Go),
         _ => None,
     }
 }

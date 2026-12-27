@@ -182,11 +182,18 @@ const PERL_LIMIT: &str = "requires a ripr build with Cargo feature lang-perl plu
 const PERL_REPAIR_LIMIT: &str =
     "blocked on real-repository producer proof and real Perl repository receipts";
 
+const GO_LIMIT: &str = "requires a ripr build with Cargo feature lang-go plus an installed Go toolchain; default builds report changed Go files as not analyzed; interface, reflection, goroutine and foreign calls that cannot be resolved stay static_unknown";
+const GO_REPO_LIMIT: &str =
+    "go_diff_first: repo mode reports Go as partial and emits no Go findings";
+const GO_REPAIR_LIMIT: &str =
+    "Go findings name a test and a missing case but carry no repair packet";
+
 const SPEC_RUST: &[&str] = &["RIPR-SPEC-0001", "RIPR-SPEC-0117", "RIPR-SPEC-0197"];
 const SPEC_RUST_REPAIR: &[&str] = &["RIPR-SPEC-0001", "RIPR-SPEC-0057"];
 const SPEC_PYTHON: &[&str] = &["RIPR-SPEC-0026", "RIPR-SPEC-0028"];
 const SPEC_TS: &[&str] = &["RIPR-SPEC-0026", "RIPR-SPEC-0027"];
 const SPEC_PERL: &[&str] = &["RIPR-SPEC-0026", "RIPR-SPEC-0064"];
+const SPEC_GO: &[&str] = &["RIPR-SPEC-0026", "RIPR-SPEC-0414"];
 
 macro_rules! cell {
     ($language:expr, $framework:expr, $mode:expr, $family:expr, $state:expr, $tier:expr, $limit:expr, $proof:expr $(,)?) => {
@@ -368,6 +375,36 @@ pub const CAPABILITY_CELLS: &[CapabilityCell] = &[
         Preview,
         Some(PERL_REPAIR_LIMIT),
         SPEC_PERL,
+    ),
+    cell!(
+        LanguageId::Go,
+        FRAMEWORK_ANY,
+        Diff,
+        StaticFacts,
+        NotProven,
+        Preview,
+        Some(GO_LIMIT),
+        SPEC_GO,
+    ),
+    cell!(
+        LanguageId::Go,
+        FRAMEWORK_ANY,
+        Repo,
+        StaticFacts,
+        NotProven,
+        Preview,
+        Some(GO_REPO_LIMIT),
+        SPEC_GO,
+    ),
+    cell!(
+        LanguageId::Go,
+        FRAMEWORK_ANY,
+        Diff,
+        RepairRouting,
+        NotProven,
+        Preview,
+        Some(GO_REPAIR_LIMIT),
+        SPEC_GO,
     ),
 ];
 

@@ -71,16 +71,19 @@ pub enum LanguageId {
     Python,
     /// Perl, a preview adapter.
     Perl,
+    /// Go, a preview adapter that reads facts through the installed Go toolchain.
+    Go,
 }
 
 impl LanguageId {
     /// Every language id, in declaration order.
-    pub const ALL: [LanguageId; 5] = [
+    pub const ALL: [LanguageId; 6] = [
         LanguageId::Rust,
         LanguageId::TypeScript,
         LanguageId::JavaScript,
         LanguageId::Python,
         LanguageId::Perl,
+        LanguageId::Go,
     ];
 
     /// Human-facing language name for prose (`TypeScript`, `JavaScript`),
@@ -92,6 +95,7 @@ impl LanguageId {
             LanguageId::JavaScript => "JavaScript",
             LanguageId::Python => "Python",
             LanguageId::Perl => "Perl",
+            LanguageId::Go => "Go",
         }
     }
 
@@ -112,6 +116,7 @@ impl LanguageId {
             LanguageId::JavaScript => "javascript",
             LanguageId::Python => "python",
             LanguageId::Perl => "perl",
+            LanguageId::Go => "go",
         }
     }
 
@@ -123,6 +128,7 @@ impl LanguageId {
             "javascript" => Some(LanguageId::JavaScript),
             "python" => Some(LanguageId::Python),
             "perl" => Some(LanguageId::Perl),
+            "go" => Some(LanguageId::Go),
             _ => None,
         }
     }
@@ -140,6 +146,7 @@ impl LanguageId {
             LanguageId::JavaScript => cfg!(feature = "lang-typescript"),
             LanguageId::Python => cfg!(feature = "lang-python"),
             LanguageId::Perl => cfg!(feature = "lang-perl"),
+            LanguageId::Go => cfg!(feature = "lang-go"),
         }
     }
 
@@ -151,6 +158,7 @@ impl LanguageId {
             LanguageId::JavaScript => "lang-typescript",
             LanguageId::Python => "lang-python",
             LanguageId::Perl => "lang-perl",
+            LanguageId::Go => "lang-go",
         }
     }
 
@@ -215,6 +223,10 @@ impl LanguageId {
                 "Perl also needs a fact packet: {}",
                 perl_fact_packet_guidance()
             )),
+            LanguageId::Go => Some(
+                "Go also needs the Go toolchain (1.22 or newer) on PATH; ripr builds a small analyzer with it and never downloads modules or runs your tests"
+                    .to_string(),
+            ),
             _ => None,
         }
     }

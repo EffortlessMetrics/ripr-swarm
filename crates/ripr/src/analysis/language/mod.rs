@@ -23,6 +23,8 @@
 pub(crate) mod adapter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;
+#[cfg(feature = "lang-go")]
+mod go;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
@@ -55,6 +57,8 @@ pub(crate) use adapter::{
 };
 #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
+#[cfg(feature = "lang-go")]
+pub(crate) use go::{GO_FACTS_FAILURE_REASON_PREFIX, GoAdapter};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{

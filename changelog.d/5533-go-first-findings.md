@@ -1,0 +1,2 @@
+<!-- section: Added -->
+- Builds with the non-default `lang-go` feature can check Go diffs. For each changed place, `ripr check` says whether an assertion in the existing tests would fail if the old behavior came back. It leads with at most two gaps, each with the missing input or unchecked result and a test to extend. Go must be installed; nothing is downloaded and no repository code runs. Default builds still report Go files as not analyzed (#5533).

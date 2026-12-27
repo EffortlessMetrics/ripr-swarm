@@ -729,6 +729,13 @@ pub(crate) fn render_human_triage(
                     Some(finding) if finding.class == ExposureClass::Exposed => {
                         out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
                     }
+                    // Go never takes a repair packet; the Next step and the
+                    // verify command below are all a developer needs.
+                    Some(finding) if finding.language == Some(LanguageId::Go) => {
+                        out.push_str(
+                            "  Safe next action: Go evidence is advisory; follow the Next step below, run the verify command, then rerun `ripr check`\n",
+                        );
+                    }
                     // #20451: when the classifier also stopped on another
                     // blocker (reach only through same-module callers, an
                     // unresolved path), that blocker decides the verdict, and

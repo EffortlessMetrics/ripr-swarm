@@ -27,6 +27,7 @@ const ROUTED_LANGUAGE_ORDER: &[LanguageId] = &[
     LanguageId::JavaScript,
     LanguageId::Python,
     LanguageId::Perl,
+    LanguageId::Go,
 ];
 
 /// Remedy when Rust files exist but Rust is not enabled (#5205). Shared by

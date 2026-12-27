@@ -1705,6 +1705,25 @@ instead of publishing phantom preview diagnostics.
 | --- | --- | --- | --- |
 | `resolve_tsconfig_paths` | boolean | `true` | Resolve TypeScript path aliases from `tsconfig.json` or `jsconfig.json` during owner-to-test discovery; set `false` to leave aliased imports unresolved (they then stay `no_static_path` with the `typescript_path_alias_unresolved` disclosure). Imports of an in-workspace package by its own name (`@scope/pkg/sub`) resolve through that package's `package.json` without this setting. |
 
+### Go
+
+Go has no table of its own. It needs a ripr binary built with Cargo feature
+`lang-go` (default builds report Go files as not analyzed) and Go 1.22 or newer
+on `PATH`:
+
+```toml
+[languages]
+enabled = ["go"]
+```
+
+`ripr check` then builds a small helper with your own `go`, reads the changed
+modules and prints at most two gaps, each naming a test and the missing input or
+check. Everything it could not decide is counted in one more finding. It runs no
+code from your repository and downloads nothing, so run `go mod download` first
+if dependencies are missing. cgo, `GOFLAGS` and custom build tags are not used.
+Repo mode has no Go findings. The findings are advisory and carry no repair
+packet.
+
 ### `[perl]`
 
 Perl is a fact-packet consumer. It does not parse `.pm`, `.pl`, `.t`, or `.psgi`

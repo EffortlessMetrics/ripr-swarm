@@ -6,7 +6,7 @@ fn all_is_a_gap_free_ordinal_sequence() {
     // Catches duplicates, gaps and a stale `ALL`. It cannot enumerate the
     // enum: a variant added to the match but to neither `COUNT` nor `ALL`
     // is not detected, only forced to be classified here.
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
     fn ordinal(language: LanguageId) -> usize {
         match language {
             LanguageId::Rust => 0,
@@ -14,6 +14,7 @@ fn all_is_a_gap_free_ordinal_sequence() {
             LanguageId::JavaScript => 2,
             LanguageId::Python => 3,
             LanguageId::Perl => 4,
+            LanguageId::Go => 5,
         }
     }
     let ordinals: Vec<usize> = LanguageId::ALL.iter().copied().map(ordinal).collect();

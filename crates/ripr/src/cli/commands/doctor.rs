@@ -1714,9 +1714,11 @@ fn enable_before_first_command_line(
 fn language_status(id: LanguageId) -> LanguageStatus {
     match id {
         LanguageId::Rust => LanguageStatus::Stable,
-        LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl => {
-            LanguageStatus::Preview
-        }
+        LanguageId::TypeScript
+        | LanguageId::JavaScript
+        | LanguageId::Python
+        | LanguageId::Perl
+        | LanguageId::Go => LanguageStatus::Preview,
     }
 }
 
@@ -2571,6 +2573,14 @@ fn detect_test_surfaces(
                         format!("{lang}: test framework not detected"),
                     )),
                 }
+            }
+            LanguageId::Go => {
+                let framework = root.join("go.mod").exists().then_some("go test");
+                surfaces.push(surface(
+                    "go",
+                    framework,
+                    format!("go: {}", framework.unwrap_or("no go.mod at the root")),
+                ));
             }
             LanguageId::Perl => {
                 // Phase D PR 2 (#1408): upgraded Perl doctor diagnostics.

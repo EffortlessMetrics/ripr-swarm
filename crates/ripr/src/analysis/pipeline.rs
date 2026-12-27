@@ -47,7 +47,11 @@ use std::path::PathBuf;
 fn is_preview_language(language: LanguageId) -> bool {
     matches!(
         language,
-        LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl
+        LanguageId::TypeScript
+            | LanguageId::JavaScript
+            | LanguageId::Python
+            | LanguageId::Perl
+            | LanguageId::Go
     )
 }
 
@@ -2077,6 +2081,9 @@ fn run_pipeline_for_diff_text_with_language_config(
             LanguageId::Perl => contain_adapter_panic(options, *language, || {
                 analyze_perl_diff(options, oracle_policy, preview_changed_files)
             }),
+            LanguageId::Go => contain_adapter_panic(options, *language, || {
+                analyze_go_diff(options, oracle_policy, preview_changed_files)
+            }),
             LanguageId::Rust => {
                 continue;
             }
@@ -3142,6 +3149,9 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
             LanguageId::Perl => contain_adapter_panic(options, *language, || {
                 analyze_perl_repo(options, oracle_policy)
             }),
+            LanguageId::Go => contain_adapter_panic(options, *language, || {
+                analyze_go_repo(options, oracle_policy)
+            }),
             LanguageId::Rust => {
                 continue;
             }
@@ -3404,6 +3414,7 @@ const PREVIEW_LANGUAGE_ORDER: &[LanguageId] = &[
     LanguageId::JavaScript,
     LanguageId::Python,
     LanguageId::Perl,
+    LanguageId::Go,
 ];
 
 /// Build preview-language advisories by routing a stream of paths, regardless
@@ -3556,7 +3567,7 @@ fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> 
             crate::config::is_detectable_generated_typescript_path(path)
         }
         LanguageId::Python => crate::config::is_detectable_generated_python_path(path),
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Go => false,
     }
 }
 
@@ -3564,9 +3575,11 @@ fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> 
 fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> bool {
     match language {
         LanguageId::Python => crate::config::is_detectable_generated_python_path(path),
-        LanguageId::Rust | LanguageId::Perl | LanguageId::TypeScript | LanguageId::JavaScript => {
-            false
-        }
+        LanguageId::Rust
+        | LanguageId::Perl
+        | LanguageId::Go
+        | LanguageId::TypeScript
+        | LanguageId::JavaScript => false,
     }
 }
 
@@ -3586,7 +3599,7 @@ fn preview_skip_configured_pattern(
                 path,
             )
         }
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Go => false,
     }
 }
 
@@ -3822,7 +3835,7 @@ fn is_excluded_from_preview_analysis(
                         path,
                     ))
         }
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Go => false,
     }
 }
 
@@ -3896,7 +3909,7 @@ pub(crate) fn is_excluded_from_diff_and_workspace_index(
         LanguageId::TypeScript | LanguageId::JavaScript => {
             is_excluded_from_typescript_workspace_index(path, language_config)
         }
-        LanguageId::Python | LanguageId::Rust | LanguageId::Perl => {
+        LanguageId::Python | LanguageId::Rust | LanguageId::Perl | LanguageId::Go => {
             is_excluded_from_preview_analysis(language, path, language_config)
         }
     }
@@ -4021,6 +4034,11 @@ fn adapter_run_status_for_err(reason: &str) -> LanguageRunStatus {
     if reason.starts_with(super::language::PERL_PRODUCER_FAILURE_REASON_PREFIX) {
         return LanguageRunStatus::Failed;
     }
+    // The Go toolchain ran and did not finish, which is not a missing one.
+    #[cfg(feature = "lang-go")]
+    if reason.starts_with(super::language::GO_FACTS_FAILURE_REASON_PREFIX) {
+        return LanguageRunStatus::Failed;
+    }
     // #11132: a contained adapter panic is a failed run, not an absent one.
     if reason.starts_with(ADAPTER_PANIC_REASON_PREFIX) {
         return LanguageRunStatus::Failed;
@@ -4066,10 +4084,45 @@ fn analyze_perl_repo(
     unavailable_language(LanguageId::Perl)
 }
 
+#[cfg(feature = "lang-go")]
+fn analyze_go_diff(
+    options: &AnalysisOptions,
+    oracle_policy: &OraclePolicy,
+    changed_files: &[diff::ChangedFile],
+) -> Result<LanguageDiffResult, String> {
+    super::language::GoAdapter.analyze_diff(options, oracle_policy, changed_files)
+}
+
+#[cfg(not(feature = "lang-go"))]
+fn analyze_go_diff(
+    _options: &AnalysisOptions,
+    _oracle_policy: &OraclePolicy,
+    _changed_files: &[diff::ChangedFile],
+) -> Result<LanguageDiffResult, String> {
+    unavailable_language(LanguageId::Go)
+}
+
+#[cfg(feature = "lang-go")]
+fn analyze_go_repo(
+    options: &AnalysisOptions,
+    oracle_policy: &OraclePolicy,
+) -> Result<LanguageRepoResult, String> {
+    super::language::GoAdapter.analyze_repo(options, oracle_policy)
+}
+
+#[cfg(not(feature = "lang-go"))]
+fn analyze_go_repo(
+    _options: &AnalysisOptions,
+    _oracle_policy: &OraclePolicy,
+) -> Result<LanguageRepoResult, String> {
+    unavailable_language(LanguageId::Go)
+}
+
 #[cfg(any(
     not(feature = "lang-typescript"),
     not(feature = "lang-python"),
-    not(feature = "lang-perl")
+    not(feature = "lang-perl"),
+    not(feature = "lang-go")
 ))]
 fn unavailable_language<T>(language: LanguageId) -> Result<T, String> {
     Err(format!(

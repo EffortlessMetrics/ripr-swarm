@@ -248,6 +248,7 @@ fn available_languages() -> Vec<&'static str> {
         crate::domain::LanguageId::TypeScript,
         crate::domain::LanguageId::JavaScript,
         crate::domain::LanguageId::Perl,
+        crate::domain::LanguageId::Go,
     ]
     .into_iter()
     .filter(|language| language.is_available())

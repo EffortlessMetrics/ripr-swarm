@@ -1067,7 +1067,7 @@ fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
                     && !is_typescript_non_product_path(&path)
                     && !dirs().any(is_typescript_excluded_dir_everywhere);
             }
-            LanguageId::Rust | LanguageId::Perl => {}
+            LanguageId::Rust | LanguageId::Perl | LanguageId::Go => {}
         }
     }
     let mut present = Vec::new();
@@ -1935,14 +1935,15 @@ fn parse_languages_enabled(
             "javascript" => LanguageId::TypeScript,
             "python" => LanguageId::Python,
             "perl" => LanguageId::Perl,
+            "go" => LanguageId::Go,
             other => {
                 return Err(format!(
-                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
+                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer), go (Go needs the Go toolchain on PATH){}",
                     suggest::language_abbreviation(other)
                         .map(|name| format!(" ({})", suggest::suggestion_line(name)))
                         .unwrap_or_else(|| near_value_hint(
                             other,
-                            &["rust", "typescript", "javascript", "python", "perl"]
+                            &["rust", "typescript", "javascript", "python", "perl", "go"]
                         ))
                 ));
             }
