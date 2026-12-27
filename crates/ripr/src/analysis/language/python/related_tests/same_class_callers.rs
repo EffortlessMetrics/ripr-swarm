@@ -48,6 +48,8 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
+pub(super) mod nested_class;
+
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
 /// and the dunder-entry search use.
 const MAX_SAME_CLASS_CALL_DEPTH: usize = 8;

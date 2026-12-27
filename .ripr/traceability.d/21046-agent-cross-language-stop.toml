@@ -1,0 +1,6 @@
+# Agent surfaces keep the producer's step for a cross-language owner (#21046).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/agent_tests.rs::cross_language_owner_agent_surfaces_keep_the_producer_step",
+]

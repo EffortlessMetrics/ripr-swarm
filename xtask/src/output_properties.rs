@@ -910,7 +910,8 @@ fn copy_fixture_input(fixture: &Path) -> Result<Scratch, String> {
 /// Runs the built `ripr` binary with `args` in `cwd` and returns stdout,
 /// failing on a spawn error or an empty document.
 fn ripr_sarif_stdout(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
-    let binary = crate::reports::ripr_fixture_binary()?;
+    let binary = crate::test_binary::packed_ripr_binary()?
+        .map_or_else(crate::reports::ripr_fixture_binary, Ok)?;
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     let output =
         crate::run::capture_output_in_dir_with_envs(&binary, &args, cwd, "ripr check", envs, &[])?;

@@ -846,3 +846,97 @@ fn quoted_ssh_stand_in_runs_the_users_program() -> Result<(), String> {
     assert!(repo.marker.exists(), "git did not run {stand_in}");
     Ok(())
 }
+
+/// Hooks defined in configuration are switched off by name from every scope,
+/// as `core.hooksPath` already does for hook files.
+#[test]
+fn configured_hooks_are_switched_off_by_name() {
+    let stdout = listing(&[
+        ("global", "hook.Mine.event", "post-index-change"),
+        ("local", "hook.a.b.command", "run"),
+        ("local", "hook.a.b.event", "post-index-change"),
+        ("local", "hook.a.b.enabled", "true"),
+        ("local", "filter.x.clean", "run"),
+    ]);
+    assert_eq!(
+        filter_pins_from_listing(&stdout, true),
+        RepositoryFilterPins::Overrides(vec![
+            "filter.x.clean=".to_string(),
+            "hook.Mine.enabled=false".to_string(),
+            "hook.a.b.enabled=false".to_string(),
+        ])
+    );
+    // A name holding `=` cannot be overridden, whoever defined it.
+    for scope in ["local", "global"] {
+        assert_eq!(
+            filter_pins_from_listing(&listing(&[(scope, "hook.a=b.command", "run")]), true),
+            RepositoryFilterPins::Refused
+        );
+    }
+}
+
+/// Git 2.54 introduced hooks defined in configuration.
+fn git_reads_configured_hooks(root: &Path) -> Result<bool, String> {
+    let version = plain_git(root, &["version"])?;
+    let mut parts = version
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or_default()
+        .split('.')
+        .map_while(|part| part.parse::<u32>().ok());
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) => Ok((major, minor) >= (2, 54)),
+        _ => Err(format!("unreadable git version: {version}")),
+    }
+}
+
+/// Real git, both kinds of call: one that lists configuration first and one
+/// that does not. The control runs only where git reads configured hooks.
+#[test]
+fn configured_hook_does_not_run() -> Result<(), String> {
+    let repo = repo("configured-hook")?;
+    let program = format!("touch '{}'", repo.marker.display());
+    plain_git(&repo.root, &["config", "hook.Local.x.command", &program])?;
+    for event in ["post-index-change", "reference-transaction"] {
+        plain_git(
+            &repo.root,
+            &["config", "--add", "hook.Local.x.event", event],
+        )?;
+    }
+    let _ = take_marker(&repo);
+    let stale = || -> Result<(), String> {
+        let past = std::time::SystemTime::now()
+            .checked_sub(Duration::from_hours(24))
+            .ok_or("system clock too early for a stale stat")?;
+        std::fs::File::options()
+            .write(true)
+            .open(repo.root.join("lib.rs"))
+            .and_then(|file| file.set_modified(past))
+            .map_err(|err| format!("age lib.rs: {err}"))
+    };
+    let index = repo.root.join(".git/index");
+    let read_index = || std::fs::read(&index).map_err(|err| format!("read index: {err}"));
+    let original = read_index()?;
+    let expect_control = git_reads_configured_hooks(&repo.root)?;
+    for args in [
+        vec!["diff", "--name-only", "HEAD"],
+        vec!["diff", "--name-only"],
+        vec!["status", "--porcelain"],
+        vec!["ls-files", "-m"],
+        vec!["ls-files", "-z"],
+        vec!["rev-parse", "HEAD"],
+    ] {
+        stale()?;
+        run_git(&repo.root, &args)?;
+        assert!(!take_marker(&repo), "ripr git {args:?} ran the hook");
+        std::fs::write(&index, &original).map_err(|err| format!("reset index: {err}"))?;
+    }
+    stale()?;
+    plain_git(&repo.root, &["status", "--porcelain"])?;
+    assert_eq!(
+        take_marker(&repo),
+        expect_control,
+        "control: plain git runs the hook exactly where git supports it"
+    );
+    Ok(())
+}

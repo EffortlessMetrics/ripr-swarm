@@ -1,9 +1,17 @@
 # ripr
 
-This package is the npm distribution adapter for the native **ripr** CLI.
-It is not the VS Code extension and does not implement a JavaScript analyzer.
+This package installs the native **ripr** command from npm. `ripr` is a static
+check for code changes: does your test suite notice if the behavior in a diff
+were wrong? It analyzes Rust, with TypeScript/JavaScript and Python analysis in
+preview. The analysis is in the native program; this package only starts it.
+It is not the VS Code extension.
 
-> Status: the launcher needs the native package for your platform at the same
+> **Release status: alpha, Linux x86-64 only.** The packages published on npm
+> are alpha prereleases for Linux x86-64 with glibc. On macOS,
+> Windows, ARM64 and musl/Alpine use the GitHub release archive or
+> `cargo install ripr`.
+>
+> The launcher needs the native package for your platform at the same
 > exact version. Check that `@effortlessmetrics/ripr-<platform>` exists on npm
 > for the version you install; where it does not, the launcher fails closed and
 > the GitHub release archive is the prebuilt route.
@@ -12,8 +20,11 @@ The intended installed command is:
 
 ```bash
 npm install --save-dev --save-exact @effortlessmetrics/ripr
-npm exec -- ripr check --base origin/main
+npm exec -- ripr check
 ```
+
+`ripr check` picks the branch or commit to compare with and names it in its
+output. Add `--base <ref>` to choose another one.
 
 To inspect a TypeScript finding from a fresh POSIX shell in another directory,
 set `project` to the absolute path of the project where the exact
@@ -60,8 +71,13 @@ It never guesses a newer version or uses the current directory's package.
 Other resolution errors and errors inside an existing library retain their own
 reason without this restoration hint.
 
-Supported platform packages are currently planned for Linux glibc x64/ARM64,
-macOS x64/ARM64, and Windows x64 MSVC. Public support begins only after the
+Packages for Linux glibc ARM64, macOS x64/ARM64 and Windows x64 MSVC are built
+and tested but not published yet. Public support begins only after the
 corresponding native payload and installed-product qualification is accepted.
+
+Report problems in
+[GitHub issues](https://github.com/EffortlessMetrics/ripr-swarm/issues), where
+ripr is developed. Released source is in
+[`EffortlessMetrics/ripr`](https://github.com/EffortlessMetrics/ripr).
 
 The product is licensed under MIT OR Apache-2.0.

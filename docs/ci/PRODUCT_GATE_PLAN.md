@@ -276,8 +276,9 @@ does not promise to override nested Cargo package selection.
 
 ## Hosted policy composition (#7826)
 
-The stable `product.repository.precommit` identity now runs `cargo xtask ci-policy`
-through the existing dispatcher and precommit report owner. All 41 predicates in
+`product.repository.precommit` retains `cargo xtask ci-policy` as its canonical
+policy command. The packed route maps `ci-policy-native gate` to that identity
+and requires the complementary `ci-policy-native ripr` inventory. All 41 predicates in
 `PRECOMMIT_GATE_COMMANDS` are retained. The existing nine-check collect-all
 producer runs once, before compilation-bearing file-policy enumeration; its
 individual reports and errors remain authoritative. Remaining predicates run in
@@ -289,9 +290,11 @@ NUL change records and rename pairs, untracked inputs, completeness and applicab
 Cargo metadata. Both run committed, staged and worktree `git diff --check`.
 Rust CI consumes its source/toolchain/input-bound workflow/agent-skill receipt;
 wrong, missing, stale or partial proof returns failure before file-policy work.
-The CI report explicitly identifies `ci_policy`, records that selected Clippy is
-outside its scope, and writes `ci-policy.{json,md}` without replacing the local
-`precommit-v2` receipt or legacy `precommit.md` report. Neither report grants authority to skip the later CI lint.
+Standalone `ci_policy` writes `ci-policy.{json,md}`. The packed gate writes
+`ci-policy-native-gate.{json,md}` with status `full_proof_pending`. Only Result
+can join the gate and prepared RIPR inventories for the exact transaction.
+Both routes preserve local `precommit-v2` and `precommit.md` reports. CI still
+runs its required Clippy checks.
 
 | Predicate/result | Producer | Consumer |
 | --- | --- | --- |

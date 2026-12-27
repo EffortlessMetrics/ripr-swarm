@@ -102,8 +102,10 @@ fn snapshot_with_selection(selection: Option<DiagnosticDeliverySelection>) -> An
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 
@@ -1012,6 +1014,7 @@ fn list_actionable_items_interim_response_shape_is_closed() -> Result<(), String
             "selected",
             "selected_count",
             "snapshot_id",
+            "stale",
             "status",
             "suppression_disclosure",
             "total_count",

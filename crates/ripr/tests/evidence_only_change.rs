@@ -472,10 +472,14 @@ fn a_production_item_deleted_just_above_a_test_module_is_not_test_code() -> Resu
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 const PY_PROD: &str = "def f(x):\n    return x > 1\n";
+#[cfg(feature = "lang-python")]
 const PY_TEST_OLD: &str = "from m import f\n\ndef test_f():\n    assert f(6)\n";
+#[cfg(feature = "lang-python")]
 const PY_TEST_NEW: &str = "from m import f\n\ndef test_f():\n    assert f(7)\n";
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn a_python_test_only_change_is_named() -> Result<(), String> {
     let fixture = Fixture::with_files(
@@ -501,6 +505,7 @@ fn a_python_test_only_change_is_named() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn a_typescript_test_only_change_is_named() -> Result<(), String> {
     let fixture = Fixture::with_files(
@@ -534,6 +539,7 @@ fn a_typescript_test_only_change_is_named() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn a_python_test_edit_beside_an_unprobed_rust_production_edit_adds_no_disclosure()
 -> Result<(), String> {
@@ -560,6 +566,7 @@ fn a_python_test_edit_beside_an_unprobed_rust_production_edit_adds_no_disclosure
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn rust_and_python_test_edits_are_each_named() -> Result<(), String> {
     let fixture = Fixture::with_files(

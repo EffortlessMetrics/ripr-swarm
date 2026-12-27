@@ -94,6 +94,7 @@ mod capability_disposition_tests;
 mod catch_arm_guard;
 mod changed_return;
 mod class_entries;
+mod class_field_values;
 mod class_heritage;
 mod classifier;
 mod clause_witness;
@@ -122,6 +123,7 @@ mod dropped_term_guard;
 mod dropped_term_reach;
 mod effect_owner_result;
 mod effect_target;
+mod enclosing_member;
 mod enum_member_guard;
 mod environment_gate;
 mod equal_partial_expected;
@@ -138,12 +140,15 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
+mod bodiless_signatures;
 mod comment_whitespace_only;
+mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
 #[cfg(test)]
@@ -168,11 +173,13 @@ mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
 mod helper_inline_tests;
+mod hook_import;
 mod hook_owner_guard;
 mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
+mod imported_recorders;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -192,6 +199,7 @@ mod literal_eval;
 mod literal_mask;
 mod literal_matcher_guard;
 mod loaded_module_prototype_writes;
+mod local_boundary_operand;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;
@@ -250,6 +258,7 @@ mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
+mod vitest_config_selection;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -267,6 +276,7 @@ mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod pure_reads;
 mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
@@ -278,6 +288,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
@@ -290,6 +301,7 @@ mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
@@ -301,6 +313,7 @@ mod static_class_receivers;
 mod static_limit;
 mod static_method_imports;
 mod static_require_binding;
+mod string_argument;
 mod switch_return_witness;
 mod symbol_key_clone_guard;
 #[cfg(test)]
@@ -342,6 +355,9 @@ mod returned_value_witness;
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
 mod suite_factory;
+mod suite_value;
+#[cfg(test)]
+mod suite_value_tests;
 mod tests_extract;
 #[cfg(test)]
 mod tests_extract_tests;
@@ -866,7 +882,10 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        // Test files whose source names `node:test` (#20823).
+        let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
+        let mut unparsed_tests: Vec<super::unparsed_test_files::UnparsedTestFile> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
         // Assertions credited under a condition static analysis cannot
@@ -877,6 +896,7 @@ impl TypeScriptAdapter {
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
+        let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1190,6 +1210,13 @@ impl TypeScriptAdapter {
                             file: relative.clone(),
                             reason,
                         });
+                    } else if is_test_file(relative) {
+                        // #21360: disclosed below when it calls a finding's owner.
+                        unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                            path: normalized_path(relative),
+                            reason,
+                            source_key: relative.clone(),
+                        });
                     }
                     continue;
                 }
@@ -1204,6 +1231,12 @@ impl TypeScriptAdapter {
                     parse_limits.push(TypeScriptParseLimit {
                         file: relative.clone(),
                         reason: reason.clone(),
+                    });
+                } else if is_test_file(relative) {
+                    unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                        path: normalized_path(relative),
+                        reason: reason.clone(),
+                        source_key: relative.clone(),
                     });
                 }
                 // Parse-error facts persist like clean ones: the envelope is
@@ -1311,10 +1344,21 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                if loads_node_test
-                    && let Some(condition) =
-                        node_test_selection.unselected(&options.root, relative, &source_cache)
-                {
+                // #17986: the same for a Vitest file the project's Vitest
+                // config leaves out.
+                let loads_vitest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "vitest")
+                });
+                let unselected = if loads_node_test {
+                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                } else if loads_vitest {
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                } else {
+                    None
+                };
+                if let Some(condition) = unselected {
                     for test in &mut tests {
                         if test.conditional_registration.is_none() {
                             test.conditional_registration = Some(condition.to_string());
@@ -1340,6 +1384,9 @@ impl TypeScriptAdapter {
                 }
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());
+                }
+                if source.contains("node:test") {
+                    files_naming_node_test.insert(relative.clone());
                 }
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
@@ -1398,11 +1445,20 @@ impl TypeScriptAdapter {
 
         // Setup mocks affect module resolution for every test under their config.
         // Track local registrations separately for finding-level guidance.
-        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
+        let mut local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
             &mut all_tests,
+        );
+        // A runner alias onto a stub replaces the module the same way (#20821).
+        runner_alias_stubs::apply_runner_alias_stubs(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+            alias_map_ref,
+            &mut all_tests,
+            &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
@@ -1647,10 +1703,15 @@ impl TypeScriptAdapter {
             // an owner shape the extractor does not index produces NO finding
             // below, so this bounded disclosure is the only honest signal.
             if let Some(source) = source_by_normalized.get(&normalized_path(&changed.path)) {
+                // An edited trailing comment runs identically (#10706), so it
+                // is no unread behavior either (#20705).
+                let comment_only =
+                    comment_whitespace_only::trailing_comment_only_lines(changed, source);
                 let changed_lines: Vec<usize> = changed
                     .added_lines
                     .iter()
                     .map(|added| added.line)
+                    .filter(|line| !comment_only.contains(line))
                     .chain(
                         changed
                             .removed_lines
@@ -1661,15 +1722,32 @@ impl TypeScriptAdapter {
                             }),
                     )
                     .collect();
-                if let Some(gap) = detect_owner_extraction_gap(
-                    &changed.path,
-                    source,
-                    &changed_lines,
-                    &options.root,
-                    alias_map_ref,
-                ) {
-                    owner_extraction_gaps.push(gap);
+                let detect = |lines: &[usize]| {
+                    detect_owner_extraction_gap(
+                        &changed.path,
+                        source,
+                        lines,
+                        &options.root,
+                        alias_map_ref,
+                    )
+                };
+                let mut gap = detect(&changed_lines);
+                // An edited annotation or modifier leaves the field's value
+                // as it was (#20705).
+                if gap
+                    .as_ref()
+                    .is_some_and(|gap| gap.shape == class_field_values::FIELD_INITIALIZER_SHAPE)
+                {
+                    let unchanged = class_field_values::unchanged_field_lines(changed, source);
+                    if !unchanged.is_empty() {
+                        let lines: Vec<usize> = changed_lines
+                            .into_iter()
+                            .filter(|line| !unchanged.contains(line))
+                            .collect();
+                        gap = detect(&lines);
+                    }
                 }
+                owner_extraction_gaps.extend(gap);
             }
             // The gap disclosure above is file-level; a changed enum member
             // also earns its own limited finding so the edit is not silent
@@ -1863,8 +1941,34 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #21212: a line that only gains or loses the comma after an
+            // element runs as before.
+            let separator_lines: std::collections::BTreeSet<usize> = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    crate::analysis::diff::separator_only_lines(
+                        changed,
+                        source,
+                        crate::domain::LanguageId::TypeScript,
+                    )
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(added, _)| added)
+                .collect();
+            // #21212: overloads, abstract members and `declare` fields are
+            // erased when TypeScript compiles, so their lines hold no behavior.
+            let bodiless_lines = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    bodiless_signatures::added_bodiless_lines(changed, &counterparts, source)
+                })
+                .unwrap_or_default();
             for added in &changed.added_lines {
-                if inside_private_member_boundary(&private_boundaries, added.line) {
+                if inside_private_member_boundary(&private_boundaries, added.line)
+                    || bodiless_lines.contains(&added.line)
+                    || separator_lines.contains(&added.line)
+                {
                     continue;
                 }
                 if !is_probe_candidate(added.line, &added.text) {
@@ -2065,11 +2169,21 @@ impl TypeScriptAdapter {
                         }
                         _ => VerifyRoute::ChangedPackage,
                     };
+                    // #20823: `@types/node` alone does not make `node:test`
+                    // the runner of a test file that never names it.
+                    let names_node_test = best_test
+                        .as_ref()
+                        .is_none_or(|(file, _)| files_naming_node_test.contains(file));
+                    let test_package =
+                        test_package.map(|discovery| discovery.for_test_file(names_node_test));
                     let verify_discovery = match route {
-                        VerifyRoute::ChangedPackage => Some(&pkg_discovery),
-                        VerifyRoute::TestPackage => test_package.as_ref(),
+                        VerifyRoute::ChangedPackage => {
+                            Some(pkg_discovery.clone().for_test_file(names_node_test))
+                        }
+                        VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
+                    let verify_discovery = verify_discovery.as_ref();
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's
@@ -2469,7 +2583,7 @@ impl TypeScriptAdapter {
                     AnalysisLimitationKind::LanguageScopeUnsupported,
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
+                        AnalysisRecoveryKind::VerifySeparately,
                         static_limit::owner_extraction_partial_recovery(gap.shape),
                     )?,
                 )
@@ -2637,6 +2751,11 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
+            &unparsed_tests,
+            &findings,
+            |path| source_cache.get(path).map(String::as_str),
+        )?);
         if !any_non_evidence_file {
             let kinds = [format!("test: {}", evidence_only_files.len())];
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
@@ -2648,6 +2767,24 @@ impl TypeScriptAdapter {
                 &evidence_only_files,
                 &kinds,
             )?);
+        }
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && parse_limits.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(source_cache.values().map(String::as_str))
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: "No statically linked test call to ",
+                    inspect: "inspect existing test calls and their import/export paths; if no suitable test exists, ",
+                    no_tests: crate::domain::NO_TYPESCRIPT_TESTS,
+                },
+            );
         }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),
