@@ -294,11 +294,6 @@ fn an_assertion_that_reads_the_moved_field_elsewhere_keeps_exposed() -> Result<(
             ExposureClass::Exposed,
         ),
         (
-            "own-result",
-            "expect(make(make().label).label.length).toBe(3);",
-            ExposureClass::Exposed,
-        ),
-        (
             "expected-same-projection",
             "expect(make().label.length).toBe(make().label.length + 0);",
             ExposureClass::WeaklyExposed,
@@ -337,6 +332,11 @@ fn an_assertion_that_reads_the_moved_field_elsewhere_keeps_exposed() -> Result<(
     let body = one("expect(make().label.length).toBe(3);");
     let class = class_for("recursive", recursive, 3, old, &body)?;
     assert_eq!(class, ExposureClass::Exposed, "recursive");
+    // The owner reads its own moved result as its argument and refuses it.
+    let reads_argument = "export function make(prev?: string) {\n  if (prev === 'yes') throw new Error('seen');\n  return { label: 'yep', n: 1 };\n}\n";
+    let body = one("expect(make(make().label).label.length).toBe(3);");
+    let class = class_for("own-result", reads_argument, 3, OLD, &body)?;
+    assert_eq!(class, ExposureClass::Exposed, "own-result");
     Ok(())
 }
 
