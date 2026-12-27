@@ -635,7 +635,7 @@ fn an_undetected_javascript_root_names_every_package_source_directory() -> Resul
     let screen = repo.check_change()?;
     require(
         &screen,
-        "source beside it or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/`. It found none of these.",
+        "source beside it or under `src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/`. It found none of these.",
         true,
     )
 }
