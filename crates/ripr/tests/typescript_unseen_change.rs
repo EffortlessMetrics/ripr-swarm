@@ -1340,6 +1340,40 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// `export default function f` behind a barrel that names it.
+#[test]
+fn a_default_export_a_barrel_names_is_followed() -> Result<(), String> {
+    for source in [
+        "export default function f(n: number) {\n  return @@;\n}\n",
+        "export default function f<T>(n: number) {\n  return @@;\n}\n",
+    ] {
+        let edit = Edit { source, ..FACTOR };
+        let direct = file("import f from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+        let alone = class_beside(&edit, &direct, &[])?;
+        let tested = class_beside(
+            &edit,
+            &direct,
+            &[
+                ("src/index.ts", "export { default as dbl } from \"./m\";\n"),
+                (
+                    "src/g.ts",
+                    "import { dbl } from \"./index\";\nexport const g = (n: number) => dbl(n) + 1;\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        )?;
+        if (alone.as_str(), tested.as_str()) != ("weakly_exposed", "exposed") {
+            return Err(format!(
+                "{source}: {alone} alone, {tested} beside g.test.ts"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A skipped test in the file of the blind one, under a name for the owner and
 /// under a name for its result.
 #[test]
@@ -1391,6 +1425,15 @@ fn an_assertion_that_always_passes_is_no_reason_to_keep_credit() -> Result<(), S
         ("f(3).then(check);\n  expect(1).toBe(1);", "exposed"),
         ("assert.isAbove(f(3), 5);\n  expect(1).toBe(1);", "exposed"),
         ("check!(f(3));\n  expect(1).toBe(1);", "exposed"),
+        (
+            "const r: number = f(3);\n  assert.isAbove(r, 5);\n  expect(1).toBe(1);",
+            "exposed",
+        ),
+        (
+            "const done = f(3).then(check);\n  expect(1).toBe(1);",
+            "exposed",
+        ),
+        ("if (f(3) !== 6) last++;\n  expect(1).toBe(1);", "exposed"),
     ] {
         let rest = format!(
             "let last = 0;\nit(\"b\", () => {{\n  {body}\n}});\nafterEach(() => {{ check(last); }});\n"

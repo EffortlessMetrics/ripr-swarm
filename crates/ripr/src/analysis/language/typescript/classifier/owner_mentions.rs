@@ -245,6 +245,10 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
     if body.contains('`') || !identifier_offsets(&code, "new").is_empty() {
         return false;
     }
+    // `if (f(3) !== 6) bad++;`
+    if code.contains("++") || code.contains("--") {
+        return false;
+    }
     let assigns_outside = code.split([';', '\n', '{', '}']).any(|statement| {
         plain_assignment(statement).is_some()
             && !["const ", "let ", "var "]
@@ -267,8 +271,14 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
                     .is_some_and(|rest| rest.trim_start().starts_with(['=', '!', '<', '>', ')']));
         }
         if let Some(target) = before.strip_suffix('=') {
-            let name = callers::last_word(target.trim_end());
-            return !name.is_empty() && identifier_offsets(&code, name).len() == 1;
+            // `const r: number = f(3)` is not read.
+            let target = target.trim_end();
+            let name = callers::last_word(target);
+            let keyword = target.strip_suffix(name).unwrap_or(target).trim_end();
+            return !name.is_empty()
+                && matches!(callers::last_word(keyword), "const" | "let" | "var")
+                && identifier_offsets(&code, name).len() == 1
+                && ends_its_expression(after);
         }
         ends_its_expression(after)
             && (before.ends_with(['{', '}', ';'])

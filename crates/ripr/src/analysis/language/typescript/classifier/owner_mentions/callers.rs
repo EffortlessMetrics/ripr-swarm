@@ -596,6 +596,14 @@ impl HandedFile {
             .iter()
             .any(|keyword| before.ends_with(keyword))
         {
+            // `export default async function f() {`
+            let head = before
+                .strip_suffix("function")
+                .or_else(|| before.strip_suffix("class"));
+            if let Some(head) = head.map(str::trim_end) {
+                let head = head.strip_suffix("async").unwrap_or(head).trim_end();
+                self.by_default |= head.ends_with("export default");
+            }
             return;
         }
         if self.is_other_member(code, at, modules) {
