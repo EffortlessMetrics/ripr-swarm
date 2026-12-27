@@ -608,7 +608,8 @@ changed call's when all of these hold:
   any branch or `return`, and clears every mock or this one. A spy that this
   test installs starts empty, when no other test spies on the method. Neither
   helps when the owner is a component or a hook, is `async`, or makes the
-  changed call in a callback: a component that the earlier test left mounted
+  changed call in a callback, or when the earlier test uses the owner in a
+  callback: a component that the earlier test left mounted
   can render again in this one, and its listener can fire;
 - `receiver` holds the one instance the owner makes of an imported class
   (`new Class(..)`, or the one value of a React `useState` or `useMemo`
@@ -641,9 +642,9 @@ Rejected: crediting a spy on any object with a method of that name, and
 reading any later `.mockClear()` as a clear of this mock. Both credited tests
 that pass before and after the change.
 
-Not read: runner setup files, a call that an earlier test starts and does not
-wait for or leaves behind through a module it loads while it runs, and whether
-the assertion itself runs.
+Not read: runner setup files, what a module that an earlier test loads while it
+runs leaves behind, a test that edits the mock's own record or
+`Object.prototype`, and whether the assertion itself runs.
 
 The recorded call then shows that the line ran, inside whatever callback holds
 it, with an input that needs the default. So the rules that ask a test for

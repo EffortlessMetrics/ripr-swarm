@@ -335,6 +335,14 @@ impl<'a> Visit<'a> for Names {
         walk::walk_call_expression(self, call);
     }
 
+    // props.fill`..` too.
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        if let Some(member) = tagged.tag.get_inner_expression().as_member_expression() {
+            self.changes(member.object());
+        }
+        walk::walk_tagged_template_expression(self, tagged);
+    }
+
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 }
 
@@ -364,6 +372,8 @@ enum Passed {
     Unknown,
     /// Whatever a module does that the test loads while it runs.
     Unseen,
+    /// [`Self::Unknown`] in a callback, which can run in a later test.
+    Later,
 }
 
 /// What a test file calls the owner.
@@ -435,6 +445,7 @@ impl OwnerUses {
                 nullish,
                 default: &default,
                 test: None,
+                functions: 0,
                 found: Self::default(),
             };
             scan.visit_program(&parsed.program);
@@ -463,15 +474,14 @@ impl OwnerUses {
             .any(|(passed, lines, _)| *passed == Passed::Absent && here(lines));
         let unknown = |among: &dyn Fn(&Option<Lines>) -> bool| {
             self.uses.iter().any(|(passed, lines, _)| {
-                matches!(passed, Passed::Unknown | Passed::Unseen) && among(lines)
+                matches!(passed, Passed::Unknown | Passed::Unseen | Passed::Later) && among(lines)
             })
         };
         let starts_later = || {
-            !self.run_at_once
-                && self
-                    .uses
-                    .iter()
-                    .any(|(passed, lines, _)| *passed == Passed::Unknown && !here(lines))
+            self.uses.iter().any(|(passed, lines, _)| {
+                (*passed == Passed::Later || (*passed == Passed::Unknown && !self.run_at_once))
+                    && !here(lines)
+            })
         };
         // Calls from before this test: a file mock holds them, and so does a
         // spy that another test put on the same method and left there.
@@ -522,6 +532,8 @@ struct UseScan<'s> {
     nullish: bool,
     default: &'s str,
     test: Option<Lines>,
+    /// How many functions of the test hold this place, its own included.
+    functions: usize,
     found: OwnerUses,
 }
 
@@ -555,6 +567,10 @@ impl UseScan<'_> {
     }
 
     fn record(&mut self, passed: Passed, at: u32) {
+        let passed = match passed {
+            Passed::Unknown if self.functions > 1 => Passed::Later,
+            passed => passed,
+        };
         let line = self.line(at);
         self.found.uses.push((passed, self.test.clone(), line));
     }
@@ -607,13 +623,13 @@ impl UseScan<'_> {
             let ObjectPropertyKind::ObjectProperty(property) = property else {
                 return Passed::Unknown;
             };
+            // A getter can write the member when the owner reads another.
+            if property.kind != PropertyKind::Init {
+                return Passed::Unknown;
+            }
             match property.key.static_name() {
                 Some(name) if name == member.as_str() => {
-                    passed = if property.kind == PropertyKind::Init {
-                        self.expression(&property.value)
-                    } else {
-                        Passed::Unknown
-                    };
+                    passed = self.expression(&property.value);
                 }
                 Some(name) if name != "__proto__" => {}
                 _ => return Passed::Unknown,
@@ -671,6 +687,18 @@ impl UseScan<'_> {
 }
 
 impl<'a> Visit<'a> for UseScan<'_> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.functions += 1;
+        walk::walk_function(self, function, flags);
+        self.functions -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.functions += 1;
+        walk::walk_arrow_function_expression(self, arrow);
+        self.functions -= 1;
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let used = match call.callee.get_inner_expression() {
             Expression::Identifier(id) => self.is_owner(id.name.as_str()),
@@ -691,7 +719,9 @@ impl<'a> Visit<'a> for UseScan<'_> {
         let is_test = matches!(&call.callee, Expression::Identifier(id) if id.name == "it" || id.name == "test");
         if is_test && self.test.is_none() {
             self.test = Some(self.line(call.span.start)..=self.line(call.span.end));
+            let outside = std::mem::take(&mut self.functions);
             walk::walk_call_expression(self, call);
+            self.functions = outside;
             self.test = None;
         } else {
             walk::walk_call_expression(self, call);
