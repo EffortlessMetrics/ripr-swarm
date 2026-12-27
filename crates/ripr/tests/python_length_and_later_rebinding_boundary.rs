@@ -713,6 +713,31 @@ fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way(
             "exposed",
         ),
         (
+            "the function handed on through its module",
+            "def test_big():\n    import size\n\n    assert list(map(size.pick, [9])) == [\"large\"]\n",
+            "exposed",
+        ),
+        (
+            "a keyword of another call",
+            "def test_other():\n    assert dict(pick=3) == {\"pick\": 3}\n",
+            "weakly_exposed",
+        ),
+        (
+            "a field of another object",
+            "def test_other():\n    class Record:\n        pick = 4\n\n    assert Record.pick == 4\n",
+            "weakly_exposed",
+        ),
+        (
+            "a field of the function",
+            "def test_other():\n    assert pick.__name__ == \"pick\"\n",
+            "weakly_exposed",
+        ),
+        (
+            "an import inside a test",
+            "def test_small():\n    from size import pick\n\n    assert pick(1) == \"small\"\n",
+            "weakly_exposed",
+        ),
+        (
             "the function named in a string",
             "def test_small():\n    \"\"\"What pick says.\"\"\"\n    assert pick(1) == \"small\"  # not pick\n",
             "weakly_exposed",

@@ -122,14 +122,41 @@ pub(super) fn passes_the_owner_on(owner: &PythonOwner, test: &PythonTest) -> boo
     if !imports_it {
         return false;
     }
+    // `demo.pick` is the owner; `result.pick` is a field of something else.
+    let is_method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    let names_the_module = |receiver: &str| {
+        test.imports.iter().any(|import| {
+            import.alias == receiver && import.imported.rsplit('.').next() == Some(module)
+        })
+    };
     let code = super::super::route_client::blank_strings_and_comments(&test.body_text);
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     owner_spellings(owner, test).iter().any(|spelling| {
         code.match_indices(spelling.as_str()).any(|(at, _)| {
+            let before = &code[..at];
             let after = &code[at + spelling.len()..];
-            !code[..at].ends_with(is_word)
+            let next = after.trim_start();
+            let line = before.rsplit('\n').next().unwrap_or_default().trim_start();
+            let own_name = before.strip_suffix('.').is_none_or(|before| {
+                let receiver = before
+                    .rsplit(|ch: char| !is_word(ch) && ch != '.')
+                    .next()
+                    .unwrap_or_default();
+                is_method || names_the_module(receiver)
+            });
+            own_name
+                && !before.ends_with(is_word)
                 && !after.starts_with(is_word)
-                && !after.trim_start().starts_with('(')
+                // A call is read elsewhere; `pick.__name__` runs nothing.
+                && !next.starts_with(['(', '.'])
+                // `dict(pick=3)` and `pick = 3` name something else.
+                && (!next.starts_with('=') || next.starts_with("=="))
+                // An import inside the test.
+                && !line.starts_with("from ")
+                && !line.starts_with("import ")
         })
     })
 }
