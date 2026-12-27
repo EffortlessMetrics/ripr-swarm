@@ -1,0 +1,194 @@
+//! RIPR-SPEC-0027 / #21708: a method of a module-level object literal is read
+//! as a function that a test calls through the object. Every case runs
+//! `ripr check`, the production path.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// `limit` is the boundary: only a call with equal arguments tells
+/// `data <= limit` from `data < limit`.
+const OBJECT: &str = "{
+  keyword: 'maximum',
+  code(data: number, limit: number): boolean {
+    return data <= limit;
+  },
+}";
+
+/// The one finding for `<=` becoming `<` in `module`, tested by `test`.
+fn finding_of(module: &str, test: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-object-methods-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    let at = module
+        .lines()
+        .position(|line| line.contains("<="))
+        .ok_or("the module has no `<=`")?;
+    let old = module.lines().nth(at).ok_or("no edited line")?;
+    let new = old.replace("<=", "<");
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/m.ts", &module.replacen(old, &new, 1))?;
+    write_file(
+        root,
+        "src/m.test.ts",
+        &format!("import {{ expect, it, vi }} from \"vitest\";\n{test}\n"),
+    )?;
+    write_file(
+        root,
+        "change.diff",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -{at} +{at} @@\n-{old}\n+{new}\n",
+            at = at + 1,
+        ),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("check output is not JSON ({error})"))?;
+    match report["findings"].as_array().map(Vec::as_slice) {
+        Some([finding]) if finding["probe"]["line"] == at + 1 => Ok(finding.clone()),
+        _ => Err(format!("expected one finding on line {}: {report}", at + 1)),
+    }
+}
+
+fn class_of(module: &str, test: &str) -> Result<String, String> {
+    let finding = finding_of(module, test)?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no class: {finding}"))
+}
+
+const NAMED: &str = "import { def } from \"./m\";\n";
+const DEFAULT: &str = "import def from \"./m\";\n";
+const AT_LIMIT: &str = "expect(def.code(3, 3)).toBe(true);";
+
+fn test_file(import: &str, body: &str) -> String {
+    format!("{import}it(\"reads\", () => {{ {body} }});")
+}
+
+#[test]
+fn a_direct_call_of_an_object_method_is_read() -> Result<(), String> {
+    for (module, import) in [
+        (format!("export const def = {OBJECT};"), NAMED),
+        (format!("export const def = {OBJECT} as const;"), NAMED),
+        (format!("const def = {OBJECT};\nexport {{ def }};"), NAMED),
+        (
+            format!("const def = {OBJECT};\nexport default def;"),
+            DEFAULT,
+        ),
+        (
+            format!("const def = {OBJECT};\nexport {{ def as default }};"),
+            DEFAULT,
+        ),
+    ] {
+        for (body, expected) in [
+            (AT_LIMIT, "exposed"),
+            ("expect(def.code(1, 3)).toBe(true);", "weakly_exposed"),
+        ] {
+            assert_eq!(
+                class_of(&module, &test_file(import, body))?,
+                expected,
+                "{module}\n{import}{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_that_may_be_replaced_earns_no_exact_credit() -> Result<(), String> {
+    let object = |member: &str| OBJECT.replacen("  keyword", &format!("  {member}\n  keyword"), 1);
+    for (module, body) in [
+        (
+            format!("export const def: any = {OBJECT};\ndef.code = () => true;"),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "export const def: any = {OBJECT};\nObject.assign(def, {{ code: () => true }});"
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "export const def: any = {};",
+                object("init(this: any) { this.code = () => true; },")
+            ),
+            format!("def.init(); {AT_LIMIT}"),
+        ),
+        (
+            format!(
+                "export const def: any = {};",
+                object("init() { const self: any = this; self.code = () => true; },")
+            ),
+            format!("def.init(); {AT_LIMIT}"),
+        ),
+        (
+            format!("export const def: any = {OBJECT};"),
+            format!("vi.spyOn(def, 'code').mockReturnValue(true); {AT_LIMIT}"),
+        ),
+        (
+            format!("export const def: any = {OBJECT};"),
+            format!("def.code = () => true; {AT_LIMIT}"),
+        ),
+        (
+            format!("export const def: any = {OBJECT};"),
+            format!("Object.assign(def, {{ code: () => true }}); {AT_LIMIT}"),
+        ),
+    ] {
+        let class = class_of(&module, &test_file(NAMED, &body))?;
+        assert_ne!(class, "exposed", "{module}\n{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_no_test_calls_keeps_its_object_as_owner() -> Result<(), String> {
+    let module = format!("export const def = {OBJECT};");
+    let finding = finding_of(
+        &module,
+        &test_file(NAMED, "expect(def.keyword).toBe('maximum');"),
+    )?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    assert!(finding.to_string().contains("owner `def`"), "{finding}");
+    Ok(())
+}

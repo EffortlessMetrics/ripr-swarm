@@ -104,6 +104,14 @@ Owners the adapter must recognise:
   assignments yield no owner; a name that more than one CommonJS export in
   the same file defines (`module.exports = { f }` then
   `module.exports.f = ...`) yields no owner for any of them
+- a method written in a module-level `const` object literal (`const def = {
+  code(a) { ... } }`, #21708), as a `class_method` named after the method: a
+  test calls it as `def.code(...)`, by the constant's export or as the default
+  export. The literal has no spread, computed or repeated key, and the file
+  only reads members of the constant and exports it. A write to a member, also
+  through `this`, or any other use of the constant or of `this` could replace
+  the method. A method that no test calls this way keeps the constant as its
+  owner
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
 - module-scope `const` initializers that participate in changed behavior

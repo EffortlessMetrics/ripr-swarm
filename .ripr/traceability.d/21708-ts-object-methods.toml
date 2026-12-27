@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = ["crates/ripr/src/analysis/language/typescript/object_methods.rs"]
+tests = [
+  "crates/ripr/tests/typescript_object_methods.rs::a_direct_call_of_an_object_method_is_read",
+  "crates/ripr/tests/typescript_object_methods.rs::a_method_that_may_be_replaced_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_object_methods.rs::a_method_no_test_calls_keeps_its_object_as_owner",
+]

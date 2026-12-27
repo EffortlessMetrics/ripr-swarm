@@ -155,6 +155,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod object_methods;
 mod passed_closure_guard;
 mod pending_promise_guard;
 mod push_argument_guard;
@@ -2137,13 +2138,28 @@ impl TypeScriptAdapter {
                         continue;
                     }
                 }
-                let resolved_finding = owner_plan
-                    .owner_index_and_ref_for_line(added.line)
-                    .and_then(|(owner_idx, owner)| {
-                        // Memoize per-owner line context by the owner's plan
-                        // index: unique within this changed file, so the key
-                        // needs no cloned Strings.
-                        let context = owner_contexts.entry(owner_idx).or_insert_with(|| {
+                let line_owner = owner_plan.owner_index_and_ref_for_line(added.line);
+                // A method of the owner's object literal comes first, when a
+                // test calls it through the object (#21708).
+                let method = line_owner
+                    .zip(ast_probe_facts.as_ref())
+                    .and_then(|((_, owner), (_, facts))| {
+                        object_methods::method_at(
+                            &facts.phase_two.object_methods,
+                            owner,
+                            added.line,
+                        )
+                    })
+                    .map(|(at, method)| (owner_plan.owners().len() + at, method));
+                let resolved_finding =
+                    method
+                        .into_iter()
+                        .chain(line_owner)
+                        .find_map(|(owner_idx, owner)| {
+                            // Memoize per-owner line context by the owner's plan
+                            // index: unique within this changed file, so the key
+                            // needs no cloned Strings.
+                            let context = owner_contexts.entry(owner_idx).or_insert_with(|| {
                             let mut context = changed_owner_line_context(
                                 owner,
                                 &all_tests,
@@ -2196,34 +2212,38 @@ impl TypeScriptAdapter {
                                 .collect();
                             context
                         });
-                        classify_resolved_owner(
-                            &changed.path,
-                            added.line,
-                            &added.text,
-                            old_line_text,
-                            owner,
-                            owner_plan.owners(),
-                            context,
-                            &all_tests,
-                            Some(&source_cache),
-                            Some(&options.root),
-                            &reexport_index,
-                            alias_map_ref,
-                            alias_load_gap.as_ref(),
-                            // #11250: an AST fact describes the source
-                            // line at this number; when the changed text
-                            // is not that line (a pre-change workspace, a
-                            // stale diff coordinate), the fact is absent
-                            // and the classifier keeps its line-text shape.
-                            ast_probe_facts.as_ref().and_then(|(lines, facts)| {
-                                let disk_line = lines.get(added.line.checked_sub(1)?)?;
-                                if disk_line.trim() != added.text.trim() {
-                                    return None;
-                                }
-                                facts.phase_two.probe_shape_for_line(added.line).cloned()
-                            }),
-                        )
-                    });
+                            classify_resolved_owner(
+                                &changed.path,
+                                added.line,
+                                &added.text,
+                                old_line_text,
+                                owner,
+                                owner_plan.owners(),
+                                context,
+                                &all_tests,
+                                Some(&source_cache),
+                                Some(&options.root),
+                                &reexport_index,
+                                alias_map_ref,
+                                alias_load_gap.as_ref(),
+                                // #11250: an AST fact describes the source
+                                // line at this number; when the changed text
+                                // is not that line (a pre-change workspace, a
+                                // stale diff coordinate), the fact is absent
+                                // and the classifier keeps its line-text shape.
+                                ast_probe_facts.as_ref().and_then(|(lines, facts)| {
+                                    let disk_line = lines.get(added.line.checked_sub(1)?)?;
+                                    if disk_line.trim() != added.text.trim() {
+                                        return None;
+                                    }
+                                    facts.phase_two.probe_shape_for_line(added.line).cloned()
+                                }),
+                            )
+                            .filter(|finding| {
+                                owner_idx < owner_plan.owners().len()
+                                    || !finding.related_tests.is_empty()
+                            })
+                        });
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
                     let best_test = crate::domain::typescript_script_preview_related_test(&finding)
