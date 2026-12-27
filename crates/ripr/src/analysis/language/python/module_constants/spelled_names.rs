@@ -68,7 +68,8 @@ pub(super) fn names_spelled_as_data(source: &str) -> Vec<String> {
 /// target is a plain string literal, or a read of one loaded module:
 ///   * `setattr(x, "name", ..)`, `delattr(x, "name")`, also as a method
 ///     (`monkeypatch.setattr`), or with the dotted path first;
-///   * `patch("path", ..)`, `patch.object(x, "name", ..)`;
+///   * `patch("path", ..)`, `patch(target="path", ..)`,
+///     `patch.object(x, "name", ..)`;
 ///   * `sys.modules[key].attribute`.
 ///
 /// Anything else (`globals()`, `exec`, `patch(target)` in a helper, an alias
@@ -101,6 +102,9 @@ fn writers_spell_their_targets(tokens: &[(Tok, TextRange)]) -> bool {
             }
             Tok::Name { name } => {
                 let spelled = match name.as_str() {
+                    // `Version(patch=5)` and `v.patch == 5` name a field of
+                    // that name: neither hands a function on.
+                    "patch" if names_a_field(tokens, index) => true,
                     "setattr" | "delattr" => call_spells_target(tokens, index + 1, true),
                     "patch" => match (token(index + 1), token(index + 2)) {
                         (Some(Tok::Dot), Some(Tok::Name { name })) if name == "object" => {
@@ -136,7 +140,9 @@ fn writers_spell_their_targets(tokens: &[(Tok, TextRange)]) -> bool {
 }
 
 /// Whether the call that opens at `open` has a plain string literal as its
-/// whole first argument or, with `second`, as its whole second one.
+/// whole first argument (`target=` spelled or not) or, with `second`, as its
+/// whole second one. Adjacent literals are not joined, so they do not count:
+/// each would be read alone.
 fn call_spells_target(tokens: &[(Tok, TextRange)], open: usize, second: bool) -> bool {
     let token = |index: usize| tokens.get(index).map(|(token, _)| token);
     let literal = |index: usize| {
@@ -146,7 +152,9 @@ fn call_spells_target(tokens: &[(Tok, TextRange)], open: usize, second: bool) ->
     if !matches!(token(open), Some(Tok::Lpar)) {
         return false;
     }
-    if literal(open + 1) {
+    let labelled = matches!(token(open + 1), Some(Tok::Name { name }) if name == "target")
+        && matches!(token(open + 2), Some(Tok::Equal));
+    if literal(if labelled { open + 3 } else { open + 1 }) {
         return true;
     }
     // `setattr(*pair, "x")` takes its target from `pair`.
@@ -154,6 +162,29 @@ fn call_spells_target(tokens: &[(Tok, TextRange)], open: usize, second: bool) ->
         && !matches!(token(open + 1), Some(Tok::Star | Tok::DoubleStar))
         && argument_end(tokens, open + 1)
             .is_some_and(|end| matches!(token(end), Some(Tok::Comma)) && literal(end + 1))
+}
+
+/// Whether the `patch` at `index` is the label of a keyword argument or an
+/// attribute that is only compared.
+fn names_a_field(tokens: &[(Tok, TextRange)], index: usize) -> bool {
+    let before = index.checked_sub(1).and_then(|before| tokens.get(before));
+    let after = tokens.get(index + 1);
+    match (
+        before.map(|(token, _)| token),
+        after.map(|(token, _)| token),
+    ) {
+        (Some(Tok::Lpar | Tok::Comma), Some(Tok::Equal)) => true,
+        (Some(Tok::Dot), Some(after)) => matches!(
+            after,
+            Tok::EqEqual
+                | Tok::NotEqual
+                | Tok::Less
+                | Tok::LessEqual
+                | Tok::Greater
+                | Tok::GreaterEqual
+        ),
+        _ => false,
+    }
 }
 
 /// Whether the `modules` at `index` is `sys.modules[key].attribute`, a read of

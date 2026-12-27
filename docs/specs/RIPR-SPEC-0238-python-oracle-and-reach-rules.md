@@ -1767,7 +1767,7 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    that is a whole statement (a docstring), spells it for such a write, except that when every writer the module names spells its
    target as a plain literal (`setattr(x, "name", v)`,
    `setattr("path", v)`, the same `delattr` forms, `patch("path")`,
-   `patch.object(x, "name")`) or only reads `sys.modules[key].attribute`, a
+   `patch(target="path")`, `patch.object(x, "name")`) or only reads `sys.modules[key].attribute`, a
    string that merely mentions the name does not: the name, or a dotted
    path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
    (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
