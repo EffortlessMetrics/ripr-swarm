@@ -258,6 +258,10 @@ that ineligibility and remains the sole packet-readiness authority.
     module exports only functions, classes and literals written there, or
     takes in nothing: `export const area = strict` may have been another
     function before;
+  - the same change deletes no TypeScript or JavaScript file, renames no file,
+    and edits no symbolic link and no file that can redirect an import
+    (`tsconfig*.json`, `*.config.*`, a `package.json` line other than a
+    version);
   - a second assertion fits after the check in each of those tests: its file
     does not count assertions (`expect.assertions`), the test holds no
     `return`, and a rejection check is awaited where it stands.

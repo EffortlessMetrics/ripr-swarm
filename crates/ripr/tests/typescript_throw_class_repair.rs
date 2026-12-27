@@ -46,6 +46,8 @@ struct Case<'a> {
     extra: &'a [(&'a str, &'a str)],
     /// Files the second commit writes as well.
     head_extra: &'a [(&'a str, &'a str)],
+    /// Files the second commit deletes.
+    deleted: &'a [&'a str],
     /// The folder of the package, empty or ending in `/`.
     package: &'a str,
 }
@@ -58,6 +60,7 @@ impl Default for Case<'_> {
             tests: TESTS.to_string(),
             extra: &[],
             head_extra: &[],
+            deleted: &[],
             package: "",
         }
     }
@@ -97,6 +100,9 @@ fn repository(case: &Case<'_>) -> Result<TempRoot, String> {
     write(root, &at("src/area.ts"), &case.head)?;
     for (path, text) in case.head_extra {
         write(root, path, text)?;
+    }
+    for path in case.deleted {
+        fs::remove_file(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
     }
     fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
     Ok(guard)
@@ -277,6 +283,21 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
         &Case {
             extra: &[("src/plan.ts", plan(1).as_str())],
             head_extra: &[("src/plan.ts", plan(2).as_str())],
+            ..Case::default()
+        },
+    )?;
+    let released = |version: &str| {
+        PACKAGE.replacen(
+            "\"name\":\"p\",",
+            &format!("\"name\":\"p\",\n  \"version\": \"{version}\",\n  "),
+            1,
+        )
+    };
+    closes(
+        "the package gets a new version",
+        &Case {
+            extra: &[("package.json", released("1.0.0").as_str())],
+            head_extra: &[("package.json", released("1.0.1").as_str())],
             ..Case::default()
         },
     )?;
@@ -667,6 +688,11 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
         )
     };
     let legacy = guarded(NEW);
+    let package = |file: &str| {
+        format!(
+            "{{\n  \"name\": \"p\",\n  \"type\": \"module\",\n  \"imports\": {{\n    \"#area\": \"./src/{file}.ts\"\n  }},\n  \"scripts\": {{ \"test\": \"vitest run\" }},\n  \"devDependencies\": {{ \"vitest\": \"^3.0.0\" }}\n}}\n"
+        )
+    };
     let named = |name: &str| {
         format!(
             "import {{ area as legacy }} from \"./legacy\";\nimport {{ area as strict }} from \"./area\";\n\nexport const area = {name};\n"
@@ -717,6 +743,38 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
                     ("src/legacy.ts", legacy.as_str()),
                 ],
                 head_extra: &[("src/index.ts", named("strict").as_str())],
+                ..Case::default()
+            },
+        ),
+        (
+            "a deleted index file stood before the other",
+            Case {
+                extra: &[
+                    ("src/index.js", "export * from \"./legacy\";\n"),
+                    ("src/legacy.ts", legacy.as_str()),
+                ],
+                deleted: &["src/index.js"],
+                ..Case::default()
+            },
+        ),
+        (
+            "a deleted file stood before the changed one",
+            Case {
+                tests: TESTS.replace("\"../src\"", "\"../src/area\""),
+                extra: &[("src/area.js", legacy.as_str())],
+                deleted: &["src/area.js"],
+                ..Case::default()
+            },
+        ),
+        (
+            "the package named another entry file",
+            Case {
+                tests: TESTS.replace("\"../src\"", "\"#area\""),
+                extra: &[
+                    ("package.json", package("legacy").as_str()),
+                    ("src/legacy.ts", legacy.as_str()),
+                ],
+                head_extra: &[("package.json", package("area").as_str())],
                 ..Case::default()
             },
         ),
