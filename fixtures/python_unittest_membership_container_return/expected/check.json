@@ -1,0 +1,162 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_unittest_membership_container_return/input",
+  "config_path": "<cwd>/fixtures/python_unittest_membership_container_return/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:6aab6262902683d26a429b4e5ed5c2d2849f6c8596a04d85b7204723ed7ad711","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:pkg_keys.py:python_preview:28f6ff18",
+      "canonical_gap_id": "gap:python:pkg/keys.py:typedkey:return_value:return_value:args+tuple_map_type_args[1]",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:pkg/keys.py:typedkey:return_value:return_value:args+tuple_map_type_args[1]",
+        "language": "python",
+        "file": "pkg/keys.py",
+        "owner": "typedkey",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "args+tuple_map_type_args[1]"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:pkg_keys.py:python_preview:28f6ff18",
+        "family": "return_value",
+        "delta": "value",
+        "file": "pkg/keys.py",
+        "line": 2,
+        "expression": "    return args + tuple(map(type, args[1:]))",
+        "owner": "python:pkg/keys.py::typedkey"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `typedkey`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `relational_check` (rank 3)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `typedkey`", "infection yes: Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `relational_check` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return args + tuple(map(type, args[1:])) (line 2)", "related test tests/test_keys.py:7 test_typed_cache uses weak relational check oracle: self.assertIn(\"cached\", (\"cached\", pkg.keys.typedkey(1.0)))", "missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return args + tuple(map(type, args[1:]))","line":2}
+      ],
+      "evidence": ["owner: typedkey", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_keys.py", "suggested_test_name: test_typed_cache", "suggested_test_qualified_name: KeyTests.test_typed_cache", "suggested_verify_command: python -m unittest tests.test_keys.KeyTests.test_typed_cache", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_typed_cache)", "test_verify_command: python -m unittest tests.test_keys.KeyTests.test_typed_cache (test_typed_cache)", "related_test_relation: import_alias_call (test_typed_cache)", "test_oracle: relational_check weak (test_typed_cache)", "test_oracle_shape: field_assertion (test_typed_cache)"],
+      "missing": ["Related Python test reaches `typedkey` but the strongest extracted oracle is `relational_check`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 2 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return args + tuple(map(type, args[1:]))","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 2 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return args + tuple(map(type, args[1:]))","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_typed_cache",
+          "file": "tests/test_keys.py",
+          "line": 7,
+          "oracle_strength": "weak",
+          "oracle_kind": "relational_check",
+          "oracle": "self.assertIn(\"cached\", (\"cached\", pkg.keys.typedkey(1.0)))",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_keys.py",
+        "suggested_test_name": "test_typed_cache",
+        "verify_command": "python -m unittest tests.test_keys.KeyTests.test_typed_cache",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:pkg/keys.py:typedkey:return_value:return_value:args+tuple_map_type_args[1]",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "typedkey",
+        "changed_behavior": "return_value changed at pkg/keys.py:2: `return args + tuple(map(type, args[1:]))`",
+        "current_test_evidence": "tests/test_keys.py:7 test_typed_cache currently has oracle_strength=weak, oracle_kind=relational_check: self.assertIn(\"cached\", (\"cached\", pkg.keys.typedkey(1.0)))",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing unittest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_keys.py",
+          "test_name": "test_typed_cache"
+         },
+        "verify": {
+          "command": "python -m unittest tests.test_keys.KeyTests.test_typed_cache",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "relational_check",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "args, tuple, map, type",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["pkg/keys.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"pkg/keys.py","digest":"sha256:79fb9f610e5d4d35de786982c2ec807dd34ec97e80353755ce3d69398d481cc8"},{"path":"tests/test_keys.py","digest":"sha256:0d2e19bd65fbfa1fc02b21fb30089c30d9be195e3d51be644b7a092fdd964900"}]}
+}

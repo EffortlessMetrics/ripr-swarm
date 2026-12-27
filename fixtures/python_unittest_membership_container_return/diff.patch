@@ -1,0 +1,7 @@
+diff --git a/pkg/keys.py b/pkg/keys.py
+--- a/pkg/keys.py
++++ b/pkg/keys.py
+@@ -1,2 +1,2 @@
+ def typedkey(*args):
+-    return args + tuple(map(type, args))
++    return args + tuple(map(type, args[1:]))
