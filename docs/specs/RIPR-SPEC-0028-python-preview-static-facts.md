@@ -826,10 +826,18 @@ definition, an assignment, `del`, a loop or `with` target, or any binding
 inside a conditional block), the re-export is not followed, because the
 reader does not order bindings. An unreadable or unparsable initializer
 re-exports nothing.
-A re-exported package name is shadowed like an src-layout short name: when a plain
-module of the same project (beside `src/` or at the repo root) resolves under the
-package's name, `from core import price` cannot be told apart from it, so the
-re-export identifies no owner and credits no test.
+A plain module beside `src/` or at the repository root can shadow a package
+that re-exports the owner. In that case neither `from core import price` nor
+`import core` followed by `core.price(...)` establishes owner identity (#13988).
+Even when another call relates the test to the owner, a shadowed receiver
+cannot supply the changed boundary input.
+
+For the bare call `price(...)`, shadowing alone preserves the weak name
+relation. When the root `core.py` itself defines `price` and no other import
+reaches `src/core/impl.py`, the exact rival definition removes that relation
+under #8759. The owner in `src/core.py` keeps the weak relation in the same
+situation because `core` is also its own module name and either file can load
+first on `sys.path`.
 Module owners are never re-exported. A method is not re-exported either, but
 its class is (#15967): a method of a top-level class the file defines exactly
 once, and binds nowhere else except as `Name = wrap(Name)`, carries that
@@ -979,6 +987,20 @@ attribute store in another module, a class that reaches a base list through
 an expression (`type(...)`, a conditional, a container, a default argument),
 and a call inside a nested function or an `async` method, which stays a silent
 `no_static_path`.
+
+A method of a class written inside another class is reached through the outer
+class (#20581). `self.Parser.parse(...)`, `cls.Parser.parse(...)`,
+`Spec.Parser.parse(...)`, `Parser().parse(...)` on either spelling, and the
+same call on a local bound once to `self.Parser` or `self.Parser()` make an
+edge from the outer method to the nested one, when the outer class or its
+single same-file base chain defines `Parser` and nothing assigns that name. A
+test gets the weak `helper_owner_call` relation to the nested method when it
+constructs the outer class and `__init__` leads there, or when it calls an
+outer method that does. Calls between methods of each class are followed. The
+relation carries no oracle and never reaches `exposed`. An outer method the
+test does not call makes no relation, and neither does a test that replaces
+the nested class or a method on the way. A test under a conditional skip is
+left out when another test that runs has the relation.
 
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
@@ -2204,7 +2226,8 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   only raises (`if not isinstance(v, int): raise ...`, `assert`) is passed by a
   call in a test that expects no exception. In a test that expects one, a
   statement above the header that may raise leaves the call unread, unless
-  `match=` names text that the inserted body has and the code above it lacks;
+  `match=` names text that the inserted body has and the rest of the function
+  lacks;
 - the result shows the body. The body returns, raises or yields, or it
   changes a name, attribute or constant-key item that a later `return`, `raise`,
   condition or loop reads, directly or through what is computed from it. A value
@@ -2216,10 +2239,11 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   to an outer handler is not followed, nor is what a nested function changes
   through `nonlocal` or when it is called for no result. A `raise` in a `try`
   body may pass its handlers. An `assert` that holds shows nothing, so an
-  added one, or one that reads the value, shows only to a call on or right below
-  the line of a `with pytest.raises(AssertionError)` or `assertRaises` block. A `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
-  test that asserts on the call's result and, from the call on, on that
-  attribute (`assert cart.total == 0`);
+  added one shows only to a call in a block whose `match=` names its message, and
+  a later one that reads the value does not show. A `with` body is taken to finish. A
+  body that leaves an attribute changed (`self.total = 0`) shows in a test that
+  asserts on the call's result and, from the call on, on that attribute
+  (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed
   when the body is one `return` or one assignment and a `return` stands right
   below the arm, for numbers and strings. Two `return`s spelled alike are
@@ -3628,9 +3652,9 @@ Applicability uses the native For iterator's line span, so changed interior
 lines of multiline headers and wrapped iterators fail closed rather than
 bypassing the model. Only bare single-line range replacements are evaluated.
 
-In a multi-line production diff, a changed For/AsyncFor header also withholds
-credit from every other changed finding on that same qualified owner,
-including removed-only evidence. A sibling accumulator or return edit can
+In a multi-line production diff, a For/AsyncFor header that becomes a
+different header also withholds credit from every other changed finding on
+that same qualified owner, including removed-only evidence. A sibling accumulator or return edit can
 cancel the apparent range difference; the generic owner-name exact oracle
 cannot establish the combined old/new result. Header ownership comes from
 the narrowest native source owner before quiet-line filtering. Old headers
@@ -3638,6 +3662,18 @@ use reconstructed old-source coordinates and retained qualified symbols,
 never a deletion insertion point that may belong to the next function.
 Independent and enclosing owners do not inherit a nested helper's limit;
 ambiguous repeated qualified definitions conservatively share it.
+
+Headers that a multi-line diff only adds, removes or moves (the same header
+text on both sides, at any depth) change no iteration in place (#21212). The
+other changed lines of that owner are read as if no header had changed, and
+the reading is used only when it is `exposed`. Any other class stays
+`static_unknown`, because the added iteration leaves a claimed gap undecided.
+The header lines keep their own limit. A partly changed multi-line header, and
+a diff without the old source, count as a replaced header.
+
+A strong test that passes a local bound once to an empty list, tuple, dict or
+set, and used nowhere else, passes the empty display itself, so a line inside
+a loop over that parameter earns no credit from it.
 
 Without that witness, the change carries `unsupported_syntax`, unknown
 infection and a non-exposed classification. Missing old text, unreadable
@@ -4044,6 +4080,13 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+
+When the workspace holds no Python test at all, there is nothing to check
+first (#20297). The Missing line then reads "ripr found no Python tests in the
+analyzed workspace." and the Next step asks for a first test. This holds only
+after a complete walk and read with no parse failure, when no file sits under a
+test name or directory and no source names a test library; otherwise the
+wording above stays. Class, confidence and routing are unchanged.
 
 ## Module-Level Table Reader Reach (2026-12-09, #16975)
 

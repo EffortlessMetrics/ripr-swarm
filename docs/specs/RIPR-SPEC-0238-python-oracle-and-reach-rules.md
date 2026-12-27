@@ -1397,7 +1397,10 @@ This order is the existing behavior and is normative:
 - L10: `missing_import_graph` for a changed line that uses a name the
   owner's own module imports (mock constructors and the click, typer and
   `sys` output calls are exempt, including `print(..., file=sys.stderr)`
-  and `file=sys.stdout`, `py-fixtures-warning-stderr`);
+  and `file=sys.stdout`, `py-fixtures-warning-stderr`; so is a call of a
+  pure standard function bound by `from keyword import iskeyword` or
+  `issoftkeyword`, or `from typing import cast` or `typing_extensions`,
+  when the line uses that name in no other way, #21212);
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`

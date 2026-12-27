@@ -11,11 +11,10 @@
 //! What is not read keeps the value from showing.
 
 use crate::analysis::language::python::module_constants::{
-    visit_exprs_in_statements, visit_statement_exprs, walk_expr,
+    visit_exprs_in_statements, visit_statement_exprs, visit_statements, walk_expr,
 };
 use crate::analysis::language::python::sink_alignment::pattern_binds_name;
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
 /// What an inserted body changes that a test can read.
@@ -26,8 +25,7 @@ pub(super) struct Shown {
     /// Attributes left changed on an object the caller may hold
     /// (`self.total = 0`), which only a test that reads one of them sees.
     pub(super) attributes: BTreeSet<String>,
-    /// An assertion the body adds, or one that reads a changed value. It shows
-    /// when it does not hold.
+    /// The body asserts, which shows when the assertion does not hold.
     pub(super) asserts: bool,
 }
 
@@ -45,8 +43,6 @@ struct Flow<'a> {
     source: &'a str,
     /// The function's own names: a method called on one of them changes it.
     own: &'a BTreeSet<String>,
-    /// An assertion the body adds, or one that reads a changed value.
-    asserts: &'a Cell<bool>,
     changed: BTreeSet<Place>,
     /// Changed on a path that has left the function. Only an attribute of it
     /// can still show, or what a `finally` reads.
@@ -103,11 +99,11 @@ pub(super) fn shown(
     body: &[Stmt],
     after: &[After<'_>],
 ) -> Shown {
-    let asserts = Cell::new(false);
+    let mut asserts = false;
+    visit_statements(body, &mut |stmt| asserts |= matches!(stmt, Stmt::Assert(_)));
     let mut flow = Flow {
         source,
         own,
-        asserts: &asserts,
         changed: BTreeSet::new(),
         left: BTreeSet::new(),
         caught: BTreeSet::new(),
@@ -128,7 +124,7 @@ pub(super) fn shown(
     Shown {
         result: flow.result,
         attributes,
-        asserts: asserts.get(),
+        asserts,
     }
 }
 
@@ -389,7 +385,7 @@ impl Flow<'_> {
             }
             match stmt {
                 Stmt::Return(_) | Stmt::Raise(_) => self.result = true,
-                Stmt::Assert(_) => self.asserts.set(true),
+                Stmt::Assert(_) => {}
                 Stmt::Assign(assign) => {
                     for target in &assign.targets {
                         self.bind(target, true);
@@ -531,11 +527,8 @@ impl Flow<'_> {
                         self.bind(&assign.target, true);
                     }
                 }
-                Stmt::Assert(_) => {
-                    if self.reads_all(std::slice::from_ref(stmt)) {
-                        self.asserts.set(true);
-                    }
-                }
+                // It changes nothing when it holds.
+                Stmt::Assert(_) => {}
                 Stmt::Delete(delete) => {
                     for target in &delete.targets {
                         self.bind(target, false);

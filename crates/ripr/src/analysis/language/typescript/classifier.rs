@@ -12151,6 +12151,11 @@ fn classify_resolved_owner_once(
     } else {
         (probe_shape, related_candidates)
     };
+    // #21405: tests that call the inner function holding the changed line lead
+    // equally related, equally strong tests that only reach the outer owner.
+    let callers_first =
+        super::enclosing_member::callers_first(owner, line, related_candidates, workspace_root);
+    let related_candidates = callers_first.as_ref().unwrap_or(related_candidates);
     let mut row_evidence: Vec<_> = related_candidates
         .iter()
         .map(|&candidate| row_evidence::RowEvidence::new(candidate, Some(&probe_shape.family)))
@@ -12593,6 +12598,18 @@ fn classify_resolved_owner_once(
     } else {
         ""
     };
+    // #20482: a comparison of a local no call argument can equal.
+    let boundary_on_local = probe_shape
+        .specific
+        .then(|| {
+            super::local_boundary_operand::LocalComparison::read(
+                boundary_text,
+                old_line_text,
+                line_text,
+                owner,
+            )
+        })
+        .flatten();
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
@@ -13276,8 +13293,10 @@ fn classify_resolved_owner_once(
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
         } else {
-            let limitation =
-                ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name);
+            let limitation = match &boundary_on_local {
+                Some(comparison) => comparison.limitation(&owner.name),
+                None => ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name),
+            };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.
             if !probe_shape.specific || typescript_boundary_discriminator(boundary_text).is_none() {
@@ -14506,6 +14525,13 @@ fn classify_resolved_owner_once(
                 &discriminator.value,
             )
         }
+        ExposureClass::WeaklyExposed
+            if strongest_strength >= OracleStrength::Strong.rank()
+                && !boundary_witnessed
+                && let Some(comparison) = &boundary_on_local =>
+        {
+            comparison.next_step(&owner.name)
+        }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,
@@ -14547,6 +14573,13 @@ fn classify_resolved_owner_once(
             } else {
                 crate::domain::STRONG_CHECK_UNTIED_NEXT_STEP.to_string()
             }
+        }
+        // `toBe` / `toEqual` check a returned value, and a changed `throw` or
+        // rejection returns none (#21212).
+        _ if matches!(family, ProbeFamily::ErrorPath) => {
+            super::oracle::throws_advice::error_path_recommendation(
+                matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
+            )
         }
         _ => {
             "TypeScript preview advisory: add a test that exercises the changed behavior with an exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is emitted until the target shape is explicit.".to_string()
@@ -14724,6 +14757,13 @@ fn classify_resolved_owner_once(
         .chain(named_limitations_from_listed_field.iter())
     {
         evidence.extend(named_limit.evidence_lines());
+    }
+    // The packet projection must not read a call argument as the value of a
+    // local the owner computes (#20482).
+    if class == ExposureClass::WeaklyExposed
+        && let Some(comparison) = &boundary_on_local
+    {
+        evidence.push(comparison.evidence_line());
     }
     // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and

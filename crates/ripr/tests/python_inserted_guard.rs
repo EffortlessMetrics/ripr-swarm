@@ -164,6 +164,14 @@ impl Edit<'_> {
 
 const RAISES: &str = "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)";
 
+fn items<'a>(guard: &'a str, rest: &'a str) -> Edit<'a> {
+    Edit {
+        parameters: "items",
+        rest,
+        ..plain(guard)
+    }
+}
+
 /// `PLAIN` with another guard.
 fn plain(guard: &str) -> Edit<'_> {
     Edit { guard, ..PLAIN }
@@ -179,25 +187,19 @@ fn weak(asked: &str) -> (&str, &str) {
 fn the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for() -> Result<(), String> {
     let low = (["50", "0"], ["-1", "-7"]);
     let high = (["50", "100"], ["101", "900"]);
+    let part = (["1", "1.5"], ["2", "1.75"]);
     for (guard, asked, (blind, entering)) in [
         ("if count < 0:", "count == -1", low),
         ("if count > 100:", "count == 101", high),
         ("if 0 > count:", "count == -1", low),
-        (
-            "if count > 1.5:",
-            "count == 2",
-            (["1", "1.5"], ["2", "1.75"]),
-        ),
+        ("if count > 1.5:", "count == 2", part),
         ("if count > LIMIT:", "count == 101", high),
     ] {
         let text = format!("{guard}\n    return 7");
         let edit = plain(&text);
         for input in blind {
-            edit.reads(
-                guard,
-                &format!("assert pick({input}) == {input} * 2"),
-                weak(asked),
-            )?;
+            let same = format!("assert pick({input}) == {input} * 2");
+            edit.reads(guard, &same, weak(asked))?;
         }
         for input in entering {
             edit.reads(guard, &format!("assert pick({input}) == 7"), EXPOSED)?;
@@ -322,10 +324,23 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     let raises = plain("if count < 0:\n    raise ValueError(\"negative\")");
     raises.reads("an exception", RAISES, EXPOSED)?;
     let asserts = plain("if count < 0:\n    assert count > -5, \"negative\"");
-    let raised = "with pytest.raises(AssertionError, match=\"negative\"):\n    pick(-9)";
-    asserts.reads("an assertion", raised, EXPOSED)?;
-    let holds = "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2";
-    asserts.reads("below a one-line check", holds, weak(""))
+    asserts.reads("an assertion", &RAISES.replace("-1", "-9"), EXPOSED)?;
+    let raised = "with pytest.raises(\n    AssertionError, match=\"negative\"\n):\n    pick(-9)";
+    asserts.reads("a header over lines", raised, EXPOSED)?;
+    for holds in [
+        "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2",
+        "with pytest.raises(AssertionError, match=\"three\"):\n    pick(-3)",
+        "with pytest.raises(AssertionError, match=\"negative\"):\n    scale(-9)\nassert pick(-1) == -2",
+        "assert pick(-1)",
+    ] {
+        asserts.reads(holds, holds, weak(""))?;
+    }
+    let same = Edit {
+        rest: "assert count != -3, \"negative\"\nreturn count * 2",
+        ..asserts
+    };
+    let raised = "with pytest.raises(AssertionError, match=\"negative\"):\n    pick(-3)";
+    same.reads("the old message", raised, weak(""))
 }
 
 #[test]
@@ -343,27 +358,18 @@ fn an_input_both_versions_answer_alike_is_neither_asked_for_nor_credited() -> Re
 
 #[test]
 fn a_length_guard_needs_only_a_length_that_enters_it() -> Result<(), String> {
-    let edit = Edit {
-        parameters: "items",
-        guard: "if len(items) > 3:\n    return 7",
-        rest: "return len(items)",
-        ..PLAIN
-    };
+    let edit = items("if len(items) > 3:\n    return 7", "return len(items)");
     let asked = weak("len(items) == 4");
     edit.reads("bound", "assert pick([1, 2, 3]) == 3", asked)?;
     edit.reads("below", "assert pick([1]) == 1", asked)?;
     edit.reads("above", "assert pick([1, 2, 3, 4]) == 7", EXPOSED)
 }
 
-/// No strong assertion was read, so the ask comes from the guard alone.
-#[test]
-fn a_weak_assertion_is_asked_for_an_entering_input_too() -> Result<(), String> {
-    PLAIN.reads("weak", "assert pick(3)", weak("count == -1"))
-}
-
 #[test]
 fn only_the_call_an_assertion_reads_can_enter_the_arm() -> Result<(), String> {
     let asked = weak("count == -1");
+    // No strong assertion: the ask comes from the guard alone.
+    PLAIN.reads("weak", "assert pick(3)", asked)?;
     PLAIN.reads("unread", "pick(-1)\nassert pick(3) == 6", asked)?;
     let loose = PLAIN.finding("assert pick(-1) is not None\nassert pick(3) == 6")?;
     assert_eq!(read(&loose).0, "weakly_exposed", "{}", loose["missing"]);
@@ -395,6 +401,13 @@ fn a_guard_that_replaces_old_code_keeps_the_boundary() -> Result<(), String> {
             "def pick(count):\n    if count < 0:\n        return 3 + 4\n    size = 1\n    return size\n",
             "assert pick(-1) == 7",
             "assert pick(0) == 1",
+        ),
+        (
+            "over moved code",
+            "def pick(count):\n    out = [count]\n    out.append(9)\n    out.append(8)\n    return out\n",
+            "def pick(count):\n    out = [count]\n    out.append(8)\n    if count > 0:\n        out.append(9)\n    return out\n",
+            "assert pick(3) == [3, 8, 9]",
+            "assert pick(0) == [0, 8]",
         ),
     ];
     for (name, before, after, past, boundary) in rows {
@@ -446,18 +459,13 @@ fn a_guard_in_a_new_function_keeps_the_boundary() -> Result<(), String> {
 
 #[test]
 fn a_check_that_only_raises_is_passed_by_a_call_that_returns() -> Result<(), String> {
-    for setup in [
-        "if not isinstance(count, int):\n    raise TypeError(\"type\")",
-        "assert isinstance(count, int)",
-    ] {
+    let raises = "if not isinstance(count, int):\n    raise TypeError(\"type\")";
+    let asserts = "assert isinstance(count, int)";
+    let leaves = "if count in SEEN:\n    return 0";
+    for (setup, expected) in [(raises, EXPOSED), (asserts, EXPOSED), (leaves, weak(""))] {
         let edit = Edit { setup, ..PLAIN };
-        edit.reads(setup, "assert pick(-1) == 0", EXPOSED)?;
+        edit.reads(setup, "assert pick(-1) == 0", expected)?;
     }
-    let leaves = Edit {
-        setup: "if count in SEEN:\n    return 0",
-        ..PLAIN
-    };
-    leaves.reads("an unread return", "assert pick(-1) == 0", weak(""))?;
     // The message the test expects is the inserted one, so nothing earlier
     // raised.
     for (name, setup, wanted) in [
@@ -513,17 +521,9 @@ fn a_stored_attribute_shows_in_a_test_that_asserts_on_it() -> Result<(), String>
 
 #[test]
 fn a_length_guard_that_returns_the_old_value_earns_no_credit() -> Result<(), String> {
-    let edit = Edit {
-        parameters: "items",
-        guard: "if len(items) < 1:\n    return \"\"",
-        rest: "return items",
-        ..PLAIN
-    };
+    let edit = items("if len(items) < 1:\n    return \"\"", "return items");
     edit.reads("alike", "assert pick(\"\") == \"\"", weak(""))?;
-    let differs = Edit {
-        guard: "if len(items) < 1:\n    return \"none\"",
-        ..edit
-    };
+    let differs = items("if len(items) < 1:\n    return \"none\"", "return items");
     differs.reads("different", "assert pick(\"\") == \"none\"", EXPOSED)
 }
 
@@ -545,16 +545,6 @@ fn a_mention_or_a_removed_comment_above_the_guard_changes_nothing() -> Result<()
     ] {
         assert_eq!(read(&finding(old, new, tests)?), expected, "{tests}");
     }
-    Ok(())
-}
-
-/// A body line that repeats a removed one is old code moved under the guard.
-#[test]
-fn a_guard_over_moved_code_keeps_the_boundary() -> Result<(), String> {
-    let old = "def pick(count):\n    out = [count]\n    out.append(9)\n    out.append(8)\n    return out\n";
-    let new = "def pick(count):\n    out = [count]\n    out.append(8)\n    if count > 0:\n        out.append(9)\n    return out\n";
-    let past = finding(old, new, "assert pick(3) == [3, 8, 9]")?;
-    assert_eq!(read(&past), weak("count == 0"), "{}", past["missing"]);
     Ok(())
 }
 
@@ -584,29 +574,13 @@ fn an_operand_rebound_above_the_guard_is_not_the_argument() -> Result<(), String
 
 #[test]
 fn a_length_guard_nothing_shows_names_no_length() -> Result<(), String> {
-    let logs = Edit {
-        parameters: "items",
-        guard: "if len(items) > 3:\n    print('many')",
-        rest: "return 'big'",
-        ..PLAIN
-    };
+    let logs = items("if len(items) > 3:\n    print('many')", "return 'big'");
     logs.reads("one test", "assert pick([1, 2, 3]) == 'big'", weak(""))?;
-    logs.reads(
-        "both sides",
-        "assert pick([1, 2, 3]) == 'big'\nassert pick([1, 2, 3, 4]) == 'big'",
-        weak(""),
-    )?;
-    let alike = Edit {
-        guard: "if len(items) > 3:\n    return items",
-        rest: "return items",
-        ..logs
-    };
+    let both = "assert pick([1, 2, 3]) == 'big'\nassert pick([1, 2, 3, 4]) == 'big'";
+    logs.reads("both sides", both, weak(""))?;
+    let alike = items("if len(items) > 3:\n    return items", "return items");
     alike.reads("alike", "assert pick('abcdef') == 'abcdef'", weak(""))?;
-    let empty = Edit {
-        guard: "if len(items) < 1:\n    return []",
-        rest: "return items",
-        ..logs
-    };
+    let empty = items("if len(items) < 1:\n    return []", "return items");
     empty.reads("no item", "assert pick([]) == []", weak(""))
 }
 

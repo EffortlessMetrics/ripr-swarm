@@ -476,25 +476,27 @@ impl<'a> Arm<'a> {
     }
 
     /// Whether the test expects the message the inserted body raises, and no
-    /// code before the header spells it.
+    /// other code of the function spells it.
     fn raise_is_pinned(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
         let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
         let header = start_of(self.found.test.as_ref());
-        let before = within(start_of(self.function), header);
+        let above = within(start_of(self.function), header);
+        let end = self.found.body.last().map_or(header, end_of);
+        let below = within(end, end_of(self.function));
         let body = self.found.body.first().zip(self.found.body.last());
         let body = body.map_or("", |(first, last)| within(start_of(first), end_of(last)));
         calling_tests(row, related).any(|test| {
-            test.body_text
-                .lines()
-                .take((row.line + 1).saturating_sub(test.line))
-                .filter_map(|line| line.split_once("match=")?.1.trim_start_matches('r').get(..))
-                .last()
-                .and_then(|rest| {
+            expected_messages(&test.body_text, row.line.saturating_sub(test.line))
+                .into_iter()
+                .filter_map(|rest| {
+                    let rest = rest.trim_start_matches('r');
                     let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
                     rest[1..].split_once(quote)
                 })
-                .is_some_and(|(message, _)| {
-                    !message.is_empty() && body.contains(message) && !before.contains(message)
+                .any(|(message, _)| {
+                    !message.is_empty()
+                        && body.contains(message)
+                        && ![above, below].iter().any(|text| text.contains(message))
                 })
         })
     }
@@ -536,6 +538,12 @@ impl<'a> Arm<'a> {
                 })
         }
         steps(&self.function.body, start_of(self.found.test.as_ref()))
+    }
+
+    /// Whether the test that makes the call can see the body run. An added
+    /// assertion shows only to a test that expects its message.
+    fn shows(&self, shown: &Shown, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
+        shown.to(row, related) || (shown.asserts && self.raise_is_pinned(row, related))
     }
 
     /// What the caller can see of a run of the body.
@@ -641,6 +649,32 @@ fn parameters(function: &ast::StmtFunctionDef) -> impl Iterator<Item = &str> {
         .map(|parameter| parameter.def.arg.as_str())
 }
 
+/// The text after `match=` on line `at` of a test and in the header of every
+/// `with` block that holds the line.
+fn expected_messages<'a>(test: &'a str, at: usize) -> Vec<&'a str> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let lines: Vec<&str> = test.lines().take(at + 1).collect();
+    let mut inner = usize::MAX;
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate().rev() {
+        let code = line.trim_start();
+        let own = index == at;
+        if code.is_empty() || (!own && indent(line) >= inner) {
+            continue;
+        }
+        // A header over several lines closes with `):` where it opened.
+        inner = indent(line) + usize::from(code.starts_with(')'));
+        if own || code.starts_with("with ") {
+            let mut header = lines[index..].iter();
+            let end = header.position(|line| line.trim_end().ends_with(':'));
+            let header = &lines[index..=index + end.unwrap_or(0)];
+            let message = |line: &&'a str| line.split_once("match=").map(|(_, rest)| rest);
+            found.extend(header.iter().filter_map(message));
+        }
+    }
+    found
+}
+
 /// The related tests whose body holds the call.
 fn calling_tests<'a>(
     row: &'a CallRow,
@@ -669,24 +703,6 @@ impl Shown {
         };
         self.result
             || calling_tests(row, related).any(|test| {
-                // `with pytest.raises(AssertionError):` on or above the call.
-                let line = |at: Option<usize>| test.body_text.lines().nth(at?);
-                let expects = |line: &str| {
-                    line.trim_start().starts_with("with ")
-                        && line.contains("aises")
-                        && ["AssertionError", "Exception"]
-                            .iter()
-                            .any(|name| line.contains(name))
-                };
-                let at = row.line.checked_sub(test.line);
-                let above = line(at.and_then(|at| at.checked_sub(1)));
-                if self.asserts
-                    && (line(at).is_some_and(expects)
-                        || above
-                            .is_some_and(|line| expects(line) && line.trim_end().ends_with(':')))
-                {
-                    return true;
-                }
                 // Brackets an assertion leaves open carry it to the next line.
                 let mut open = 0;
                 test.body_text
@@ -738,7 +754,7 @@ impl<'a> EnteringLength<'a> {
         row: &CallRow,
         related: &[PythonRelatedCandidate<'_>],
     ) -> bool {
-        !self.shown.to(row, related) || self.arm.tells(owner, row) == Some(false)
+        !self.arm.shows(&self.shown, row, related) || self.arm.tells(owner, row) == Some(false)
     }
 
     /// Whether no length would help: nothing shows the body, or both returns
@@ -912,6 +928,10 @@ pub(in crate::analysis::language::python) fn asked_input(
     if hides_a_binding(source, owner, line) {
         return None;
     }
+    let shown = arm.shown();
+    if !shown.result && shown.attributes.is_empty() {
+        return Some(String::new());
+    }
     let constants = super::unrebound_constants(owner, related);
     let condition = arm.text(&arm.found.test).to_string();
     let Some(entering) = strict.entering(&constants) else {
@@ -992,7 +1012,7 @@ pub(super) fn evidence(
                 continue;
             }
         }
-        if !shown.to(row, calls.related) {
+        if !arm.shows(&shown, row, calls.related) {
             hidden = true;
         } else if arm.tells(owner, row) == Some(false) {
             same = true;

@@ -43,7 +43,6 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
-pub(super) mod inserted_guard;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
@@ -71,6 +70,8 @@ use std::collections::BTreeMap;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
+
+pub(super) mod inserted_guard;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
@@ -3092,6 +3093,11 @@ fn bind_call_arguments(
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
+        } else if call_start.is_some_and(|start| {
+            super::test_local_literal::test_local_is_empty_display(test, value, start)
+        }) {
+            lengths.insert(name.clone(), 0);
+            elements.insert(name, Vec::new());
         } else if let Some(value) = literal_value(value)
             .or_else(|| super::integer_expression::folded_integer(value))
             .or_else(|| imported_constant_value(owner, constants, test, value))
