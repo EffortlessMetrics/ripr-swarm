@@ -32,7 +32,7 @@ const BUNDLERS: [(&str, &[&str], &[&str]); 18] = [
     ("tsdown", &["-d", "--out-dir"], &[]),
     ("tsup", &["-d", "--out-dir"], &[]),
     ("unbuild", &[], &[]),
-    ("vite", &[], &[]),
+    ("vite", &["--outDir"], &[]),
     ("webpack", &[], &[]),
     ("wireit", &[], &[]),
 ];
@@ -42,14 +42,16 @@ const BUNDLERS: [(&str, &[&str], &[&str]); 18] = [
 const LIBRARY_BUNDLERS: &str = "bunchee microbundle pkgroll rslib tsdown tsup unbuild";
 
 /// Commands that write no JavaScript a test of the build could load.
-const HARMLESS: &str = "api-extractor attw ava biome c8 cat changeset chmod cypress del del-cli dprint echo \
-    eslint exit export false gh git husky jest karma knip lerna lint-staged ls madge mkdir \
-    mkdirp mocha np nyc oxfmt oxlint playwright prettier printf publint pwd release-it \
-    rimraf rm semantic-release set size-limit sleep sort-package-json standard tap tape \
-    test true tsc-alias tsd tslint typedoc ubq uvu vitest wait-on xo yarn-deduplicate";
+const HARMLESS: &str = "[ api-extractor attw ava biome c8 cat changeset chmod cypress del del-cli dprint echo \
+    eslint exit export false fi gh git husky is-ci jest karma knip lefthook lerna \
+    lint-staged ls madge mkdir mkdirp mocha np nyc oxfmt oxlint patch-package pinst \
+    playwright prettier printf prisma publint pwd release-it rimraf rm semantic-release \
+    set simple-git-hooks size-limit sleep sort-package-json standard tap tape test true \
+    ts-patch tsc-alias tsd tslint typedoc ubq uvu vitest wait-on xo yarn-deduplicate";
 
 /// Commands that run the rest of their line.
-const WRAPPERS: &str = "bunx c8 cross-env cross-env-shell env npx nyc pnpx shx time";
+const WRAPPERS: &str =
+    "bunx c8 corepack cross-env cross-env-shell else env if npx nyc pnpx shx then time";
 
 const PACKAGE_MANAGERS: &str = "bun npm pnpm yarn";
 const SCRIPT_RUNNERS: &str = "npm-run-all npm-run-all2 run-p run-s";
@@ -61,6 +63,9 @@ const BUILD_SCRIPTS: &str = "compile dist install postinstall prepack prepare pr
 /// Package manager commands that write no build output of this package.
 const OUTPUTLESS_SUBCOMMANDS: &str =
     "add audit ci config dedupe i install link pack publish test t version whoami";
+
+const OTHER_PACKAGE_OPTIONS: &str = "--cwd --dir --filter --prefix --recursive --workspace \
+    --workspaces -C -F -r -w -ws";
 
 /// Files a test does not run as code.
 const DATA_EXTENSIONS: &str = "css graphql html json md png scss svg txt wasm yaml yml";
@@ -107,6 +112,13 @@ enum Effect {
     Unknown(Option<String>),
 }
 
+fn writes(reach: Reach) -> Effect {
+    Effect::Writes {
+        bundler: false,
+        reach,
+    }
+}
+
 impl BuildScripts {
     /// `directory` is the package's, relative to `workspace`.
     pub(super) fn read(workspace: &Path, directory: &str, scripts: &Scripts) -> Self {
@@ -130,6 +142,7 @@ impl BuildScripts {
             let all: Vec<Vec<&str>> = steps(command).collect();
             for (at, words) in all.iter().enumerate() {
                 for effect in effects(workspace, directory, words, scripts, compiled) {
+                    let mut named_bundle = false;
                     let (bundler, reach) = match effect {
                         Effect::ChangesDirectory => {
                             elsewhere = true;
@@ -153,14 +166,23 @@ impl BuildScripts {
                             }
                             (false, Reach::Anywhere)
                         }
+                        // A bundling script counts though nothing runs it.
+                        Effect::Unknown(Some(file)) if !is_build => {
+                            named_bundle = script_text(workspace, &join(directory, &file))
+                                .is_some_and(|text| {
+                                    names_any(&text, &BUNDLERS.map(|tool| tool.0))
+                                        && names_any(&text, &super::BUILD_DIRS)
+                                });
+                            (false, Reach::Anywhere)
+                        }
                         Effect::Unknown(_) => (false, Reach::Anywhere),
                     };
                     // What nothing runs counts where its text says that it
                     // writes, or when that is what the tool is for.
-                    let library = words
-                        .iter()
-                        .any(|word| listed(LIBRARY_BUNDLERS, base_name(word)));
-                    if !is_build && !is_test && reach == Reach::Anywhere && !(bundler && library) {
+                    let mut tools = words.iter().map(|word| base_name(word));
+                    let library = bundler && tools.any(|tool| listed(LIBRARY_BUNDLERS, tool));
+                    let named = named_bundle || library || reach != Reach::Anywhere;
+                    if !is_build && !is_test && !named {
                         continue;
                     }
                     found.others.push(Writer {
@@ -244,7 +266,7 @@ pub(super) fn steps(command: &str) -> impl Iterator<Item = Vec<&str>> {
                 Some(open) if c == open => quote = None,
                 Some(_) => {}
                 None if matches!(c, '"' | '\'') => quote = Some(c),
-                None => return matches!(c, '&' | '|' | ';' | '(' | ')' | '\n'),
+                None => return matches!(c, '&' | '|' | ';' | '(' | ')' | '`' | '\n'),
             }
             false
         })
@@ -326,11 +348,11 @@ fn effects(
         } else {
             target
         };
-        if !words[at].starts_with('2') {
-            found.push(Effect::Writes {
-                bundler: false,
-                reach: literal(target).map_or(Reach::Anywhere, Reach::File),
-            });
+        if !words[at].starts_with('2') && !target.starts_with("/dev/") {
+            found.push(writes(literal(target).map_or(Reach::Anywhere, Reach::File)));
+        }
+        if at == 0 {
+            found.push(Effect::Unknown(None));
         }
         words = &words[..at];
     }
@@ -356,21 +378,30 @@ fn effects(
         return found;
     }
     if listed(PACKAGE_MANAGERS, first) {
+        // Another package's script, whatever it is called here.
+        if words.iter().any(|word| {
+            let option = word.split('=').next().unwrap_or(word);
+            listed(OTHER_PACKAGE_OPTIONS, option)
+        }) {
+            found.push(Effect::Unknown(None));
+            return found;
+        }
         let mut rest = words[1..].iter().filter(|word| !word.starts_with('-'));
         let mut command = rest.next().copied().unwrap_or("install");
         let runs = matches!(command, "run" | "run-script" | "exec" | "x");
         if runs {
             command = rest.next().copied().unwrap_or_default();
         }
+        // `bun build` is the bundler, whatever scripts there are.
+        if first == "bun" && command == "build" && !runs {
+            found.push(bundler_effect("bun", words, &["--outdir"], &["--outfile"]));
+            return found;
+        }
         // A named script is read by itself; other subcommands write no output.
         let known = scripts.keys().any(|name| names_script(command, name))
             || (!runs && listed(OUTPUTLESS_SUBCOMMANDS, command))
             || words.contains(&"--if-present");
         if known {
-            return found;
-        }
-        if first == "bun" && command == "build" {
-            found.push(bundler_effect("bun", words, &["--outdir"], &["--outfile"]));
             return found;
         }
         // `yarn tsc` runs the tool of that name.
@@ -382,14 +413,16 @@ fn effects(
             }
         }
     }
-    let tool = base_name(words[0]);
+    // A script of the package's own is not the tool it is named after.
+    let is_file = words[0].contains('/') && !words[0].contains("node_modules/");
+    let tool = if is_file { "" } else { base_name(words[0]) };
     let arguments = &words[1..];
     let effect = match tool {
         "cd" => Some(Effect::ChangesDirectory),
         "tsc" | "tsgo" => compiler_effect(workspace, directory, arguments),
         "tshy" => Some(Effect::Tsc),
         "cp" | "copyfiles" | "cpx" | "cpy" | "ncp" => copy_effect(tool, arguments, compiled),
-        "node" if arguments.contains(&"--test") => None,
+        "node" if tests_with_node(arguments) => None,
         "node" | "sh" | "bash" | "tsx" | "ts-node" | "deno" | "bun" => Some(Effect::Unknown(
             arguments
                 .iter()
@@ -402,13 +435,18 @@ fn effects(
             Some((_, directories, files)) => {
                 Some(bundler_effect(tool, arguments, directories, files))
             }
-            None => Some(Effect::Unknown(
-                words[0].contains('/').then(|| words[0].to_string()),
-            )),
+            None => Some(Effect::Unknown(is_file.then(|| words[0].to_string()))),
         },
     };
     found.extend(effect);
     found
+}
+
+/// `node --test`, as opposed to a script that takes `--test`.
+fn tests_with_node(arguments: &[&str]) -> bool {
+    let is_file = |word: &str| !word.starts_with('-') && word.contains(['/', '.']);
+    let mut options = arguments.iter().take_while(|word| !is_file(word));
+    options.any(|word| *word == "--test")
 }
 
 /// A development server writes no output.
@@ -456,12 +494,7 @@ fn bundler_effect(tool: &str, arguments: &[&str], directories: &[&str], files: &
 }
 
 fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Option<Effect> {
-    let other = |reach| {
-        Some(Effect::Writes {
-            bundler: false,
-            reach,
-        })
-    };
+    let other = |reach| Some(writes(reach));
     let mut project = None;
     let mut out_dir = None;
     let mut builds_references = false;
@@ -537,10 +570,7 @@ fn project_effect(workspace: &Path, directory: &str, project: &str) -> Option<Ef
             }
         }
     }
-    Some(Effect::Writes {
-        bundler: false,
-        reach,
-    })
+    Some(writes(reach))
 }
 
 /// A copy of files that are not JavaScript changes nothing a test runs as
@@ -549,47 +579,58 @@ fn copy_effect(tool: &str, arguments: &[&str], compiled: bool) -> Option<Effect>
     let paths: Vec<&str> = arguments
         .iter()
         .copied()
-        .filter(|word| !word.starts_with('-'))
+        .filter(|word| !word.starts_with('-') && word.parse::<u8>().is_err())
         .collect();
     let (target, sources) = paths.split_last()?;
-    let is_data = |source: &&str| {
-        base_name(source)
-            .rsplit_once('.')
-            .is_some_and(|(_, extension)| {
-                source.ends_with(".d.ts") || listed(DATA_EXTENSIONS, extension)
-            })
+    if arguments
+        .iter()
+        .any(|word| word.starts_with("-t") || word.starts_with("--target"))
+    {
+        return Some(writes(Reach::Anywhere));
+    }
+    let is_data = |source: &&str| match base_name(source).rsplit_once('.') {
+        Some((_, extension)) => source.ends_with(".d.ts") || listed(DATA_EXTENSIONS, extension),
+        None => matches!(base_name(source), "LICENSE" | "README" | "CHANGELOG"),
     };
     if sources.iter().all(is_data) {
         return None;
     }
     let reach = match (literal(target), sources) {
-        (Some(target), [source]) if tool == "cp" && compiled && literal(source).is_some() => {
-            Reach::Below(join(&target, base_name(source.trim_end_matches('/'))))
+        (Some(target), [source])
+            // `x/.`, and `x/` on macOS, copy what is in `x`.
+            if tool == "cp"
+                && compiled
+                && literal(source).is_some()
+                && !source.ends_with(['/', '.']) =>
+        {
+            Reach::Below(join(&target, base_name(source)))
         }
         (Some(target), _) => Reach::Below(target),
         (None, _) => Reach::Anywhere,
     };
-    Some(Effect::Writes {
-        bundler: false,
-        reach,
-    })
+    Some(writes(reach))
 }
 
 /// Whether the script file `path`, run by a test script, looks like a build.
 /// The last command of a test script runs the tests, which name the build
 /// directory too.
 fn file_builds(workspace: &Path, path: &str, runs_tests: bool) -> bool {
-    let text = ["", ".js", ".mjs", ".cjs", ".ts"]
-        .iter()
-        .find_map(|extension| {
-            let path = workspace.join(format!("{path}{extension}"));
-            read_config_capped(workspace, &path).ok()
-        });
-    let Some(text) = text else {
+    let Some(text) = script_text(workspace, path) else {
         return !runs_tests;
     };
-    BUNDLERS.iter().any(|(name, _, _)| has_word(&text, name))
-        || (!runs_tests && super::BUILD_DIRS.iter().any(|name| has_word(&text, name)))
+    names_any(&text, &BUNDLERS.map(|tool| tool.0))
+        || (!runs_tests && names_any(&text, &super::BUILD_DIRS))
+}
+
+fn script_text(workspace: &Path, path: &str) -> Option<String> {
+    let mut extensions = ["", ".js", ".mjs", ".cjs", ".ts"].iter();
+    extensions.find_map(|extension| {
+        read_config_capped(workspace, &workspace.join(format!("{path}{extension}"))).ok()
+    })
+}
+
+fn names_any(text: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| has_word(text, name))
 }
 
 /// `name` as a word of its own in `text`.
@@ -601,10 +642,11 @@ fn has_word(text: &str, name: &str) -> bool {
     })
 }
 
-/// `path` when the shell passes it on as written.
+/// `path` when the shell passes it on as written, less its quotes.
 fn literal(path: &str) -> Option<String> {
-    (!path.is_empty() && !path.contains(['$', '*', '?', '{', '~', '`']))
-        .then(|| normalize_config_dir(path))?
+    let path = path.replace(['"', '\''], "");
+    (!path.is_empty() && !path.contains(['$', '*', '?', '{', '~', '\\']))
+        .then(|| normalize_config_dir(&path))?
 }
 
 /// Whether a `-p` or `-b` argument names the package's own tsconfig.json.

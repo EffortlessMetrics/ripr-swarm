@@ -2247,7 +2247,7 @@ impl TypeScriptAdapter {
                             "a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check"
                         };
                         let reason = format!(
-                            "why_not_actionable: no verify command is printed for `{}`: {why}",
+                            "no verify command is printed for `{}`: {why}",
                             best_test
                                 .as_ref()
                                 .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
@@ -2255,7 +2255,9 @@ impl TypeScriptAdapter {
                         );
                         for ev in &mut finding.evidence {
                             if ev == GENERIC {
-                                ev.clone_from(&reason);
+                                *ev = format!("why_not_actionable: {reason}");
+                            } else if runs_build && ev.starts_with("why_not_actionable: ") {
+                                ev.push_str(&format!("; {reason}"));
                             }
                         }
                     } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())

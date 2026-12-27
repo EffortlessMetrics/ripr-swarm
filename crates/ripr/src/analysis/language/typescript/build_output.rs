@@ -24,6 +24,7 @@ use super::related_tests::{package_root_for_file_path, strip_typescript_module_e
 use super::tests_extract::byte_preserving_code_mask;
 use super::tsconfig::{TsOutDirMap, normalize_config_dir, strip_jsonc};
 use super::types::TypeScriptImport;
+use crate::analysis::path_glob::path_glob_matches;
 use scripts::{BuildScripts, Scripts, steps};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -531,17 +532,12 @@ fn include_selects(entry: &str, path: &str) -> bool {
     let Some(entry) = normalize_config_dir(entry).filter(|entry| !entry.contains("${")) else {
         return false;
     };
-    let mut pattern: Vec<&str> = if entry.is_empty() {
-        Vec::new()
-    } else {
-        entry.split('/').collect()
-    };
-    match pattern.last() {
-        Some(&"**") => return false,
-        Some(last) if last.contains(['.', '*', '?']) => {}
-        _ => pattern.extend(["**", "*"]),
+    let last = entry.rsplit('/').next().unwrap_or_default();
+    match last {
+        "**" => false,
+        _ if last.contains(['.', '*', '?']) => path_glob_matches(&entry, path),
+        _ => path_glob_matches(&format!("{entry}/**/*"), path),
     }
-    segments_match(&pattern, &path.split('/').collect::<Vec<_>>())
 }
 
 /// Whether an `include` entry can select a file below `directory`.
@@ -564,53 +560,7 @@ fn glob_matches(pattern: &str, path: &str) -> Option<bool> {
     if !pattern.contains(['*', '?']) {
         return Some(pattern.is_empty() || path == pattern || under(&pattern, path).is_some());
     }
-    let pattern: Vec<&str> = pattern.split('/').collect();
-    let path: Vec<&str> = path.split('/').collect();
-    Some(segments_match(&pattern, &path))
-}
-
-fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
-    match (pattern.split_first(), path.split_first()) {
-        (None, _) => path.is_empty(),
-        (Some((&"**", [])), _) => !path.is_empty(),
-        (Some((&"**", rest)), _) => {
-            (0..path.len()).any(|skipped| segments_match(rest, &path[skipped..]))
-        }
-        (Some(_), None) => false,
-        (Some((first, rest)), Some((name, below))) => {
-            let (first, name): (Vec<char>, Vec<char>) =
-                (first.chars().collect(), name.chars().collect());
-            characters_match(&first, &name) && segments_match(rest, below)
-        }
-    }
-}
-
-/// `*` stands for any run of characters and `?` for one.
-fn characters_match(pattern: &[char], name: &[char]) -> bool {
-    let (mut at, mut read) = (0, 0);
-    // The last `*` and how much of `name` it has taken.
-    let mut star: Option<(usize, usize)> = None;
-    while read < name.len() {
-        match pattern.get(at) {
-            Some('*') => {
-                star = Some((at, read));
-                at += 1;
-            }
-            Some(expected) if *expected == '?' || *expected == name[read] => {
-                at += 1;
-                read += 1;
-            }
-            _ => {
-                let Some((from, taken)) = star else {
-                    return false;
-                };
-                star = Some((from, taken + 1));
-                at = from + 1;
-                read = taken + 1;
-            }
-        }
-    }
-    pattern[at..].iter().all(|rest| *rest == '*')
+    Some(path_glob_matches(&pattern, path))
 }
 
 /// The local files a config extends, nearest first. A base inside a package is

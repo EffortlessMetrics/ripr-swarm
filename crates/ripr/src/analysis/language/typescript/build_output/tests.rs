@@ -70,7 +70,7 @@ fn check_scripts(table: &str) -> Result<(), String> {
              ; package.json = {{\"scripts\":{{{scripts}}}}} \
              ; types.json = {{\"compilerOptions\":{{\"outDir\":\"types\"}}}} \
              ; other.json = {{\"compilerOptions\":{{\"outDir\":\"dist\"}}}} \
-             ; bundle.mjs = import {{ build }} from 'esbuild'\n"
+             ; bundle.mjs = import {{ build }} from 'esbuild'; build('dist')\n"
         ));
     }
     check(&rows)
@@ -113,6 +113,9 @@ fn a_layout_holds_while_every_build_step_is_known() -> Result<(), String> {
         INFERRED | src/index | "build":"rm -rf dist && tsc && cp -r lib/refs dist","bundle":"rollup -c"
         INFERRED | src/index | "build":"tsc && esbuild src/sw.ts --bundle --outfile=public/sw.js"
         INFERRED | src/index | "build":"tsc && tsc -p types.json"
+        INFERRED | src/index | "build":"tsc >/dev/null","prepare":"is-ci || lefthook install"
+        INFERRED | src/index | "build":"if [ -d dist ]; then rm -rf dist; fi && tsc && copyfiles -u 1 src/**/*.json LICENSE dist"
+        INFERRED | src/index | "build":"tsc","build:site":"vite build --outDir site"
         EXPLICIT | src/index | "build":"tsc && vite build web"
         EXPLICIT | src/index | "lint":"eslint ."
         {"compilerOptions":{"outDir":"dist","rootDir":"src","noEmit":true}} | src/index | "build":"tsc --noEmit false"
@@ -135,6 +138,15 @@ fn a_layout_is_refused_when_another_step_can_write_the_file() -> Result<(), Stri
         INFERRED | OtherBuild build | "build":"tsc && mv dist/a.js dist/index.js"
         INFERRED | OtherBuild build | "build":"tsc && cat a.js > dist/index.js"
         INFERRED | OtherBuild build | "build":"tsc && cp hand/index.js dist"
+        INFERRED | OtherBuild build | "build":"tsc && cp -r hand/. dist"
+        INFERRED | OtherBuild build | "build":"tsc && cp -t dist hand/index.js"
+        INFERRED | OtherBuild build | "build":"tsc && esbuild a.ts --outfile=\"dist/index.js\""
+        INFERRED | OtherBuild build | "build":"tsc && npm run build --workspaces"
+        INFERRED | OtherBuild build | "build":"tsc && pnpm --filter=web build"
+        INFERRED | OtherBuild build | "build":"tsc && ./scripts/test"
+        INFERRED | OtherBuild build | "build":"tsc && bun build a.ts --outfile=dist/index.js"
+        INFERRED | OtherBuild build | "build":"tsc && node make.mjs --test"
+        INFERRED | OtherBuild bundle | "build":"tsc","bundle":"node bundle.mjs"
         INFERRED | OtherBuild test | "build":"tsc","test":"node bundle.mjs && node --test"
         INFERRED | OtherBuild build | "build":"rollup -c","typecheck":"tsc"
         INFERRED | OtherBuild build | "build":"cd packages/a && tsc"
