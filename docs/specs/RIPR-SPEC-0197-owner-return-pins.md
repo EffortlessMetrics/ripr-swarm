@@ -526,6 +526,22 @@ wrong credits.
    nested in a list (`use crate::fake::{std::thread};`) refuses. Detached threads, bound handles,
    and joins whose result is dropped or converted (`.ok()`, `let _ =`) stay
    unknown.
+   A closure handed to a function of the same file counts in place (#9080)
+   when that function does nothing but run it:
+   `fn scope<F: FnOnce(&())>(f: F) { f(&()) }`. The closure is the call's only
+   argument, and the callee is a bare name. The function takes one parameter,
+   carries no attribute, is neither `async` nor `unsafe`, and its whole body is
+   one call of that parameter whose arguments are literals, tuples or
+   references to them. It sits in the test's own module, or in the inline
+   parent module when `use super::*;` is the only glob import. The name is
+   declared once in the file, no `use` ends in it, the test holds no glob
+   import of its own (one in a block wins over the items around the test),
+   and no item- or
+   statement-position macro other than a std statement macro could declare it
+   again. Limit: a runner in another file (`tests/common/mod.rs`, another
+   crate), one that does other work around the call, and an iterator's
+   `for_each` over a range stay refused, so a test that does check the change
+   there still reads as a gap.
    Non-empty array loops (#5328, widened by #14116): the body of an
    unlabeled `for` loop is on the path when the loop's iterable is a
    non-empty array, so its first iteration runs. The array is written inline
@@ -2183,6 +2199,27 @@ taken any other exit, because the unwrap panics on `Err`/`None`.
    written file refuses. `assert_ne!`, a different owner and a discarded
    unwrap do not pin.
 
+#### One-exit owners (#20377)
+
+The same reading holds when the owner has a single exit (the `Any` exit gate)
+and declares `Option<..>` or `Result<..>`: `assert_eq!(owner(..).unwrap(), 3)`
+reads as `assert_eq!(owner(..), Some(3))` (`Ok(3)`), and earns exactly what
+that wrapped comparison earns. The wrapper comes from the declared return
+type, because a one-exit tail need not spell a constructor
+(`value.checked_add(1)`).
+
+1. The declared type must be the standard one: a workspace type named
+   `Option` or `Result`, or an owner file that rebinds the name or binds the
+   constructor (or its opposite) as a value, refuses, so a custom `unwrap`
+   never reads as the standard one.
+2. The comparison keeps the call text it was written with, so the
+   same-value fold of #8659 still reads the call's arguments through
+   `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
+   `n * 2` to `n * 3` stays uncredited, as `assert_eq!(scale(0), Some(0))`
+   does.
+3. Every gate of the wrapped comparison applies unchanged, including a pinned
+   value neither version returns and a computed expectation.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -2366,6 +2403,12 @@ change.
    computed, bound or suffixed pinned value. A float literal such as `15.0`
    is not a `.0` projection. The rule covers the owners
    rule 6 lowers.
+   Known limit (#19599): the finding still reads `exposed` when the pinned
+   value neither version returns is spelled `T(0_99)`, `T((99))`, `T(99i64)`
+   or `crate::T(99)`, or is bound by a `let` or `const` first. It also does
+   for the plain `T(99)` of a free-function owner whose test sits in the same
+   file. Such a test fails on both versions, so a suite that passes does not
+   contain it.
    The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
    a `let r = owner(..);` binding) is read through the same gates whether it
    is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of
@@ -5239,6 +5282,11 @@ assertions. This repair shares the existing callback without that larger migrati
   bound and `Option` positives; `mut`, shadowing, method use, owner-derived
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
+- One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+  (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
+  an input the change cannot affect, a value neither version returns, a
+  computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
+  and an imported `Result` keep the refusal).
 
 - Closure-callback helper facts (#9981): the `closure_callback_*` controls in
   `crates/ripr/src/analysis/facts/test_helpers/tests.rs` (direct, generic
