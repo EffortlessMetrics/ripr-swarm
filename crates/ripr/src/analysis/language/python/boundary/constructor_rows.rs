@@ -191,12 +191,12 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
 /// in the body reads (#21868): `self.lock = Lock()` beside a check of a
 /// parameter, or the store of the checked parameter itself after the check.
 /// None when the body reads any `self` attribute that is not a plain copy of a
-/// parameter, when a check in the body joins operands with `and` or `or` or
-/// stands inside another block, when the body returns or defines a function, or
-/// when `condition` holds a call, a subscript, `in` or a local the body
-/// computes. `condition` and `old_line` are the changed line's two versions. A
-/// name from outside the method (`LIMIT`, `Cache.LIMIT`)
-/// is left to the rows, as in a plain function.
+/// parameter, when a comparison in it is not by itself the test of a top-level
+/// `if` or `while`, when it returns or defines a function, when the changed
+/// line holds `and` or `or` before or after the edit, or when `condition`
+/// holds a call, a subscript, `in` or a local the body computes. A name from
+/// outside the method (`LIMIT`, `Cache.LIMIT`) is left to the rows, as in a
+/// plain function.
 fn plain_check_inputs(
     owner: &PythonOwner,
     owner_source: &str,
@@ -251,41 +251,35 @@ fn plain_check_inputs(
     // of one anywhere in the body refuses, not only one in `condition`. The
     // visitor skips a lambda's defaults, so a lambda with one refuses too.
     let mut reads_other_store = false;
-    // `strict and ttl < 0` takes the same branch before and after the edit
-    // for a call that leaves `strict` false, and the rule that withholds that
-    // (`operand_activation.rs`) reads no constructor calls.
-    let joined = |test: &Expr| {
-        let mut joined = false;
-        walk_expr(test, &mut |expression| {
-            joined |= matches!(expression, Expr::BoolOp(_));
-        });
-        joined
-    };
-    // A check inside another `if`, an `elif`, a loop or an `except` may not
-    // run for the call on the boundary.
-    let compares = |test: &Expr| {
-        let mut compares = false;
-        walk_expr(test, &mut |expression| {
-            compares |= matches!(expression, Expr::Compare(_));
-        });
-        compares
-    };
-    let at_top_level = |statement: &Stmt| body.iter().any(|other| std::ptr::eq(other, statement));
+    // Only a comparison that is by itself the whole test of a top-level `if`
+    // or `while` is credited. Anywhere else (`strict and ttl < 0`, `"a" if
+    // ttl < 0 else "b"`, a nested `if`) the call on the boundary may not run
+    // it, or the test may not look at what it decides, and the rules that
+    // withhold that for a plain function read no constructor calls.
+    let mut compared = 0usize;
+    let whole_tests = body
+        .iter()
+        .filter(|statement| {
+            matches!(
+                statement,
+                Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. })
+                    if matches!(test.as_ref(), Expr::Compare(_))
+            )
+        })
+        .count();
+    // The old line is not in `body`: `strict and ttl < 0` may have lost an
+    // operand.
     let mut call_may_miss_check = [Some(condition), old_line]
         .into_iter()
         .flatten()
         .any(|line| mentions_identifier(line, "and") || mentions_identifier(line, "or"));
     visit_statements(&body, &mut |statement| {
-        call_may_miss_check |= match statement {
-            Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. }) => {
-                joined(test) || (compares(test) && !at_top_level(statement))
-            }
-            Stmt::Assert(statement) => joined(&statement.test),
-            // A `return` may take the call away first, and a nested function
-            // may store a field `method_stores` does not see.
-            Stmt::Return(_) | Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) => true,
-            _ => false,
-        };
+        // A `return` may take the call away first, and a nested function may
+        // store a field `method_stores` does not see.
+        call_may_miss_check |= matches!(
+            statement,
+            Stmt::Return(_) | Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)
+        );
         // The expression visitor skips what an `except` clause names.
         let handlers = match statement {
             Stmt::Try(statement) => &statement.handlers,
@@ -301,7 +295,7 @@ fn plain_check_inputs(
         }
     });
     visit_exprs_in_statements(&body, &mut |expression| {
-        call_may_miss_check |= matches!(expression, Expr::IfExp(choice) if joined(&choice.test));
+        compared += usize::from(matches!(expression, Expr::Compare(_)));
         reads_other_store |= matches!(expression, Expr::Lambda(lambda)
             if lambda.args.defaults().next().is_some()
                 || lambda.args.kwonlyargs.iter().any(|arg| arg.default.is_some()));
@@ -318,7 +312,7 @@ fn plain_check_inputs(
         || stored
             .iter()
             .any(|target| !target.starts_with("self.") && mentions_identifier(condition, target));
-    if reads_other_store || call_may_miss_check || compares_computed {
+    if reads_other_store || call_may_miss_check || compared != whole_tests || compares_computed {
         return None;
     }
     Some((parameters, aliases))

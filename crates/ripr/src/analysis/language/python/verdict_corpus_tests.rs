@@ -3939,12 +3939,18 @@ fn a_constructor_check_before_its_store_reads_the_call_argument() -> Result<(), 
         ),
         // A check the call on the boundary may not get to.
         (
-            "        if self is None:\n            if retries < 9:\n                pass\n",
+            "        if retries is None:\n            if retries < 9:\n                pass\n",
             "retries",
             store,
         ),
         (
-            "        if self is None:\n            return\n",
+            "        if retries is None:\n            return\n",
+            "retries",
+            store,
+        ),
+        // A comparison whose result the test on the boundary may not look at.
+        (
+            "        self.kind = \"a\" if retries < 9 else \"b\"\n",
             "retries",
             store,
         ),
