@@ -65,7 +65,7 @@ fn findings(
     }
     let new = owner.replacen(from, to, 1);
     let root = std::env::temp_dir().join(format!(
-        "ripr-ts-returned-member-{}-{}",
+        "ripr-ts-ref-write-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
