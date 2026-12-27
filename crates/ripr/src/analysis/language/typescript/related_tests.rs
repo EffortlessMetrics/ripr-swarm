@@ -751,6 +751,9 @@ impl ReExportIndex {
         };
         if super::function_replacement::awaited_import_bindings(&test.body_text)
             .any(|binding| binding == local)
+            || local_identifier_declared_in_test_body(&test.body_text, local)
+            || local_destructured_in_test_body(&test.body_text, local)
+            || enclosing_scope_shadows(test, local)
         {
             return false;
         }

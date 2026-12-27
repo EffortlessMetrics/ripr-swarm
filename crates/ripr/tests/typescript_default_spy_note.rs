@@ -135,6 +135,10 @@ fn a_spy_that_may_replace_this_owner_is_still_named() -> Result<(), String> {
             "import * as used from '../src/useRaf';\nimport * as flag from '../src/useFlag';",
             "jest.spyOn(used, 'default').mockReturnValue(1);\n  jest.spyOn(flag, 'default').mockReturnValue(17);",
         ),
+        (
+            "import * as used from '../src/useRaf';",
+            "const used = require('../src/useFlag');\n  jest.spyOn(used, 'default').mockReturnValue(17);",
+        ),
     ] {
         let finding = finding_beside(&spying(import, spy))?;
         assert!(
