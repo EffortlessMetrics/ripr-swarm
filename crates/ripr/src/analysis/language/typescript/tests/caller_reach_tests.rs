@@ -129,7 +129,7 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
 /// A test takes the method from an object that the code around it makes.
 #[test]
 fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
-    let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
+    let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n  calledCount(n: number) { return [n].map(width)[0]; }\n  get ready() { return [1].map(width)[0] > 0; }\n  checked(n: number) { assert(this.ready); return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
     let called = [
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "const s = new Service();\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
@@ -138,6 +138,8 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "describe(\"s\", () => { class Own extends Service {}\nlet s: Own; beforeEach(() => { s = new Own(); }); it(\"a\", () => { expect(s.persist(1)).toBe(2); }); });",
         "const setup = () => { const s = new Service(); return { s }; };\nit(\"a\", () => { const { s } = setup(); expect(s.persist(1)).toBe(2); });",
         "let s: Service;\nbeforeEach(async () => { const m = await Test.create({ providers: [Service] }).compile(); s = m.get(Service); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
+        "it(\"a\", () => { const at = { s: new Service() }; expect(at.s.calledCount(1)).toBe(2); });",
+        "it(\"a\", () => { expect(new Service().checked(1)).toBe(1); });",
         "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
         "beforeEach(function () { this.s = new Service(); });\nit(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
         "it.each([[\"a\", api]])(\"%s\", (_, it) => { expect(it.persist(1)).toBe(2); });",
@@ -149,7 +151,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "describe(\"s\", () => { let s: Service; beforeEach(() => { s = new Service(); }); it(\"a\", () => { expect(s.plain(1)).toBe(1); }); });\ndescribe(\"o\", () => { let s: Other; beforeEach(() => { s = new Other(); }); it(\"a\", () => { expect(s.persist(1)).toBe(1); }); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", async () => { const seen = await s.plain(1); expect(seen.persist(1)).toBe(1); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.plain(1).persist(1)).toBe(1); });",
-        "const setup = () => { const repo = { persist: vi.fn() }; return { repo, s: new Service(repo) }; };\nit(\"a\", () => { const at = setup(); at.repo.persist.mockReturnValue(1); expect(at.s.plain(1)).toBe(1); expect(at.repo.persist).toHaveBeenCalledWith(1); expect(at.repo.persist).to.have.been.calledWith(1); });",
+        "const setup = () => { const repo = { persist: vi.fn() }; return { repo, s: new Service(repo) }; };\nit(\"a\", () => { const at = setup(); at.repo.persist.mockReturnValue(1); expect(at.s.plain(1)).toBe(1); expect(at.repo.persist).toHaveBeenCalledWith(1); expect(at.repo.persist).to.have.been.calledWith(1); expect(at.repo.persist).to.have.been.calledOnce; sinon.assert.notCalled(at.repo.persist); });",
         // A stand-in runs, or nothing does.
         "let s: any;\nbeforeEach(() => { s = m.get(Service); });\nit(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",

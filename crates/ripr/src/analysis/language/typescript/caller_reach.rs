@@ -1491,6 +1491,9 @@ impl Uses {
     /// Notes a function, or a value, that a check looks at.
     fn look(&mut self, (name, members): (&str, Vec<&str>), whole: bool) {
         self.name(name, whole && members.is_empty(), false);
+        if name == "this" {
+            self.this.extend(members.first().map(ToString::to_string));
+        }
         for member in members {
             self.take(member, (name.to_string(), Vec::new(), false), false);
         }
@@ -1509,7 +1512,7 @@ impl Uses {
                 if (LOOKS.contains(matcher)
                     || matcher.starts_with("toHaveBeen")
                     || matcher.starts_with("toBeCalled")
-                    || matcher.starts_with("called"))
+                    || of_mock(matcher))
                     && between.iter().all(|name| LINKS.contains(name)) =>
             {
                 // `toEqual([2])` reads a value, `toBeDefined()` hardly.
@@ -1528,7 +1531,8 @@ impl Uses {
                 "assert",
             ]
             | ["assert"]
-            | ["mocked", ..] => (false, Some(call.arguments.as_slice())),
+            | ["mocked", ..]
+            | [_, "assert", "sinon"] => (false, Some(call.arguments.as_slice())),
             _ => return false,
         };
         let Some([first, rest @ ..]) = arguments else {
@@ -1651,6 +1655,24 @@ fn root_of(object: &Expression<'_>) -> Root {
         };
     };
     (root.to_string(), via, result)
+}
+
+/// What jest, vitest and sinon add to a function that stands in for another.
+fn of_mock(name: &str) -> bool {
+    const SPIED: [&str; 4] = ["called", "calledOnce", "calledTwice", "calledThrice"];
+    const STARTS: [&str; 8] = [
+        "calledOnceWith",
+        "calledWith",
+        "mockClear",
+        "mockImplementation",
+        "mockName",
+        "mockRe",
+        "mockThrow",
+        "notCalled",
+    ];
+    matches!(name, "mock" | "callCount")
+        || SPIED.contains(&name)
+        || STARTS.iter().any(|start| name.starts_with(start))
 }
 
 /// `f`, `!!f`, `typeof f` or `api.f`: the name and the members after it.
@@ -1967,8 +1989,14 @@ impl<'a> Visit<'a> for Uses {
 
     /// `typeof check` looks at a function without running it.
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
-        if unary.operator != UnaryOperator::Typeof || looked(&unary.argument).is_none() {
-            walk::walk_unary_expression(self, unary);
+        match looked(&unary.argument) {
+            Some((name, members)) if unary.operator == UnaryOperator::Typeof => {
+                // `typeof this.ready` runs a getter.
+                if name == "this" || members.len() > 1 {
+                    self.look((name, members), false);
+                }
+            }
+            _ => walk::walk_unary_expression(self, unary),
         }
     }
 
@@ -2040,10 +2068,9 @@ impl<'a> Visit<'a> for Uses {
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         let property = member.static_property_name();
         // `expect(f).to.exist`, `expect(f).to.be.ok`.
-        if matches!(
-            property,
-            Some("exist" | "function" | "null" | "ok" | "undefined")
-        ) && let Some((names, Some([first, ..]))) = callee_chain(member.object())
+        if property.is_some_and(|name| {
+            matches!(name, "exist" | "function" | "null" | "ok" | "undefined") || of_mock(name)
+        }) && let Some((names, Some([first, ..]))) = callee_chain(member.object())
             && let [between @ .., "expect"] = names.as_slice()
             && between.iter().all(|name| LINKS.contains(name))
             && let Some(target) = first.as_expression().and_then(looked)
@@ -2053,7 +2080,7 @@ impl<'a> Visit<'a> for Uses {
             return;
         }
         // `repo.save.mockReturnValue(1)`, `repo.save.calledOnce`.
-        if property.is_some_and(|name| name.starts_with("mock") || name.starts_with("called"))
+        if property.is_some_and(of_mock)
             && let Some(target) = looked(member.object()).filter(|(_, of)| !of.is_empty())
         {
             self.look(target, false);
