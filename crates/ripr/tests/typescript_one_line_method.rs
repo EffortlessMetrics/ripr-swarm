@@ -144,3 +144,29 @@ fn a_one_line_method_guard_needs_the_boundary_too() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_one_line_comparison_with_a_computed_operand_is_not_a_returned_value() -> Result<(), String> {
+    // Both versions return `true` for these arguments.
+    for comparison in [
+        "value + 1 <= min",
+        "Math.abs(value) <= min",
+        "value <= min - 1",
+    ] {
+        let method = module(&format!(
+            "  ok(value: number, min: number) {{ return {comparison}; }}"
+        ));
+        let class = class_of(&method, &call("new N()", "1, 9", "true"))?;
+        assert_eq!(class, "weakly_exposed", "method {comparison}");
+        let function =
+            format!("export function ok(value: number, min: number) {{ return {comparison}; }}\n");
+        let test =
+            "import { ok } from \"./m\";\nit(\"reads\", () => { expect(ok(1, 9)).toBe(true); });";
+        assert_eq!(
+            class_of(&function, test)?,
+            "weakly_exposed",
+            "function {comparison}"
+        );
+    }
+    Ok(())
+}
