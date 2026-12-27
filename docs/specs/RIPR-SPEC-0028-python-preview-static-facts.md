@@ -2483,10 +2483,47 @@ A rebinding below the changed condition does not count either (#20255): when
 the owner's first statement below any docstring is an `if` and the changed line
 belongs to its condition (`if value <= floor: value = floor`), the comparison
 read the call's argument. Any statement above it keeps the limitation, because
-it may leave, raise or change the other operand. So does a condition that holds
+it may leave, raise or change the other operand, except the guards below. So does a condition that holds
 anything but names, constants, attributes, operators, comparisons, subscripts,
 tuple, list or set displays and calls: a walrus binds, and a lambda or a
 comprehension may read the operand later.
+
+Guards above such a condition are followed call by call (#20517). The changed
+line is then the whole one-line header of an `if` in the owner body or of an
+`elif` (or an `if` that is all of an `else` arm) in its chain, the edit changes one comparison of it, and any other
+operand joined to that comparison by `and` is unchanged. Above it the owner may
+hold a docstring, plain imports that bind no parameter name, and `if`
+statements without `else` or `elif`. A call gets to the comparison when each
+condition above and each unchanged operand has a known result from the call's
+literal arguments that lets it through: a comparison with one operator, `is None`, `is not None`, the truth
+of a number, a boolean or `None`, `not`, `and`, `or`, or `math.isfinite`,
+`math.isnan` or `math.isinf` of a number, where `math` is only ever the plain
+import and no related test names the function. A call for which a guard ending in
+`return` or `raise` holds, one an earlier arm of the chain takes, and one for
+which an unchanged operand is false are not decided by the comparison, so they are
+neither witnesses nor observed values. The calls that do are placed like an
+unrebound parameter's. A call with a result that is not known is an unread call: it is no witness, and no missing input is named beside
+it. When every strong call the reader recognizes is read and known not to get
+there, the boundary is missing. A missing boundary names the equal operands as the input to add only
+when the edit keeps both operands and one of the calls would get to the
+comparison with them equal, because a guard may send exactly that input away.
+When a guard that does not leave holds for a call (`if n is None: n = LIMIT`),
+when no call is known to get there and one may, or when the edit's two comparisons agree
+where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
+A call that gets there and gives the two comparisons different results with
+unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)
+is a witness too when a strong assertion reads it: the call is the only owner
+call of that assertion or of the test, the assertion is an `assert` whose every
+`and` operand is one `==` or `is` comparison of two different texts, or the call's result is bound to a
+name the assertion mentions. When the assertion also calls the owner, that name
+must be compared with a constant by `==`, be bound to exactly the call and
+appear nowhere else in the test. A call inside an `assert` statement's failure message is not read. When the
+edit rewrites an operand, a call with the new operands equal is no witness if
+the old comparison, read with the module constants as they are now, gives it the
+same result. A header that is one comparison and keeps its operands
+keeps the limitation for such a call.
+Beside a call the reader cannot see, a call on the boundary counts only when a
+strong assertion reads it in that sense.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
