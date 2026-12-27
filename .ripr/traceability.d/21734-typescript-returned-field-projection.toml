@@ -1,0 +1,25 @@
+# Registers the same-projection rule for a changed field of a returned object
+# literal (#21734) under RIPR-SPEC-0243 rule 24 and the honesty corpus
+# (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/changed_return_field_tests.rs::a_projection_both_field_values_share_is_not_an_observation",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_return_field_tests.rs::a_reading_that_can_see_the_field_change_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_return_field_tests.rs::an_unread_returned_literal_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_return_field_tests.rs::a_length_matcher_does_not_report_a_same_length_field_as_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_return_field_tests.rs::another_change_beside_the_field_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_return_field_tests.rs::a_comment_opener_in_a_string_and_a_one_line_owner_are_read",
+]
+fixtures = [
+  "fixtures/typescript_returned_field_same_length",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/collapsed_observation_guard.rs::ts_changed_return_field",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_returned_field_same_length",
+]
