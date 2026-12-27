@@ -8190,11 +8190,9 @@ impl CreditSites<'_> {
                 [] => false,
                 [single] => self.holds_assertion_cached(single, source),
                 many => match self.bindings {
-                    Some(bindings) => {
-                        super::oracle::statements_collect_assertion_probe_with(
-                            many, source, bindings,
-                        )
-                    }
+                    Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
+                        many, source, bindings,
+                    ),
                     None => super::oracle::statements_collect_assertion_probe(many, source),
                 },
             },

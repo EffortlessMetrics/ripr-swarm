@@ -99,10 +99,8 @@ fn chained_else_if_records_assertion_in_first_arm() -> Result<(), String> {
 /// (#20756).
 #[test]
 fn chained_braceless_if_records_inner_assertion_condition() -> Result<(), String> {
-    let gap = credit_gap_for_issue_20756_tail(
-        "if (a)\n  if (b)\n    expect(f(1)).toBe(true);\n",
-    )
-    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    let gap = credit_gap_for_issue_20756_tail("if (a)\n  if (b)\n    expect(f(1)).toBe(true);\n")
+        .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
     assert_eq!(
         gap.condition.trim(),
         "b",
@@ -121,8 +119,24 @@ fn chained_else_if_records_assertion_in_final_else() -> Result<(), String> {
     .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
     assert_eq!(
         gap.condition.trim(),
-        "b",
-        "gap must name the last unevaluated chain condition before the assertion: {gap:?}"
+        "a",
+        "gap must name the first guard controlling the terminal assertion: {gap:?}"
+    );
+    Ok(())
+}
+
+/// A constant-false empty `else if` before an asserting `else` must not hide the
+/// first guard's caveat (#20756).
+#[test]
+fn chained_else_if_records_first_guard_before_constant_false_link() -> Result<(), String> {
+    let gap = credit_gap_for_issue_20756_tail(
+        "if (enabled) {\n} else if (false) {\n} else {\n  expect(f(1)).toBe(true);\n}\n",
+    )
+    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    assert_eq!(
+        gap.condition.trim(),
+        "enabled",
+        "gap must name the live first guard: {gap:?}"
     );
     Ok(())
 }
