@@ -2084,8 +2084,8 @@ fn classify_change_for_owner_inner<'a>(
     // (`Missing`) or passed test-side inputs the reader cannot see
     // (`UnreadInput`: a `*args` row, a test local, a parametrize row naming a
     // value). `Unresolved` (no recognized owner call, or an operand the owner
-    // rebinds while every call was read) keeps the oracle verdict with its
-    // named limitation.
+    // rebinds while every call was read, none of them a table row passed as
+    // `f(*args)`, #20516) keeps the oracle verdict with its named limitation.
     let boundary_gap: Option<PredicateBoundaryGap> = line_boundary.as_ref().and_then(|evidence| {
         matches!(
             evidence.activation,
@@ -2786,8 +2786,11 @@ fn classify_change_for_owner_inner<'a>(
                     }) =>
                 {
                     format!(
-                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
-                        owner.name, entry.test.name, owner.name
+                        "No related Python test calls `{}` directly; the related tests {} (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `{}` with an exact-value assertion only if none does.",
+                        owner.name,
+                        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER,
+                        entry.test.name,
+                        owner.name
                     )
                 }
                 _ => format!(
@@ -4167,6 +4170,33 @@ fn classify_change_for_owner_inner<'a>(
     {
         placement.location_reason = "add the missing input case to the related test";
     }
+    // #20225: the class build in the selected test's exception assertion has
+    // other code beside it, which withholds the constructor-raise credit; a
+    // stronger `match=` alone leaves that code in place.
+    let runs_first = matches!(class, ExposureClass::WeaklyExposed)
+        .then(|| {
+            owner_source
+                .zip(repair_placement.as_ref())
+                .and_then(|(source, placement)| {
+                    super::constructor_raise::placement_runs_first(
+                        owner,
+                        source,
+                        &focus,
+                        placement,
+                        &related_candidates,
+                    )
+                })
+        })
+        .flatten();
+    let recommended = match (runs_first, missing_discriminators.first()) {
+        (Some(runs_first), Some(missing)) if missing_branch.is_none() => Some(format!(
+            "Python preview: {}, so the related test's exception assertion is not shown to reach the constructor; {}, then check `{}`.",
+            runs_first.what(),
+            runs_first.repair(),
+            missing.value
+        )),
+        _ => recommended,
+    };
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
     // changes nothing; name the exit instead. Wording only: the class and the
@@ -4357,6 +4387,14 @@ fn classify_change_for_owner_inner<'a>(
         ));
         if let Some(exit) = &placement.suggested_test_early_exit {
             evidence.push(format!("suggested_test_early_exit: {exit}"));
+        }
+        // #20225: the class build in the selected test's exception assertion
+        // has other code beside it, so the card says to move that code out.
+        if let Some(runs_first) = runs_first {
+            evidence.push(format!(
+                "suggested_test_raises_first: {}",
+                runs_first.as_str()
+            ));
         }
     }
     // The unread-owner-result-field fact is evidence only: it never changes

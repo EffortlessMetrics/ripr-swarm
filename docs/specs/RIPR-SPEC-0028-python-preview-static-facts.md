@@ -166,13 +166,56 @@ a test input (`if expected is None:`), on a computed local, and
 interpreter is past. A walrus, `global`, `nonlocal` or `match` in the body
 leaves the test unread by this rule. An exit counts only when every condition
 on the way to it reads outside names, so `elif expected is None: return` keeps
-the test active. A name the test sets through a call is the test's own: a
-mutating method on it (`os.environ.update(..)`), a `monkeypatch` method or a
-`mock.patch` family call or decorator that names it (`monkeypatch.setattr(sys,
-..)`, `patch.dict(os.environ, ..)`), and `os` for `setenv`/`delenv`. A
-condition that calls a bare name (`if is_adult(18):`) runs code the test
-imports and is not a guard. The finding reads `test_activation_unresolved`
-with the guard's line and condition.
+the test active. A name the test sets is the test's own from the point the
+write runs on every path to the guard (#19466): a mutating method on it
+(`os.environ.update(..)`), a `monkeypatch` method or a `mock.patch` family call
+in the body that names it (`monkeypatch.setattr(sys, ..)`,
+`patch.dict(os.environ, ..)`), or an attribute or item write (`sys.platform =
+..`). A patch decorator is not read. A write after the guard, in one `if` arm
+only, in an `except` handler, or in a `with` item whose block has ended does
+not count; a write in a loop, `try` or `with` body, in both arms of an `if`, in
+one arm whose other arm returns, skips, raises or calls `pytest.fail`, or in an
+arm chosen by something the test supplies, does. So does the write that settles
+the literal environment key its own `if` asks about: it fills in a missing key
+(`if "K" not in os.environ:`), removes a present one, or sets one that is not
+the string asked for (`if os.environ.get("K") != "1":`), where the condition is
+one membership test, truth test or comparison with `None` or a string literal,
+any default of the read is a literal, and a removal stands directly in the arm.
+`setenv`/`delenv`, `os.environ["K"] = ..`, `os.environ.pop("K")`,
+`.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
+"K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
+`K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]`
+or `"K" in os.environ` reads. A key the write does not name as a literal, or
+`patch.dict` with `clear=True`, sets any key. `expanduser` reads `HOME` and
+`USERPROFILE`. A read whose key the reader cannot name, `expandvars`, or any
+other use of `os` itself but `os.name` counts as set once any key is. An
+exiting branch asserts first only when the assertion's block cannot swallow it:
+a `with` body counts under `pytest.raises`-style blocks, `open`, the
+`mock.patch` family, `tempfile` handles, `warnings.catch_warnings`, and calls
+whose method name is `open`, `at_level`, `disabled`, `subTest` or `freeze_time`
+(`path.open(..)`, `caplog.at_level(..)`, `capsys.disabled()`), or
+`monkeypatch.context()`, and not under `contextlib.suppress` or any other
+context manager, which may swallow it. An assertion under `contextlib.suppress`
+of `AssertionError`, `Exception`, `BaseException` or an argument that is not a
+plain name, or in a `try` whose first handler that catches an `AssertionError`
+(a bare `except:` or one of these three, alone or in a tuple) only passes,
+returns, skips, prints or warns, outside the guard does not keep the test
+active. When such a block swallows an assertion or a call that may assert (by
+bare name or on `self`, a statement of its own), a `pytest.fail` or a `raise`
+of anything but a skip that the test reaches later outside it does, as in a
+hand-written `pytest.raises`; so does a `pytest.fail` later in the block unless
+it catches `BaseException`. In an `if`/`else` arm only the `try` form with a
+`pytest.fail` in its body, or a `pytest.fail`, `self.fail` or `raise
+AssertionError` in its `else`, is read. An arm of an `if`/`else` chain asserts
+when an assertion, a `raise AssertionError` or a `pytest.fail` stands in it:
+one nested under another outside condition counts only when that `if` asserts
+on every branch too, and none after a nested statement that may return or skip
+before it asserts counts. In a loop, a handler or a branch on something the
+test supplies, an assertion counts as if it ran, and `pytest.fail` alone there,
+or in a `try` with handlers or a `with` that may swallow it whose body holds no
+such call, does not. A condition that calls a bare name (`if is_adult(18):`)
+runs code the test imports and is not a guard. The finding reads
+`test_activation_unresolved` with the guard's line and condition.
 
 Oracle admission does not prove the absence of side effects. Expected-failure
 bodies may execute, conditional skips may be inactive, and a pytest-skipped
@@ -1778,7 +1821,9 @@ literal list or tuple of strings, or a `+=` of one, on lines of its own, and a
 list may not be added to a tuple, which raises. Every old name must still be
 listed after the last of them, and an annotation must stay as it was. The file
 may not name `__all__` anywhere else, comments and strings included, because
-code that reads the list can act on a new entry. A removed or renamed entry, a
+code that reads the list can act on a new entry; a module-level, undecorated
+`def __dir__(): return __all__` is the one reader allowed, since it only lists
+the names again (#21212). A removed or renamed entry, a
 computed list, and the first `__all__` of a file that already had code keep
 their findings, since each can change what `from module import *` binds. Other
 code removed where a quiet line now stands keeps its own finding. The reading
@@ -1796,6 +1841,23 @@ In diff mode the adapter must not emit a probe for a line of a multi-line
 when the paired old line, if any, has the same shape. A parameter default, an
 annotation with a call, a trailing comment, and a `)` that closes a call in a
 body keep their probe.
+
+A `def` header whose edit changes only annotations, layout or comments gets no
+probe on either side, however its lines pair in the diff (#21212). The whole
+header of the same function is compared: its qualified name must be defined
+once in each version of the file, and async-ness, parameter names and order,
+default sources and the `/` and `*` markers must be equal. A decorator other
+than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
+`staticmethod` keeps the probe, because it may read the annotations at run time
+(`@app.get`, `@validate_call`). A body statement on the header's last line
+keeps that line analyzable.
+
+A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
+one of its parent directories is benchmark code (#21212): it gets no probe and
+is counted and named with changed test files. `benchmark_dir` defaults to
+`benchmarks`. A `benchmarks` directory with no such configuration, a
+configuration that does not parse, and a directory that is the configuration's
+own or leaves it stay production code.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
@@ -2066,10 +2128,18 @@ parsed test body: any assignment, tuple, loop, `with` or `except` target, an
 import or `del` of the argname drops it from the cases, and a nested `def` or
 `class`, a `match` or a star import drops all cases. Any `lambda` in the test,
 or a comprehension whose `for` target names the argname, also leaves the call
-unresolved. When no strong related call binds a literal
+unresolved. A call whose whole argument list is `*argname` (`f(*args)`) is one
+written-out call per case (#20516): the items of the case's list or tuple
+display bind in order as arguments. The items are module-scope text, so a test
+local gives them no value. The test body must name the argname only there; a
+case with a starred item or any other value leaves that call unread.
+Where such rows still leave the boundary unplaced (a parameter the owner
+changes first, an owner that calls itself), the finding fails closed like one
+with an unread input.
+When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
-a form the reader cannot read (a `*args` unpack, or a bare name it cannot bind
+a form the reader cannot read (another `*args` unpack, or a bare name it cannot bind
 such as a reassigned test local, a fixture, or a parametrize argname whose
 table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to

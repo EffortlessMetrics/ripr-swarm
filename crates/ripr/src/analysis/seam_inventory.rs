@@ -3361,6 +3361,8 @@ thread_local! {
 /// indexes the lookups build overlap, so their per-source syntax products are
 /// kept for the pass too (#20592).
 pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    // The lookups also ask Git about the same cache folder (#21212).
+    let body = || crate::analysis::seam_cache::with_one_answer_per_cache_base(body);
     struct Close;
     impl Drop for Close {
         fn drop(&mut self) {

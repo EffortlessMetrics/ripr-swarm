@@ -117,6 +117,7 @@ pub(crate) fn assign_decorated_entries(
                     hops: 0,
                     cross_module: None,
                     closure: false,
+                    callback_factory: None,
                     commonjs_whole: false,
                     object_property: None,
                     exported_class: None,
