@@ -99,10 +99,13 @@ fn classes(row: &Row) -> Result<Vec<ExposureClass>, String> {
         .enumerate()
         .find(|(_, line)| line.contains("OLD"))
         .ok_or_else(|| format!("{}: no changed line", row.name))?;
+    let (old_line, new_line) = (line.replace("OLD", old), line.replace("OLD", new));
     let diff = format!(
-        "diff --git a/src/shape.rs b/src/shape.rs\n--- a/src/shape.rs\n+++ b/src/shape.rs\n@@ -{at} +{at} @@\n-{}\n+{}\n",
-        line.replace("OLD", old),
-        line.replace("OLD", new),
+        "diff --git a/src/shape.rs b/src/shape.rs\n--- a/src/shape.rs\n+++ b/src/shape.rs\n@@ -{at},{} +{at},{} @@\n-{}\n+{}\n",
+        old_line.lines().count(),
+        new_line.lines().count(),
+        old_line.replace('\n', "\n-"),
+        new_line.replace('\n', "\n+"),
         at = at + 1,
     );
     let test = format!(
@@ -357,6 +360,16 @@ fn a_branch_that_may_print_the_text_keeps_it_open() -> Result<(), String> {
             Row {
                 name: "a constant that stands in for a variant this build leaves out",
                 shape: "use std::fmt;\n#[derive(PartialEq, Eq)]\npub enum Shape {\n    #[cfg(any())]\n    Empty,\n    Last,\n}\n#[cfg(not(any()))]\n#[allow(non_upper_case_globals)]\nimpl Shape {\n    pub const Empty: Shape = Shape::Last;\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match *self {\n            Shape::Last => write!(f, \"no {}\", \"shape\"),\n            Shape::Empty => f.write_str(\"OLD\"),\n        }\n    }\n}\n",
+                body: "let shape = Shape::Empty;\n    assert_eq!(shape.to_string(), \"no shape\");",
+                ..ROW
+            },
+            Row {
+                name: "an old line that ends inside a pattern",
+                shape: "use std::fmt;\npub enum Shape {\n    Empty,\n    Last,\n    Num(u8),\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            Self::Empty OLD,\n            _ => f.write_str(\"number\"),\n        }\n    }\n}\n",
+                text: (
+                    "=> f.write_str(\"no shape\"),\n            Self::Last => write!(f, \"no {}\", \"shape\")",
+                    "|\n            Self::Last => write!(f, \"old {}\", 1)",
+                ),
                 body: "let shape = Shape::Empty;\n    assert_eq!(shape.to_string(), \"no shape\");",
                 ..ROW
             },

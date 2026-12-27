@@ -178,8 +178,10 @@ changed message read "No reachable tests were found". The pin is credited, as
   names only other variants (`Self::Other(..)` or `T::Other(..)`) cannot run, so
   what it may write does not matter. Neither can an arm below an unguarded one that
   takes every value of the variant with `_`, `..`, `ref name` or `mut name`, as long
-  as the diff leaves every pattern and condition of `fmt` as it was; a bare name may
-  be a constant. A variant behind a `cfg` counts as any value. No other part of the value is read. A binding
+  as the diff leaves every pattern and condition of `fmt` as it was. A bare name may
+  be a constant, and a variant behind a `cfg` counts as any value. When the diff
+  changes a pattern or condition and an old one spans lines, every arm may run.
+  No other part of the value is read. A binding
   declared as any type but `T` (`let text: &str = &T(..)`), which may convert the value,
   a value behind `&mut` as a spelled variant, and a `T` with parameters are not read.
 - Producer. Or the value is the `Err` of a direct call: `f(..).unwrap_err()`,
@@ -240,7 +242,8 @@ Recorded limits, which keep the reading they had:
   error's variants through `use Error::*;`;
 - the same diff also changes what the pin reached before in another way: the
   type that the function returns, an alias, an import, a manifest, the function
-  that the path names, or a `to_string` removed from another file. The pin then
+  that the path names, a constant or function that becomes a variant, or a
+  `to_string` removed from another file. The pin then
   held before the change too, though it does notice the text alone;
 - a dependency on a workspace member and one on a crate outside it take the same
   name on different platforms: the member is read;

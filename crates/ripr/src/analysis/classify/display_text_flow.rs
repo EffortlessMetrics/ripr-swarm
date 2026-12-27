@@ -124,6 +124,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         for writer in new.iter_mut().chain(&mut old) {
             writer.taken_before.clear();
         }
+        // A line that ends inside a pattern joins the pattern below it.
+        if old.iter().any(|writer| writer.path.contains('\n')) {
+            for writer in new.iter_mut().chain(&mut old) {
+                writer.takes = None;
+            }
+        }
     }
     let mut on_line = new.iter().filter(|writer| {
         writer
