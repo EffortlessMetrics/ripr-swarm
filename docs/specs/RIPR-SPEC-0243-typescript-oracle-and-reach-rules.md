@@ -706,7 +706,8 @@ from a value made from it (`s = new S()`, `s = make()`, `s = module.get(S)`,
 `const { s } = setup()`), or from a parameter or loop variable where the test
 or the code around the tests names the class. The same name on another object,
 as in `repo.save` or `new Map().get`, does not count, nor on what a method of
-the made value returns.
+the made value returns. All that a `setup()` returns counts as made from the
+class.
 A declaration of the test file itself,
 such as `function Probe() { useLabel("a") }`, counts when the file's tests use
 it, also for the changed function's own name; the finding then names it. When
@@ -720,7 +721,8 @@ helper deep inside. The entry is a script file named `index`, `main` or `mod`,
 or one that only tests import; a re-export is no further module. A test
 file does not count when it mocks a module on the way or replaces a name on
 the way with `spyOn`, `replaceProperty`, `stub`, `mock.method` or
-`s.save = vi.fn()`, or when ripr
+`s.save = vi.fn()`
+(on any object: the name alone is compared), or when ripr
 reads no assertion directly in any of its tests, as with only
 `waitFor(() => { expect(..) })` or supertest's `.expect(200)`.
 These tests do not count either, in the spellings listed here:

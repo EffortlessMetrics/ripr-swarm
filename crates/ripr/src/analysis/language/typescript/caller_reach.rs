@@ -1489,9 +1489,9 @@ impl Uses {
     }
 
     /// Notes a function, or a value, that a check looks at.
-    fn look(&mut self, (name, member): (&str, Option<&str>), whole: bool) {
-        self.name(name, whole && member.is_none(), false);
-        if let Some(member) = member {
+    fn look(&mut self, (name, members): (&str, Vec<&str>), whole: bool) {
+        self.name(name, whole && members.is_empty(), false);
+        for member in members {
             self.take(member, (name.to_string(), Vec::new(), false), false);
         }
     }
@@ -1652,10 +1652,11 @@ fn root_of(object: &Expression<'_>) -> Root {
     (root.to_string(), via, result)
 }
 
-/// `f`, `!!f`, `typeof f` or `api.f`.
-fn looked<'e>(expression: &'e Expression<'_>) -> Option<(&'e str, Option<&'e str>)> {
+/// `f`, `!!f`, `typeof f` or `api.f`: the name and the members after it.
+fn looked<'e>(expression: &'e Expression<'_>) -> Option<(&'e str, Vec<&'e str>)> {
     match expression.get_inner_expression() {
-        Expression::Identifier(name) => Some((name.name.as_str(), None)),
+        Expression::Identifier(name) => Some((name.name.as_str(), Vec::new())),
+        Expression::ThisExpression(_) => Some(("this", Vec::new())),
         Expression::UnaryExpression(unary)
             if matches!(
                 unary.operator,
@@ -1666,10 +1667,9 @@ fn looked<'e>(expression: &'e Expression<'_>) -> Option<(&'e str, Option<&'e str
         }
         other => {
             let member = other.as_member_expression()?;
-            let Expression::Identifier(object) = member.object() else {
-                return None;
-            };
-            Some((object.name.as_str(), Some(member.static_property_name()?)))
+            let (root, mut members) = looked(member.object())?;
+            members.push(member.static_property_name()?);
+            Some((root, members))
         }
     }
 }
@@ -1995,6 +1995,14 @@ impl<'a> Visit<'a> for Uses {
         });
     }
 
+    /// `class Fake extends Service {}` in a suite.
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let (Some(name), Some(parent)) = (&class.id, &class.super_class) {
+            self.makes([name.name.to_string()], parent);
+        }
+        walk::walk_class(self, class);
+    }
+
     fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
         self.inside(each.span.start, |uses| {
             uses.visit_for_statement_left(&each.left);
@@ -2043,11 +2051,11 @@ impl<'a> Visit<'a> for Uses {
             self.look(target, false);
             return;
         }
-        // `repo.save.mockReturnValue(1)`, `repo.save.mock.calls`.
-        if property.is_some_and(|name| name.starts_with("mock"))
-            && let Some((name, Some(method))) = looked(member.object())
+        // `repo.save.mockReturnValue(1)`, `repo.save.calledOnce`.
+        if property.is_some_and(|name| name.starts_with("mock") || name.starts_with("called"))
+            && let Some(target) = looked(member.object()).filter(|(_, of)| !of.is_empty())
         {
-            self.look((name, Some(method)), false);
+            self.look(target, false);
             return;
         }
         if let Some(name) = property {

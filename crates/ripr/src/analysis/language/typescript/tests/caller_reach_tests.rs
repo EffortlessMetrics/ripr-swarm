@@ -135,6 +135,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "const s = new Service();\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "const make = () => new Service();\nlet s: Service;\nbeforeEach(() => { s = make(); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "const { persist } = api;\nit(\"a\", () => { expect(persist(1)).toBe(2); });",
+        "describe(\"s\", () => { class Own extends Service {}\nlet s: Own; beforeEach(() => { s = new Own(); }); it(\"a\", () => { expect(s.persist(1)).toBe(2); }); });",
         "const setup = () => { const s = new Service(); return { s }; };\nit(\"a\", () => { const { s } = setup(); expect(s.persist(1)).toBe(2); });",
         "let s: Service;\nbeforeEach(async () => { const m = await Test.create({ providers: [Service] }).compile(); s = m.get(Service); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
@@ -148,6 +149,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "describe(\"s\", () => { let s: Service; beforeEach(() => { s = new Service(); }); it(\"a\", () => { expect(s.plain(1)).toBe(1); }); });\ndescribe(\"o\", () => { let s: Other; beforeEach(() => { s = new Other(); }); it(\"a\", () => { expect(s.persist(1)).toBe(1); }); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", async () => { const seen = await s.plain(1); expect(seen.persist(1)).toBe(1); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.plain(1).persist(1)).toBe(1); });",
+        "const setup = () => { const repo = { persist: vi.fn() }; return { repo, s: new Service(repo) }; };\nit(\"a\", () => { const at = setup(); at.repo.persist.mockReturnValue(1); expect(at.s.plain(1)).toBe(1); expect(at.repo.persist).toHaveBeenCalledWith(1); });",
         // A stand-in runs, or nothing does.
         "let s: any;\nbeforeEach(() => { s = m.get(Service); });\nit(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",
