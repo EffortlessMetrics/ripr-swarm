@@ -751,7 +751,7 @@ not a member of anything else, which may throw) and all of this holds:
   (`test.skipIf(..)(..)` is not one), use nothing else from the project, load
   no module while they run, and mock no Vue module;
 - no other test file, story with a `play`, or setup file (`setup` in its name, or
-  named after `setupFiles`) loads the owner's module or code that names the
+  under `setupFiles`) loads the owner's module or code that names the
   owner, through any chain of imports, or loads a computed path.
   `import.meta.glob` loads the folder its pattern names, `import(row.path)` the
   relative paths that the file lists under `path:`, and `vue-router/auto-routes`
@@ -765,7 +765,8 @@ not a member of anything else, which may throw) and all of this holds:
   or Vite config, a name counts as an import of each module that exports it; a
   tag, in any spelling, of each component whose own name it ends with;
   `NuxtPage` and `RouterView` of every page, `NuxtLayout` of every layout, and
-  `$name` of every plugin. A Pug template there keeps the ladder result;
+  `$name` of every plugin. A Pug template there keeps the ladder result.
+  A related file's own use of such a name, but for the owner's, counts too;
 - the owner's file holds no in-source tests (`import.meta.vitest`).
 
 A returned function shows the ref unless all it does with it is `=` to

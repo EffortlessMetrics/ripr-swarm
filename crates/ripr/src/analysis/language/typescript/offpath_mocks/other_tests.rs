@@ -54,11 +54,8 @@ pub(crate) fn module_loaded_by_other_tests(
         .workspace_files
         .iter()
         .filter(|file| {
-            is_test_file(file)
-                || is_run_by_tests(file, || {
-                    let source = project.graph.sources.get(&normalized_path(file));
-                    source.map_or("", |source| source.as_str())
-                })
+            let source = || project.graph.sources.get(&normalized_path(file));
+            is_test_file(file) || is_run_by_tests(file, source)
         })
         .map(PathBuf::as_path)
         .chain(all_tests.iter().map(|test| test.file.as_path()))
@@ -69,9 +66,7 @@ pub(crate) fn module_loaded_by_other_tests(
     // A related test may still use a wrapper of the owner it does not import.
     for file in read_files {
         let text = project.texts.get(&normalized_module_path(file));
-        let used = text.and_then(|(file, source)| {
-            project.auto_imported(file, &source.replace(owner_name, ""))
-        });
+        let used = text.and_then(|(file, text)| project.auto_imported(file, text, owner_name));
         let Some(used) = used else {
             return true;
         };
@@ -86,7 +81,7 @@ pub(crate) fn module_loaded_by_other_tests(
         let (Some(loaded), Some(globbed), Some(auto)) = (
             actual_modules(source),
             project.globbed(source),
-            project.auto_imported(file, source),
+            project.auto_imported(file, source, ""),
         ) else {
             return true;
         };
@@ -105,11 +100,11 @@ pub(crate) fn module_loaded_by_other_tests(
                 .is_some_and(|extension| ASSET_EXTENSIONS.contains(&extension));
             if specifier.starts_with("vue-router/") {
                 // `vue-router/auto-routes` holds every page.
-                let known = next.len();
-                next.extend(project.in_folder("pages"));
-                if next.len() == known {
+                let pages: Vec<&str> = project.in_folder("pages").collect();
+                if pages.is_empty() {
                     return true;
                 }
+                next.extend(pages);
                 continue;
             }
             if is_asset
@@ -146,9 +141,10 @@ pub(crate) fn module_loaded_by_other_tests(
 
 /// Whether a file runs with the tests though it is not named as one: a setup
 /// file may register components, and a story may check what it renders.
-fn is_run_by_tests<'s>(file: &Path, source: impl Fn() -> &'s str) -> bool {
+fn is_run_by_tests<'s>(file: &Path, source: impl Fn() -> Option<&'s &'s String>) -> bool {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-    stem.to_lowercase().contains("setup") || stem.ends_with(".stories") && source().contains("play")
+    stem.to_lowercase().contains("setup")
+        || stem.ends_with(".stories") && source().is_some_and(|source| source.contains("play"))
 }
 
 /// Whether a test file loads a module other than by a static import, so its
@@ -274,10 +270,8 @@ impl<'a> Project<'a> {
             .iter()
             .filter_map(|(module, file)| {
                 let source: &'a String = graph.sources.get(&normalized_path(file))?;
-                Some((
-                    module.clone(),
-                    ((*file).clone(), Cow::Borrowed(source.as_str())),
-                ))
+                let text = Cow::Borrowed(source.as_str());
+                Some((module.clone(), ((*file).clone(), text)))
             })
             .collect();
         let root = inputs.workspace_root?;
@@ -386,7 +380,8 @@ impl<'a> Project<'a> {
             .filter(move |module| module.rsplit('/').skip(1).any(|part| part == name))
     }
 
-    /// The files a test runner config names after `setupFiles`, up to its aliases.
+    /// The files a test runner config names after `setupFiles`, up to a line that
+    /// starts with another key.
     fn setup_files(&self) -> impl Iterator<Item = &str> {
         self.texts
             .iter()
@@ -395,15 +390,19 @@ impl<'a> Project<'a> {
                 source
                     .split("setupFiles")
                     .skip(1)
-                    .flat_map(|list| list.split("alias").next())
-                    .flat_map(|list| list.split(['"', '\'', '`']))
+                    .flat_map(|list| {
+                        let mut lines = list.lines();
+                        let first = lines.next().into_iter();
+                        first.chain(lines.take_while(|line| !starts_with_key(line)))
+                    })
+                    .flat_map(|line| line.split(['"', '\'', '`']))
                     .flat_map(|path| self.modules(file, path))
             })
     }
 
-    /// The modules `source` can use without an import, or `None` when its tags
-    /// cannot be read.
-    fn auto_imported(&self, file: &Path, source: &str) -> Option<Vec<&str>> {
+    /// The modules `source` can use without an import, by any name but `known`.
+    /// `None` when its tags cannot be read.
+    fn auto_imported(&self, file: &Path, source: &str, known: &str) -> Option<Vec<&str>> {
         if !self.manifests.auto_imports(file) {
             return Some(Vec::new());
         }
@@ -438,6 +437,9 @@ impl<'a> Project<'a> {
         });
         let mut out: Vec<&str> = Vec::new();
         for word in words(source).collect::<HashSet<_>>() {
+            if word == known {
+                continue;
+            }
             let named = [exports.get(word), exports.get(&tag_name(word))];
             out.extend(named.into_iter().flatten().flatten().map(String::as_str));
             if word.len() > 1 && word.starts_with('$') {
@@ -459,6 +461,12 @@ impl<'a> Project<'a> {
         }
         Some(out)
     }
+}
+
+/// Whether a line of an object starts with `key:`.
+fn starts_with_key(line: &str) -> bool {
+    line.split_once(':')
+        .is_some_and(|(key, _)| words(key).eq([key.trim()]))
 }
 
 fn is_component(module: &str) -> bool {
@@ -489,16 +497,12 @@ fn component_files(root: &Path) -> Option<Vec<PathBuf>> {
             }
             let name = entry.file_name();
             let path = folder.join(&name);
+            let name = name.to_string_lossy();
             if entry.file_type().ok()?.is_dir() {
-                let name = name.to_string_lossy();
                 if !name.starts_with('.') && !["node_modules", "dist"].contains(&name.as_ref()) {
                     folders.push(path);
                 }
-            } else if name == "package.json"
-                || path
-                    .extension()
-                    .is_some_and(|extension| extension == "vue" || extension == "svelte")
-            {
+            } else if name == "package.json" || is_component(&name) {
                 out.push(path);
             }
         }
@@ -591,9 +595,6 @@ impl Manifests<'_> {
 
     /// Whether `specifier` loads a package from outside the workspace.
     fn is_package(&self, importer: &Path, specifier: &str) -> bool {
-        if is_relative_specifier(specifier) {
-            return false;
-        }
         if specifier.starts_with("node:")
             || NODE_BUILTINS.contains(&specifier)
             || is_test_library(specifier)
@@ -606,7 +607,7 @@ impl Manifests<'_> {
             .take(segments)
             .collect::<Vec<_>>()
             .join("/");
-        if self.members.contains(&name) {
+        if is_relative_specifier(specifier) || self.members.contains(&name) {
             return false;
         }
         let key = format!("\"{name}\"");

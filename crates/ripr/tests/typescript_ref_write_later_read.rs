@@ -364,6 +364,7 @@ weakly_exposed | src/one.ts | // Names come from `stores`.
 weakly_exposed | src/one.ts | // require('dotenv').config()
 weakly_exposed | src/one.ts | const code = "import(\"one\")"
 weakly_exposed | src/one.ts | for (const row of [{ path: '../src/one' }]) await import(row.path)
+weakly_exposed | vitest.config.ts src/help.ts |
 weakly_exposed | src/pages/one.vue | const pages = import.meta.glob('~/pages/*.vue')
 exposed | test/help.ts | import { bumped } from './help'
 exposed | src/help.ts | for (const row of [{ path: '../src/help' }]) await import(row.path)
@@ -420,7 +421,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                     .to_string()
             }
             Some("vitest.config.ts") => {
-                "export default { test: { setupFiles: [\n// don't move\n'src/start.ts',\n] } }\n"
+                "export default { test: { setupFiles: [\n// don't: aliases\n`${dir}/src/start.ts`,\n],\ncoverage: { exclude: ['src/help.ts'] } } }\n".to_string()
                     .to_string()
             }
             Some("use-total.ts") => call.replace("const bumped =", "default"),
@@ -438,8 +439,9 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         }
     };
     // The related file itself uses a wrapper it does not import.
-    let wrapped = format!("{test}\ntest('more', () => {{\n  expect(bumped()).toBe(2)\n}})\n");
-    let more = ["nuxt.config.ts", "src/help.ts"].map(|path| (path, contents(path)));
+    let wrapped = format!("{test}\ntest('more', () => {{\n  expect(useCounter()).toBe(2)\n}})\n");
+    let more = ["nuxt.config.ts", "src/help.ts"]
+        .map(|path| (path, contents(path).replace("bumped", "useCounter")));
     let more = more.each_ref().map(|(path, text)| (*path, text.as_str()));
     let found = findings(COUNT, COUNT_WRITE, "", &wrapped, &more)?;
     if found.is_empty() || format!("{found:?}").contains("only writes") {
