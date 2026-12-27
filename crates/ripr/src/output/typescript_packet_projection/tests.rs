@@ -2496,13 +2496,27 @@ fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
             placeholder("n == null"),
             false,
         ),
-        (Some("login('z')"), "n == 'z'", vec![BOUND], kept(), true),
+        // The one argument may belong to another parameter.
         (
-            Some("login(LIMIT)"),
+            Some("login('z')"),
+            "n == 'z'",
+            vec![BOUND],
+            placeholder("n == 'z'"),
+            false,
+        ),
+        (
+            Some("login(10)"),
+            "m == 10",
+            vec![BOUND],
+            placeholder("m == 10"),
+            false,
+        ),
+        (
+            Some("login(3, LIMIT)"),
             "n == LIMIT",
             vec![BOUND],
-            kept(),
-            true,
+            placeholder("n == LIMIT"),
+            false,
         ),
         // The local holds something other than the owner's result.
         (

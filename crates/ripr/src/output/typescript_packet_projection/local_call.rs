@@ -6,13 +6,13 @@
 //! judged against the missing check as if the assertion held the call itself.
 
 use super::{
-    BoundaryReach, ObservedOwnerValue, StaticBoundary, TargetAssertionShape,
+    BoundaryReach, ObservedOwnerValue, StaticComparisonOp, TargetAssertionShape,
     TypeScriptBoundaryInputFact, TypeScriptBoundaryParametersFact, argument_equals_none,
     call_callee_is_owner, call_positions_are_stable, observed_owner_value,
-    parse_static_call_expression, parse_static_comparison, parse_static_literal,
-    single_evidence_value, split_static_comparison, static_argument_reaches_boundary,
-    typescript_boundary_keyword_fact, typescript_target_assertion_shape_with_boundary_facts,
-    value_preserving_core,
+    parameter_argument_values, parse_integer_literal, parse_static_call_expression,
+    parse_static_comparison, parse_static_literal, single_evidence_value, split_static_comparison,
+    static_argument_reaches_boundary, typescript_boundary_keyword_fact,
+    typescript_target_assertion_shape_with_boundary_facts, value_preserving_core,
 };
 use crate::domain::{Finding, RelatedTest};
 
@@ -118,30 +118,43 @@ pub(super) fn judge_local_call(
     }
 }
 
-/// Whether the literal inputs of `call` meet the missing check. A text, a
-/// fraction, a spread, a name or a member of an argument may miss it.
+/// Whether the literal inputs of `call` meet the missing check. Only a fact of
+/// the analysis side says which argument the comparison reads: without one,
+/// the `10` of `area(10)` may belong to another parameter than `qty` in
+/// `qty == 10`.
 fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
-    let Some(call) = parse_static_call_expression(call) else {
+    let Some(call) =
+        parse_static_call_expression(call).filter(|call| call_positions_are_stable(call))
+    else {
         return false;
     };
     if let Some((index, values)) = typescript_boundary_keyword_fact(facts.finding) {
-        return call_positions_are_stable(&call)
-            && call.args.get(index).is_some_and(|argument| {
-                let argument = argument.trim();
-                values.iter().any(|value| {
-                    argument == *value
-                        || parse_static_literal(argument)
-                            .is_some_and(|literal| parse_static_literal(value) == Some(literal))
-                })
-            });
+        return call.args.get(index).is_some_and(|argument| {
+            let argument = argument.trim();
+            let literal = parse_static_literal(argument);
+            values.iter().any(|value| {
+                argument == *value || (literal.is_some() && parse_static_literal(value) == literal)
+            })
+        });
     }
-    parse_static_comparison(facts.discriminator, facts.parameters).is_some_and(|comparison| {
-        match static_argument_reaches_boundary(&call, &comparison, facts.parameters) {
-            BoundaryReach::Hits => true,
-            // One of the arguments is the constant itself.
-            BoundaryReach::Undecided => matches!(comparison.boundary, StaticBoundary::Constant(_)),
-            _ => false,
-        }
+    let Some(comparison) = parse_static_comparison(facts.discriminator, facts.parameters) else {
+        return false;
+    };
+    if parameter_argument_values(&call, &comparison, facts.parameters).is_some() {
+        return matches!(
+            static_argument_reaches_boundary(&call, &comparison, facts.parameters),
+            BoundaryReach::Hits
+        );
+    }
+    facts.input.is_some_and(|fact| {
+        !comparison.receiver_is_length
+            && comparison.op == StaticComparisonOp::Equal
+            && comparison.receiver == fact.parameter
+            && call
+                .args
+                .get(fact.index)
+                .and_then(|argument| parse_integer_literal(argument.trim()))
+                == Some(fact.value)
     })
 }
 

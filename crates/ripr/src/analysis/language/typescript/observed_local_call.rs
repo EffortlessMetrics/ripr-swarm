@@ -12,8 +12,9 @@ use super::parse::parse_on_worker;
 use super::{TypeScriptAssertion, TypeScriptOwner, TypeScriptTest, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BindingIdentifier, BindingPattern, CallExpression, Expression,
-    Function, IdentifierReference, Program, ReturnStatement, VariableDeclarator,
+    ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
+    BindingPattern, CallExpression, Expression, Function, IdentifierReference, Program,
+    ReturnStatement, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -35,9 +36,10 @@ pub(super) fn observed_local_call(
     owner: &TypeScriptOwner,
     aliases: &[String],
 ) -> Option<String> {
+    let code = super::classifier::mask_comments_and_strings(&test.body_text);
     if [".resolves", ".rejects"]
         .iter()
-        .any(|wait| test.body_text.contains(wait))
+        .any(|wait| code.contains(wait))
     {
         return None;
     }
@@ -204,6 +206,13 @@ pub(super) fn second_checks(
         if let Some(source) = source
             && !(placed.is_empty() && unplaced.is_empty())
         {
+            let bodies: HashMap<usize, String> = unplaced
+                .iter()
+                .map(|index| {
+                    let body = &checks[*index].0.body_text;
+                    (*index, super::classifier::mask_comments_and_strings(body))
+                })
+                .collect();
             let read = parse_on_worker(path, source, move |file, source, allocator| {
                 let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
                 let mut counts = Counts::default();
@@ -222,6 +231,15 @@ pub(super) fn second_checks(
                     .any(|(_, hook)| counts.hook_counts(hook))
                 {
                     read.extend(unplaced.into_iter().map(|index| (index, "hook_counted")));
+                } else {
+                    // `it.each(rows)('a', (w) => { setup(); ... })`: the text of
+                    // the test is all there is to find the helper by.
+                    read.extend(unplaced.into_iter().filter_map(|index| {
+                        counts
+                            .counting_names()
+                            .any(|name| calls_name(&bodies[&index], name))
+                            .then_some((index, "counted"))
+                    }));
                 }
                 read
             });
@@ -245,7 +263,7 @@ fn reason_in_body(test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> Opt
             .map_or(body.len(), |length| start + length);
         let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
         let mut counts = Counts {
-            functions: vec![Span::new(0, u32::try_from(body.len()).ok()?)],
+            functions: vec![(Span::new(0, u32::try_from(body.len()).ok()?), true)],
             ..Counts::default()
         };
         counts.visit_program(&parsed.program);
@@ -258,12 +276,24 @@ fn reason_in_body(test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> Opt
     .ok()?
 }
 
+/// Whether `code`, with its comments and strings blanked, has `name(`.
+fn calls_name(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        !code[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            && code[at + name.len()..].trim_start().starts_with('(')
+    })
+}
+
 /// The calls of one file that state a number of assertions.
 #[derive(Default)]
 struct Counts<'a> {
-    /// The functions around the current node, outermost first.
-    functions: Vec<Span>,
-    /// The function that calls `expect.assertions(...)`.
+    /// The functions around the current node, outermost first, and whether a
+    /// count made inside of one says nothing about the function around it.
+    functions: Vec<(Span, bool)>,
+    /// The functions that have a name, or that a test runner is handed.
+    own: HashSet<Span>,
+    /// The functions that call `expect.assertions(...)`, also through a
+    /// callback (`rows.forEach(() => { expect.assertions(1); })`).
     expected: Vec<Span>,
     /// The function that calls `t.plan(...)`, with `t`.
     planned: Vec<(Span, &'a str)>,
@@ -308,6 +338,37 @@ impl<'a> Counts<'a> {
         }
     }
 
+    fn enter(&mut self, span: Span) {
+        let own = self.own.contains(&span);
+        self.functions.push((span, own));
+    }
+
+    /// The function around the current node, and the ones around it up to the
+    /// first that stands on its own.
+    fn running(&self) -> Vec<Span> {
+        let mut running = Vec::new();
+        for (span, own) in self.functions.iter().rev() {
+            running.push(*span);
+            if *own {
+                break;
+            }
+        }
+        running
+    }
+
+    fn counting_names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.named
+            .iter()
+            .filter(|(_, span)| self.expected.contains(span))
+            .map(|(name, _)| *name)
+    }
+
+    fn name(&mut self, name: &'a str, value: &Expression<'a>) {
+        let span = value.get_inner_expression().span();
+        self.named.push((name, span));
+        self.own.insert(span);
+    }
+
     fn reason(&self, place: &Place<'a>) -> Option<&'static str> {
         if place.returned {
             return Some("returned");
@@ -342,14 +403,15 @@ impl<'a> Visit<'a> for Counts<'a> {
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if let Some(id) = &function.id {
             self.named.push((id.name.as_str(), function.span));
+            self.own.insert(function.span);
         }
-        self.functions.push(function.span);
+        self.enter(function.span);
         walk::walk_function(self, function, flags);
         self.functions.pop();
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.functions.push(arrow.span);
+        self.enter(arrow.span);
         walk::walk_arrow_function_expression(self, arrow);
         self.functions.pop();
     }
@@ -358,10 +420,16 @@ impl<'a> Visit<'a> for Counts<'a> {
         if let BindingPattern::BindingIdentifier(id) = &declarator.id
             && let Some(init) = &declarator.init
         {
-            self.named
-                .push((id.name.as_str(), init.get_inner_expression().span()));
+            self.name(id.name.as_str(), init);
         }
         walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &assignment.left {
+            self.name(id.name.as_str(), &assignment.right);
+        }
+        walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -369,6 +437,14 @@ impl<'a> Visit<'a> for Counts<'a> {
         self.calls
             .extend(first.map(|argument| (call.span.start, argument.span().start)));
         let callee = call.callee.get_inner_expression();
+        if registers_a_test(callee) {
+            self.own.extend(
+                call.arguments
+                    .iter()
+                    .filter_map(|argument| argument.as_expression())
+                    .map(|argument| argument.get_inner_expression().span()),
+            );
+        }
         if last_name(callee) == Some("beforeEach") {
             let hook =
                 first.and_then(
@@ -378,17 +454,18 @@ impl<'a> Visit<'a> for Counts<'a> {
                     },
                 );
             self.hooks
-                .extend(hook.map(|hook| (self.functions.last().copied(), hook)));
-        } else if let Expression::Identifier(id) = callee
-            && let Some(function) = self.functions.last()
-        {
-            self.helpers.push((*function, id.name.as_str()));
+                .extend(hook.map(|hook| (self.functions.last().map(|(span, _)| *span), hook)));
+        } else if let Expression::Identifier(id) = callee {
+            let running = self.running();
+            self.helpers
+                .extend(running.into_iter().map(|span| (span, id.name.as_str())));
         } else if let Expression::StaticMemberExpression(access) = callee
-            && let Some(function) = self.functions.last()
+            && let Some((function, _)) = self.functions.last()
         {
             match access.property.name.as_str() {
                 "assertions" if last_name(&access.object) == Some("expect") => {
-                    self.expected.push(*function);
+                    let running = self.running();
+                    self.expected.extend(running);
                 }
                 "plan" => {
                     if let Expression::Identifier(id) = access.object.get_inner_expression() {
@@ -399,6 +476,41 @@ impl<'a> Visit<'a> for Counts<'a> {
             }
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+/// Whether `callee` hands its functions to the test runner: `it`, `t.test`,
+/// `describe.only`, `it.each(rows)`.
+fn registers_a_test(callee: &Expression<'_>) -> bool {
+    const RUNNERS: [&str; 13] = [
+        "it",
+        "test",
+        "describe",
+        "suite",
+        "context",
+        "specify",
+        "bench",
+        "beforeEach",
+        "afterEach",
+        "beforeAll",
+        "afterAll",
+        "before",
+        "after",
+    ];
+    let mut callee = callee.get_inner_expression();
+    loop {
+        callee = match callee {
+            Expression::Identifier(id) => return RUNNERS.contains(&id.name.as_str()),
+            Expression::StaticMemberExpression(access)
+                if RUNNERS.contains(&access.property.name.as_str()) =>
+            {
+                return true;
+            }
+            Expression::StaticMemberExpression(access) => access.object.get_inner_expression(),
+            Expression::CallExpression(call) => call.callee.get_inner_expression(),
+            Expression::TaggedTemplateExpression(tagged) => tagged.tag.get_inner_expression(),
+            _ => return false,
+        };
     }
 }
 
