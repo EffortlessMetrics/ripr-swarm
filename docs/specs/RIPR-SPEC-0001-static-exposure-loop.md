@@ -72,7 +72,9 @@ call or parameter list, or a Python subscript), when the bracket belongs to a
 macro call, a line of a project's own macro or a TypeScript block (where a
 comma joins two statements), when `>` follows, and when a line in between
 cannot be read on its own: a string or block comment over several lines, a
-template or raw string, or a `/` in TypeScript.
+template or raw string, or a `/` in TypeScript. So does a line inside a string or
+comment that spans lines, where the comma is text. The file is read from its top
+to know this, and once the reader loses its way every later line keeps its probe.
 
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading

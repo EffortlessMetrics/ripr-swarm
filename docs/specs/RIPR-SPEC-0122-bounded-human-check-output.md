@@ -482,6 +482,10 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A line that also holds code keeps its place (#21952): a header with
+its body on the same line (`def add(x): return x + 1`), a closing line that goes
+on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
+imports nothing (`from error` of a wrapped `raise`, SQL text).
 
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
