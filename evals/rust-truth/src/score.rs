@@ -144,19 +144,19 @@ pub fn usable(receipt: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Lines of two different versions must not be matched. `None` when the check
-/// output does not name the commits it is about.
+/// Lines of two different versions must not be matched. Every commit the check
+/// output names must be the receipt's. `None` when it does not name both, or is
+/// about a working tree and not a commit.
 fn same_versions(receipt: &Value, check: &Value) -> Result<Option<bool>, String> {
-    if check.pointer("/head/source") != Some(&json!("commit")) {
-        return Ok(None);
-    }
+    let mut sure = check.pointer("/head/source") == Some(&json!("commit"));
     let pairs = [
         ("head", check.pointer("/head/commit")),
         ("base", check.get("base_commit")),
     ];
     for (side, named) in pairs {
         let Some(named) = named.and_then(Value::as_str) else {
-            return Ok(None);
+            sure = false;
+            continue;
         };
         let ours = text(&receipt["subject"], side);
         if named != ours {
@@ -165,7 +165,7 @@ fn same_versions(receipt: &Value, check: &Value) -> Result<Option<bool>, String>
             ));
         }
     }
-    Ok(Some(true))
+    Ok(sure.then_some(true))
 }
 
 pub fn score(receipt: &Value, check: &Value) -> Result<Value, String> {
@@ -232,7 +232,7 @@ pub fn score(receipt: &Value, check: &Value) -> Result<Value, String> {
     Ok(json!({
         "schema": "rust-truth-score/1",
         "subject": receipt["subject"],
-        // Null: the check output names no commit to compare with.
+        // Null: the check output does not say enough to be sure.
         "same_versions": same,
         "findings": rows.len(), "repeats": repeats, "outcomes": counts,
         "first_claimed_gap": first_gap, "variants": verdicts, "rows": rows,
@@ -786,6 +786,11 @@ mod tests {
         assert!(score(&receipt, &check("h", "other", "commit")).is_err());
         let loose = score(&receipt, &check("h", "b", "working_tree"))?;
         assert_eq!(loose["same_versions"], Value::Null);
+        assert!(score(&receipt, &check("h", "other", "working_tree")).is_err());
+        let half = json!({"findings": [], "base_commit": "other"});
+        assert!(score(&receipt, &half).is_err());
+        let half = json!({"findings": [], "base_commit": "b"});
+        assert_eq!(score(&receipt, &half)?["same_versions"], Value::Null);
         Ok(())
     }
 
