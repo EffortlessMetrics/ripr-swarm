@@ -43,7 +43,7 @@ fn assertion_form(
         // equality (`expect(...).rejects.toBe("x")`).
         (matcher, None) if matcher.starts_with("to") => ThrowsAdviceForm::Jest,
         (matcher, Some(rendered))
-            if matcher.starts_with("to") && rendered.starts_with("expect(...).rejects.") =>
+            if matcher.starts_with("to") && rendered_call_is_jest_rejection(rendered) =>
         {
             ThrowsAdviceForm::Jest
         }
@@ -140,5 +140,27 @@ pub(crate) fn broad_error_recommendation(form: ThrowsAdviceForm, discriminator: 
     };
     format!(
         "TypeScript preview advisory: broad error evidence does not establish the missing check `{discriminator}`; {pin} and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available."
+    )
+}
+
+/// The next step for a changed `throw` or rejection with no named missing
+/// check. `checked` is the form of the related tests' error assertion, or
+/// `None` when no related test checks an error.
+pub(crate) fn error_path_recommendation(checked: Option<ThrowsAdviceForm>) -> String {
+    let Some(form) = checked else {
+        return "TypeScript preview advisory: add a test that makes the changed line run and asserts the exact error it throws or rejects with (for example `toThrow('<message>')`, after `rejects` for a promise); no actionable repair packet is emitted until the target shape is explicit.".to_string();
+    };
+    let pin = match form {
+        ThrowsAdviceForm::Jest => "`toThrow('<message>')`, after `rejects` for a promise",
+        ThrowsAdviceForm::NodeAssert => {
+            "`assert.throws` / `assert.rejects` and the expected error as second argument"
+        }
+        ThrowsAdviceForm::Ava => {
+            "`t.throws` / `t.throwsAsync` and the exact `message` in the expectation object"
+        }
+        ThrowsAdviceForm::Other => "the error assertion the related tests use",
+    };
+    format!(
+        "TypeScript preview advisory: a related test already checks for an error, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, add a test that makes the changed line run and asserts its exact error with {pin}. No actionable repair packet is emitted until the target shape is explicit."
     )
 }

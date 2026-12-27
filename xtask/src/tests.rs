@@ -8514,7 +8514,11 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
         std::fs::read_to_string(root.join(".github/workflows").join(name))
             .map_err(|error| format!("failed to read {name}: {error}"))
     };
-    for name in ["release-server-binaries.yml", "publish-extension.yml"] {
+    for name in [
+        "release-server-binaries.yml",
+        "release-vsix.yml",
+        "publish-extension.yml",
+    ] {
         let workflow = read(name)?;
         let triggers = workflow_trigger_keys(&workflow)
             .ok_or_else(|| format!("{name} has no block-form `on:` declaration"))?;
@@ -8561,11 +8565,11 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
         );
     }
     // One dispatch authorizes exactly one channel: zero or two must fail
-    // before anything packages, publishes or touches the Release.
+    // before anything is admitted or published.
     if !extension.contains("true/false | false/true) ;;") {
         return Err("publish-extension.yml must admit exactly one marketplace channel".to_string());
     }
-    for job in ["package", "verify-server-assets", "attach-release-asset"] {
+    for job in ["package", "verify-server-assets"] {
         let needs = extension
             .split_once(&format!("\n  {job}:\n"))
             .map(|(_, rest)| {
@@ -8599,9 +8603,13 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
                 .to_string(),
         );
     }
-    if extension.contains("gh release create") || extension.contains("--clobber") {
+    // ripr#1646: the release transaction is the only GitHub Release writer.
+    if ["gh release create", "gh release upload", "--clobber"]
+        .iter()
+        .any(|write| extension.contains(write))
+    {
         return Err(
-            "publish-extension.yml must not create the GitHub Release or replace an asset"
+            "publish-extension.yml must not create the GitHub Release or write an asset"
                 .to_string(),
         );
     }
@@ -8931,6 +8939,11 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
+            "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
+            "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
+            "if ($cleanExit -ne 0 -or -not $cleanVersion -or $cleanVersion -ne $expectedVersion) { throw",
+            "if ($checkExit -ne 0 -or $findings.Count -eq 0) { throw",
         ] {
             if !candidate.contains(marker) {
                 return Err(format!(
@@ -9077,6 +9090,22 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "raised glibc floor",
             workflow.replacen("GLIBC_FLOOR: \"2.34\"", "GLIBC_FLOOR: \"2.39\"", 1),
+        ),
+        (
+            "clean Windows start skipped",
+            workflow.replacen(
+                "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
+                "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: false\n",
+                1,
+            ),
+        ),
+        (
+            "clean Windows image that carries the runtime",
+            workflow.replacen("vcruntime140.dll exit 3", "vcruntime140.dll exit 0", 1),
+        ),
+        (
+            "clean Windows start that cannot fail",
+            workflow.replacen("if ($cleanExit -ne 0 -or", "if ($false -and", 1),
         ),
         (
             "token credential",
@@ -9607,6 +9636,12 @@ jobs:
       - name: Advisory reports
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
+        if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
@@ -26070,7 +26105,7 @@ fn ripr_spec_0140_cli_smoke_trace_reference_matches_live_test_fn() -> Result<(),
 }
 
 #[test]
-fn traceability_symbol_suffix_is_advisory_without_blocking() -> Result<(), String> {
+fn traceability_code_symbol_suffix_is_advisory_without_blocking() -> Result<(), String> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
     let references = vec![format!("{}::tests::example", source.display())];
     let mut violations = Vec::new();
@@ -26078,11 +26113,12 @@ fn traceability_symbol_suffix_is_advisory_without_blocking() -> Result<(), Strin
 
     super::validate_trace_paths(
         "RIPR-SPEC-9999",
-        "tests",
+        "code",
         &references,
+        &mut Default::default(),
         &mut violations,
         &mut advisories,
-    );
+    )?;
 
     if !violations.is_empty() {
         return Err(format!(
@@ -26107,9 +26143,10 @@ fn traceability_missing_path_remains_blocking() -> Result<(), String> {
         "RIPR-SPEC-9999",
         "tests",
         &references,
+        &mut Default::default(),
         &mut violations,
         &mut advisories,
-    );
+    )?;
 
     if violations.len() != 1 || !violations[0].contains("path does not exist") {
         return Err(format!(
@@ -26148,6 +26185,7 @@ fn deprecated_traceability_entry_may_omit_runtime_metrics() -> Result<(), String
         super::validate_trace_behavior(
             &behavior,
             &mut behavior_ids,
+            &mut Default::default(),
             &mut violations,
             &mut advisories,
         )?;
@@ -30107,7 +30145,7 @@ fn traceability_pass_report_discloses_registered_only_scope() -> Result<(), Stri
         assert!(report.contains("## Scope of this result"));
         assert!(report.contains("does not enumerate Rust tests"));
         assert!(report.contains("does not require every newly added test"));
-        assert!(report.contains("a test role, ran, or establishes the behavior"));
+        assert!(report.contains("does not establish a test role, execution, or oracle strength"));
         assert!(report.contains("Advisories (non-blocking)"));
         assert!(report.contains("symbol suffix unverified"));
         Ok(())
@@ -53715,7 +53753,7 @@ does_not_prove = "It does not demonstrate compiled analyzer behavior."
 
 [[pack]]
 id = "release-package"
-paths = ["Cargo.toml", "Cargo.lock", "crates/ripr/Cargo.toml", "CHANGELOG.md", "editors/vscode/package.json", "editors/vscode/package-lock.json", ".github/workflows/publish-extension.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml"]
+paths = ["Cargo.toml", "Cargo.lock", "crates/ripr/Cargo.toml", "CHANGELOG.md", "editors/vscode/package.json", "editors/vscode/package-lock.json", ".github/workflows/publish-extension.yml", ".github/workflows/release-vsix.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml"]
 required_commands = ["cargo test --workspace", "cargo clippy --workspace --all-targets -- -D warnings", "cargo xtask check-pr", "cargo package -p ripr --list", "cargo xtask publish-dry-run", "cargo xtask release-readiness"]
 advisory_commands = []
 ci_lane = "release-readiness-proof"

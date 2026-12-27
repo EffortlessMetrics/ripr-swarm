@@ -1429,7 +1429,8 @@ fn populate_docs_tip_topic_fixture(root: &Path) -> Result<(), String> {
 }
 
 /// The card line only a changed-line witness adds (its limits).
-const WITNESS_LIMITS_LINE: &str = "Limits: The producer did not provide an exact assertion";
+const WITNESS_LIMITS_LINE: &str =
+    "Limits: ripr does not know which line the related test's assertion is on";
 
 /// #17681 review: the handoff card compares against the base `ripr repair`
 /// was given, never silently against the default base. With `--base HEAD~1`
@@ -8317,6 +8318,8 @@ fn status_attempt_with_a_malformed_id_names_status_not_agent_status() -> Result<
 
 #[path = "task_first_facade/brief_line_ranges.rs"]
 mod brief_line_ranges;
+#[path = "task_first_facade/error_return_probe_id.rs"]
+mod error_return_probe_id;
 /// #11584: `ripr repair --json` prints the packet envelope with the additive
 /// `repair_attempt.attempt_id` on stdout and nothing but that document; a
 /// repeated start prints the existing attempt's status document; without

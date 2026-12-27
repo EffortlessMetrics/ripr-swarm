@@ -4,7 +4,9 @@ use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
 use super::message_pin::membership::MembershipPin;
-use super::method_result_local::{assertion_runs_after_bind, oracle_reads_result_local};
+use super::method_result_local::{
+    assertion_runs_after_bind, oracle_reads_result_local, whole_list_literal_body,
+};
 use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
@@ -30,7 +32,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod list_subscript;
 mod owner_name_reference;
+mod raise_arguments;
+mod tuple_return;
+pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
 use route_json::{ResponseRead, json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
@@ -858,11 +864,19 @@ pub(super) fn enclosing_literal_pair(
     if lines[first..last].iter().any(|text| text.contains('#')) {
         return None;
     }
+    // Only a list the owner hands back whole keeps its `return`: a bound list,
+    // or one with anything after its `]`, may hold other elements by the time
+    // the caller reads it (#20312).
+    let lead = if open == '[' && prefix == "return" && closer == "]" {
+        "return "
+    } else {
+        ""
+    };
     let join = |replace: &str| {
         let body: Vec<&str> = (first..last)
             .map(|i| if i == index { replace } else { lines[i] }.trim())
             .collect();
-        format!("{open}{}{close}", body.join(" "))
+        format!("{lead}{open}{}{close}", body.join(" "))
     };
     Some((join(line_text.trim()), join(old_line_text.trim())))
 }
@@ -898,7 +912,7 @@ fn parse_list_literal_elements(line: &str) -> Option<Vec<String>> {
 fn list_changed_indices_and_values(
     old_line: Option<&str>,
     new_line: &str,
-) -> Option<(Vec<usize>, Vec<String>)> {
+) -> Option<(Vec<usize>, Vec<String>, Option<usize>)> {
     let old = parse_list_literal_elements(old_line?)?;
     let new = parse_list_literal_elements(new_line)?;
     // A length change is discriminated by `len(...)`, so it is NOT gated here.
@@ -916,7 +930,22 @@ fn list_changed_indices_and_values(
     if changed_indices.is_empty() {
         None
     } else {
-        Some((changed_indices, changed_values))
+        // The returned list has as many elements as the literal spells only
+        // when the literal is the whole returned value on both sides
+        // (`return [a, b] + [9]` and `return [a, b][1:]` hand back another
+        // list) and no element is unpacked or generated.
+        let whole_return = |line: &str| {
+            line.trim()
+                .strip_prefix("return ")
+                .is_some_and(|value| whole_list_literal_body(value).is_some())
+        };
+        let fixed_len = (old_line.is_some_and(whole_return)
+            && whole_return(new_line)
+            && new
+                .iter()
+                .all(|element| !element.starts_with('*') && !element.contains(" for ")))
+        .then_some(new.len());
+        Some((changed_indices, changed_values, fixed_len))
     }
 }
 
@@ -1103,6 +1132,10 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// any read (#18742, [`super::dead_local_store`]), so no read of the
     /// result can carry the change.
     pub(in crate::analysis::language::python) changed_local_unread: bool,
+    /// The changed line is a condition that only chooses between same-length
+    /// returned list literals (#20316, [`super::chosen_return_lists`]).
+    pub(in crate::analysis::language::python) chosen_lists:
+        Option<super::chosen_return_lists::ChosenLists>,
 }
 
 /// What the owner source says about the changed line beyond its text: the
@@ -1113,6 +1146,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// Direct `is None` pins of the owner's return the changed line decides
+    /// (`direct_none.rs`, #18100 J2).
+    pub(super) none_pins: Option<&'a super::direct_none::Witnesses>,
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
@@ -1540,6 +1576,10 @@ pub(super) fn classify_sink_alignment_prepared(
     sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the per-change proof inputs are independent and some analysis routes lack a source pair"
+)]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     related: &[RelatedTest],
@@ -1558,6 +1598,7 @@ pub(super) fn sink_alignment_and_rows(
         guard_entered,
         result_unread_effect,
         changed_local_unread,
+        chosen_lists,
     } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1571,6 +1612,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        none_pins,
         module_globals,
         feeds_return,
         unreturned_field_store,
@@ -1655,6 +1697,12 @@ pub(super) fn sink_alignment_and_rows(
     // Apply the guard to the gate text, after per-assertion expansion.
     units
         .retain(|unit| super::oracles::unittest_list::observes_owner(&unit.text, unit.test, owner));
+    // An exact None result only credits the edit when this particular call
+    // completes with None on exactly one side. A print-only edit still
+    // returns None, and an unrelated assertion cannot supply the witness.
+    units.retain(|unit| {
+        super::direct_none::admits(none_pins, &unit.related.file, unit.line, &unit.text)
+    });
     if units.is_empty() {
         let row_alignments = row_sink_alignments_for_evaluated_related(
             owner,
@@ -1781,7 +1829,13 @@ pub(super) fn sink_alignment_and_rows(
             // parameter sees whether the guarded raise fired (#18850's argument
             // gate then checks the message it expects).
             if delta.is_empty() {
-                if changed_line_is_control_flow {
+                // An edit inside the arguments of a `raise` that keeps its
+                // class changes neither whether the raise fires nor which
+                // class it raises, so no line token in an error assertion
+                // observes it (#20640).
+                if same_class_raise_argument_edit(old, line_text) {
+                    Vec::new()
+                } else if changed_line_is_control_flow {
                     // A conditional expression assigned to a function local
                     // (`code = 200 if ok else 503`) writes a name no test can
                     // read; the same word in an assertion (`response.code`) is
@@ -2088,6 +2142,7 @@ pub(super) fn sink_alignment_and_rows(
     } else {
         None
     };
+    let tuple_change = tuple_return::TupleChange::of(gate_old, gate_new, owner);
     let list_equality_discriminates = units
         .iter()
         .any(|unit| super::oracles::unittest_list::literal_text(&unit.text))
@@ -2097,8 +2152,30 @@ pub(super) fn sink_alignment_and_rows(
             list_equality_discriminates
         } else if let Some((changed_keys, changed_values)) = &dict_change {
             oracle_observes_changed_dict_element(&unit.text, changed_keys, changed_values)
-        } else if let Some((changed_indices, changed_values)) = &list_change {
-            oracle_observes_changed_list_element(&unit.text, changed_indices, changed_values)
+        } else if let Some((changed_indices, changed_values, len)) = &list_change {
+            // A literal slice or negative index on the owner's own result names
+            // the elements it reads, so the assertion observes the change
+            // exactly when a changed element is among them (#20312).
+            let selected = len
+                .and_then(|len| list_subscript::selected_list_elements(&unit.text, len))
+                .filter(|(base, _)| {
+                    unit.test
+                        .is_some_and(|test| list_subscript::is_owner_result(base, test, owner))
+                });
+            match selected {
+                Some((_, selected)) => changed_indices.iter().any(|index| selected.contains(index)),
+                None => oracle_observes_changed_list_element(
+                    &unit.text,
+                    changed_indices,
+                    changed_values,
+                ),
+            }
+        } else if let Some(change) = &tuple_change {
+            // A returned tuple is read by position or by length too, and only
+            // an assertion the reader places loses credit (#20312).
+            !unit
+                .test
+                .is_some_and(|test| change.unseen_by(&unit.text, test, owner))
         } else {
             true
         }
@@ -2142,7 +2219,10 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
-    let edit_shape = EditShape::of(old_line_text, line_text);
+    let edit_shape = EditShape {
+        chosen_lists,
+        ..EditShape::of(old_line_text, line_text)
+    };
     // The module-call branch names the owner by the spellings its test imports
     // (`f`, `m.f`), which the identity tokens do not carry.
     let coarse_owner_names = |unit: &AlignmentUnit<'_>| {
@@ -2201,8 +2281,9 @@ pub(super) fn sink_alignment_and_rows(
     // owner's output and returns it), so the gate needs direct calls only.
     let every_strong_test_calls_owner = result_unread_effect
         && units.iter().all(|unit| {
-            unit.test
-                .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
+            unit.test.is_some_and(|test| {
+                !super::effect_alignment::owner_calls_by_class(test, owner).is_empty()
+            })
         });
     let unread_by_test = |unit: &AlignmentUnit<'_>| {
         unread_store
@@ -2942,4 +3023,10 @@ mod builtin_token_tests;
 mod helper_origin_tests;
 
 #[cfg(test)]
+mod list_subscript_tests;
+
+#[cfg(test)]
 mod row_sink_alignment_tests;
+
+#[cfg(test)]
+mod tuple_return_tests;

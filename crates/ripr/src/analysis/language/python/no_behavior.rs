@@ -5,7 +5,7 @@ use super::source_facts::parse_module_result;
 use super::static_limits::is_simple_python_identifier;
 use crate::analysis::diff::ChangedLine;
 use crate::domain::{OracleStrength, OwnerKind};
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Arguments, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 /// A changed line that carries no runtime behavior, so there is no behavior delta
 /// for a test to discriminate: a blank line, a `#` comment, or a bare
@@ -142,6 +142,11 @@ impl BracketEvidence {
         }
     }
 
+    /// Logical, multi-line statements occupying their own physical lines.
+    pub(super) fn wrapped_statements(&self) -> &[(usize, usize)] {
+        self.new.as_ref().map_or(&[], |ranges| &ranges.wrapped)
+    }
+
     /// The old-side ranges for the deleted-line path: none to check when the
     /// old file did not lex, and an empty set when there is no old file.
     pub(super) fn old_ranges_for_deleted(&self) -> Option<&[std::ops::RangeInclusive<usize>]> {
@@ -155,6 +160,7 @@ impl BracketEvidence {
 
 #[derive(Default)]
 struct ContinuationRanges {
+    wrapped: Vec<(usize, usize)>,
     /// Physical lines reached through brackets or a lexer-confirmed join.
     lines: Vec<std::ops::RangeInclusive<usize>>,
     /// The corresponding logical statement for a join can also contain a
@@ -182,6 +188,7 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
     let mut previous_end = 0;
     let mut pending_joins = Vec::<std::ops::Range<usize>>::new();
     let mut header_lambdas = None;
+    let mut shared_start = false;
     for result in lex(source, Mode::Module) {
         let (token, range) = result.ok()?;
         // A compound header's colon separates an inline suite just as a
@@ -189,6 +196,28 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // in the header is still inside the header expression.
         let suite_colon = depth == 0 && matches!(token, Tok::Colon) && header_lambdas == Some(0);
         if matches!(token, Tok::Newline | Tok::Semi) || suite_colon {
+            // The outer brackets need not span the whole statement, e.g.
+            // f(…) + g(…). Only a logical boundary can end the finding.
+            // Decline both sides of a shared line, including an inline suite.
+            if has_expression
+                && !shared_start
+                && !matches!(token, Tok::Semi)
+                && let Some(start) = statement_start
+                && source.get(start..previous_end)?.contains('\n')
+            {
+                let end = if suite_colon {
+                    usize::from(range.end())
+                } else {
+                    previous_end
+                };
+                let rest = source.get(end..)?.split('\n').next()?.trim_start();
+                if rest.is_empty() || rest.starts_with('#') {
+                    ranges
+                        .wrapped
+                        .push((indexed.line_for_offset(start), indexed.line_for_offset(end)));
+                }
+            }
+            shared_start = !matches!(token, Tok::Newline);
             if has_expression
                 && !pending_joins.is_empty()
                 && let Some(start) = statement_start
@@ -431,7 +460,7 @@ fn is_literal_keyword_argument(text: &str) -> bool {
 /// last code token, so `# comment`s drop out while a `#` inside a string
 /// stays. The statement is lexed whole, because a single line may open a
 /// bracket another line closes. `None` when the statement does not lex.
-fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
+pub(super) fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
     use rustpython_parser::{Mode, Tok, lexer::lex};
     let text = lines.join("\n");
     let mut starts = Vec::with_capacity(lines.len());
@@ -842,9 +871,19 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         Stmt::AsyncFunctionDef(f) => Some((true, f.name.to_string(), &f.args)),
         _ => None,
     })?;
+    Some(signature_skeleton(&snippet, is_async, &name, args))
+}
+
+/// The skeleton of a parsed header; `source` is the text its nodes point into.
+pub(super) fn signature_skeleton(
+    source: &str,
+    is_async: bool,
+    name: &str,
+    args: &Arguments,
+) -> DefSignatureSkeleton {
     let slice = |expr: &Expr| -> String {
         let range = expr.range();
-        snippet
+        source
             .get(usize::from(range.start())..usize::from(range.end()))
             .unwrap_or_default()
             .to_string()
@@ -859,15 +898,15 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         let default = arg.default.as_ref().map(|expr| slice(expr));
         params.push((arg.def.arg.to_string(), default));
     }
-    Some((
+    (
         is_async,
-        name,
+        name.to_string(),
         args.posonlyargs.len(),
         args.kwonlyargs.len(),
         params,
         args.vararg.as_ref().map(|arg| arg.arg.to_string()),
         args.kwarg.as_ref().map(|arg| arg.arg.to_string()),
-    ))
+    )
 }
 
 /// Legacy `class` header base list: no bases (`class X:` / `class X():`) or a

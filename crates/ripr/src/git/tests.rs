@@ -1575,6 +1575,56 @@ fn deadline_kills_pipe_inheriting_descendants_without_blocking_the_reader() -> R
     Ok(())
 }
 
+/// #21208: a descendant that outlives the kill and holds the output pipes
+/// must not make a timed-out call wait for it. The descendant creates the
+/// marker when it ends, three seconds in: a collector that waits for the pipes
+/// to close returns after the marker exists. The marker must then appear, or
+/// no descendant outlived the kill and the fixture proved nothing.
+#[cfg(unix)]
+#[test]
+fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
+    let marker = dir.path().join("descendant-ended");
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "(sleep 3; : > \"$1\") & wait", "sh"])
+        .arg(&marker);
+    let result = collect_output_with_optional_deadline_and_limit(
+        command,
+        // One second, not a few tens of milliseconds: it gives `sh` room to
+        // fork the subshell before the kill on a stalled runner. The old
+        // five-second wait still fails here, since the pipes close at about
+        // three seconds, inside it.
+        Some(Duration::from_secs(1)),
+        64 * 1024,
+        "pipe-holding-descendant-test",
+    );
+    let descendant_ended = marker.exists();
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => return Err("a hung invocation must fail, not collect output".to_string()),
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!("expected the named timeout error, got: {err}"));
+    }
+    if descendant_ended {
+        return Err(
+            "the timed-out call returned only after its pipe-holding descendant ended".to_string(),
+        );
+    }
+    let waited = Instant::now();
+    while !marker.exists() {
+        if waited.elapsed() > Duration::from_secs(30) {
+            return Err("no descendant outlived the timeout kill to create the marker".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 #[test]
 fn zero_deadline_errors_before_spawning() -> Result<(), String> {
     if reexec_harness() {
@@ -2331,6 +2381,97 @@ fn tracked_files_under_distinguishes_tracked_from_untracked() -> Result<(), Stri
         }
         Ok(())
     })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Write the entries Git reads as a repository into `dir`, plus one cache
+/// entry under `cache`, and commit them as ordinary files.
+fn commit_repository_layout(root: &Path, dir: &Path, cache: &Path) -> Result<(), String> {
+    for (path, body) in [
+        (dir.join("HEAD"), "ref: refs/heads/main\n"),
+        (dir.join("objects").join("keep"), ""),
+        (dir.join("refs").join("keep"), ""),
+        (cache.join("entry.json"), "{}"),
+    ] {
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&path, body).map_err(|err| err.to_string())?;
+    }
+    fixture_git(root, &["add", "--force", "."])?;
+    fixture_git(
+        root,
+        &[
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    )
+}
+
+fn expect_layout_refusal(dir: &Path) -> Result<(), String> {
+    match tracked_files_under(dir) {
+        Err(message)
+            if message.contains("has the layout of a Git repository")
+                && message.contains("point RIPR_CACHE_DIR outside the repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "a directory laid out as a repository must be refused, got {other:?}"
+        )),
+    }
+}
+
+/// #17514: tracked files that give the cache directory the layout of a Git
+/// directory must not make the probe answer "nothing tracked".
+#[test]
+fn tracked_files_under_refuses_a_directory_with_repository_layout() -> Result<(), String> {
+    let root = probe_repo("layout")?;
+    let cache = root.join("cache");
+    let result = commit_repository_layout(&root, &cache, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The same layout on a directory between the cache directory and the
+/// work-tree root.
+#[test]
+fn tracked_files_under_refuses_repository_layout_above_the_directory() -> Result<(), String> {
+    let root = probe_repo("layout-above")?;
+    let parent = root.join("target").join("ripr");
+    let cache = parent.join("cache");
+    let result = commit_repository_layout(&root, &parent, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Control for the layout tests: the work-tree root is judged by its `.git`
+/// marker, so the same entries there leave the ordinary answers in place.
+#[test]
+fn tracked_files_under_judges_the_work_tree_root_by_its_marker() -> Result<(), String> {
+    let root = probe_repo("layout-root")?;
+    let cache = root.join("cache");
+    let untracked = root.join("other");
+    let result = commit_repository_layout(&root, &root, &cache).and_then(|()| {
+        if !tracked_files_under(&cache)? {
+            return Err("a tracked entry below the work-tree root must be reported".into());
+        }
+        std::fs::create_dir_all(&untracked).map_err(|err| err.to_string())?;
+        if tracked_files_under(&untracked)? {
+            return Err("an untracked directory must not read as repository-shipped".into());
+        }
+        Ok(())
+    });
     let _ = std::fs::remove_dir_all(&root);
     result
 }

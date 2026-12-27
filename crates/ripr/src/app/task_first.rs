@@ -1576,7 +1576,11 @@ pub(crate) fn resolve_repair_start_with_progress(
                                 None,
                                 format!("{}: {CHECK_NOTICED_REASON}", seam_label(entry)),
                             ))
-                        } else if super::gap_bound_repair::finding_is_static_limited(finding) {
+                        } else if super::gap_bound_repair::finding_is_static_limited(finding)
+                            && !super::repair_card_handoff::workspace_reads_uncalled_value(
+                                finding, entry,
+                            )
+                        {
                             // #15926: check's top gap (the finding its human
                             // triage selects), when it is a changed candidate
                             // check closes, leads the open rows so the cap
@@ -2902,20 +2906,109 @@ pub(crate) fn changed_seam_no_path_start_refusal(
     let entry = classified
         .iter()
         .find(|entry| entry.seam.id().as_str() == seam_id)?;
-    if entry.evidence.reach.state != crate::domain::StageState::No
-        || repair_packet_eligibility(entry)
-            .readiness
-            .canonical_gap_id
-            .is_none()
-    {
+    if !seam_start_may_lack_a_test_path(entry) {
         return None;
     }
     // Check scopes the evidence to the live change. Its producer can place
     // the finding at an unchanged consumer, so bind the exact occurrence
     // from that one run instead of filtering on the literal diff span.
     let check = super::gap_bound_repair::default_check_output(root, base, config).ok()?;
-    super::repair_card_handoff::bound_no_path_start_refusal(&check.findings, entry, classified)
+    changed_seam_no_path_refusal_among(&check.findings, entry, classified)
+}
+
+fn seam_start_may_lack_a_test_path(entry: &crate::analysis::ClassifiedSeam) -> bool {
+    entry.evidence.reach.state == crate::domain::StageState::No
+        && repair_packet_eligibility(entry)
+            .readiness
+            .canonical_gap_id
+            .is_some()
+}
+
+/// [`changed_seam_no_path_start_refusal`] over findings the caller already
+/// holds, for a surface that must not run a second check.
+fn changed_seam_no_path_refusal_among(
+    findings: &[crate::domain::Finding],
+    entry: &crate::analysis::ClassifiedSeam,
+    classified: &[crate::analysis::ClassifiedSeam],
+) -> Option<&'static str> {
+    if !seam_start_may_lack_a_test_path(entry) {
+        return None;
+    }
+    super::repair_card_handoff::bound_no_path_start_refusal(findings, entry, classified)
         .map(check_limited_reason)
+}
+
+/// Why `ripr agent repair --phase before` would refuse to start a seam, as far
+/// as it can be read without running or writing anything.
+pub(crate) enum SeamStartHold {
+    /// The root is not the exact Git top-level (#15363).
+    BelowGitTopLevel,
+    /// Check reads the changed seam as having no test path.
+    NoTestPath(&'static str),
+    /// No test file the edit can be confined to.
+    NoTestFileRoute,
+    /// Uncommitted tracked files the before phase refuses to start over.
+    Uncommitted(Vec<String>),
+    /// The tracked working-tree changes could not be read.
+    UnreadableWorktree,
+    /// Cargo's build directory is not Git-ignored, or could not be inspected.
+    BuildOutput(crate::edit_cage::BuildOutputPreconditionError),
+    /// Cargo's build directory does not exist, so no ignore rule can be judged.
+    BuildOutputMissing(String),
+}
+
+/// The before phase's start preconditions for `entry` (#20435), for a surface
+/// that offers the command without running it (the MCP repair packet). Every
+/// check is the predicate the CLI before phase itself calls, so the two cannot
+/// disagree about one of them.
+///
+/// Not answered here, because only the start itself can: the seam-id
+/// resolution (the caller's own, through [`resolve_repair_subject_in`]), the
+/// workflow and before-phase locks, writability and containment of
+/// `target/ripr`, capture of the edit-cage baseline, and any change to the
+/// workspace after this read.
+pub(crate) fn seam_start_hold(
+    root: &Path,
+    findings: &[crate::domain::Finding],
+    entry: &crate::analysis::ClassifiedSeam,
+    classified: &[crate::analysis::ClassifiedSeam],
+) -> Option<SeamStartHold> {
+    let seam_id = entry.seam.id().as_str();
+    if crate::edit_cage::subdirectory_attempt_root_refusal(root).is_some() {
+        return Some(SeamStartHold::BelowGitTopLevel);
+    }
+    if let Some(reason) = changed_seam_no_path_refusal_among(findings, entry, classified) {
+        return Some(SeamStartHold::NoTestPath(reason));
+    }
+    let Ok(policy) = crate::app::repair_attempt::seam_start_edit_cage_policy(root, entry) else {
+        return Some(SeamStartHold::NoTestFileRoute);
+    };
+    // The inline-target hold reads the index too (#16499), which the
+    // worktree-against-HEAD inventory does not.
+    let held = held_inline_start_file(root, seam_id, std::slice::from_ref(entry));
+    let Ok(mut files) = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)
+    else {
+        return Some(SeamStartHold::UnreadableWorktree);
+    };
+    if let Some(held) = held
+        && !files.contains(&held)
+    {
+        files.push(held);
+    }
+    if !files.is_empty() {
+        return Some(SeamStartHold::Uncommitted(files));
+    }
+    if let Some(output) = policy
+        .ignored_build_output
+        .as_ref()
+        .map(|output| output.path())
+        && !root.join(output).is_dir()
+    {
+        return Some(SeamStartHold::BuildOutputMissing(output.to_string()));
+    }
+    crate::edit_cage::check_build_output_precondition(root, &policy)
+        .err()
+        .map(SeamStartHold::BuildOutput)
 }
 
 /// The reading of [`check_reading_of_gripped_seam`] from check's findings,
@@ -3913,11 +4006,14 @@ pub(crate) fn selected_gap_bound_route(
 /// (`seams_a_finding_join_reads`, #18343), with test-grip evidence from
 /// the finding's own related-test files
 /// ([`classify_seams_in_file_with_shared_index_where`](crate::analysis::classify_seams_in_file_with_shared_index_where)).
-/// A fresh workspace inventory — full or diff-scoped — is never built
-/// here: on a large workspace either one builds a workspace-wide index
-/// and evidence context, and the full inventory additionally classified
-/// every seam in the repo, spinning human `ripr check` indefinitely
-/// (#8320). Scoping to the finding's file is sound for the binding
+/// A fresh workspace inventory — full or diff-scoped — is not built to
+/// find a route: on a large workspace either one builds a workspace-wide
+/// index and evidence context, and the full inventory additionally
+/// classified every seam in the repo, spinning human `ripr check`
+/// indefinitely (#8320). The one exception (#20755) is a changed return
+/// value of a function nothing calls that is about to be offered a start:
+/// that one seam is read over the workspace index, inside the time budget
+/// of the lookup. Scoping to the finding's file is sound for the binding
 /// because both binding branches require the seam's file to equal the
 /// finding's gap file, so no seam outside that file could claim this
 /// finding. Fail-closed throughout: a seam-limit-truncated candidate
@@ -4058,7 +4154,8 @@ fn repair_route_lookup(
                 // never run); the class is the signal, not its wording.
                 exposure_not_established: finding.class
                     == crate::domain::ExposureClass::StaticUnknown
-                    && finding.static_limit_kind.is_none(),
+                    && finding.static_limit_kind.is_none()
+                    || crate::output::gap_vocabulary::existing_check_unread(finding),
                 // #18347: `no_static_path_recommendation` asks for inspection
                 // only for some owners, so read the step this finding prints;
                 // every other finding keeps the existing tail.
@@ -4108,7 +4205,8 @@ fn repair_route_lookup(
             && (finding
                 .confidence_basis
                 .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
-                || finding.class == crate::domain::ExposureClass::NoStaticPath)
+                || finding.class == crate::domain::ExposureClass::NoStaticPath
+                || crate::output::gap_vocabulary::reached_only_through_helpers(&finding.missing))
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             // An unplaced test input is a test-side limit, not production.
@@ -4159,6 +4257,7 @@ fn repair_route_lookup(
             &gap_file,
             &evidence_files,
             seam_index,
+            finding.is_unreferenced_no_static_path(),
             &|seams| {
                 super::repair_card_handoff::seams_a_finding_join_reads(gap, &output.findings, seams)
             },
@@ -4217,6 +4316,39 @@ fn repair_route_lookup(
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);
     }
+    // #20755: the value start for a function nothing calls rests on what no
+    // test in the workspace does, and the bounded index above read only the
+    // finding's file and its listed tests. A test it did not read can still
+    // leave the spot undecided for `ripr repair`, which reads the whole
+    // workspace, so read this one spot the same way before offering that
+    // start. Every other start keeps the bounded lookup alone.
+    let workspace_entry;
+    let entry = if entry.evidence.owner_is_uncalled_value()
+        && repair_refusal(entry, policy, RefusalRoot::named(root)).is_none()
+    {
+        let seam_id = entry.seam.id().as_str();
+        let scoped = crate::analysis::inventory_diff_scoped_seam_at_with_config(
+            root,
+            &config,
+            std::slice::from_ref(&gap_file),
+            seam_id,
+        )
+        .and_then(|scoped| {
+            scoped.require_complete_evidence("repair start")?;
+            Ok(scoped.classified)
+        });
+        let Some(found) = scoped.ok().and_then(|classified| {
+            classified
+                .into_iter()
+                .find(|found| found.seam.id().as_str() == seam_id)
+        }) else {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
+        };
+        workspace_entry = found;
+        &workspace_entry
+    } else {
+        entry
+    };
     if let Some((kind, reason)) = repair_refusal(entry, policy, RefusalRoot::named(root)) {
         // #12867: a static-limited finding never offered a start, so the new
         // no-card refusal adds nothing to its screen (its limitation

@@ -26,6 +26,7 @@ use super::{
 };
 use crate::domain::OwnerKind;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Class-level facts the entry binding reads, filled once per workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -39,6 +40,12 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     pub(in crate::analysis::language::python) methods: std::sync::Arc<Vec<String>>,
     /// Whether the class's `__enter__` is a bare `return self`.
     pub(in crate::analysis::language::python) enter_returns_self: bool,
+    /// For a method of a class nested in a class: the enclosing class's
+    /// methods that reach it (`Spec.__init__` for `Spec.Parser.parse`,
+    /// #20581). Reach only; empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) nested_class_entries:
+        Vec<super::super::same_class_callees::nested_class::NestedClassEntry>,
     /// The class has no decorators, metaclass or other class keywords, a body
     /// of only methods and plain attributes (no dunder assigned or defined
     /// conditionally), and is the only definition of its path in the file.
@@ -90,14 +97,14 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// For a module-level function owner: the module-scope names bound once to
     /// a call result and never rebound, objects the function can mutate
     /// through an attribute write. Filled after extraction; empty when unknown.
-    pub(in crate::analysis::language::python) module_objects: Vec<String>,
+    pub(in crate::analysis::language::python) module_objects: Arc<Vec<String>>,
     /// For a function owner: the module-scope names of its file that may not
     /// hold their single binding (`*` when the module's bindings cannot be
     /// enumerated), so an imported name it spells may be rebound at module
     /// level (`is_adult = lambda ...` after the import, #14150). Filled after
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
-    pub(in crate::analysis::language::python) module_rebound_names: Vec<String>,
+    pub(in crate::analysis::language::python) module_rebound_names: Arc<Vec<String>>,
     /// For a top-level function owner: a statement written directly in its
     /// module body, after the `def`, calls it by bare name, so importing the
     /// module runs it (#18964). `false` when unknown, which withholds the

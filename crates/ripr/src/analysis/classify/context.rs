@@ -44,6 +44,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Run-scoped #5830 caller-walk memo, shared across all probes;
     /// `None` (unit-test contexts) walks per probe.
     pub owner_caller_names: Option<&'a super::super::classifier::OwnerCallerNames>,
+    /// The production declarations the diff changes (#20854). `None`
+    /// (unit-test contexts) reads every expected side as unmoved.
+    pub moved_expectations: Option<&'a super::MovedExpectations>,
     /// Tests the diff adds or changes (#8387); ranking only. `None`
     /// (unit-test contexts) ranks nothing first.
     pub diff_touched: Option<&'a super::DiffTouchedTests>,
@@ -110,11 +113,17 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// predicate's infection by folding both versions; `None` keeps the
     /// ordinary reading.
     pub literal_condition: Option<super::LiteralConditionChange>,
+    /// #5305: the probe is an inserted text-test guard whose only statement
+    /// is an inserted `return Err(..);` that reads `exposed` on its own.
+    pub guarded_return_exposed: bool,
     /// The verified one-line baseline when all asserted inputs agree (#15272)
     /// or the two literal count ranges themselves are equal (#18534).
     pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #21357: the test that notices a changed match arm's value.
+    #[cfg(feature = "lang-rust")]
+    pub arm_value_flow: Option<super::ArmValueFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
     /// owner's only changed line (one replaced line, nothing else added or
     /// removed inside the owner). `None` when the diff is not at hand or
@@ -147,6 +156,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #20644: the probe changes the owner's whole body, a tail alone
+    /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
+    /// the diff removes lines inside the owner without the tail line being
+    /// its only change. The tail's value is read from the new owner alone,
+    /// so a deleted early return or `let` may have made the old owner return
+    /// the same value; no direct return completes.
+    pub whole_body_tail_unpaired: bool,
     /// #15274 (#17301 review 7491260436): the diff removes lines inside the
     /// owner and the probe's line is not the owner's only change
     /// ([`Self::owner_sole_change`]). An error-variant pin reads only the
@@ -187,6 +203,7 @@ impl<'a> ProbeContext<'a> {
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
+            moved_expectations: None,
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
@@ -203,9 +220,12 @@ impl<'a> ProbeContext<'a> {
             in_compile_error: false,
             unary_tail: None,
             literal_condition: None,
+            guarded_return_exposed: false,
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            #[cfg(feature = "lang-rust")]
+            arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
@@ -213,6 +233,7 @@ impl<'a> ProbeContext<'a> {
             owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
         }
@@ -270,9 +291,21 @@ impl<'a> ProbeContext<'a> {
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
         match self.unseen_reach_names {
-            Some(names) => names.may_reach_unseen(owner),
+            Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
         }
+    }
+
+    /// The callers that alone lead to `owner` when no test can run any of
+    /// them, and the owner is not one no source names.
+    pub(in crate::analysis) fn uncalled_callers(
+        &self,
+        owner: &FunctionSummary,
+    ) -> Option<super::UncalledChain> {
+        let names = self.unseen_reach_names?;
+        names
+            .may_reach_unseen(owner)
+            .then(|| names.uncalled_chain(owner, self.index))?
     }
 
     pub(in crate::analysis) fn owner_runs_through_language_dispatch(
@@ -291,6 +324,15 @@ impl<'a> ProbeContext<'a> {
         test_value_facts: &'a TestValueFacts,
     ) -> Self {
         self.test_value_facts = Some(test_value_facts);
+        self
+    }
+
+    /// Share the run's moved production declarations (#20854).
+    pub(in crate::analysis) fn with_moved_expectations(
+        mut self,
+        moved: &'a super::MovedExpectations,
+    ) -> Self {
+        self.moved_expectations = Some(moved);
         self
     }
 

@@ -310,6 +310,23 @@ fn project_relative<'a>(cwd: Option<&str>, file: &'a str) -> Option<&'a str> {
     }
 }
 
+/// The root-relative directory a nested Python project's verify command runs
+/// from: the producer's single `suggested_verify_cwd` line. `None` for a
+/// root-level project, or for a value that is not a plain relative path.
+pub(crate) fn python_nested_verify_cwd(finding: &Finding) -> Option<String> {
+    let mut values = finding
+        .evidence
+        .iter()
+        .filter_map(|line| line.strip_prefix(VERIFY_CWD));
+    let dir = values.next()?;
+    let plain = !dir.is_empty()
+        && !dir.chars().any(char::is_control)
+        && Path::new(dir)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    (values.next().is_none() && plain).then(|| dir.to_string())
+}
+
 /// Render the producer's pytest selector as a Bash action at the selected root.
 /// The compatibility command remains unchanged for framework/ledger consumers.
 pub(crate) fn rooted_pytest_action(finding: &Finding, root: &Path) -> Option<String> {
@@ -493,6 +510,24 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         }
     }
 
+    // #20225: the exception assertion builds the class, but other code in
+    // it runs first, so a stronger `match=` alone would still be met (or
+    // missed) by that code. Name it and leave only the build under the
+    // assertion.
+    if let Some(repair) =
+        evidence_value(finding, "suggested_test_raises_first: ").and_then(raises_first_repair)
+        && missing_input.is_none()
+    {
+        current_test_evidence.push_str(&format!(
+            "; {}, so its exception assertion is not shown to reach the constructor",
+            repair.0
+        ));
+        recommended_test_shape = format!(
+            "Leave only the class build under the exception assertion: {}, then assert `{missing_discriminator}` on that build.",
+            repair.1
+        );
+    }
+
     Some(PythonRepairCard {
         card_version: "python_repair_card.v1".to_string(),
         source: "check_python_preview".to_string(),
@@ -526,6 +561,27 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         receipt_guidance: receipt_guidance(),
         stop_conditions,
         limits: limits(),
+    })
+}
+
+/// What runs first in a class-building exception assertion and the edit
+/// that leaves only the build there, for the analysis fact
+/// `suggested_test_raises_first` (#20225).
+fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        "with_item" => (
+            "another item on its `with` line runs before the body",
+            "move the other item out of the `with` header, into its own `with` or before it",
+        ),
+        "other_statement" => (
+            "another statement in its exception assertion's body runs beside the class build",
+            "move the other statements out of the exception assertion's body",
+        ),
+        "argument" => (
+            "an argument of its class build is computed before the constructor runs",
+            "compute that argument before the exception assertion and pass it as a plain name",
+        ),
+        _ => return None,
     })
 }
 

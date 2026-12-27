@@ -349,6 +349,211 @@ fn check_json_review_comments_gate_chain_blocks_and_exits_3() -> Result<(), Stri
     Ok(())
 }
 
+/// What one `gate check --labels-json` run decided and said.
+struct LabelsRun {
+    status: String,
+    exit: Option<i32>,
+    labels: Vec<String>,
+    warnings: Vec<String>,
+    stderr: String,
+}
+
+impl LabelsRun {
+    fn describe(&self) -> String {
+        format!(
+            "status={:?} exit={:?} labels={:?} warnings={:?} stderr={}",
+            self.status, self.exit, self.labels, self.warnings, self.stderr
+        )
+    }
+
+    fn stderr_names_labels_file(&self) -> bool {
+        self.stderr
+            .contains("ripr gate: --labels-json target/ripr/ci/labels.json")
+    }
+}
+
+/// One `gate check` run on the changed fixture with `document` as the labels
+/// file.
+fn gate_check_with_labels(root: &Path, document: &str) -> Result<LabelsRun, String> {
+    let labels_path = root.join("target/ripr/ci/labels.json");
+    if let Some(parent) = labels_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&labels_path, document)
+        .map_err(|error| format!("write {}: {error}", labels_path.display()))?;
+    let output = run_ripr(
+        root,
+        &[
+            "gate",
+            "check",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--labels-json",
+            "target/ripr/ci/labels.json",
+        ],
+    )?;
+    let gate = read_json(&root.join(GATE_JSON))
+        .map_err(|error| format!("{error}\n{}", diagnose("gate check", &output)))?;
+    let status = gate
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("gate-decision.json has no status: {gate}"))?
+        .to_string();
+    let strings = |pointer: &str| -> Result<Vec<String>, String> {
+        Ok(gate
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("gate-decision.json has no {pointer}: {gate}"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect())
+    };
+    Ok(LabelsRun {
+        status,
+        exit: output.status.code(),
+        labels: strings("/inputs/labels")?,
+        warnings: strings("/warnings")?,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// #21198 through the binary: `gate check --labels-json` reads the waiver
+/// label from the string form and from the object form GitHub writes, and a
+/// labels file in any other shape waives nothing and says, in the decision
+/// and on stderr, that it was not read.
+#[test]
+fn gate_check_reads_github_label_objects_and_warns_on_unread_labels_files() -> Result<(), String> {
+    let fixture = build_changed_repo("labels-json")?;
+    mkdir_chain_dirs(&fixture.0)?;
+
+    // Controls: a labels file that names no label, or only blank ones, blocks
+    // and is not a shape problem, so the acknowledged rows below are the
+    // label's doing and the warning rows are the shape's.
+    for document in [
+        "[]",
+        r#"{"labels":[]}"#,
+        r#"["", {"name":"  "}]"#,
+        r#"["RIPR-WAIVE", {"name":" ripr-waive"}]"#,
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "blocked"
+            || run.exit != Some(3)
+            || run.labels.iter().any(|label| label.trim().is_empty())
+            || !run.warnings.is_empty()
+            || run.stderr_names_labels_file()
+        {
+            return Err(format!(
+                "{document}: expected blocked/3 with no blank label and no labels warning, got {}",
+                run.describe()
+            ));
+        }
+    }
+
+    for document in [
+        r#"{"labels":["ripr-waive"]}"#,
+        r#"["ripr-waive"]"#,
+        r#"{"labels":[{"name":"ripr-waive"}]}"#,
+        r#"[{"id":7,"name":"ripr-waive","color":"ededed"}]"#,
+        r#"[{"name":"other"},{"name":"ripr-waive"}]"#,
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "acknowledged" || run.exit != Some(0) {
+            return Err(format!(
+                "{document}: expected acknowledged/0, got {}",
+                run.describe()
+            ));
+        }
+        if !run.labels.iter().any(|label| label == "ripr-waive") {
+            return Err(format!(
+                "{document}: inputs.labels lost the label: {}",
+                run.describe()
+            ));
+        }
+        if run.stderr_names_labels_file()
+            || run
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json"))
+        {
+            return Err(format!(
+                "{document}: a read labels file warned: {}",
+                run.describe()
+            ));
+        }
+    }
+
+    for (document, needle) in [
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"{}"#, "is neither a JSON array of labels"),
+        ("null", "is neither a JSON array of labels"),
+        (r#"{"labels":null}"#, "is neither a JSON array of labels"),
+        (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (
+            r#"{"name":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (
+            r#"{"pull_request":{"labels":[{"name":"ripr-waive"}]}}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"[{"label":"ripr-waive"}]"#, "that entry was ignored"),
+        (r#"[["ripr-waive"]]"#, "that entry was ignored"),
+        (
+            r#"[{"name":{"name":"ripr-waive"}}]"#,
+            "that entry was ignored",
+        ),
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "blocked" || run.exit != Some(3) || !run.labels.is_empty() {
+            return Err(format!(
+                "{document}: an unread labels file must not waive; expected blocked/3 and no label, got {}",
+                run.describe()
+            ));
+        }
+        if !run.warnings.iter().any(|warning| {
+            warning.contains("optional labels_json target/ripr/ci/labels.json")
+                && warning.contains(needle)
+        }) {
+            return Err(format!(
+                "{document}: the decision must say the labels file was not read ({needle}): {}",
+                run.describe()
+            ));
+        }
+        if !run.stderr_names_labels_file() || !run.stderr.contains(needle) {
+            return Err(format!(
+                "{document}: stderr must say the labels file was not read ({needle}): {}",
+                run.describe()
+            ));
+        }
+    }
+
+    // A file with one readable and one unreadable entry keeps the readable
+    // label and still warns about the other.
+    let run = gate_check_with_labels(&fixture.0, r#"[{"name":"ripr-waive"},5]"#)?;
+    if run.status != "acknowledged" || run.exit != Some(0) || run.labels != ["ripr-waive"] {
+        return Err(format!(
+            "mixed labels file: expected acknowledged/0 with the label, got {}",
+            run.describe()
+        ));
+    }
+    if !run
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("that entry was ignored"))
+        || !run.stderr.contains("that entry was ignored")
+    {
+        return Err(format!("mixed labels file must warn: {}", run.describe()));
+    }
+    Ok(())
+}
+
 /// `text` as Windows PowerShell 5.1 `>` writes it: UTF-16LE with a
 /// byte-order mark and CRLF line ends.
 fn powershell_redirect_bytes(text: &str) -> Vec<u8> {
@@ -1772,5 +1977,135 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
             .unwrap_or_default();
         assert!(message.contains(needle), "{label}: {report}");
     }
+    Ok(())
+}
+
+/// Run the acknowledgeable gate and return its exit code, stderr, and decision.
+fn gate_decision(root: &Path, args: &[&str]) -> Result<(Option<i32>, String, Value), String> {
+    let output = run_ripr(root, &[&["gate"], args].concat())?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        read_json(&root.join(GATE_JSON))?,
+    ))
+}
+
+/// #20359: guidance left over from another commit is a valid document, so the
+/// gate has to notice the commit. GitHub's merge checkout is the same change.
+#[test]
+fn gate_warns_when_guidance_was_written_for_another_commit() -> Result<(), String> {
+    let fixture = build_changed_repo("other-commit")?;
+    let root = fixture.0.as_path();
+    let guidance = "comments-for-gate.json";
+    let review = |base: &str| -> Result<(), String> {
+        let output = run_ripr(
+            root,
+            &[
+                "review-comments",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--out",
+                guidance,
+            ],
+        )?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(diagnose("review-comments", &output))
+        }
+    };
+    let evaluate = [
+        "evaluate",
+        "--pr-guidance",
+        guidance,
+        "--mode",
+        "acknowledgeable",
+    ];
+    let git = |args: &[&str]| {
+        fixture_git_ok(root, args).map_err(|error| format!("fixture git {args:?}: {error}"))
+    };
+    let needle = "PR guidance describes another commit";
+
+    // An empty review of the base commit, then a checkout of the change.
+    git(&["branch", "pr"])?;
+    git(&["checkout", "-q", "--detach", "HEAD~1"])?;
+    review("HEAD")?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(decision["status"], "pass", "control: {decision}");
+    git(&["checkout", "-q", "--detach", "pr"])?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(decision["status"], "advisory", "{decision}");
+    assert!(stderr.contains(needle), "{stderr}");
+    assert!(decision["warnings"].to_string().contains(needle));
+
+    // Guidance for the pull request head, gated on its merge into the base.
+    review("HEAD~1")?;
+    git(&["checkout", "-q", "--detach", "HEAD~1"])?;
+    git(&[
+        "-c",
+        "user.name=RIPR test",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge",
+        "pr",
+    ])?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(!stderr.contains(needle), "{stderr}");
+    assert_eq!(decision["warnings"], serde_json::json!([]));
+    Ok(())
+}
+
+/// #20554: the ledger route records no ordinary Rust finding, so the gate must
+/// not read the empty ledger as a clean change that `gate check` blocks.
+#[test]
+fn gate_refuses_the_empty_ledger_of_a_change_gate_check_blocks() -> Result<(), String> {
+    let fixture = build_changed_repo("empty-ledger")?;
+    let root = fixture.0.as_path();
+    let (code, stderr, _) = gate_decision(root, &["check", "--base", "HEAD~1"])?;
+    assert_eq!(code, Some(3), "{stderr}");
+
+    let check = run_ripr_to(
+        root,
+        &["check", "--base", "HEAD~1", "--json"],
+        &root.join(CHECK_JSON),
+    )?;
+    assert!(check.status.success(), "{}", diagnose("check", &check));
+    let ledger = run_ripr(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            CHECK_JSON,
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    assert!(ledger.status.success(), "{}", diagnose("ledger", &ledger));
+    let written = read_json(&root.join("ledger.json"))?;
+    assert_eq!(written["records"], serde_json::json!([]), "{written}");
+
+    let (code, stderr, decision) = gate_decision(
+        root,
+        &[
+            "evaluate",
+            "--gap-ledger",
+            "ledger.json",
+            "--mode",
+            "acknowledgeable",
+        ],
+    )?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(decision["status"], "config_error", "{decision}");
+    assert!(stderr.contains("ripr gate check --base"), "{stderr}");
     Ok(())
 }

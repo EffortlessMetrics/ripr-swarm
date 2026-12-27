@@ -1430,7 +1430,94 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
     Ok(())
 }
 
+/// #20843: a `SyntaxWarning` fails the run only when the configuration turns
+/// warnings into errors, or is not read whole.
+#[test]
+fn a_configuration_that_may_fail_on_warnings_is_recorded_on_the_test() -> Result<(), String> {
+    let test_file = "tests/test_calc.py";
+    for (label, path, text, expected) in [
+        ("warn-none", "pytest.ini", "[pytest]\naddopts = -q\n", false),
+        (
+            "warn-ignore",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            false,
+        ),
+        (
+            "warn-ini",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    error\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-toml",
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\nfilterwarnings = [\"error\", \"ignore:x:UserWarning\"]\n",
+            true,
+        ),
+        (
+            "warn-addopts",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\n",
+            true,
+        ),
+        (
+            "warn-addopts-and-ini",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-override",
+            "pytest.ini",
+            "[pytest]\naddopts = -o filterwarnings=error\n",
+            true,
+        ),
+    ] {
+        let root = scratch(label)?;
+        write(&root, test_file, TEST_BODY)?;
+        write(&root, path, text)?;
+        let mut tests = extract_source_facts(Path::new(test_file), TEST_BODY).tests;
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!tests.is_empty(), "{label}");
+        assert!(
+            tests.iter().all(|test| test.warning_may_fail == expected),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 type PythonParametrizeCasesView = (Vec<String>, bool);
+
+#[test]
+fn conftest_runxfail_only_invalidates_affected_tables() -> Result<(), String> {
+    let root = scratch("xfail-hook")?;
+    let hook = "def pytest_configure(config):\n    config.option.runxfail = True\n";
+    let source = "import pytest\n\n@pytest.mark.parametrize('n', [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert n > 0\n";
+    let result = (|| {
+        write(&root, "project/conftest.py", hook)?;
+        for (path, mark, expect_table) in [
+            ("project/test_price.py", "pytest.mark.xfail", false),
+            ("project/tests/test_price.py", "pytest.mark.xfail", false),
+            ("other/test_price.py", "pytest.mark.xfail", true),
+            ("project/test_skip.py", "pytest.mark.skip", true),
+        ] {
+            let text = source.replace("pytest.mark.xfail", mark);
+            let mut tests = extract_source_facts(Path::new(path), &text).tests;
+            apply_collection_config(&mut tests, &HashMap::new(), &root);
+            let [test] = tests.as_slice() else {
+                return Err(format!("{path}: expected one test"));
+            };
+            assert_eq!(test.parametrize.is_some(), expect_table, "{path}");
+            assert!(activation_control(test).is_none(), "{path}");
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
 
 /// The editor server refreshes on exactly the files this pass reads: a name
 /// added here without the watcher list would leave the editor stale after an
@@ -1441,4 +1528,47 @@ fn editor_watcher_names_every_pytest_config_file_this_pass_reads() {
         config_file_names(),
         crate::config::PYTEST_CONFIG_FILE_NAMES.to_vec()
     );
+}
+
+#[test]
+fn an_annotated_collect_ignore_is_read_like_a_plain_one() -> Result<(), String> {
+    // #21212 (tox `tests/conftest.py`): an annotated binding and a guarded
+    // append that names another file leave this test collected.
+    assert_credited(
+        "annotated-other",
+        &[
+            (
+                "tests/conftest.py",
+                "import sys\nfrom typing import Final\n\ncollect_ignore: Final[list[str]] = []\nif sys.implementation.name == 'pypy':\n    collect_ignore.append('util/test_spinner.py')\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    // The same binding naming this file withholds it.
+    assert_withheld(
+        "annotated-this",
+        &[
+            (
+                "tests/conftest.py",
+                "collect_ignore: list[str] = ['test_calc.py']\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+        "pytest.collection(collect_ignore)",
+    )?;
+    // An annotation with no value, or a value it cannot read, stays unevaluated.
+    for (label, conftest) in [
+        ("bare", "collect_ignore: list[str]\n"),
+        ("computed", "collect_ignore: list[str] = make_list()\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
 }
