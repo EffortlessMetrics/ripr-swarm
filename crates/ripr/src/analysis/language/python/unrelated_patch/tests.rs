@@ -390,7 +390,7 @@ fn a_patch_of_what_the_owner_runs_stays_limited() -> Result<(), String> {
             format!("mocker.patch.object(subject, \"{name}\", fake)"),
             format!("monkeypatch.setitem(subject.__dict__, \"{name}\", fake)"),
             format!("monkeypatch.delattr(subject, \"{name}\")"),
-            format!("with monkeypatch.context() as m:\n        m.setattr(subject, \"{name}\", fake)"),
+            format!("with monkeypatch.context() as inner:\n        inner.setattr(subject, \"{name}\", fake)"),
             // Beside a patch that alone would be exempt.
             format!(
                 "monkeypatch.setattr(subject, \"greet\", fake)\n    monkeypatch.setattr(subject, \"{name}\", fake)"

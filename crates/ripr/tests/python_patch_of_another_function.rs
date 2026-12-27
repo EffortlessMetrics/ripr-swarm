@@ -81,7 +81,7 @@ fn read(module: &str, edit: (&str, &str), tests: &[&str]) -> Result<(String, Str
     Ok((text("classification"), text("static_limit_kind")))
 }
 
-fn expect(
+fn assert_reads(
     module: &str,
     edit: (&str, &str),
     tests: &[&str],
@@ -113,11 +113,11 @@ fn a_test_that_patches_another_function_still_checks_the_changed_one() -> Result
         );
         let off = on.replace("words(10) == \"10\"", "words(1) == \"1th\"");
         for edit in [PLAIN, RANGE] {
-            expect(MODULE, edit, &[&on], "exposed", "")?;
+            assert_reads(MODULE, edit, &[&on], "exposed", "")?;
             // It is read like any other test, so an input off the boundary
             // is a gap and no longer an analysis limit.
-            expect(MODULE, edit, &[&off], "weakly_exposed", "")?;
-            expect(MODULE, edit, &[ON_THE_END, &off], "exposed", "")?;
+            assert_reads(MODULE, edit, &[&off], "weakly_exposed", "")?;
+            assert_reads(MODULE, edit, &[ON_THE_END, &off], "exposed", "")?;
         }
     }
     Ok(())
@@ -224,7 +224,7 @@ fn only_a_call_on_the_moved_end_notices_a_moved_range() -> Result<(), String> {
             "weakly_exposed",
         ),
     ] {
-        expect(MODULE, edit, &[&test(call, result)], class, "")?;
+        assert_reads(MODULE, edit, &[&test(call, result)], class, "")?;
     }
     Ok(())
 }
@@ -238,7 +238,7 @@ fn an_elif_range_is_not_credited() -> Result<(), String> {
     );
     let test = "def test_words():\n    assert demo.words(10) == \"big\"\n";
     let edit = ("elif 0 <= value < 10:", "elif 0 <= value <= 10:");
-    expect(&module, edit, &[test], "weakly_exposed", "")
+    assert_reads(&module, edit, &[test], "weakly_exposed", "")
 }
 
 #[test]
@@ -246,18 +246,18 @@ fn a_converted_argument_keeps_its_place_and_any_other_rebinding_does_not() -> Re
     let module = |step: &str| MODULE.replace("    CHECK\n", &format!("{step}    CHECK\n"));
     let converted =
         "    try:\n        value = int(value)\n    except ValueError:\n        return \"\"\n";
-    expect(&module(converted), RANGE, &[ON_THE_END], "exposed", "")?;
+    assert_reads(&module(converted), RANGE, &[ON_THE_END], "exposed", "")?;
     // A text or a fraction is not known to be 10 at the comparison.
     for call in ["\"10\"", "10.5"] {
         let test = format!("def test_words():\n    assert demo.words({call}) == \"10\"\n");
-        expect(&module(converted), RANGE, &[&test], "weakly_exposed", "")?;
+        assert_reads(&module(converted), RANGE, &[&test], "weakly_exposed", "")?;
     }
     for step in [
         "    value = value - 1\n",
         "    value -= 1\n",
         "    value = int(value) - 1\n",
     ] {
-        expect(&module(step), RANGE, &[ON_THE_END], "weakly_exposed", "")?;
+        assert_reads(&module(step), RANGE, &[ON_THE_END], "weakly_exposed", "")?;
     }
     Ok(())
 }
@@ -275,7 +275,7 @@ fn an_integer_a_float_cannot_hold_is_not_on_the_end() -> Result<(), String> {
             format!("if not 0 <= value <= {end}:"),
         );
         let test = format!("def test_words():\n    assert demo.words({end}) == \"9e15\"\n");
-        expect(&module, (&edit.0, &edit.1), &[&test], class, "")?;
+        assert_reads(&module, (&edit.0, &edit.1), &[&test], class, "")?;
     }
     Ok(())
 }
@@ -291,9 +291,9 @@ fn a_patched_except_type_is_not_credited() -> Result<(), String> {
         )
     };
     let edit = ("    if value > 10:", "    if value >= 10:");
-    expect(module, edit, &[&test("other")], "exposed", "")?;
+    assert_reads(module, edit, &[&test("other")], "exposed", "")?;
     let limited = |module: &str, name: &str| {
-        expect(
+        assert_reads(
             module,
             edit,
             &[&test(name)],
@@ -320,8 +320,8 @@ fn a_patch_that_hides_the_edit_is_not_credited() -> Result<(), String> {
             "def test_words(monkeypatch):\n    monkeypatch.setattr(demo, \"{name}\", lambda: \"th\", raising=False)\n    assert demo.words(1) == \"th\"\n"
         )
     };
-    expect(module, edit, &[&test("other")], "exposed", "")?;
-    expect(
+    assert_reads(module, edit, &[&test("other")], "exposed", "")?;
+    assert_reads(
         module,
         edit,
         &[&test("suffix")],
