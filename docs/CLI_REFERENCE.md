@@ -239,7 +239,7 @@ Write a bounded brief for a coding agent over the current diff or change.
 
 Usage: ripr agent brief [--root PATH]
                         (--diff PATH|--base REV|--files PATHS|--seam-id ID)
-                        --json [--max-seams N] [--line-ranges]
+                        --json [--max-seams N] [--line-ranges] [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -258,6 +258,9 @@ Options:
   --line-ranges    JSON-only lossless grouped inclusive changed-line ranges.
                    Minifies output; requires --json. May grow for many files.
                    Does not truncate locations or change the seam cap.
+  --out PATH       Write the brief to a file instead of stdout. Relative paths
+                   resolve against --root, and missing directories are
+                   created. A refusal writes no file.
 
 When --files or --base produces a working set that matches no seams, the brief
 falls back to all repo-actionable seams. This scope-widening is disclosed in
@@ -322,8 +325,9 @@ Examples:
 ```text
 Write a per-change handoff packet for a coding agent.
 
-Usage: ripr agent packet [--root PATH] --seam-id ID --json
+Usage: ripr agent packet [--root PATH] --seam-id ID --json [--out PATH]
        ripr agent packet [--root PATH] --gap-ledger PATH --gap-id ID --json
+                         [--out PATH]
 
 Options:
   --root PATH        Workspace root. Defaults to the current directory, then
@@ -335,6 +339,9 @@ Options:
                      the current directory.
   --gap-id ID        Select a GapRecord by gap_id or canonical_gap_id.
   --json             Required until a human packet surface exists.
+  --out PATH         Write the packet to a file instead of stdout. Relative
+                     paths resolve against --root, and missing directories
+                     are created. A refusal writes no file.
 
 The packet command expands a seam selected by `ripr agent brief` into the
 existing agent-seam-packets-json envelope with one packet. With `--gap-ledger`,
@@ -750,10 +757,11 @@ with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
 fills a boundary input when the changed comparison names one (for a `&str`
-length boundary such as `s.len() > 3`, a string of that length), copies a
-free function's other inputs from the first call with all-literal arguments
-in an existing test of its inline test module, when the copied values do not
-steer the function away from the changed comparison, fills the input
+length boundary such as `s.len() > 3`, a string of that length), copies
+the other inputs from the first call with all-literal arguments in an existing
+test of its inline test module (a free function, or a method or associated
+function of an inherent impl whose receiver is provably that type), when the copied
+values do not steer it away from the changed comparison, fills the input
 a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
 receiver from a constructor when the impl has one (the first literal-argument
 call an existing test in that module makes, else a no-argument `new`, `empty`
@@ -790,7 +798,7 @@ Examples:
 Verify static-evidence movement between a before and after snapshot.
 
 Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID]
-                         --json
+                         --json [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -806,6 +814,10 @@ Options:
                    absence from the after snapshot is never closure. Any other
                    outcome is a named refusal (exit `3`, empty stdout).
   --json           Required until a human verify surface exists.
+  --out PATH       Write the comparison to a file instead of stdout. Relative
+                   paths resolve against --root, and missing directories are
+                   created. A refusal writes no file, and a path that names
+                   --before or --after is refused.
 
 The verify command compares two saved static artifacts (`repo-exposure-json`,
 or `check-findings-json` for a diff-scoped TypeScript gap) and emits
@@ -828,9 +840,9 @@ Precedence: `change: improved` means the grip class moved up; `gap_movement:
 closed` means the item no longer needs attention. A gap can stay open
 (`gap_movement: improved`) even when grip improves.
 
-The stdout document is the artifact `ripr agent receipt --verify-json` reads;
-save it in the verify loop, for example:
-  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json > agent-verify.json
+The document is the artifact `ripr agent receipt --verify-json` reads; save it
+in the verify loop, for example:
+  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json --out agent-verify.json
 
 Examples:
   ripr agent verify --root . --before before.json --after after.json --json
@@ -2923,7 +2935,10 @@ Evaluate options:
                                       supplied, gate candidates come from
                                       repairable GapRecord projection targets.
   --sarif-policy PATH                 Optional SARIF policy JSON input.
-  --labels-json PATH                  Optional JSON array or object with labels.
+  --labels-json PATH                  Optional JSON labels: an array, or an
+                                      object with a `labels` array. Each label
+                                      is a string or an object with `name`
+                                      (the `gh pr view --json labels` shape).
   --label LABEL                       Repeatable current PR label input.
   --agent-verify PATH                 Optional agent verify JSON input.
   --agent-receipt PATH                Optional agent receipt JSON input.
@@ -3340,6 +3355,8 @@ Progress:
   stream. `--quiet` turns this stream off.
 
 Environment variables:
+  RIPR_PILOT_MAX_COLD_FILES     Maximum selected Rust files on a classified cache miss.
+                                 Unset by default. An exact cache hit can serve any size.
   RIPR_PILOT_SEAM_BUDGET        Maximum gaps written to pilot artifacts (repo-exposure.json,
                                  agent-seam-packets.json). Default: 2000. Set to 0 to disable
                                  the budget and write all gaps (may produce very large files).

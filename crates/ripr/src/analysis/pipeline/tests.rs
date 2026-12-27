@@ -8031,3 +8031,20 @@ fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn git_range_input_is_restored_when_the_run_unwinds() {
+    let current =
+        || GIT_RANGE_INPUT.with(|slot| slot.borrow().as_ref().map(|input| input.base.clone()));
+    let scope = GitRangeScope::AnalyzedRoot;
+    with_git_range_input("outer", "HEAD", scope, None, || {
+        let unwound = std::panic::catch_unwind(|| {
+            with_git_range_input("inner", "HEAD", scope, None, || {
+                std::panic::resume_unwind(Box::new("stop"));
+            })
+        });
+        assert!(unwound.is_err());
+        assert_eq!(current().as_deref(), Some("outer"));
+    });
+    assert_eq!(current(), None);
+}

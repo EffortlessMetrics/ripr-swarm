@@ -46,6 +46,7 @@ mod block_tail;
 mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
+mod named_use;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -62,15 +63,18 @@ pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
+pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
+mod unseen_rebinding;
 mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -418,7 +422,7 @@ fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
             let name: String = rest
                 .trim_start()
                 .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             if !name.is_empty() {
                 names.insert(name);
@@ -660,6 +664,21 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     projected_collection_workspace: SyncMemo<ProjectedCollectionWorkspaceMemo>,
     /// #7097: bare-call binding verdicts per [`BareCallKey`].
     bare_call_memo: SyncMemo<BTreeMap<BareCallKey, bool>>,
+    /// #21514: what a library name is bound to, per scope, name and owner.
+    rebound_memo: SyncMemo<unseen_rebinding::ReboundMemo>,
+    /// #21514: whether the module such a name leads to hands out another
+    /// item of the owner's name.
+    twin_memo: SyncMemo<unseen_rebinding::TwinMemo>,
+    /// #21514: every `mod` declaration that mounts a file, per (parent
+    /// file, name), with its line; unlike `mod_children` it keeps a file
+    /// that is mounted more than once.
+    mounts: OnceLock<unseen_rebinding::Mounts>,
+    /// #21514: per file, the (parent, child) pairs of the `mod`
+    /// declarations above it.
+    ancestry: SyncMemo<BTreeMap<PathBuf, unseen_rebinding::Ancestry>>,
+    /// #21514: per file, whether its first line or a mounting file's
+    /// hides an inner `cfg`.
+    first_line_memo: SyncMemo<BTreeMap<PathBuf, bool>>,
     /// #7097: out-of-line module children per (parent file, `mod` name):
     /// the composed child file, or `None` when declarations conflict.
     /// Built once per run; the index is immutable.
@@ -668,6 +687,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// computed once per run over the once-built module-name set.
     /// The index is immutable, so the memo never goes stale.
     unit_struct_facts: OnceLock<UnitStructFacts>,
+    /// #21430: per (name, test file), the answer of [`unit_struct_value`],
+    /// which reads every file that spells the name.
+    unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
     /// #15277: the Deref wrapper reading's workspace verdict, computed once
     /// per run (see `deref_receiver`).
     deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
@@ -677,6 +699,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// RIPR-SPEC-0225 decision 9: whether the workspace is closed for
     /// iteration, a whole-index scan computed once per run.
     iteration_closed: OnceLock<bool>,
+    /// #21357: whether a workspace file gives a std variant or `format!`
+    /// another meaning, a whole-index scan computed once per run.
+    std_names_rebound: OnceLock<bool>,
     /// The same closed-field premise without the array iteration restriction.
     field_projection_workspace_closed: OnceLock<bool>,
     /// RIPR-SPEC-0225 decision 9: the names a workspace macro may declare a
@@ -827,6 +852,16 @@ pub(in crate::analysis) struct WithheldMacroBindings {
 }
 
 impl WithheldMacroBindings {
+    /// The stored macro-site scans of the workspace `drop_ins` reads, for
+    /// [`Self::absorb_with_stored_scans`]; `None` without a workspace root.
+    pub(in crate::analysis) fn stored_scans(
+        drop_ins: &DropInManifests,
+    ) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+        drop_ins
+            .root()
+            .map(persisted_macro_scan::macro_site_scan_cache)
+    }
+
     /// Record one workspace-wide withheld site: an expansion-only
     /// core-prelude site goes to `expansion` (#16197), anything else
     /// refuses `name` for every test as before.
@@ -861,6 +896,7 @@ impl WithheldMacroBindings {
         self.absorb_with_members(path, source, packages, drop_ins, &Default::default())
     }
 
+    #[cfg(test)]
     pub(in crate::analysis) fn absorb_with_members(
         &mut self,
         path: &Path,
@@ -868,6 +904,25 @@ impl WithheldMacroBindings {
         packages: &BTreeSet<String>,
         drop_ins: &DropInManifests,
         members: &crate::analysis::facts::member_crates::MemberCrates,
+    ) -> bool {
+        self.absorb_with_stored_scans(path, source, packages, drop_ins, members, None)
+    }
+
+    /// Fold one withheld file in, reading its binding sites from `stored`
+    /// when a stored scan of the same text replays exactly (#11613) and
+    /// parsing the file otherwise. Returns `true` once nothing further can
+    /// change the result, so the caller can stop reading. The fold visits
+    /// every withheld file of a narrowed run, and a repeat run or an editor
+    /// save withholds the same unchanged files, so without the store each
+    /// run parsed all of them again (#13754).
+    pub(in crate::analysis) fn absorb_with_stored_scans(
+        &mut self,
+        path: &Path,
+        source: &str,
+        packages: &BTreeSet<String>,
+        drop_ins: &DropInManifests,
+        members: &crate::analysis::facts::member_crates::MemberCrates,
+        stored: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
     ) -> bool {
         if self.any_name {
             return true;
@@ -881,12 +936,31 @@ impl WithheldMacroBindings {
         };
         let root = withheld_crate_root(path);
         let binary_root = OnceCell::new();
-        for (name, site) in macro_binding_scan(
-            source,
-            packages,
-            &assertion_context_macros(),
-            &drop_in_verified,
-        ) {
+        let sites = match stored {
+            // The stored scan is the unfiltered one `macro_binding_scan`
+            // filters: the same names, no module declaration resolved, the
+            // same drop-in questions (recorded and asked again on replay).
+            Some(stored) => persisted_macro_scan::trusted_macro_binding_site_sets_reused(
+                Some(stored),
+                source,
+                packages,
+                &assertion_context_macros(),
+                &[],
+                &|_, _| false,
+                &drop_in_verified,
+            )
+            .0
+            .into_iter()
+            .filter(|(_, site)| site.scope.is_none())
+            .collect(),
+            None => macro_binding_scan(
+                source,
+                packages,
+                &assertion_context_macros(),
+                &drop_in_verified,
+            ),
+        };
+        for (name, site) in sites {
             let binary = *binary_root.get_or_init(|| members.is_non_importable_target_root(path));
             let local_root = if binary {
                 Some(path)
@@ -1021,6 +1095,11 @@ impl OwnerPinSyntax {
         *self.iteration_closed.get_or_init(compute)
     }
 
+    /// #21357: the once-per-run answer of `arm_value_flow`'s name scan.
+    pub(super) fn std_names_rebound(&self, compute: impl FnOnce() -> bool) -> bool {
+        *self.std_names_rebound.get_or_init(compute)
+    }
+
     /// #15277: the run's memo of [`closed_dispatch::sources_closed`].
     pub(in crate::analysis) fn receiver_dispatch_closed(
         &self,
@@ -1114,22 +1193,18 @@ impl OwnerPinSyntax {
         }
         let mut nesting = indexed_item_nesting(index, file, name, line, false);
         // #17464: a gate every default `cargo test` build satisfies (the
-        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`, or
+        // `cfg(feature = "x")` when the package enables it by default, #20462)
         // compiles the function in, so no complementary item replaces it.
         if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
             && index.files().get(file).is_some_and(|facts| {
-                index
-                    .member_crates
-                    .features_possibly_enabled(file)
-                    .is_some_and(|enabled| {
-                        crate::analysis::diff::function_gates_provably(
-                            &facts.source,
-                            name,
-                            line,
-                            &enabled,
-                            true,
-                        )
-                    })
+                crate::analysis::diff::function_gates_hold_by_default(
+                    &facts.source,
+                    name,
+                    line,
+                    index.member_crates.features_possibly_enabled(file).as_ref(),
+                    index.member_crates.default_test_features(file).as_ref(),
+                )
             })
         {
             found.cfg_gated = false;
@@ -4299,9 +4374,11 @@ fn lexical_file_module_count(source: &str) -> usize {
                 // name (`mod $ module;`), which Rust accepts; a nested
                 // macro's `$$` escape counts too.
                 let rest = rest.trim_start_matches(|ch: char| ch == '$' || ch.is_whitespace());
-                rest.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
-                    .trim_start()
-                    .starts_with(';')
+                rest.trim_start_matches(|ch: char| {
+                    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#'
+                })
+                .trim_start()
+                .starts_with(';')
             })
         })
         .count()
@@ -4991,6 +5068,8 @@ impl AssertionRefusal {
                 | AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns
                 | AssertionContextRefusal::ModelCheckClosure
+                | AssertionContextRefusal::HelperPath { .. }
+                | AssertionContextRefusal::UnreadMacro(_)
                 | AssertionContextRefusal::StaleSource => true,
                 AssertionContextRefusal::TestAttribute(attribute) => {
                     !attribute_settles_test_outcome(attribute)
@@ -5164,7 +5243,8 @@ impl AssertionRefusal {
                 AssertionContextRefusal::GatedItem(attribute) => format!(
                     "an enclosing module carries `{attribute}`, which ripr cannot evaluate for test builds"
                 ),
-                AssertionContextRefusal::OpaqueMacro(name) => format!(
+                AssertionContextRefusal::OpaqueMacro(name)
+                | AssertionContextRefusal::UnreadMacro(name) => format!(
                     "the test calls `{name}!`, whose expansion ripr cannot see, so a hidden `return` or `?` could skip the assertion"
                 ),
                 AssertionContextRefusal::MacroOperandExit(name) => format!(
@@ -5183,6 +5263,9 @@ impl AssertionRefusal {
                 AssertionContextRefusal::ConditionalPath(construct) => {
                     format!("the assertion is inside {construct}")
                 }
+                AssertionContextRefusal::HelperPath { helper, construct } => format!(
+                    "the assertion is inside {construct} in the helper `{helper}`, which ripr does not follow"
+                ),
                 AssertionContextRefusal::ModelCheckClosure => {
                     "the assertion is inside a closure a model-checking runner (`loom::model`, `shuttle::check_*`) calls, and ripr does not read how often the runner calls it".into()
                 }
@@ -5753,6 +5836,17 @@ fn is_uncompiled_lexical_source(facts: FileFactsView<'_>) -> bool {
     facts.used_lexical_fallback && facts.role_provenance.outside_module_tree
 }
 
+/// The stored macro-site scans of `index`'s workspace (#11613); `None` for an
+/// index built without a workspace root.
+pub(super) fn stored_macro_scans(
+    index: &RustIndex,
+) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+    index
+        .drop_in_manifests
+        .root()
+        .map(persisted_macro_scan::macro_site_scan_cache)
+}
+
 /// One parse per candidate file in the bounded pass. Singleton queries share
 /// that tree/index, and stored candidates prune impossible names.
 fn scan_macro_sites(
@@ -5776,10 +5870,7 @@ fn scan_macro_sites(
     }
     let names = assertion_context_macros();
     // #11613: a stored scan of the same text replays instead of reparsing.
-    let reuse = index
-        .drop_in_manifests
-        .root()
-        .map(persisted_macro_scan::macro_site_scan_cache);
+    let reuse = stored_macro_scans(index);
     let scan_file = |(path, source, candidates): &MacroScanFile<'_>| {
         // Composition established that this parser-refused text cannot be
         // compiled. Its fallback cannot make a real test's macro ambiguous.
@@ -6153,7 +6244,8 @@ fn own_scope_manifests_defeat_names(
         text.match_indices("package").any(|(at, _)| {
             let before = text[..at].chars().next_back();
             let after = text[at + 7..].trim_start();
-            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') && after.starts_with('=')
+            !before.is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_')
+                && after.starts_with('=')
         })
     };
     let mut scope: Vec<&str> = packages.iter().map(String::as_str).collect();
@@ -6196,7 +6288,7 @@ fn imported_crate_roots(source: &str, roots: &mut BTreeSet<String>) {
     let ident = |text: &str| -> Option<String> {
         let text = text.trim_start().trim_start_matches("::").trim_start();
         let end = text
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .unwrap_or(text.len());
         (end > 0).then(|| text[..end].to_string())
     };
@@ -6228,7 +6320,7 @@ fn may_saturate_macro_ambiguity(source: &str) -> bool {
         || source.contains("no_implicit_prelude")
         || source.match_indices("::*").any(|(offset, _)| {
             let before = source[..offset].trim_end_matches(|character: char| {
-                character.is_ascii_alphanumeric() || character == '_'
+                crate::analysis::is_name_letter(character) || character == '_'
             });
             !matches!(&source[before.len()..offset], "super" | "self" | "crate")
         })
@@ -6844,6 +6936,58 @@ impl OwnerReturnPin {
             .pointer_return_change
             .as_ref()
             .is_some_and(|change| change.refuses_call_in_test(call, test_body))
+    }
+
+    /// #20378: whether the owner's two versions are not shown to differ at the
+    /// value a `const` or `static` receiver holds. `receiver` is the item
+    /// itself or a local the test binds to it; any other receiver answers
+    /// `false`. An owner whose two versions are not both known hides the
+    /// change, because nothing says what it does at the item's value.
+    fn item_receiver_hides_change(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        receiver: &str,
+        type_name: &str,
+        call_text: Option<&str>,
+        index: &RustIndex,
+    ) -> bool {
+        let Some(mut item) =
+            super::related_tests::item_receiver::item_receiver(index, test, receiver)
+                .or_else(|| local_item_receiver(index, test, receiver))
+        else {
+            return false;
+        };
+        let Some(change) = self.pointer_return_change.as_ref() else {
+            return true;
+        };
+        // `let mut e = NAME;` may hold another value by the time of the call.
+        if contains_as_whole_word(&mask_comments_and_strings(&test.body), "mut") {
+            item.initializer = None;
+        }
+        let constructors = index
+            .functions()
+            .iter()
+            .find(|function| {
+                function.name == self.name
+                    && function.start_line == self.owner_start_line
+                    && function.file == self.owner_file
+            })
+            .zip(index.files().get(&self.owner_file))
+            .and_then(|(owner, facts)| {
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &facts.source,
+                    owner,
+                )
+            });
+        let call = call_text.unwrap_or(assertion.text.as_str());
+        !change.separates_at_item_receiver(
+            call,
+            &self.name,
+            type_name,
+            item.initializer.as_deref(),
+            constructors.as_ref(),
+        )
     }
 
     /// #19662: a pin admitted only because the comparison reads module
@@ -8676,7 +8820,8 @@ impl OwnerReturnPin {
         }
         [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
             let operand = operands[at].trim();
-            let name_end = operand.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))?;
+            let name_end =
+                operand.find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))?;
             let helper_name = &operand[..name_end];
             let inner = operand[name_end..]
                 .strip_prefix('(')?
@@ -8874,11 +9019,7 @@ impl OwnerReturnPin {
         // (another owner of the same name, a scope or identity gate) leaves
         // the helper's later eager calls to try: an unrelated earlier call
         // must not hide the genuine pin.
-        let mut probe = HelperCallProbe {
-            spelling,
-            skip: 0,
-            selected: Cell::new(false),
-        };
+        let mut probe = HelperCallProbe::new(spelling);
         loop {
             if self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe) {
                 return true;
@@ -8889,6 +9030,24 @@ impl OwnerReturnPin {
             probe.skip += 1;
             probe.selected.set(false);
         }
+    }
+
+    /// #7894: whether `assertion` compares this owner's own result with a
+    /// whole value whose changed field the owner provably does not compute
+    /// for the call's literal arguments. Such a test fails on the code as it
+    /// stands, so naming the field gives it no credit either. A shape the
+    /// field check cannot read answers `false`.
+    pub(in crate::analysis) fn pins_uncomputed_field(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let probe = HelperCallProbe::new("assert_eq");
+        !self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe)
+            && probe.uncomputed_field.get()
     }
 
     fn admits_candidate(
@@ -9021,6 +9180,14 @@ impl OwnerReturnPin {
                     });
                 (!owner_binds_exit_names).then_some(*head)
             }
+            // A one-exit owner returning the standard `Option` / `Result`.
+            ReturnPathGate::Any => single_exit_unwrap::wrapper(
+                &self.owner_file,
+                self.owner_start_line,
+                &self.name,
+                &assertion.text,
+                index,
+            ),
             _ => None,
         };
         let unwrap_read: fn(&str) -> Option<&str> =
@@ -9030,6 +9197,10 @@ impl OwnerReturnPin {
                 unwrapped_call
             };
         let mut unwrapped = false;
+        // #7894: the owner call a direct `owner(..).expect("..")` operand
+        // unwraps. Like a bound call's text, only the whole-value field check
+        // reads it, so it can withhold credit but never grant it.
+        let mut unwrapped_call_read: Option<String> = None;
         // RIPR-SPEC-0197 check-helper argument pins: a borrowed helper
         // assertion that compares two of the helper's own parameters reads
         // as comparing the arguments the test's eager call passes.
@@ -9391,13 +9562,18 @@ impl OwnerReturnPin {
                     Some((expected, call))
                 });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
+                // #20377: beside a one-exit owner the unwrapped pin is its
+                // wrapped twin, so the call text is kept and every per-call
+                // check the twin passes through reads this pin too.
+                let keeps_call_text = matches!(self.path, ReturnPathGate::Any);
                 let shape = |at: usize| {
-                    unwrap_read(operands[at])
-                        .and_then(|call| self.awaited_call_shape(poll_context, call, &self.name))
+                    let inner = unwrap_read(operands[at])?;
+                    let call = self.awaited_call_shape(poll_context, inner, &self.name)?;
+                    Some((call, keeps_call_text.then_some(inner)))
                 };
                 match (shape(0), shape(1)) {
-                    (Some(call), None) => Some((call, operands[1], None)),
-                    (None, Some(call)) => Some((call, operands[0], None)),
+                    (Some((call, text)), None) => Some((call, operands[1], text)),
+                    (None, Some((call, text))) => Some((call, operands[0], text)),
                     _ => None,
                 }
             });
@@ -9420,6 +9596,11 @@ impl OwnerReturnPin {
                         return false;
                     };
                     unwrapped = true;
+                    unwrapped_call_read = operands
+                        .iter()
+                        .find(|operand| **operand != pair.1)
+                        .and_then(|operand| unwrap_read(operand))
+                        .map(|read| read.to_string());
                     pair
                 }
                 // #19142: `helper(owner(..))` through one same-file integer
@@ -9680,10 +9861,7 @@ impl OwnerReturnPin {
             // lends no golden-file pin.
             if is_golden_file_comparison(&assertion.text)
                 && (test_may_write_files(&test.body)
-                    || index
-                        .files()
-                        .get(&test.file)
-                        .is_none_or(|facts| file_renames_fs_or_env_import(&facts.source)))
+                    || test_file_renames_fs_or_env_import(test, index))
             {
                 return false;
             }
@@ -9936,6 +10114,7 @@ impl OwnerReturnPin {
             && let Some(closed) = &gate.closed
             && let Some(call) = call_text
                 .map(str::to_string)
+                .or(unwrapped_call_read)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
             && let Some(pinned) = gate.pinned_field_text(expected)
             // An awaited call evaluates like its bare call, as in the
@@ -9964,6 +10143,7 @@ impl OwnerReturnPin {
                     expected,
                 ))
         {
+            probe.uncomputed_field.set(true);
             return false;
         }
         // #8097: an expected operand read from a file the test itself may
@@ -9971,10 +10151,7 @@ impl OwnerReturnPin {
         // before comparing, so every mutant of the owner survives.
         // Fail-closed like the neighbouring golden guard: unknown file
         // facts cannot prove the import set is rename-free.
-        let renamed_fs_import = index
-            .files()
-            .get(&test.file)
-            .is_none_or(|facts| file_renames_fs_or_env_import(&facts.source));
+        let renamed_fs_import = test_file_renames_fs_or_env_import(test, index);
         if expected_reads_written_file(test, renamed_fs_import, expected) {
             return false;
         }
@@ -10234,12 +10411,13 @@ impl OwnerReturnPin {
                 // `source_declares_value_name`.
                 if ["Some", "None", "Ok", "Err"].iter().any(|name| {
                     starts_with_word(expected.trim(), name)
-                        && (index
-                            .files()
-                            .get(&test.file)
-                            .is_none_or(|facts| source_declares_value_name(&facts.source, name))
-                            || doctest
-                                .is_some_and(|source| source_declares_value_name(source, name)))
+                        && (super::call_identity::test_file_answer(
+                            index,
+                            &test.file,
+                            &format!("declares {name}"),
+                            |source| source_declares_value_name(source, name),
+                        ) || doctest
+                            .is_some_and(|source| source_declares_value_name(source, name)))
                 }) {
                     return false;
                 }
@@ -10425,6 +10603,14 @@ impl OwnerReturnPin {
                 if !receivers.contains(&receiver_type) && !deref_wrapped() {
                     return false;
                 }
+                if let CallShape::Method(receiver) | CallShape::Constructed(receiver) = call
+                    && let ReceiverType::Named(type_name) = &receiver_type
+                    && self.item_receiver_hides_change(
+                        test, assertion, receiver, type_name, call_text, index,
+                    )
+                {
+                    return false;
+                }
                 let shadowed_by_std = match &receiver_type {
                     ReceiverType::ByteSlice => BYTE_SLICE_METHODS.contains(&self.name.as_str()),
                     ReceiverType::Named(_) => method_may_dispatch_through_prelude(&self.name),
@@ -10465,6 +10651,7 @@ impl OwnerReturnPin {
 
     fn binding(&self, doctest: bool) -> FreeOwnerBinding<'_> {
         FreeOwnerBinding {
+            body_binds_head: false,
             doctest,
             name: &self.name,
             owner_file: &self.owner_file,
@@ -10702,7 +10889,7 @@ fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarat
             .strip_prefix(trait_name)
             .is_some_and(|after| {
                 !after.starts_with(|character: char| {
-                    character.is_ascii_alphanumeric() || character == '_'
+                    crate::analysis::is_name_letter(character) || character == '_'
                 })
             });
         if !names_trait {
@@ -10735,13 +10922,18 @@ fn declared_plain_pub(before: &str) -> bool {
         .filter(|rest| rest.ends_with(char::is_whitespace))
         .map_or(before, str::trim_end);
     before.strip_suffix("pub").is_some_and(|rest| {
-        !rest.ends_with(|character: char| character.is_ascii_alphanumeric() || character == '_')
+        !rest.ends_with(|character: char| {
+            crate::analysis::is_name_letter(character) || character == '_'
+        })
     })
 }
 
 /// Identity-only view shared by return pins and targeted owner selection.
 /// It carries no return-value probe, expected-value oracle or pin credit.
 struct FreeOwnerBinding<'a> {
+    /// #21514: the test body's own block binds the head of its `use`,
+    /// so the module scope's binding of that name is shadowed.
+    body_binds_head: bool,
     doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
@@ -10806,7 +10998,9 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.path_memo.borrow().verdicts.get(&key) {
             return *known;
         }
-        let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax);
+        let verdict =
+            !unseen_rebinding::first_line_hides_file(index, syntax, &test.file, test_source)
+                && self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax);
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -10956,8 +11150,10 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.bare_call_memo.borrow().get(&key) {
             return *known;
         }
+        // #21514: a first line the compiler reads as an inner `cfg`.
         let verdict =
-            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false);
+            !unseen_rebinding::first_line_hides_file(index, syntax, &test.file, test_source)
+                && self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false);
         syntax.bare_call_memo.borrow_mut().insert(key, verdict);
         verdict
     }
@@ -11014,8 +11210,38 @@ impl FreeOwnerBinding<'_> {
                 source: test_source,
                 stack: &scope.stack,
             };
-            return body_bindings.len() == 1
-                && self.use_names_owner(body_bindings[0], context, &owner_inline, index, syntax);
+            // #21514: an import in the body that gives the path's head to
+            // a module (`use common::fx; use fx::scale;`).
+            let head = split_binding_use(body_bindings[0], self.name).map_or(
+                unseen_rebinding::BodyHead::Free,
+                |(first, middle)| {
+                    unseen_rebinding::body_head(
+                        &test.body,
+                        (first, &middle),
+                        self.name,
+                        context,
+                        self.owner_file,
+                        index,
+                        syntax,
+                    )
+                },
+            );
+            let binding = FreeOwnerBinding {
+                body_binds_head: matches!(head, unseen_rebinding::BodyHead::Bound),
+                doctest: self.doctest,
+                name: self.name,
+                owner_file: self.owner_file,
+                owner_start_line: self.owner_start_line,
+            };
+            return !matches!(head, unseen_rebinding::BodyHead::Twin)
+                && body_bindings.len() == 1
+                && binding.use_names_owner(
+                    body_bindings[0],
+                    context,
+                    &owner_inline,
+                    index,
+                    syntax,
+                );
         }
         if !body_globs.is_empty() {
             let context = ScopeContext {
@@ -11301,11 +11527,52 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
-                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
-                    return None;
-                }
                 let root = composed_root(self.owner_file, index);
+                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
+                    // #21161: `mod enc; use enc::f;` names the child module,
+                    // as `self::enc::f` does. In the 2015 edition a bare path
+                    // starts at the crate root, so a second module of the name
+                    // there leaves the path unsettled. `::enc::f` is a crate.
+                    if flattened_use_paths(scope.source).iter().any(|import| {
+                        import.path.strip_prefix("::").is_some_and(|path| {
+                            path.split("::").next().map(strip_raw) == Some(first)
+                        })
+                    }) {
+                        return None;
+                    }
+                    let (file, stack) =
+                        Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
+                    let scope_root = composed_root(scope.file, index);
+                    if (scope.file != scope_root || !scope.stack.is_empty())
+                        && Self::local_module_child(&scope_root, &[], first, index, syntax)
+                            .is_some()
+                    {
+                        return None;
+                    }
+                    return self.resolve_module_path(
+                        index,
+                        syntax,
+                        scope,
+                        &file,
+                        &stack,
+                        segments,
+                        reexport_hops,
+                    );
+                }
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
+                    // #21514: the name may be bound to something that hands
+                    // out another item of the owner's name.
+                    .filter(|_| {
+                        self.body_binds_head
+                            || !unseen_rebinding::crate_name_rebound(
+                                (first, segments),
+                                self.name,
+                                scope,
+                                self.owner_file,
+                                index,
+                                syntax,
+                            )
+                    })
             }
         }
     }
@@ -11614,6 +11881,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
         return false;
     };
     let binding = FreeOwnerBinding {
+        body_binds_head: false,
         doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
@@ -11661,7 +11929,8 @@ pub(in crate::analysis) fn helper_pins_owner_call(
 /// `let f = owner;`, `super::owner(b)`) may compare the owner with itself,
 /// and the test-body self-comparison scan never reads the helper.
 fn whole_word_count(text: &str, name: &str) -> usize {
-    let is_ident = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let is_ident =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     text.match_indices(name)
         .filter(|(at, found)| {
             !is_ident(text[..*at].chars().next_back())
@@ -11809,10 +12078,10 @@ fn strip_module_path<'a>(call: &'a str, name: &str) -> &'a str {
         segment
             .chars()
             .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            .is_some_and(|first| first.is_alphabetic() || first == '_')
             && segment
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     };
     if !path.is_empty() && path.split("::").all(plain_segment) {
         &call[at + 2..]
@@ -11834,8 +12103,8 @@ fn owner_call_in(assertion: &str, name: &str, unwrapped: bool) -> Option<String>
         from = start + name.len();
         let before = masked[..start].chars().next_back();
         let after = masked[from..].chars().next();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            || after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        if before.is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_')
+            || after.is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_')
         {
             continue;
         }
@@ -12173,7 +12442,9 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
         }
         let constructed = if is_plain_identifier(receiver) {
             false
-        } else if inline_method_receiver(receiver) {
+        } else if inline_method_receiver(receiver)
+            || super::related_tests::item_receiver::is_anchored_item_path(receiver)
+        {
             true
         } else {
             return None;
@@ -12358,7 +12629,7 @@ fn bound_owner_initializer<'a>(
                 return None;
             }
             let rest = named.strip_prefix(name)?;
-            if rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+            if rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
                 return None;
             }
             let rest = rest.trim_start();
@@ -12748,7 +13019,13 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
         }
-        _ => false,
+        // #21514: `#[r#cfg(..)]` and `#[r#cfg_attr(..)]` are the same
+        // attributes under a raw spelling.
+        _ => attr
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
     })
 }
 
@@ -12874,8 +13151,9 @@ fn constructed_receiver<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
         return None;
     }
     let call = &operand[separator + 2..];
-    let call_end =
-        call.find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))?;
+    let call_end = call.find(|character: char| {
+        !(crate::analysis::is_name_letter(character) || character == '_')
+    })?;
     if call_end == 0 || !call[call_end..].starts_with('(') {
         return None;
     }
@@ -13349,7 +13627,7 @@ fn error_variant_key(text: &str) -> Option<(String, String)> {
     constructor_call_span(text, "Err")?;
     let argument = text.strip_prefix("Err(")?.strip_suffix(')')?.trim();
     let head_len = argument
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
         .unwrap_or(argument.len());
     let head = &argument[..head_len];
     let rest = argument[head_len..].trim_start();
@@ -13593,7 +13871,9 @@ fn tail_if_chain_arms(inner: &str) -> Option<Vec<(usize, usize)>> {
 /// Whether `text` starts with the whole word `word`.
 fn starts_with_word(text: &str, word: &str) -> bool {
     text.strip_prefix(word).is_some_and(|after| {
-        !after.starts_with(|character: char| character.is_ascii_alphanumeric() || character == '_')
+        !after.starts_with(|character: char| {
+            crate::analysis::is_name_letter(character) || character == '_'
+        })
     })
 }
 
@@ -13747,6 +14027,7 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
             let resolved = resolved_module_edges(index);
             let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
                 index.files().iter().collect();
+            let reuse = stored_macro_scans(index);
             map_scans(&files, |(file, facts)| {
                 if facts.macro_candidates.as_deref().is_some_and(|candidates| {
                     !NON_RETURNING_MACROS
@@ -13758,7 +14039,8 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
                 let module_resolved = |line: usize, declaration: &str| {
                     module_declaration_resolved(&resolved, index, file, line, declaration)
                 };
-                trusted_macro_binding_sites(
+                stored_macro_binding_sites(
+                    reuse.as_deref(),
                     &facts.source,
                     index.macro_scope_crates(),
                     NON_RETURNING_MACROS,
@@ -13807,7 +14089,9 @@ fn macro_invocations(masked: &str) -> Vec<(&str, usize)> {
         let start = before
             .char_indices()
             .rev()
-            .find(|(_, character)| !(character.is_ascii_alphanumeric() || *character == '_'))
+            .find(|(_, character)| {
+                !(crate::analysis::is_name_letter(character) || *character == '_')
+            })
             .map_or(0, |(position, character)| position + character.len_utf8());
         let name = &before[start..];
         if !is_plain_identifier(name) || NEGATING_KEYWORDS.contains(&name) {
@@ -13970,7 +14254,7 @@ fn receiver_always_flows(ancestor: &SyntaxNode, child: &SyntaxNode) -> bool {
 
 /// Whether `text` holds one of `keywords` as a whole word.
 fn has_keyword(text: &str, keywords: &[&str]) -> bool {
-    text.split(|character: char| !character.is_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|word| keywords.contains(&word))
 }
 
@@ -14594,7 +14878,7 @@ fn camel_case_value_items(index: &RustIndex) -> BTreeSet<String> {
                 let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
                 let name: String = rest
                     .chars()
-                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                     .collect();
                 if name.starts_with(|ch: char| ch.is_ascii_uppercase())
                     && name.chars().any(|ch| ch.is_ascii_lowercase())
@@ -14646,7 +14930,7 @@ fn declared_constructor_names(index: &RustIndex) -> BTreeSet<String> {
     let ident = |text: &str| -> String {
         text.trim_start()
             .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect()
     };
     for facts in index.files().values() {
@@ -15343,7 +15627,7 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     let scope = OwnerScope::new(&owner.name, owner.start_line, &owner.file);
     if !matches!(
         named_or_slice(constructor, test, Some(source), index,
-            &|_, name| file_imports_foreign_callee_name(source, name, &index.package_names), scope),
+            &|_, name| super::reveal::indexed_file_imports_foreign_callee_name(&test.file, source, name, &index.package_names), scope),
         Some(ReceiverType::Named(name)) if name == constructor
     ) {
         return false;
@@ -15994,7 +16278,9 @@ fn declared_module_names(masked: &str) -> Vec<&str> {
         .filter_map(|offset| {
             let rest = masked[offset + 3..].trim_start();
             let end = rest
-                .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .find(|character: char| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .unwrap_or(rest.len());
             (end > 0).then(|| &rest[..end])
         })
@@ -16007,7 +16293,7 @@ fn declares_value_named(masked: &str, name: &str) -> bool {
     value_declaration_rests(masked).any(|rest| {
         rest.strip_prefix(name).is_some_and(|after| {
             !after.starts_with(|character: char| {
-                character.is_ascii_alphanumeric() || character == '_'
+                crate::analysis::is_name_letter(character) || character == '_'
             })
         })
     })
@@ -16034,7 +16320,9 @@ fn value_declaration_rests(masked: &str) -> impl Iterator<Item = &str> {
 fn declared_value_leads(masked: &str) -> impl Iterator<Item = &str> {
     value_declaration_rests(masked).filter_map(|rest| {
         let end = rest
-            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .find(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .unwrap_or(rest.len());
         (end > 0).then(|| &rest[..end])
     })
@@ -16047,7 +16335,7 @@ fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> b
     if !name.is_empty()
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
     {
         return summary
             .value_names
@@ -16343,7 +16631,7 @@ fn has_non_bitwise_pipe(masked: &str) -> bool {
                 let before = masked[..offset].trim_end();
                 let opens_macro = before.strip_suffix('!').is_some_and(|head| {
                     head.ends_with(|character: char| {
-                        character.is_alphanumeric() || character == '_'
+                        crate::analysis::is_name_letter(character) || character == '_'
                     })
                 });
                 delimiters.push(opens_macro);
@@ -16370,12 +16658,12 @@ fn has_non_bitwise_pipe(masked: &str) -> bool {
         };
         let binary = match previous {
             b')' | b']' | b'?' => true,
-            byte if byte.is_ascii_alphanumeric() || byte == b'_' => {
+            byte if (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' => {
                 let start = before
                     .char_indices()
                     .rev()
                     .find(|(_, character)| {
-                        !(character.is_ascii_alphanumeric() || *character == '_')
+                        !(crate::analysis::is_name_letter(character) || *character == '_')
                     })
                     .map_or(0, |(position, character)| position + character.len_utf8());
                 !OPERAND_POSITION_KEYWORDS.contains(&&before[start..])
@@ -16592,7 +16880,7 @@ fn file_renames_fs_or_env_import(source: &str) -> bool {
     // item's `}`, an attribute or `pub(crate)` inside the same `;` fragment.
     masked.split(';').any(|statement| {
         let mut words = statement
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .filter(|word| !word.is_empty())
             .skip_while(|word| *word != "use");
         if words.next().is_none() {
@@ -16601,6 +16889,16 @@ fn file_renames_fs_or_env_import(source: &str) -> bool {
         let tree: Vec<&str> = words.collect();
         tree.iter().any(|word| matches!(*word, "fs" | "env")) && tree.contains(&"as")
     })
+}
+
+/// [`file_renames_fs_or_env_import`] for the file of `test`.
+fn test_file_renames_fs_or_env_import(test: &TestSummary, index: &RustIndex) -> bool {
+    super::call_identity::test_file_answer(
+        index,
+        &test.file,
+        "renames an fs or env import",
+        file_renames_fs_or_env_import,
+    )
 }
 
 /// Whether an expect-test comparison's receiver is `expect_file!`.
@@ -16658,7 +16956,8 @@ fn test_may_write_files(body: &str) -> bool {
                     return !before.ends_with("io::");
                 }
                 before.chars().next_back().is_none_or(|previous| {
-                    !(previous.is_alphanumeric() || matches!(previous, '_' | '.' | ':'))
+                    !(crate::analysis::is_name_letter(previous)
+                        || matches!(previous, '_' | '.' | ':'))
                 })
             })
         })
@@ -16731,7 +17030,7 @@ fn expected_reads_written_file(
     } else {
         let root: String = operand
             .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
             .collect();
         if root.is_empty() || !is_plain_identifier(&root) {
             return false;
@@ -16757,10 +17056,9 @@ fn expected_reads_written_file(
                     // A field assignment (`holder.want = ..`) does not
                     // bind the plain local `want`.
                     let before_ok = at == 0
-                        || !statement[..at]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                        || !statement[..at].chars().next_back().is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '.'
+                        });
                     before_ok.then_some(at)
                 })?;
                 statement[at..].to_string()
@@ -16801,7 +17099,7 @@ fn expected_reads_written_file(
                 } else {
                     reduced
                         .chars()
-                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
                         .collect()
                 };
                 if is_plain_identifier(&reduced)
@@ -17111,7 +17409,7 @@ fn macro_call_start_at_delimiter(masked: &str, delimiter: usize) -> Option<u32> 
     let start = before
         .char_indices()
         .rev()
-        .find(|(_, character)| !(character.is_ascii_alphanumeric() || *character == '_'))
+        .find(|(_, character)| !(crate::analysis::is_name_letter(character) || *character == '_'))
         .map_or(0, |(position, character)| position + character.len_utf8());
     u32::try_from(start).ok()
 }
@@ -17186,7 +17484,7 @@ fn word_after_as(rest: &str) -> &str {
     let body = rest.strip_prefix("r#").unwrap_or(rest);
     let len = body
         .bytes()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .take_while(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_')
         .count();
     &rest[..rest.len() - body.len() + len]
 }
@@ -17315,7 +17613,9 @@ fn rename_item_spans(masked: &str) -> Vec<std::ops::Range<usize>> {
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|character| character.is_alphanumeric() || character == '_');
+            .is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || character == '_'
+            });
         let after = masked[bang + 1..].trim_start();
         (named && after.starts_with(['(', '[', '{'])).then(|| delimited(masked.len() - after.len()))
     });
@@ -17449,6 +17749,7 @@ fn free_call_reaches_definition(
         return false;
     };
     let binding = FreeOwnerBinding {
+        body_binds_head: false,
         doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
@@ -17574,6 +17875,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         return false;
     };
     let binding = FreeOwnerBinding {
+        body_binds_head: false,
         doctest: false,
         name: &helper.name,
         owner_file: &helper.file,
@@ -18119,7 +18421,7 @@ fn skip_mut_qualifier(rest: &str) -> &str {
     let Some(after) = rest.strip_prefix("mut") else {
         return rest;
     };
-    if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+    if after.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_') {
         return rest;
     }
     after.trim_start()
@@ -18139,7 +18441,9 @@ fn body_defines_value_twin(body: &str, name: &str) -> bool {
 fn strip_item_name<'a>(rest: &'a str, name: &str) -> Option<&'a str> {
     let rest = strip_raw(rest);
     let after = rest.strip_prefix(name)?;
-    if after.starts_with(|character: char| character.is_ascii_alphanumeric() || character == '_') {
+    if after.starts_with(|character: char| {
+        crate::analysis::is_name_letter(character) || character == '_'
+    }) {
         return None;
     }
     Some(after.trim_start())
@@ -18497,19 +18801,90 @@ fn impl_receiver_type(function: &FunctionSummary, index: &RustIndex) -> Option<S
     // `as` rename of that name anywhere in the workspace, may denote another
     // type (`type Line = super::Square; impl Line { .. }`), so it is not
     // established and the caller keeps the rival competing.
-    let raw = format!("r#{name}");
-    let rebinds = index.files().values().any(|facts| {
-        let source = facts.source.as_ref();
-        file_aliases_type(source, &name)
-            || file_aliases_type(source, &raw)
-            || file_renames_to(source, &name)
-            || file_renames_to(source, &raw)
-    });
+    let rebinds = workspace_rebinds_type_name(&name, index);
     let generic_in_file = index
         .files()
         .get(&function.file)
         .is_some_and(|facts| impl_generics_name(&facts.source, &name));
     (!rebinds && !generic_in_file).then_some(name)
+}
+
+/// Whether a `type` alias or `as` rename anywhere in the workspace may give
+/// `name` (or `r#name`) to another type.
+///
+/// A method such as `run` may be defined on hundreds of types, and each of
+/// them asks this about its own name (#11613). Most names never follow a
+/// `type` or an `as`, so one pass over the files answers for them; the others
+/// are read file by file, once per name.
+fn workspace_rebinds_type_name(name: &str, index: &RustIndex) -> bool {
+    let memos = &index.call_identity_memos;
+    if is_plain_identifier(name)
+        && !memos
+            .names_after_type_or_as
+            .get_or_init(|| names_after_type_or_as(index))
+            .contains(name)
+    {
+        return false;
+    }
+    memos.memo_flag(format!("rebinds-type-name {name}"), || {
+        #[cfg(test)]
+        REBOUND_TYPE_NAME_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let raw = format!("r#{name}");
+        index.files().values().any(|facts| {
+            let source = facts.source.as_ref();
+            file_aliases_type(source, name)
+                || file_aliases_type(source, &raw)
+                || file_renames_to(source, name)
+                || file_renames_to(source, &raw)
+        })
+    })
+}
+
+// Names [`workspace_rebinds_type_name`] read every file for on this thread.
+#[cfg(test)]
+thread_local! {
+    static REBOUND_TYPE_NAME_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every identifier written after the word `type` or `as` in an indexed file,
+/// without its `r#`. Read from the raw source, so it also holds words from
+/// comments and strings: a name that is absent is aliased and renamed to
+/// nowhere, a name that is present may be.
+///
+/// A probe being classified fills this memo, so the scan goes through
+/// [`map_scans`]: a nested fan-out there could steal a sibling probe that
+/// waits for the same memo (#8756).
+fn names_after_type_or_as(index: &RustIndex) -> BTreeSet<String> {
+    let files: Vec<_> = index.files().values().collect();
+    map_scans(&files, |facts| identifiers_after_type_or_as(&facts.source))
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn identifiers_after_type_or_as(source: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut commented = false;
+    let mut collect = |text: &str| {
+        for keyword in ["type", "as"] {
+            for offset in whole_word_offsets(text, keyword) {
+                let rest = text[offset + keyword.len()..].trim_start();
+                // A comment or string between the two reads as blank space
+                // once masked, so what follows it is the word.
+                commented |= rest.starts_with(['/', '"', '\'']);
+                let word = word_after_as(rest);
+                let word = word.strip_prefix("r#").unwrap_or(word);
+                if !names.contains(word) {
+                    names.insert(word.to_string());
+                }
+            }
+        }
+        commented
+    };
+    if collect(source) {
+        collect(&mask_comments_and_strings(source));
+    }
+    names
 }
 
 /// Whether any `impl<..>` header in `source` lists `name` among its generic
@@ -18986,6 +19361,28 @@ fn test_receiver_type(
     bound
 }
 
+/// #20378: the item a test's `let receiver = PATH;` binds. When the test binds
+/// the name more than once, the call may run on any of those values, so the
+/// item keeps its type and loses its value.
+fn local_item_receiver(
+    index: &RustIndex,
+    test: &TestSummary,
+    receiver: &str,
+) -> Option<super::related_tests::item_receiver::ItemReceiver> {
+    let bindings = receiver_let_bindings(test, receiver)?;
+    let mut item = bindings.iter().find_map(|binding| {
+        super::related_tests::item_receiver::item_receiver(
+            index,
+            test,
+            binding.trim().strip_prefix('=')?.trim(),
+        )
+    })?;
+    if bindings.len() > 1 {
+        item.initializer = None;
+    }
+    Some(item)
+}
+
 /// #6578: the declared type of a test parameter `[mut] receiver: T` that
 /// nothing in the body rebinds. rstest fills an unmarked parameter from the
 /// same-named `#[fixture]`, and its annotation types the receiver the way
@@ -19051,7 +19448,7 @@ pub(in crate::analysis::classify) fn receiver_parameter_is_type(
     let start = masked_body[..dot]
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let receiver = &masked_body[start..dot];
     if !is_plain_identifier(receiver) || masked_body[..start].trim_end().ends_with(['.', ':']) {
@@ -19073,7 +19470,10 @@ pub(in crate::analysis::classify) fn receiver_parameter_is_type(
 /// The text after the name in every `let [mut] receiver [: T] = ..;` of the
 /// test body (the optional annotation and the initializer), or `None` when
 /// the name may be bound some other way ripr does not read.
-fn receiver_let_bindings<'a>(test: &'a TestSummary, receiver: &str) -> Option<Vec<&'a str>> {
+pub(in crate::analysis::classify) fn receiver_let_bindings<'a>(
+    test: &'a TestSummary,
+    receiver: &str,
+) -> Option<Vec<&'a str>> {
     use crate::analysis::syntax::run_memo::{Product, memoize_with};
     // A pure function of the body text and the receiver name, asked again for
     // every seam and every expected operand of a naming test, so the run scope
@@ -19454,7 +19854,7 @@ fn ord_method_rebindable(operand: &str, test: &TestSummary, index: &RustIndex) -
     if may_saturate_macro_ambiguity(&test_source) {
         return true;
     }
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     // `keyword` as a whole word, followed by whitespace and `then`, which
     // `then` matches by its whole leading word or (for `use`) its item text.
     let declares = |masked: &str, keyword: &str, then: &dyn Fn(&str) -> bool| {
@@ -19519,8 +19919,8 @@ pub(in crate::analysis) fn direct_call_name(subject: &str) -> Option<&str> {
     let mut chars = name.chars();
     if !chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        || !chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
     {
         return None;
     }
@@ -19944,7 +20344,7 @@ fn is_plain_scalar_type(declared: &str) -> bool {
         "f32", "f64", "bool", "char", "str",
     ];
     let mut words = declared
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|word| !word.is_empty())
         .peekable();
     words.peek().is_some()
@@ -19964,7 +20364,7 @@ fn is_plain_scalar_type(declared: &str) -> bool {
 /// scanned.
 fn scalar_names_rebound(declared: &str, source: &str) -> bool {
     let masked = mask_comments_and_strings(source);
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let imports = |statement: &str| {
         !whole_word_offsets(statement, "use").is_empty()
             || !whole_word_offsets(statement, "extern").is_empty()
@@ -20056,14 +20456,14 @@ fn declares_static_with(index: &RustIndex, file: &Path, name: &str, require_mut:
                 rest = after.trim_start();
             }
             rest.strip_prefix(name).is_some_and(|tail| {
-                !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                !tail.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
             })
         })
 }
 
 /// The initializer of the one in-scope workspace constant named `name`.
 /// An item read from text (`: T = init`) yields the text after its `=`.
-fn single_constant_value(
+pub(in crate::analysis::classify) fn single_constant_value(
     index: &RustIndex,
     name: &str,
     in_scope: &dyn Fn(&Path) -> bool,
@@ -20137,7 +20537,7 @@ fn assigned_value_offset(text: &str) -> Option<usize> {
 /// A constant from a package the test neither belongs to, tests, nor names
 /// (`test_kit::EXPECTED` from `crates/test-kit/`) cannot be the one the
 /// test reads; unscopable paths keep every match.
-fn constant_scope(
+pub(in crate::analysis::classify) fn constant_scope(
     index: &RustIndex,
     test: &TestSummary,
     owner_file: &Path,
@@ -20209,7 +20609,9 @@ fn expected_constant_reaches_owner(
     let mut pending = vec![(mask_comments_and_strings(expected), test.file.clone())];
     while let Some((text, file)) = pending.pop() {
         let mut words: Vec<String> = text
-            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .split(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .filter(|word| is_plain_identifier(word) && *word != name)
             .map(str::to_string)
             .collect();
@@ -20261,7 +20663,7 @@ fn test_file_helpers_reaching_owner(
     // A literal or an operand with no name in it cannot reach a helper.
     let masked_expected = mask_comments_and_strings(expected);
     if !masked_expected
-        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .any(|word| is_plain_identifier(word) && word != name)
     {
         return Vec::new();
@@ -20335,7 +20737,7 @@ fn initializer_calls_owner(initializer: &str, name: &str, call: &PinCall) -> boo
             let start = path
                 .char_indices()
                 .rev()
-                .find(|(_, character)| !(character.is_alphanumeric() || *character == '_'))
+                .find(|(_, character)| !(crate::analysis::is_name_letter(character) || *character == '_'))
                 .map_or(0, |(index, character)| index + character.len_utf8());
             &path[start..]
         });
@@ -20510,7 +20912,9 @@ fn text_declared_constants(text: &str) -> Vec<(String, String)> {
             let raw = rest.strip_prefix("r#");
             let body = raw.unwrap_or(rest);
             let length = body
-                .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .find(|character: char| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .unwrap_or(body.len());
             let name = &body[..length];
             if !is_plain_identifier(name) || !body[length..].trim_start().starts_with(':') {
@@ -20567,7 +20971,7 @@ fn use_header_binds_word(header: &str, word: &str) -> bool {
                 let target = after.trim_start();
                 let target = target.strip_prefix("r#").unwrap_or(target);
                 let end = target
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .unwrap_or(target.len());
                 &target[..end]
             });
@@ -20596,7 +21000,9 @@ fn expected_binding_calls_owner(test: &TestSummary, expected: &str, name: &str) 
     let mut pending = vec![mask_comments_and_strings(expected)];
     while let Some(text) = pending.pop() {
         for word in text
-            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .split(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .filter(|word| is_plain_identifier(word) && *word != name)
         {
             if !seen.insert(word.to_string()) {
@@ -20757,7 +21163,7 @@ fn borrowed_into_path_call(before: &str) -> bool {
     let path: String = callee
         .chars()
         .rev()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+        .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_' || *c == ':')
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -20834,7 +21240,7 @@ fn first_use_is_top_level_let(masked: &str, name: &str) -> bool {
         !rest
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_')
     })
 }
 
@@ -20922,7 +21328,8 @@ fn peel_group_and_path(before: &str) -> &str {
                 head = stripped;
                 continue;
             }
-            let qualifier = rest.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            let qualifier =
+                rest.trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_');
             // A raw-identifier segment (`r#m::name`) is consumed whole.
             let raw = strip_raw_ident_prefix(qualifier);
             // `& mut ::name` and the edition-2015 `match ::name` have an
@@ -21263,7 +21670,7 @@ fn index_operand(before: &str) -> bool {
                     return false;
                 }
                 return head.chars().next_back().is_some_and(|prev| {
-                    prev.is_ascii_alphanumeric() || matches!(prev, '_' | ')' | ']')
+                    crate::analysis::is_name_letter(prev) || matches!(prev, '_' | ')' | ']')
                 });
             }
             ';' if depth == 0 => return false,
@@ -21433,7 +21840,9 @@ fn place_is_written(rest: &str, methods_mutate: bool) -> bool {
             let call = call.trim_start();
             let method: String = call
                 .chars()
-                .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+                .take_while(|character| {
+                    crate::analysis::is_name_letter(character) || *character == '_'
+                })
                 .collect();
             if method.is_empty() {
                 return true;
@@ -21635,7 +22044,7 @@ fn expected_reaches_fixture(test: &TestSummary, expected: &str) -> bool {
     let mut body = masked.clone();
     body.replace_range(open + 1..close, &" ".repeat(close - open - 1));
     mask_comments_and_strings(expected)
-        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .filter(|word| is_plain_identifier(word))
         .any(|word| {
             fixtures.contains(word)
@@ -21809,7 +22218,9 @@ fn initializer_is_independent(binding: &str, type_name: &str, index: &RustIndex)
     };
     if let Some(call) = rest.strip_prefix("::") {
         let call_end = call
-            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .find(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .unwrap_or(call.len());
         let constructor = &call[..call_end];
         let arguments = call[call_end..].trim_start();
@@ -21935,7 +22346,7 @@ fn is_trivial_expression(expression: &str, locals: bool) -> bool {
             }
             continue;
         }
-        if byte.is_ascii_alphabetic() || byte == b'_' {
+        if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' {
             let start = index;
             while index < bytes.len()
                 && (is_ident_byte(bytes[index])
@@ -22015,7 +22426,7 @@ fn nested_fn_is_inert(masked: &str, offset: usize, name: &str) -> bool {
     let read = || {
         let after_keyword = masked.get(offset + "fn".len()..)?.trim_start();
         let ident_len = after_keyword
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(after_keyword.len());
         let fn_name = after_keyword
             .get(..ident_len)
@@ -22163,12 +22574,25 @@ fn binding_type(
     if is_byte_slice_expression(initializer) {
         return Some(ReceiverType::ByteSlice);
     }
+    // #20378: a `const` or `static` item is typed by its declaration, as a
+    // `let receiver: T = NAME;` annotation would type it.
+    if let Some(item) = super::related_tests::item_receiver::item_receiver(index, test, initializer)
+    {
+        return named_or_slice(
+            &item.type_name,
+            test,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        );
+    }
     let (initializer, unwrapped) = strip_unwrap(initializer);
     if !unwrapped
         && !initializer.is_empty()
         && initializer
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
     {
         // `= Unit`: only a unit struct's own name is a value of that type.
         // `named_or_slice` refuses a lower-case name anyway; checking first
@@ -22187,13 +22611,15 @@ fn binding_type(
             owner,
         );
     }
-    let type_end = initializer
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))?;
+    let type_end = initializer.find(|character: char| {
+        !(crate::analysis::is_name_letter(character) || character == '_')
+    })?;
     let type_name = &initializer[..type_end];
     let rest = &initializer[type_end..];
     let constructor = if let Some(call) = rest.strip_prefix("::") {
-        let call_end =
-            call.find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))?;
+        let call_end = call.find(|character: char| {
+            !(crate::analysis::is_name_letter(character) || character == '_')
+        })?;
         let masked = mask_comments_and_strings(&call[call_end..]);
         masked.starts_with('(')
             && matching_close(&masked, 0, b'(', b')')
@@ -22336,10 +22762,10 @@ impl UnitStructFacts {
 ///   (`struct name;`), in the test's own file;
 /// - every other spelling of the name in the workspace is an `impl` header
 ///   (`impl name {`, `impl Trait for name {`), a method call (`name.f(..)`),
-///   a `let` initializer (`= name;`) or a boxed value (`Box::new(name)`,
-///   #15277). An import, a type position, a raw
-///   identifier (`r#name`), a pattern, an enum variant, a macro argument or
-///   any `const`, `static`, `fn`, `type` or `as` rename refuses;
+///   a `let` initializer (`= name;`), a boxed value (`Box::new(name)`,
+///   #15277) or a path in a type or an expression (`r: &name`, #21430). An
+///   import, a raw identifier (`r#name`), a pattern, an enum variant, a macro
+///   argument or any `const`, `static`, `fn`, `type` or `as` rename refuses;
 /// - no workspace `macro_rules!` matcher takes an `ident` or `tt` fragment,
 ///   which could declare the name from a spelling the scan reads as inert,
 ///   and no file that defines a macro spells the name, since one `struct
@@ -22356,6 +22782,22 @@ impl UnitStructFacts {
 /// definition is not in the indexed workspace text may emit unread items,
 /// so the workspace-wide scan refuses (#7160).
 pub(super) fn unit_struct_value(
+    name: &str,
+    test_file: &Path,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let key = (name.to_string(), test_file.to_path_buf());
+    if let Some(known) = syntax.unit_struct_values.borrow().get(&key) {
+        return *known;
+    }
+    let value = names_only_the_unit_struct(name, test_file, index, syntax);
+    syntax.unit_struct_values.borrow_mut().insert(key, value);
+    value
+}
+
+/// The reading behind [`unit_struct_value`].
+fn names_only_the_unit_struct(
     name: &str,
     test_file: &Path,
     index: &RustIndex,
@@ -22386,6 +22828,7 @@ pub(super) fn unit_struct_value(
         if unit_struct.macro_files.contains(file) && !whole_word_offsets(&masked, name).is_empty() {
             return false;
         }
+        let mut unplaced = Vec::new();
         for offset in whole_word_offsets(&masked, name) {
             let before = masked[..offset].trim_end();
             let after = masked[offset + name.len()..].trim_start();
@@ -22393,7 +22836,7 @@ pub(super) fn unit_struct_value(
                 .char_indices()
                 .rev()
                 .find(|&(_, character)| {
-                    !(character.is_ascii_alphanumeric()
+                    !(crate::analysis::is_name_letter(character)
                         || character == '_'
                         || !character.is_ascii())
                 })
@@ -22431,8 +22874,11 @@ pub(super) fn unit_struct_value(
                 _ => false,
             };
             if !inert {
-                return false;
+                unplaced.push(offset);
             }
+        }
+        if !named_use::all_only_use(&facts.source, name, &unplaced) {
+            return false;
         }
     }
     declared_in_test_file == 1
@@ -22662,7 +23108,7 @@ fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {
                 && before[..before.len() - keyword.len()]
                     .chars()
                     .next_back()
-                    .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         })
     })
 }
@@ -22697,7 +23143,9 @@ fn workspace_module_names(index: &RustIndex) -> BTreeSet<String> {
             // `mod r#nested` declares `nested`.
             let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let end = rest
-                .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .find(|character: char| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .unwrap_or(rest.len());
             if end > 0 {
                 modules.insert(rest[..end].to_string());
@@ -22726,7 +23174,9 @@ fn import_bound_names(statement: &str) -> Vec<String> {
     while position < statement.len() {
         let rest = &statement[position..];
         let length = rest
-            .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+            .find(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .unwrap_or(rest.len());
         if length == 0 {
             position += rest.chars().next().map_or(1, char::len_utf8);
@@ -22933,7 +23383,7 @@ fn annotation_first_segment(type_text: &str) -> Option<&str> {
         let rest = rest.trim_start();
         let rest = match rest.strip_prefix('\'') {
             Some(lifetime) => lifetime
-                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_')
                 .trim_start(),
             None => rest,
         };
@@ -23040,7 +23490,7 @@ impl FileNameBindings {
             // `mod r#nested` declares `nested`.
             let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(rest.len());
             if end > 0 {
                 bindings.modules.insert(rest[..end].to_string());
@@ -23075,7 +23525,7 @@ impl FileNameBindings {
             // does not rebind them here, so `use mycrate::*;` beside
             // `std::path::Path` stays foreign.
             None if matches!(name, "std" | "core" | "alloc") => true,
-            None => name.starts_with(|c: char| c.is_ascii_lowercase()) && !self.has_glob,
+            None => name.starts_with(crate::analysis::starts_value_name) && !self.has_glob,
         }
     }
 }
@@ -23099,7 +23549,12 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+            super::reveal::indexed_file_imports_foreign_callee_name(
+                &test.file,
+                source,
+                name,
+                &index.package_names,
+            )
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -23180,7 +23635,12 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+            super::reveal::indexed_file_imports_foreign_callee_name(
+                &helper.file,
+                source,
+                name,
+                &index.package_names,
+            )
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {
@@ -23227,7 +23687,7 @@ pub(super) fn workspace_type_alias_declared(name: &str, index: &RustIndex) -> bo
                 for offset in whole_word_offsets(&masked, "as") {
                     let rest = masked[offset + "as".len()..].trim_start();
                     let end = rest
-                        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .unwrap_or(rest.len());
                     if end > 0 {
                         names.insert(rest[..end].to_string());
@@ -23240,7 +23700,7 @@ pub(super) fn workspace_type_alias_declared(name: &str, index: &RustIndex) -> bo
                     }
                     let rest = masked[offset + "type".len()..].trim_start();
                     let end = rest
-                        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .unwrap_or(rest.len());
                     if end > 0 {
                         names.insert(rest[..end].to_string());
@@ -23779,7 +24239,7 @@ fn trait_in_scope(source: &str, trait_name: &str, index: &RustIndex) -> bool {
                 .strip_prefix(trait_name)
                 .is_some_and(|after| {
                     !after.starts_with(|character: char| {
-                        character.is_ascii_alphanumeric() || character == '_'
+                        crate::analysis::is_name_letter(character) || character == '_'
                     })
                 })
         })
@@ -23840,7 +24300,7 @@ fn is_byte_slice_type(text: &str) -> bool {
     };
     let rest = match rest.strip_prefix('\'') {
         Some(lifetime) => lifetime.trim_start_matches(|character: char| {
-            character.is_ascii_alphanumeric() || character == '_'
+            crate::analysis::is_name_letter(character) || character == '_'
         }),
         None => rest,
     };
@@ -23873,17 +24333,17 @@ fn path_base_name(path: &str) -> Option<&str> {
 }
 
 fn is_plain_identifier(text: &str) -> bool {
-    text.starts_with(|character: char| character.is_ascii_alphabetic() || character == '_')
+    text.starts_with(|character: char| character.is_alphabetic() || character == '_')
         && text
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            .all(|character| crate::analysis::is_name_letter(character) || character == '_')
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
-pub(super) fn whole_word_offsets(text: &str, word: &str) -> Vec<usize> {
+pub(in crate::analysis) fn whole_word_offsets(text: &str, word: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
     let mut offsets = Vec::new();
     let mut search = 0usize;
@@ -24248,10 +24708,9 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
             }
             let start = at;
             at += 1;
-            while chars
-                .get(at)
-                .is_some_and(|next| next.is_ascii_alphanumeric() || matches!(next, '_' | '.'))
-            {
+            while chars.get(at).is_some_and(|next| {
+                crate::analysis::is_name_letter(next) || matches!(next, '_' | '.')
+            }) {
                 at += 1;
             }
             let literal: String = chars[start..at].iter().collect();
@@ -24267,7 +24726,7 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
             let start = at;
             while chars
                 .get(at)
-                .is_some_and(|next| next.is_alphanumeric() || *next == '_')
+                .is_some_and(|next| crate::analysis::is_name_letter(next) || *next == '_')
             {
                 at += 1;
             }
@@ -24619,6 +25078,20 @@ struct HelperCallProbe {
     spelling: &'static str,
     skip: usize,
     selected: Cell<bool>,
+    /// Set when the attempt was refused because the owner provably does not
+    /// compute the pinned field value (#7894).
+    uncomputed_field: Cell<bool>,
+}
+
+impl HelperCallProbe {
+    fn new(spelling: &'static str) -> Self {
+        Self {
+            spelling,
+            skip: 0,
+            selected: Cell::new(false),
+            uncomputed_field: Cell::new(false),
+        }
+    }
 }
 
 /// #17305: whether every byte that differs between `old` and `new` (one

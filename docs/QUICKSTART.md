@@ -41,6 +41,11 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
+
 Windows (PowerShell):
 
 <!-- prebuilt-snippet:powershell -->
@@ -122,9 +127,23 @@ Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
 project):
 
 ```bash
-uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+uv tool install ripr-rs
+"$(uv tool dir --bin)/ripr" --version
 ```
+
+Or with pipx:
+
+```bash
+pipx install ripr-rs
+"$(pipx environment --value PIPX_BIN_DIR)/ripr" --version
+```
+
+Both put the executable into a directory of their own, which may not be on your
+PATH, so a bare `ripr` can be missing or can be another program. Either keep
+the full path above for every command below (including the follow-up commands
+`ripr check` prints, which start with a bare `ripr`), or run
+`uv tool update-shell` (for pipx, `pipx ensurepath`) once and open a new shell;
+it does not change the current one.
 
 JavaScript or TypeScript, as a project dev dependency:
 
@@ -373,6 +392,9 @@ On a clean checkout of the base branch, the diff against that base is empty.
 A plain human-format `ripr check` there analyzes the last commit instead
 (`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
 prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+If that commit held nothing to check (docs, a version bump), the last line on
+stderr names the newest earlier commit that changed source and the
+`ripr check --base HEAD~N` command that checks it.
 Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
 other than `human`, and `--output-dir` or `--write-artifact` runs keep the
 empty result. To analyze a saved patch,
@@ -525,6 +547,8 @@ source file at the root or under `src/`, `tests/` or `test/`; a symlink does not
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
+
 To enable, add to ripr.toml:
 
 [languages]
@@ -611,7 +635,9 @@ characters) and your root.
    without a receipt, with two exceptions, so the focused test can run now.
    Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
    `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
-   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
+   or `coverage.xml`, and Git-ignored `.tox/<env>/log/*.log` step logs at the
+   root; creating or reinstalling an environment during the attempt, including
+   tox reinstalling your own package, still counts). TypeScript: Vitest's cache under a Git-ignored
    `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
    is why `node_modules/` must already be ignored. Hold other JavaScript runners,
    and anything that writes elsewhere, until after `continue`.
@@ -868,10 +894,30 @@ change it. A step past its bound is terminated and reported as
 `timed out after <N> second(s)`; a value that is not a whole number is refused. It cannot be combined with `--check` or `--check-output`.
 The packet JSON (`selected.also_missing`) still carries every later step with
 its literal command. Commit your test first, because the
-committed diff does not include uncommitted edits. After a successful repair
-the final state `no actionable gap` is expected: the gap is already addressed.
-It also appears when no repairable PR-local gap was selected; read the printed
-`Reason:` line to tell which.
+committed diff does not include uncommitted edits.
+
+After a repair, delete the earlier run's `repo-exposure.json`,
+`gap-decision-ledger.json` and `gap-decision-ledger.md` in
+`target/ripr/reports`, and `target/ripr/review/comments.json`, before you run
+`first-pr` again. Keep `target/ripr/reports/agent-receipt.json`: it is the
+repair receipt to include in review. For Rust, `first-pr` reuses those
+artifacts without checking that they predate your edit, and repeats the old
+`top gap` (tracked in
+[#21572](https://github.com/EffortlessMetrics/ripr-swarm/issues/21572)). Once
+the artifacts are regenerated, a repaired Rust gap can end in the state
+`no actionable gap`. That state means the fresh selection found no repairable
+PR-local gap, which is also what a change with nothing to repair gives; it
+does not compare the result with the gap you repaired, and a repair can bring
+another gap to the top instead. Read the printed `Reason:` line, and judge the
+repair from its receipt.
+
+In a Python or TypeScript project with no Rust crate at its root, `first-pr`
+currently ends in `blocked artifact` whenever no repairable gap is selected,
+including after a successful repair. After a repair the printed reason in our
+runs was `source_corpus_provenance_unavailable`: `first-pr` cannot bind
+preview evidence to the workspace. A change with no findings instead says the
+ledger parsed but projected no records. Follow the printed reason and
+recovery, run the test you added, then confirm with `ripr check`.
 
 ## Troubleshooting
 

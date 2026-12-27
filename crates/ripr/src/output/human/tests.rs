@@ -2322,6 +2322,56 @@ fn untied_strong_oracle_finding_renders_at_note_severity() {
     }
 }
 
+/// #20570: when ripr could not follow the related test's own check, the digest
+/// says it could not tell. It keeps "does not observe" for a check it did read,
+/// and a finding whose reach is not established keeps that reason.
+#[test]
+fn weak_hint_says_could_not_tell_only_when_the_check_was_unread() {
+    use crate::output::gap_vocabulary::{
+        EXISTING_CHECK_UNREAD_SENTENCE, MISSING_DISCRIMINATOR_SENTENCE,
+    };
+    let digest = |finding: &Finding| {
+        super::sections::render_finding_digest_with_config(
+            finding,
+            &RiprConfig::default(),
+            Path::new("."),
+        )
+    };
+    let mut read = sample_finding();
+    read.class = ExposureClass::WeaklyExposed;
+    read.ripr.reveal.discriminate.state = StageState::Weak;
+    let rendered = digest(&read);
+    assert!(
+        rendered.contains(MISSING_DISCRIMINATOR_SENTENCE),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE),
+        "{rendered}"
+    );
+
+    for line in [
+        format!(
+            "{}line_shape_unrecognised",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ),
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:19"
+            .to_string(),
+        "typescript_limitation_sample: typescript_match_object_scalar_unresolved at test/a.test.ts:19"
+            .to_string(),
+    ] {
+        let mut unread = read.clone();
+        unread.evidence.push(line);
+        let rendered = digest(&unread);
+        assert!(rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE), "{rendered}");
+        assert!(!rendered.contains(MISSING_DISCRIMINATOR_SENTENCE), "{rendered}");
+
+        unread.ripr.reach.state = StageState::Weak;
+        let rendered = digest(&unread);
+        assert!(!rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE), "{rendered}");
+    }
+}
+
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
@@ -4143,6 +4193,50 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     );
 }
 
+/// #20830: paths follow `--`, a long list is not spelled out on the closing
+/// line, and an incomplete analysis says "not a clean result" once.
+#[test]
+fn closing_line_over_untracked_source_bounds_and_separates_the_paths() -> Result<(), String> {
+    let mut output = empty_live_output(false);
+    output.root = std::path::PathBuf::from(".");
+    output.untracked_working_tree_source_paths = vec!["-x.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "Run `git --literal-pathspecs add -N -- -x.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = (1..=11).map(|n| format!("t{n}.rs")).collect();
+    let rendered = render(&output);
+    assert!(
+        rendered
+            .contains("Run `git --literal-pathspecs add -N -- <paths>` for the untracked files"),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    output.analysis_outcome = partial_outcome_output(Vec::new())?.analysis_outcome;
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "No findings reported: the analysis was incomplete, so this is not a clean result. Untracked source was also not analyzed. Run `git --literal-pathspecs add -N -- src/new.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+    let closing = rendered
+        .lines()
+        .find(|line| line.starts_with("No findings"))
+        .ok_or("no closing line")?;
+    assert_eq!(
+        closing.matches("not a clean result").count(),
+        1,
+        "{closing}"
+    );
+    Ok(())
+}
+
 /// RIPR-SPEC-0116: an empty working-tree read names the
 /// merge-base-to-working-tree diff, not `main...HEAD`, never offers
 /// `--worktree` (already in effect), and names untracked routed files the
@@ -4704,6 +4798,29 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         "{digest}"
     );
 
+    // #15274: the changed-error entry contradicts only the step that says the
+    // changed error itself is already asserted.
+    finding.missing = vec!["No exact error variant discriminator was detected".to_string()];
+    for (step, missing) in [
+        (
+            "The related test `t` already asserts an exact value, `Err(E::V)`, which this line returns, but ripr could not confirm that this line returned it there.",
+            "No assertion was tied to the changed value",
+        ),
+        (
+            "The related test `t` already asserts an exact value; the gap is not the assertion shape.",
+            "No assertion of the exact error variant was detected",
+        ),
+    ] {
+        finding.recommended_next_step = Some(step.to_string());
+        let error = super::sections::render_finding_digest_with_config(
+            &finding,
+            &crate::config::RiprConfig::default(),
+            Path::new("."),
+        );
+        assert!(error.contains(&format!(": {missing}\n")), "{error}");
+    }
+
+    finding.missing = vec!["No strong discriminator was detected".to_string()];
     finding.recommended_next_step = Some("Add a boundary test.".to_string());
     let plain = super::sections::render_finding_digest_with_config(
         &finding,
@@ -6889,10 +7006,98 @@ fn explain_keeps_restated_row_when_the_window_is_truncated() {
     }
     let rendered = explained(&finding);
     assert!(
-        rendered.contains("source function argument value total = 50 at line 3"),
+        rendered
+            .contains("source function argument values: total = 50 (line 3), arg0 = 0 (line 200),"),
         "{rendered}"
     );
     assert!(rendered.contains("showing 8 of 9"), "{rendered}");
+}
+
+/// #20589: `explain` prints one row per kind of source value; `human-full`
+/// keeps one row per value.
+#[test]
+fn explain_groups_source_values_by_kind_and_full_keeps_one_row_each() {
+    let mut finding = sample_finding();
+    let fact = |line, value: &str, context| ValueFact {
+        line,
+        text: value.to_string(),
+        value: value.to_string(),
+        context,
+    };
+    finding.activation.observed_values = vec![
+        fact(4, "7", ValueContext::AssertionArgument),
+        fact(5, "limit = 9", ValueContext::FunctionArgument),
+        fact(6, "8", ValueContext::AssertionArgument),
+    ];
+
+    let rendered = explained(&finding);
+    assert!(
+        rendered.contains(
+            "  - source assertion argument values: 7 (line 4), 8 (line 6)\n  - source function argument value limit = 9 at line 5\n"
+        ),
+        "{rendered}"
+    );
+    let full = super::render_finding(&finding);
+    for row in [
+        "source assertion argument value 7 at line 4",
+        "source function argument value limit = 9 at line 5",
+        "source assertion argument value 8 at line 6",
+    ] {
+        assert!(full.contains(row), "{full}");
+    }
+}
+
+/// #20589: a reason several tests share is written out once in `explain`, and
+/// a different reason in between is never hidden behind the pointer.
+#[test]
+fn explain_states_a_reason_shared_by_consecutive_tests_once() {
+    let mut finding = sample_finding();
+    let mut row = finding.related_tests[0].clone();
+    row.miss_support = None;
+    finding.related_tests = [
+        ("first", crate::domain::RelatedTestMiss::NoCallPath),
+        ("second", crate::domain::RelatedTestMiss::NoCallPath),
+        ("third", crate::domain::RelatedTestMiss::WeakAssertion),
+        ("fourth", crate::domain::RelatedTestMiss::NoCallPath),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (name, miss))| {
+        let mut row = row.clone();
+        row.name = name.to_string();
+        row.line = 10 + index;
+        row.miss = Some(miss);
+        row
+    })
+    .collect();
+    let reason = "no established call path to the changed code";
+    let line = |text: &str, name: &str| {
+        text.lines()
+            .find(|line| line.contains("related test ") && line.contains(&format!(" {name} ")))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+
+    let rendered = explained(&finding);
+    assert!(line(&rendered, "first").contains(reason), "{rendered}");
+    assert!(
+        line(&rendered, "second").ends_with("misses: same reason as above"),
+        "{rendered}"
+    );
+    assert!(
+        !line(&rendered, "third").contains("same reason")
+            && line(&rendered, "third").contains("misses: "),
+        "{rendered}"
+    );
+    assert!(line(&rendered, "fourth").contains(reason), "{rendered}");
+    assert!(
+        rendered.contains("  - 4 tests listed under Evidence above: misses\n"),
+        "{rendered}"
+    );
+
+    let full = super::render_finding(&finding);
+    assert!(line(&full, "second").contains(reason), "{full}");
+    assert!(!full.contains("same reason as above"), "{full}");
 }
 
 /// #8389: a bare `at line N` is ambiguous once the shown window mixes

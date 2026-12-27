@@ -253,6 +253,19 @@ exercised boundary from a missing one.
   literal (`"\x41"`), or a second literal equal in value to the first (`5`
   and `05`) keeps no reading.
   A `//` line comment ends the scanned text.
+  A test input that equals a literal of the predicate counts only for the
+  operands the edit changed (#21176): after `c == 'a' && n >= 5` becomes
+  `c == 'a' && n > 5`, the input `'a'` is no boundary input and `5` is. Where
+  one equality replaced another, the old value counts too. Where a limit moved
+  (`n > 5` to `n > 7`), an input at which the two limits give different
+  answers counts instead (`6` and `7`). The whole predicate's literals still
+  count when the pre-edit text is unknown, when the number of operands
+  differs, or when no changed operand spells a literal. When the edit changed
+  the compared field or method result itself (`p.b > 5` to `p.a > 5`), an
+  input at the boundary counts only if ripr reads a test call at which the two
+  comparisons differ, with both values spelled or held in a local that one
+  immutable `let` binds to an integer (#21230). Otherwise the finding is
+  `infection_unknown`.
   A balanced predicate with no top-level connective and no block comment is
   read whole, as before. A
   single-comparison compound is newly readable, so a test input at that
@@ -274,6 +287,18 @@ exercised boundary from a missing one.
   The Rust canonical gap discriminator reads the same single comparison
   (#14719), so `a && s.len() > 1` mints `s.len==1`; every other predicate
   shape keeps the whole-line discriminator it minted before.
+- For a file-level function on an immutable `&str` and `usize`, a renamed
+  closure parameter in `text.chars().next().map_or(0, |c| c.len_utf8())`
+  preserves the byte width of the first Unicode scalar (zero for empty input).
+  The owner must bind only this value and return its equality with the width
+  parameter. Every admitted call must be a direct assertion on string and
+  decimal literals. The assertions must pin zero on empty input, equality at
+  two different nonzero widths, and an unequal row. One width cannot tell the
+  measure from a constant; equal rows alone cannot tell the equality from
+  `true`. The rows do not have to tell the leading width from the whole
+  string length, or bound the equality from both sides. This case
+  uses the closed literal-row and owner checks below. A different closure,
+  default, receiver, old initializer or unreadable row keeps the refusal.
 - Literal byte-length boundary (#9637): diff analysis also reads one closed
   owner shape, `fn f(text: &str, width: usize) -> bool { let end =
   text.as_bytes().len(); end <= width }`, with immutable parameters and local,
