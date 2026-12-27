@@ -1508,7 +1508,8 @@ impl Uses {
             [matcher, between @ .., "expect"]
                 if (LOOKS.contains(matcher)
                     || matcher.starts_with("toHaveBeen")
-                    || matcher.starts_with("toBeCalled"))
+                    || matcher.starts_with("toBeCalled")
+                    || matcher.starts_with("called"))
                     && between.iter().all(|name| LINKS.contains(name)) =>
             {
                 // `toEqual([2])` reads a value, `toBeDefined()` hardly.
@@ -1726,7 +1727,7 @@ const LOOKS: [&str; 19] = [
 ];
 
 /// Words between `expect(..)` and the matcher that change none of that.
-const LINKS: [&str; 5] = ["be", "is", "not", "soft", "to"];
+const LINKS: [&str; 7] = ["be", "been", "have", "is", "not", "soft", "to"];
 
 /// Parts of the names that assertions and helpers around them go by.
 const ASSERTS: [&str; 5] = ["expect", "assert", "should", "check", "verify"];

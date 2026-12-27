@@ -706,7 +706,8 @@ from a value made from it (`s = new S()`, `s = make()`, `s = module.get(S)`,
 `const { s } = setup()`), or from a parameter or loop variable where the test
 or the code around the tests names the class. The same name on another object,
 as in `repo.save` or `new Map().get`, does not count, nor on what a method of
-the made value returns. All that a `setup()` returns counts as made from the
+the made value returns; what a method of the class or object itself returns
+does (`S.create().save()`). All that a `setup()` returns counts as made from the
 class.
 A declaration of the test file itself,
 such as `function Probe() { useLabel("a") }`, counts when the file's tests use
