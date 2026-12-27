@@ -3494,10 +3494,13 @@ fn text_declared_constants_read_macro_items_and_skip_non_declarations() {
     for text in [
         "extern { static X: u32; } const fn f() -> u32 { 1 }",
         "fn f(p: *const u8, s: &'static str) -> u8 { 0 }",
-        "static ÉTAT: u32 = 1;",
     ] {
         assert!(text_declared_constants(text).is_empty(), "{text}");
     }
+    assert_eq!(
+        text_declared_constants("static ÉTAT: u32 = 1;"),
+        vec![("ÉTAT".to_string(), ": u32 = 1".to_string())]
+    );
 }
 
 #[test]
@@ -7633,6 +7636,73 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
     }
 }
 
+/// #20463: an assertion a test-local helper keeps in a loop or branch names
+/// the helper and the construct, and stays a limit of ripr's reading.
+#[test]
+fn a_helper_assertion_on_a_conditional_path_names_the_helper() -> Result<(), String> {
+    for (label, body, construct) in [
+        (
+            "loop",
+            "for &x in v { assert_eq!(weight(x), 12); }",
+            "a `for` loop, which may run zero times",
+        ),
+        (
+            "branch",
+            "if v[0] > 0 { assert_eq!(weight(v[0]), 12); }",
+            "an `if` branch",
+        ),
+    ] {
+        // Only the built index lends a test its helper's assertions.
+        let root = std::env::temp_dir().join(format!(
+            "ripr-owner-pin-helper-path-{label}-{}",
+            std::process::id()
+        ));
+        let tests = format!(
+            "use demo::weight;\nfn check(v: &[u32]) {{\n{body}\n}}\n#[test]\nfn weighs() {{\ncheck(&[4]);\n}}\n"
+        );
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (LIB, WEIGHT_LIB),
+            (TESTS, &tests),
+        ] {
+            let full = root.join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&full, text).map_err(|error| error.to_string())?;
+        }
+        let index =
+            crate::analysis::facts::build_index(&root, &[PathBuf::from(LIB), PathBuf::from(TESTS)]);
+        let _ = std::fs::remove_dir_all(&root);
+        let index = index?;
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == "weighs")
+            .ok_or("the fixture test must be indexed")?;
+        let assertion = test
+            .assertions
+            .first()
+            .ok_or("the helper's assertion must be lent to the test")?;
+        let found = OwnerPinSyntax::default().refusal(test, assertion, &index);
+        assert_eq!(
+            found.as_ref().map(AssertionRefusal::describe),
+            Some(format!(
+                "the assertion is inside {construct} in the helper `check`, which ripr does not follow"
+            )),
+            "{body}"
+        );
+        assert!(
+            found.is_some_and(|found| found.is_analyzer_limit()),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
 /// #11543: a model-checking runner's closure is a limit of ripr's reading,
 /// never a shape that can keep the assertion from running, so it must not
 /// read as a test gap. Local closures stay real refusals.
@@ -7774,7 +7844,7 @@ fn each_refusal_names_the_gate_that_failed() {
     assert_eq!(
         refusal(&format!("t!(x); {pin}"), ""),
         Some(AssertionRefusal::Syntax(
-            AssertionContextRefusal::OpaqueMacro("t".to_string())
+            AssertionContextRefusal::UnreadMacro("t".to_string())
         ))
     );
     // trap-shine-debug-exact-control: a plain nested `format!` expands
@@ -16154,7 +16224,8 @@ fn index_operand_reads_a_non_ascii_indexed_place() {
     assert!(index_operand("größe["));
     assert!(index_operand("values["));
     assert!(!index_operand("return ["));
-    assert!(!index_operand("grö ["));
+    assert_eq!(index_operand("grö ["), index_operand("gro ["));
+    assert!(!index_operand("→ ["));
 }
 
 /// #13703: a file read proves the roots of only the rooted spellings the
