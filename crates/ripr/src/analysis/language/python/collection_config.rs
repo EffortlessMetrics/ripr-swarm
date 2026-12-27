@@ -581,7 +581,10 @@ impl DirRules {
     }
 
     fn may_run_xfail(&self) -> bool {
-        self.configs.iter().any(IniRules::may_run_xfail)
+        self.conftest
+            .as_ref()
+            .is_some_and(|rules| rules.mentions_runxfail)
+            || self.configs.iter().any(IniRules::may_run_xfail)
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
@@ -608,6 +611,9 @@ struct ConftestRules {
     item_filter: Option<ItemFilter>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    // A hook can set config.option.runxfail. This affects the rows a
+    // parametrized test runs, independently of file collection (#19032).
+    mentions_runxfail: bool,
     unevaluated: bool,
 }
 
@@ -633,11 +639,17 @@ impl ConftestRules {
     }
 
     fn is_inert(&self) -> bool {
-        !self.unevaluated && self.ignore.is_empty() && self.ignore_glob.is_empty()
+        !self.mentions_runxfail
+            && !self.unevaluated
+            && self.ignore.is_empty()
+            && self.ignore_glob.is_empty()
     }
 
     fn parse(source: &str) -> Self {
-        let mut rules = Self::default();
+        let mut rules = Self {
+            mentions_runxfail: source.contains("runxfail"),
+            ..Self::default()
+        };
         if !source.contains(collection_item_filter::HOOK)
             && !COLLECTION_NAMES.iter().any(|name| source.contains(name))
         {
@@ -689,6 +701,23 @@ impl ConftestRules {
                 let (Some(list), Some(name)) =
                     (string_list(&assign.value), switch_name(&assign.targets[0]))
                 else {
+                    return false;
+                };
+                if branch {
+                    self.slot(name).extend(list);
+                } else {
+                    *self.slot(name) = list;
+                }
+                true
+            }
+            // `collect_ignore: list[str] = [...]` binds the list the same way
+            // (#21212: tox writes `collect_ignore: Final[list[str]] = []`).
+            // The annotation is not evaluated by pytest's collector.
+            Stmt::AnnAssign(assign) if assign.simple => {
+                let (Some(list), Some(name)) = (
+                    assign.value.as_deref().and_then(string_list),
+                    switch_name(&assign.target),
+                ) else {
                     return false;
                 };
                 if branch {

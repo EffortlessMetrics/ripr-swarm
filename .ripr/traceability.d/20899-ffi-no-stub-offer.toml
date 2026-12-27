@@ -1,0 +1,6 @@
+# A cross-language limited finding offers no Rust stub (#20899).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/triage/tests.rs::a_cross_language_limited_finding_offers_no_rust_stub",
+]

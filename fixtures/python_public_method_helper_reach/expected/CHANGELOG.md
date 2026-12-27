@@ -71,6 +71,8 @@ Updated:
 ## Pending — python_public_method_helper_reach (7)
 
 Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
 RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
 
 Command:
