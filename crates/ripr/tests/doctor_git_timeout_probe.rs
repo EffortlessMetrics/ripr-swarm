@@ -14,7 +14,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Well under the old one-minute probe deadline, generous over the 2 s one.
 const BUDGET: Duration = Duration::from_secs(40);
@@ -27,6 +27,15 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
     }
+}
+
+fn backdate_tracked_file(path: &Path, age: Duration) -> Result<(), String> {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("open {}: {error}", path.display()))?
+        .set_modified(SystemTime::now() - age)
+        .map_err(|error| format!("set_modified {}: {error}", path.display()))
 }
 
 fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
@@ -60,11 +69,9 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
     // Racily-clean index timestamps (#22208): without a post-commit change,
     // `git status` may never open `.gitattributes` when these mtimes predate
     // the index.
-    run(
-        &root,
-        "touch",
-        &["-d", "10 seconds ago", "Cargo.toml", "src/lib.rs"],
-    )?;
+    let backdate = Duration::from_secs(10);
+    backdate_tracked_file(&root.join("Cargo.toml"), backdate)?;
+    backdate_tracked_file(&root.join("src/lib.rs"), backdate)?;
     run(&root, "git", &["init", "-q", "-b", "main"])?;
     run(&root, "git", &["add", "-A"])?;
     run(
