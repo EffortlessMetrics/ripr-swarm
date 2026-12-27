@@ -41,6 +41,45 @@ pub(crate) fn has_saturated_line<'a>(calls: impl Iterator<Item = &'a CallFact>) 
     false
 }
 
+/// Byte ranges of `masked` inside a `stringify!` token tree, whose tokens are
+/// never evaluated (#15278). `masked` has its comments and strings masked,
+/// so a delimiter inside either does not end the range; an unclosed tree runs
+/// to the end.
+pub(crate) fn stringify_ranges(masked: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = masked.as_bytes();
+    let mut ranges = Vec::new();
+    for (start, _) in masked.match_indices("stringify") {
+        if masked[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let rest = &masked[start + "stringify".len()..];
+        let Some(after_bang) = rest.trim_start().strip_prefix('!') else {
+            continue;
+        };
+        let open_at = masked.len() - after_bang.trim_start().len();
+        if !matches!(bytes.get(open_at), Some(b'(' | b'[' | b'{')) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = masked.len();
+        for (offset, byte) in bytes.iter().enumerate().skip(open_at) {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = offset + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ranges.push(open_at..end);
+    }
+    ranges
+}
+
 pub(crate) fn extract_call_facts(body: &str, start_line: usize) -> Vec<CallFact> {
     // Comments (line and block, nested) and string contents are erased
     // before scanning so commented-out calls never become evidence.
@@ -57,6 +96,9 @@ pub(crate) fn extract_call_facts(body: &str, start_line: usize) -> Vec<CallFact>
         .into_iter()
         .filter(|range| !runs_its_arguments(&masked[range.clone()]))
         .collect();
+    // #20189: `stringify!(owner(120))` renders its argument as text, so
+    // nothing in it runs. A call there would lend its literals to the owner.
+    let quoted = stringify_ranges(&masked);
     let mut attribute_index = 0;
     let mut line_offset = 0;
     let mut property_index = 0;
@@ -109,6 +151,9 @@ pub(crate) fn extract_call_facts(body: &str, start_line: usize) -> Vec<CallFact>
                 && !property_macros
                     .get(property_index)
                     .is_some_and(|item| item.range.contains(&(line_offset + i)))
+                && !quoted
+                    .iter()
+                    .any(|range| range.start < line_offset + i && line_offset + i < range.end)
                 && let Some((start, end)) = call_name_bounds_before_paren(scan_line, i)
             {
                 let name = &scan_line[start..end];

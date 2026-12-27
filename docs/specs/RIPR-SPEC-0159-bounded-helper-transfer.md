@@ -68,6 +68,14 @@ can only hint that a caller "may lead here" without changing anything.
   multi-site caller higher up keeps the chain stopped below it, so the
   single-site wrapper hops there still bind, and a test caller keeps relating
   directly.
+- Several reached callers (#21668): when tests enter the owner through more
+  than one production function, the first in source order stands with its hop
+  marked `multi_site`, so it carries reach and binds no value. Tests through
+  the other callers stay unrelated. This too holds only directly above the
+  owner, and not where a test or test helper calls the owner itself.
+- A call that names its types (`add::<u8>(x)`) is read as the plain call
+  (#21668). Type arguments with a block, an arrow or a line break keep the
+  "not statically splittable" stop.
 - On resolution, a test that calls any resolved hop's caller relates
   to the helper-owned probe (`RelationReason::HelperOwnerCall`): the
   reach, observation, and oracle stages see the same related tests a
@@ -817,7 +825,7 @@ close that gap, both reach-only and both fail-closed:
   "not statically splittable" stop. The hop is reach only: it carries the
   module-qualified provenance, so it forwards no result and a finding cannot
   become `exposed` through it. A callee that a second reached caller also
-  enters keeps the multi-caller stop.
+  enters keeps the multi-caller stop when either caller is test code.
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
@@ -1134,6 +1142,16 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   not a call of the enclosing function) and no import of the type's name in
   its file. A caller whose every call of the name is a method call or a path
   through another once-declared type is not a caller of the typed function.
+- **Helper with a `fn` of its own (#20607).** A same-file assertion helper that
+  declares a nested `fn` still lends its owner call and its assertions when
+  every nested `fn` is parsed and its body holds no call, method call, macro,
+  closure or item. A call by a nested name is not lent, and neither is an
+  assertion whose compared operands or condition name one: `assert_eq!(same(
+  gate(x)), want)` pins `same`. A nested name in the failure message does not
+  matter. Any other nested `fn`, one made by a macro, and a nested `fn` in a
+  helper that invokes a closure parameter keep the helper refused.
+  This relates the test. Pairing the caller's boundary value with the lent
+  assertion (#6482) still needs a helper without a nested `fn`.
 - **Sibling-module test helper.** The same-file helper credit never lends a
   helper of another file. A test in a test-crate root `tests/<file>.rs`
   relates through a bare call of a helper that is a top-level, visible,

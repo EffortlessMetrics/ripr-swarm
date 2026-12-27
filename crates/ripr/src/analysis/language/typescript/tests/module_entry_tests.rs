@@ -165,13 +165,14 @@ fn unrelated_exact_assertion_beside_an_entry_call_stays_an_actionable_gap() -> R
 fn default_import_of_factory_product_relates() -> Result<(), String> {
     let test = "import { it, expect } from 'vitest';\nimport combine from '../src/merge';\n\nit('merges', () => {\n  expect(combine({ a: 1 }, { b: 2 })).toEqual({ a: 1, b: 2 });\n});\n";
     assert_entry_related("default-import", MERGE, test)?;
-    // The summary names the export the default import binds.
+    // The summary names the export the default import binds (#18993: in
+    // words, since the entry carries no name but `default`).
     let finding = merge_finding("default-import-summary", MERGE, test)?;
     assert!(
         finding
             .missing
             .iter()
-            .any(|line| line.contains("(`default`)")),
+            .any(|line| line.contains("same-module callers (the module's default export)")),
         "missing: {:?}",
         finding.missing
     );

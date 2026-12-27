@@ -1,0 +1,14 @@
+# A check after an edit reuses the stored scans of unchanged files (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_repeat_check_reads_only_the_edited_file_for_rebound_macros",
+  "crates/ripr/src/analysis/language/rust/tests.rs::the_unreached_test_file_pass_stores_its_module_scans",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/persisted_macro_scan.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+]

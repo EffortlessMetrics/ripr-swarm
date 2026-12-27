@@ -12,6 +12,7 @@ use crate::analysis::language::python::{
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
 mod equality_order;
+pub(in crate::analysis::language::python) mod same_order;
 
 #[derive(Clone, Copy)]
 struct Comparison<'a> {
@@ -58,7 +59,7 @@ fn if_condition(line: &str) -> Option<&str> {
 pub(in crate::analysis::language::python) fn comparison_evidence(
     edit: (usize, &str, &str),
     sole_line: bool,
-    owner: &PythonOwner,
+    (owner, owners): (&PythonOwner, &[PythonOwner]),
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -68,7 +69,11 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
     {
         return Some(evidence);
     }
-    same_result_gap(edit, owner, source, candidates, focus)
+    same_result_gap(edit, owner, source, candidates, focus).or_else(|| {
+        sole_line
+            .then(|| same_order::evidence((edit.1, edit.2), owner, owners, candidates))
+            .flatten()
+    })
 }
 
 /// True when some call gives the old and the new comparison different results

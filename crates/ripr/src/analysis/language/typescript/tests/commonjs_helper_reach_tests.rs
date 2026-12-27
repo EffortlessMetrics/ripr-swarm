@@ -85,6 +85,56 @@ fn assert_unreached(label: &str, ext: &str, owner: &str, test_source: &str) -> R
     Ok(())
 }
 
+/// #18993: `exports.default = other` is a property named `default`, not the
+/// module's whole exported value, so the reach summary keeps the property
+/// name; `module.exports = other` is recorded under the function's own name.
+#[test]
+fn a_commonjs_default_property_keeps_its_name_in_the_reach_summary() -> Result<(), String> {
+    let property = finding(
+        "helper-default-property-summary",
+        "js",
+        &format!("{TOTAL}{OTHER}exports.default = other;\n"),
+        &test_file(
+            "const lib = require('../src/cart');",
+            "    expect(lib.default(50)).toBe(45);",
+        ),
+    )?;
+    assert!(
+        property
+            .missing
+            .iter()
+            .any(|line| line.contains("same-module callers (`default`)")),
+        "{:?}",
+        property.missing
+    );
+    assert!(
+        !property
+            .missing
+            .iter()
+            .any(|line| line.contains("default export")),
+        "{:?}",
+        property.missing
+    );
+    let whole = finding(
+        "helper-whole-value-summary",
+        "js",
+        &format!("{TOTAL}{OTHER}module.exports = other;\n"),
+        &test_file(
+            "const calc = require('../src/cart');",
+            "    expect(calc(50)).toBe(45);",
+        ),
+    )?;
+    assert!(
+        whole
+            .missing
+            .iter()
+            .any(|line| line.contains("same-module callers (`other`)")),
+        "{:?}",
+        whole.missing
+    );
+    Ok(())
+}
+
 #[test]
 fn a_commonjs_export_reaches_the_helper_it_calls_like_its_esm_twin() -> Result<(), String> {
     let named = test_file("const { other } = require('../src/cart');", CALL);

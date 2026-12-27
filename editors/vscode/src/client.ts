@@ -41,6 +41,7 @@ import {
   topLimitationNextStep,
   topLimitationReportLines
 } from './statusPlainLanguage';
+import { isFileNotFound, readReportFile } from './reportFile';
 import {
   validateFirstPrPacket,
   firstPrSummaryPacket,
@@ -559,7 +560,7 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readOptionalFile,
+  readFile: readReportFile,
   fileExists: fileExistsOnDisk,
   openFileInEditor: openFileInVsCodeEditor,
   runRipr,
@@ -2286,6 +2287,14 @@ export class RiprClientController {
       this.runtime.showInformationMessage('ripr diagnostics refresh requires a running server.');
       return;
     }
+    // A stopped client can stay bound after the crash circuit opens (#15303);
+    // a request to it can only fail, so name the command that helps (#21109).
+    if (!this.clientIsActivelyRunning(client)) {
+      this.warnWithOutput(
+        'ripr could not refresh diagnostics: the server is not running. Run ripr: Restart Server, then try again.'
+      );
+      return;
+    }
     // #8733: the server answers `ripr.refresh` only after the accepted
     // refresh finishes, which can sit pending for the rest of a long
     // analysis; tie immediate feedback to the gesture so the recovery
@@ -2565,11 +2574,12 @@ export class RiprClientController {
       case 'failed':
         this.updateStatus({
           kind: 'analysisFailed',
-          summary: 'ripr analysis failed; last-known-good evidence is retained.',
+          // #21109: before the first completed analysis there is nothing to retain.
+          summary: status.snapshot_id
+            ? 'ripr analysis failed; last-known-good evidence is retained.'
+            : 'ripr analysis failed; no analysis of this workspace has completed yet.',
           detail: `${analysisStatusDetail(status)}\n${failureMessage}${retained}`,
-          nextStep: isBaseUnresolvableFailure(failure?.kind, failureMessage)
-            ? 'Set ripr.baseRef to a ref this repository has (for example main), then run ripr: Refresh Full Analysis.'
-            : `Run ${retry} to retry the saved-workspace analysis.`
+          nextStep: failedAnalysisNextStep(failure, failureMessage, retry)
         });
         return;
       case 'cancelled':
@@ -4134,6 +4144,26 @@ function isBaseUnresolvableFailure(kind: unknown, message: string): boolean {
 }
 
 /**
+ * The next step after a failed analysis (#21109). The server names one that
+ * can work in this repository, because it has the Git facts. Without it (an
+ * older server, or facts that name none) the client names no branch: `main`
+ * may not exist here.
+ */
+function failedAnalysisNextStep(
+  failure: Record<string, unknown> | undefined,
+  failureMessage: string,
+  retry: string
+): string {
+  const step = typeof failure?.next_step === 'string' ? failure.next_step.trim() : '';
+  if (step) {
+    return `${step} Then run ${retry}.`;
+  }
+  return isBaseUnresolvableFailure(failure?.kind, failureMessage)
+    ? `Set ripr.baseRef to a ref this repository has (git branch --all lists them), then run ${retry}.`
+    : `Run ${retry} to retry the saved-workspace analysis.`;
+}
+
+/**
  * One typed per-component outcome record from the server's
  * `ripr/analysisStatus` payload (#5004). The shape is the server's authority
  * (`crates/ripr/src/lsp/component_outcome.rs::status_payload`); the client
@@ -5205,22 +5235,6 @@ async function fileExistsOnDisk(filePath: string): Promise<boolean> {
     }
     throw error;
   }
-}
-
-async function readOptionalFile(filePath: string): Promise<string | undefined> {
-  try {
-    return await fs.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (isFileNotFound(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error
-    && (error as { code?: unknown }).code === 'ENOENT';
 }
 
 function parseFirstUsefulAction(
