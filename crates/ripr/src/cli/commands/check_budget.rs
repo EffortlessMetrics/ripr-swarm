@@ -15,7 +15,8 @@ use crate::analysis::cancellation::{
     AnalysisAbortKind, AnalysisCancellationToken, current_token, with_token,
 };
 use crate::core_error::CoreError;
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Default `ripr check` wall-clock budget in seconds. The slowest measured
@@ -28,6 +29,24 @@ const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 /// Stack for the analysis worker thread.
 const ANALYSIS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Handles of the analysis workers this process started, kept until it exits.
+///
+/// Dropping a `JoinHandle` detaches its thread. The worker exits right after
+/// it sends its result, just as the caller returns, and glibc's
+/// `pthread_detach` can then read the descriptor of a thread whose stack is
+/// already unmapped: a rare SIGSEGV after a finished analysis (#17818).
+/// Joining is safe but waits for the worker's thread-local destructors, and
+/// for ever on a worker stuck past its deadline. Keeping the handle does
+/// neither. A `ripr check` process starts at most two of these workers.
+static ANALYSIS_WORKERS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+fn keep_worker_handle(worker: JoinHandle<()>) {
+    ANALYSIS_WORKERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(worker);
+}
 
 pub(super) fn default_check_timeout() -> Option<Duration> {
     Some(Duration::from_secs(DEFAULT_CHECK_TIMEOUT_SECS))
@@ -138,10 +157,13 @@ where
             };
             let _ignored = tx.send(result);
         });
-    if let Err(error) = spawned {
-        return Err(CoreError::message(format!(
-            "start check analysis thread failed: {error}"
-        )));
+    match spawned {
+        Ok(worker) => keep_worker_handle(worker),
+        Err(error) => {
+            return Err(CoreError::message(format!(
+                "start check analysis thread failed: {error}"
+            )));
+        }
     }
     match rx.recv_timeout(budget) {
         Ok(result) => result,
@@ -191,7 +213,7 @@ pub(super) fn run_routes_within<T>(remaining: Option<Duration>, work: impl FnOnc
     let (finished, wait) = mpsc::channel::<()>();
     std::thread::scope(|scope| {
         // If the watchdog cannot start, the lookup runs unbounded as before.
-        let _watchdog = std::thread::Builder::new()
+        let watchdog = std::thread::Builder::new()
             .name("ripr-check-route-budget".to_string())
             .spawn_scoped(scope, move || {
                 if wait.recv_timeout(remaining) == Err(mpsc::RecvTimeoutError::Timeout) {
@@ -199,7 +221,13 @@ pub(super) fn run_routes_within<T>(remaining: Option<Duration>, work: impl FnOnc
                 }
             });
         let result = with_token(&token, work);
+        // Wakes the watchdog at once, so the join never waits out the budget.
+        // Dropping the handle here instead would detach a thread that is
+        // exiting (#17818, see `ANALYSIS_WORKERS`).
         drop(finished);
+        if let Ok(watchdog) = watchdog {
+            let _ = watchdog.join();
+        }
         result
     })
 }

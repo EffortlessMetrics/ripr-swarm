@@ -314,6 +314,85 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
     Ok(())
 }
 
+/// The docopt-ng conftest shape (#20293): a custom collector for a non-Python
+/// test file type.
+const COLLECT_FILE_HOOK: &str = "import pytest\n\n\ndef pytest_collect_file(file_path, parent):\n    if file_path.suffix == '.docopt':\n        return CaseFile.from_parent(path=file_path, parent=parent)\n\n\nclass CaseFile(pytest.File):\n    def collect(self):\n        return []\n";
+
+/// A plain `pytest_collect_file` only adds collectors: pytest still collects
+/// the test module, so the test keeps its credit (#20293).
+#[test]
+fn plain_collect_file_hook_keeps_credit() -> Result<(), String> {
+    for (label, conftest) in [
+        ("plain", COLLECT_FILE_HOOK.to_string()),
+        (
+            "guarded",
+            "import sys\n\nif sys.version_info >= (3, 9):\n    def pytest_collect_file(file_path, parent):\n        return None\n".to_string(),
+        ),
+        (
+            "beside-a-literal-ignore-of-another-file",
+            format!("collect_ignore = ['test_other.py']\n{COLLECT_FILE_HOOK}"),
+        ),
+    ] {
+        assert_credited(
+            label,
+            &[
+                ("tests/conftest.py", conftest.as_str()),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Every other form of the hook can change what pytest collects, or is not
+/// read, and still withholds credit: a wrapper sees and may replace the
+/// combined result, and a body may touch another collection switch.
+#[test]
+fn other_collect_file_hook_forms_withhold_credit() -> Result<(), String> {
+    for (label, conftest) in [
+        (
+            "wrapper",
+            "import pytest\n\n\n@pytest.hookimpl(wrapper=True)\ndef pytest_collect_file(file_path, parent):\n    result = yield\n    return None\n",
+        ),
+        (
+            "old-style-wrapper",
+            "import pytest\n\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_collect_file(file_path, parent):\n    outcome = yield\n    outcome.force_result(None)\n",
+        ),
+        (
+            "specname",
+            "import pytest\n\n\n@pytest.hookimpl(specname='pytest_collect_file')\ndef extra(file_path, parent):\n    return None\n",
+        ),
+        ("assigned", "pytest_collect_file = make_hook()\n"),
+        (
+            "body-names-another-switch",
+            "collect_ignore = []\n\n\ndef pytest_collect_file(file_path, parent):\n    collect_ignore.append(file_path.name)\n",
+        ),
+        (
+            "body-registers-another-hook",
+            "def pytest_collect_file(file_path, parent):\n    parent.config.pluginmanager.register(Plugin(), 'pytest_collect_file')\n",
+        ),
+        (
+            "class-held",
+            "class Plugin:\n    def pytest_collect_file(self, file_path, parent):\n        return None\n",
+        ),
+        (
+            "async",
+            "async def pytest_collect_file(file_path, parent):\n    return None\n",
+        ),
+        ("name-in-guard", "if pytest_collect_file:\n    pass\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
+}
+
 const GUARDED_IGNORE: &str = "import sys\n\ncollect_ignore = []\nif sys.version_info < (3, 14):\n    collect_ignore.extend([\"test_other.py\"])\nelse:\n    collect_ignore_glob = [\"legacy_*.py\"]\n";
 
 /// A guarded `collect_ignore` withholds only the paths either branch could
@@ -640,6 +719,26 @@ fn norecursedirs_plain_interior_slash_path_is_evaluated() -> Result<(), String> 
             ("tests/test_calc.py", TEST_BODY),
         ],
     )
+}
+
+#[test]
+fn environment_default_rejects_an_explicitly_configured_pytest_plugin() -> Result<(), String> {
+    let root = scratch("environment-default-plugin")?;
+    let path = Path::new("tests/test_calc.py");
+    let test = "from calc import config\n\ndef test_cfg(monkeypatch):\n    monkeypatch.delenv('KEY', raising=False)\n    assert config() == 'before'\n";
+    write(
+        &root,
+        "pytest.ini",
+        "[pytest]\naddopts = -p custom_fixtures\n",
+    )?;
+    let mut tests = extract_source_facts(path, test).tests;
+    let [candidate] = tests.as_mut_slice() else {
+        return Err("expected one pytest test".to_owned());
+    };
+    candidate.constant_rebinding.builtin_monkeypatch = true;
+    apply_collection_config(&mut tests, &HashMap::new(), &root);
+    assert!(!tests[0].constant_rebinding.builtin_monkeypatch);
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -1333,6 +1432,34 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
 
 type PythonParametrizeCasesView = (Vec<String>, bool);
 
+#[test]
+fn conftest_runxfail_only_invalidates_affected_tables() -> Result<(), String> {
+    let root = scratch("xfail-hook")?;
+    let hook = "def pytest_configure(config):\n    config.option.runxfail = True\n";
+    let source = "import pytest\n\n@pytest.mark.parametrize('n', [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert n > 0\n";
+    let result = (|| {
+        write(&root, "project/conftest.py", hook)?;
+        for (path, mark, expect_table) in [
+            ("project/test_price.py", "pytest.mark.xfail", false),
+            ("project/tests/test_price.py", "pytest.mark.xfail", false),
+            ("other/test_price.py", "pytest.mark.xfail", true),
+            ("project/test_skip.py", "pytest.mark.skip", true),
+        ] {
+            let text = source.replace("pytest.mark.xfail", mark);
+            let mut tests = extract_source_facts(Path::new(path), &text).tests;
+            apply_collection_config(&mut tests, &HashMap::new(), &root);
+            let [test] = tests.as_slice() else {
+                return Err(format!("{path}: expected one test"));
+            };
+            assert_eq!(test.parametrize.is_some(), expect_table, "{path}");
+            assert!(activation_control(test).is_none(), "{path}");
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
 /// The editor server refreshes on exactly the files this pass reads: a name
 /// added here without the watcher list would leave the editor stale after an
 /// edit to it, and an extra watcher name would refresh for nothing.
@@ -1342,4 +1469,47 @@ fn editor_watcher_names_every_pytest_config_file_this_pass_reads() {
         config_file_names(),
         crate::config::PYTEST_CONFIG_FILE_NAMES.to_vec()
     );
+}
+
+#[test]
+fn an_annotated_collect_ignore_is_read_like_a_plain_one() -> Result<(), String> {
+    // #21212 (tox `tests/conftest.py`): an annotated binding and a guarded
+    // append that names another file leave this test collected.
+    assert_credited(
+        "annotated-other",
+        &[
+            (
+                "tests/conftest.py",
+                "import sys\nfrom typing import Final\n\ncollect_ignore: Final[list[str]] = []\nif sys.implementation.name == 'pypy':\n    collect_ignore.append('util/test_spinner.py')\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    // The same binding naming this file withholds it.
+    assert_withheld(
+        "annotated-this",
+        &[
+            (
+                "tests/conftest.py",
+                "collect_ignore: list[str] = ['test_calc.py']\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+        "pytest.collection(collect_ignore)",
+    )?;
+    // An annotation with no value, or a value it cannot read, stays unevaluated.
+    for (label, conftest) in [
+        ("bare", "collect_ignore: list[str]\n"),
+        ("computed", "collect_ignore: list[str] = make_list()\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
 }

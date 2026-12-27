@@ -35,6 +35,9 @@ use super::{
 use crate::domain::{OracleStrength, OwnerKind, PYTHON_PYTEST_COLLECTION_LIMIT, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr};
 
+mod module_import_use;
+pub(super) use module_import_use::{is_module_import_use_limit, module_import_use_limit};
+
 pub(super) const IMPORTED_NAME_LIMIT_EVIDENCE: &str =
     "static_limit missing_import_graph: changed line uses an imported name";
 
@@ -226,6 +229,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
+            && !owner.returned_by_decorators.contains(*decorator)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
@@ -299,6 +303,14 @@ pub(super) fn static_limit_for_focused_change(
     // A test that provably never runs (`never_runs`) is no evidence either
     // way, so it does not raise the limit: with no other relation the
     // finding is a gap, like an `#[ignore]`d Rust test.
+    // #17646: neither does a controlled test whose own relation, read as if
+    // it ran, lends no oracle, while an active test also reaches the owner.
+    // Running, it would be one more uncertain link beside that one, so
+    // whether it runs cannot change the reading. With no active link the
+    // reading would rest on the controlled tests alone, so they keep it.
+    let active_link = related_candidates
+        .iter()
+        .any(|candidate| super::test_activation::activation_control(candidate.test).is_none());
     if !related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle())
@@ -306,8 +318,11 @@ pub(super) fn static_limit_for_focused_change(
             if super::test_activation::never_runs(candidate.test).is_some() {
                 return None;
             }
-            super::test_activation::activation_control(candidate.test)
-                .map(|decorator| (candidate.test, decorator))
+            let decorator = super::test_activation::activation_control(candidate.test)?;
+            (!active_link
+                || super::related_tests::related_test_relation(candidate.test, owner)
+                    .is_some_and(PythonRelationKind::uses_oracle))
+            .then_some((candidate.test, decorator))
         })
     {
         if decorator == super::test_activation::UNRESOLVED_CASE_ID {
@@ -345,6 +360,20 @@ pub(super) fn static_limit_for_focused_change(
                     "Static limit `test_activation_unresolved`: a `conftest.py` `collect_ignore` / `collect_ignore_glob` entry (possibly behind a conditional) may exclude related test `{}`, so static evidence does not establish that pytest collects it. Add an independent collected test or inspect the conftest.",
                     test.qualified_name
                 )
+            } else if let Some(guard) =
+                super::body_guard::body_guard(test).filter(|guard| guard.control == decorator)
+            {
+                format!(
+                    "Static limit `test_activation_unresolved`: every assertion of related test `{}` is behind `if {}:` (line {}), {}. Nothing in the test sets that condition, so static evidence does not establish that an assertion runs. Add an independent test without the guard, or inspect when the condition holds.",
+                    test.qualified_name,
+                    guard.condition,
+                    guard.line,
+                    if guard.control == super::body_guard::GUARDED_EXIT {
+                        "which can leave the test early"
+                    } else {
+                        "which may not hold"
+                    }
+                )
             } else {
                 collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
                     format!(
@@ -367,6 +396,12 @@ pub(super) fn static_limit_for_focused_change(
                 || candidate.test.constant_rebinding.fixture_substitution
         })
     {
+        // The readings below cover the test's own body. A fixture that
+        // substitutes is not in it, so the test keeps the limit (#20841).
+        if candidate.test.constant_rebinding.fixture_substitution {
+            mocked = true;
+            continue;
+        }
         match literal_patch_calls(
             candidate.test,
             owner,
@@ -1788,13 +1823,14 @@ pub(super) fn approx_call_has_band(assertion: &str) -> bool {
                     if argument.starts_with('*') {
                         return true;
                     }
-                    if index == 0 {
-                        return false;
-                    }
+                    // Only a positional first argument must be the expected
+                    // value. A tolerance keyword can precede `expected=`.
                     if let Some((name, value)) = argument.split_once('=') {
-                        matches!(name.trim(), "rel" | "abs") && value.trim() != "None"
+                        matches!(name.trim(), "rel" | "abs")
+                            && !value.starts_with('=')
+                            && value.trim() != "None"
                     } else {
-                        argument != "None"
+                        index > 0 && argument != "None"
                     }
                 })
         })

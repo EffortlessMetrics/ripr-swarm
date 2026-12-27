@@ -4603,6 +4603,72 @@ fn a_post_init_that_does_not_run_on_construction_gets_no_raise_credit() -> Resul
     Ok(())
 }
 
+/// #20167 item 2: a class body that rebinds or deletes `__post_init__` after
+/// its `def`, defines it again under an `if`, or decorates it, leaves the
+/// generated `__init__` calling something other than the body read here, so
+/// no raise runs on construction and none is credited. A quoted mention, an
+/// unrelated method and a sibling method whose body calls or names the hook
+/// keep the credit.
+#[test]
+fn a_rebound_post_init_gets_no_constructor_raise_credit() -> Result<(), String> {
+    let body = "    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let header = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let test = test_module(
+        "import pytest\n\nfrom src.shop import Config",
+        "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n",
+    );
+    for tail in [
+        "",
+        "\n    note = \"__post_init__ checks retries\"\n",
+        "\n    def describe(self):\n        return str(self.retries)\n",
+        // A sibling method that calls the hook again (re-validation) runs
+        // only when called and cannot rebind it (#20232 review).
+        "\n    def again(self):\n        self.__post_init__()\n",
+        "\n    def describe(self):\n        # see __post_init__\n        return str(self.retries)\n",
+    ] {
+        let owner = format!("{header}{body}{tail}");
+        let finding = classify_finding_with_source(&owner, 10, old, &test, false, Some(&owner))?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    let decorated = format!(
+        "{header}{}",
+        body.replace(
+            "    def __post_init__",
+            "    @staticmethod\n    def __post_init__"
+        )
+    );
+    let mut withheld = vec![(decorated, 11)];
+    for tail in [
+        "\n    __post_init__ = lambda self: None\n",
+        "\n    del __post_init__\n",
+        "\n    if True:\n        def __post_init__(self):\n            pass\n",
+        "\n    __post_init__ = property(lambda self: None)\n",
+        // A sibling method's signature does run in the class body.
+        "\n    def describe(self, hook=(__post_init__ := None)):\n        return hook\n",
+        // A decorator runs in the class body too, even on a method with no
+        // defaults or annotations (#20232 review).
+        "\n    @(__post_init__ := (lambda f: f))\n    def describe(self):\n        return 1\n",
+    ] {
+        withheld.push((format!("{header}{body}{tail}"), 10));
+    }
+    for (owner, line) in &withheld {
+        let finding = classify_finding_with_source(owner, *line, old, &test, false, Some(owner))?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    Ok(())
+}
+
 /// #17853: the related call already places `now == deadline`; the finding is
 /// weak only because the `self.cache(...)` receiver is not tied to the owner
 /// class, so the next step must not ask for that boundary case again.
