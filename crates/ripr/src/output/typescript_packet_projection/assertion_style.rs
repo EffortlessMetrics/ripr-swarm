@@ -242,7 +242,9 @@ fn structural_equality(
     style: AssertionStyle,
     oracle: Option<RelatedCheck<'_>>,
 ) -> Option<String> {
-    let check = oracle.filter(|check| !check.compares_a_primitive())?;
+    // Chai's `equal` is `===`, which no `NaN` passes, so its deep check stays.
+    let check =
+        oracle.filter(|check| style == AssertionStyle::Chai || !check.compares_a_primitive())?;
     let named = |names: &[&'static str]| {
         names
             .iter()
@@ -273,7 +275,10 @@ fn structural_equality(
         AssertionStyle::Ava => (&["deepEqual"], &["like"], "deepEqual"),
         AssertionStyle::Chai => (
             &[],
-            &["eql", "eqls", "property", "include", "members", "lengthOf"],
+            &[
+                "eql", "eqls", "property", "include", "includes", "contain", "contains", "members",
+                "lengthOf",
+            ],
             "deep.equal",
         ),
     };

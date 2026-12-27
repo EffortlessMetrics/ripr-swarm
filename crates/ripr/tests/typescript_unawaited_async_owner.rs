@@ -608,6 +608,18 @@ fn a_changed_return_that_builds_a_structure_is_compared_as_one() -> Result<(), S
             "expect(load(1)).toEqual(expected)",
         ),
         (
+            "[n, n + 1]",
+            "[n, n + 2]",
+            "const made = load(1); expect(made).toBeInstanceOf(Array);",
+            "expect(made).toEqual(expected)",
+        ),
+        (
+            "n + 1",
+            "n + 2",
+            "const made = load(1); expect(made).toBeGreaterThan(0);",
+            "expect(made).toBe(expected)",
+        ),
+        (
             "n + 1",
             "n + 2",
             "expect(load(1)).toBeGreaterThan(0);",

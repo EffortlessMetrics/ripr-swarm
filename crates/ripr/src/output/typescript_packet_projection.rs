@@ -1870,8 +1870,11 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             reads_a_structure: ["return [", "return {"]
                 .iter()
                 .any(|built| finding.probe.expression.trim_start().starts_with(built))
-                && parse_static_call_expression(observed.trim_start_matches("await "))
-                    .is_some_and(|call| call_callee_is_owner(&call.callee, callable)),
+                // A local usually holds that whole result. One that holds a
+                // primitive part compares the same either way.
+                && (is_plain_identifier(observed)
+                    || parse_static_call_expression(observed.trim_start_matches("await "))
+                        .is_some_and(|call| call_callee_is_owner(&call.callee, callable))),
         });
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {

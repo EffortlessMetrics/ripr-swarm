@@ -294,14 +294,15 @@ those four fields, builds the `GapRecord`, and calls the shared validator.
 The suggested assertion compares the way the related test does (#20864). Beside
 a structural or partial check (`toEqual`, `toMatchObject`, `toHaveProperty`,
 `toHaveLength`, `toContain`, `deepEqual`, `t.like`, `to.deep.equal`), and where
-the changed line begins `return [` or `return {` and the suggestion compares the
-owner's whole result, it is the library's structural equality, because `toBe`
-fails for every array or object literal. A structural matcher given a plain primitive literal (`toEqual(3)`)
-keeps `toBe`. A string or number beside a partial check (`toContain`) gets the
-structural form too, which compares primitives by value. The loose
-`assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual` does not
-see a key whose value is `undefined`, and a returned local, call or `new`
-expression is read as a structure only through the test's check.
+the changed line begins `return [` or `return {` and the suggestion compares
+the owner's call or a test local, it is the library's structural equality,
+because `toBe` fails for every array or object literal. A structural matcher
+given a plain primitive literal (`toEqual(3)`) keeps `toBe`, except in Chai,
+whose `equal` rejects `NaN`. A string or number beside a partial check
+(`toContain`) gets the structural form too, which compares primitives by value.
+The loose `assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual`
+does not see a key whose value is `undefined`, and a returned local, call or
+`new` expression is read as a structure only through the test's check.
 
 ### 1.3 Result of the gate
 

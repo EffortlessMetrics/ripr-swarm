@@ -476,6 +476,25 @@ fn a_structure_is_compared_as_one() {
             Some("[1]"),
             "expect(mk(1)).to.deep.equal(expected)",
         ),
+        (
+            Chai,
+            "expect(...).to.contain(...)",
+            Some("1"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        // `===` holds for no `NaN`, so Chai keeps its own deep check.
+        (
+            Chai,
+            "expect(...).to.eql(...)",
+            Some("0"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(...).to.equal(...)",
+            Some("0"),
+            "expect(mk(1)).to.equal(expected)",
+        ),
         // A primitive has no structure, whatever the matcher.
         (
             Matcher,
