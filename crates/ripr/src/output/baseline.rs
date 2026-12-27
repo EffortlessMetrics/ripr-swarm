@@ -224,33 +224,52 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
 /// Limitations the partial-run refusal spells out before it counts the rest.
 const MAX_NAMED_LIMITATIONS: usize = 5;
 const REQUESTED_SCOPE_EXCLUDED_KIND: &str = "requested_scope_excluded";
+/// #13894: CLI `--path`/`--exclude` scope notes are emitted at diff load;
+/// configured `generated_file_patterns` and similar use `language_adapter`.
+const CLI_REQUESTED_SCOPE_STAGE: &str = "diff_load";
 const MAX_NAMED_EXCLUDED_SOURCE_FILES: usize = 5;
+const WHOLE_REPO_BASELINE_RECOVERY: &str = "run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file";
 
 /// #21853: a complete outcome can carry `requested_scope_excluded` when the
-/// operator narrowed `--path`/`--exclude`. That is not `limited_partial_scope`,
-/// but baselining would still checkpoint only part of the tree when source
-/// files were left out.
+/// operator narrowed `--path`/`--exclude`. Repository-policy exclusions use
+/// the same kind at `language_adapter` and must not block a whole-repository
+/// baseline. CLI scope notes only name a bounded path sample, so truncation
+/// refuses when omitted source files may be hidden.
 fn requested_scope_omits_source_files_error(outcome: &Value) -> Option<String> {
     let limitations = outcome
         .pointer("/outcome/limitations")
         .and_then(Value::as_array)?;
     let mut omitted = BTreeSet::new();
+    let mut truncated_cli_scope = false;
     for limitation in limitations {
         if limitation.get("kind").and_then(Value::as_str) != Some(REQUESTED_SCOPE_EXCLUDED_KIND) {
+            continue;
+        }
+        if limitation.get("producer_stage").and_then(Value::as_str)
+            != Some(CLI_REQUESTED_SCOPE_STAGE)
+        {
             continue;
         }
         let detail = limitation
             .get("bounded_detail")
             .and_then(Value::as_str)
             .or_else(|| limitation.get("detail").and_then(Value::as_str))?;
+        if cli_requested_scope_detail_is_truncated(detail) {
+            truncated_cli_scope = true;
+        }
         for path in paths_from_requested_scope_detail(detail) {
             if route(Path::new(&path)).is_some() {
                 omitted.insert(path);
             }
         }
     }
-    if omitted.is_empty() {
+    if !truncated_cli_scope && omitted.is_empty() {
         return None;
+    }
+    if truncated_cli_scope && omitted.is_empty() {
+        return Some(format!(
+            "check artifact discloses a CLI `requested_scope_excluded` scope note that names only a bounded sample of excluded files (`and N more` or `…`), so omitted source files may be hidden; a baseline from it would cover only part of the repository; {WHOLE_REPO_BASELINE_RECOVERY}"
+        ));
     }
     let listed = omitted
         .iter()
@@ -266,9 +285,29 @@ fn requested_scope_omits_source_files_error(outcome: &Value) -> Option<String> {
     } else {
         listed
     };
+    let truncation = if truncated_cli_scope {
+        " (the scope note also names only a bounded sample of other excluded files)"
+    } else {
+        ""
+    };
     Some(format!(
-        "check artifact discloses `requested_scope_excluded` source file(s) left out of analysis ({listed}); a baseline from it would cover only part of the repository; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"
+        "check artifact discloses `requested_scope_excluded` source file(s) left out of analysis ({listed}){truncation}; a baseline from it would cover only part of the repository; {WHOLE_REPO_BASELINE_RECOVERY}"
     ))
+}
+
+/// True when a CLI scope note did not list every excluded path (#21853).
+fn cli_requested_scope_detail_is_truncated(detail: &str) -> bool {
+    if detail.ends_with('…') {
+        return true;
+    }
+    let Some((_, listed)) = detail.rsplit_once(": ") else {
+        return false;
+    };
+    listed.split(" and ").last().is_some_and(|tail| {
+        tail.trim().strip_suffix(" more").is_some_and(|digits| {
+            !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+        })
+    })
 }
 
 /// Paths named after the `: ` suffix of a `requested_scope_excluded` detail line.
@@ -276,7 +315,7 @@ fn paths_from_requested_scope_detail(detail: &str) -> Vec<String> {
     let Some((_, listed)) = detail.rsplit_once(": ") else {
         return Vec::new();
     };
-    let listed = listed.trim_end_matches('…').trim_end();
+    let listed = listed.trim_end();
     let mut parts = listed
         .split(", ")
         .map(str::trim)

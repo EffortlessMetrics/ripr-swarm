@@ -60,6 +60,15 @@ fn requested_scope_note(detail: &str) -> Value {
     }])
 }
 
+fn configured_scope_exclusion_note(detail: &str) -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "language_adapter",
+        "bounded_detail": detail,
+        "recovery": {"kind": "retry", "detail": "narrow pattern"},
+    }])
+}
+
 fn from_check(text: &str) -> Result<super::BaselineCreateReport, String> {
     baseline_create_report_from_check_json("check.json", "unix_ms:1", text)
 }
@@ -368,20 +377,41 @@ fn whole_repo_check_refuses_a_scoped_run_that_omits_source_files() -> Result<(),
         from_check(&non_source_only).is_ok_and(|report| super::baseline_entry_count(&report) == 1)
     );
 
-    let many = check_artifact_with_limitations(
+    let truncated_hides_source = check_artifact_with_limitations(
         "complete_with_findings",
         true,
         Some(EMPTY_TREE),
         vec![finding("weakly_exposed", Some("gap:b"), "src/only.rs", 1)],
         requested_scope_note(
-            "8 changed file(s) were outside the requested scope (--path src/only.rs): src/a.rs, src/b.rs, src/c.rs, src/d.rs, src/e.rs, src/f.rs and 2 more",
+            "4 changed file(s) were outside the requested scope (--path src/only.rs): .gitignore, Cargo.toml, README.md and 1 more",
         ),
     );
-    let error = from_check(&many).err().unwrap_or_default();
-    assert!(error.contains("src/a.rs"), "{error}");
-    assert!(error.contains("src/e.rs"), "{error}");
-    assert!(error.contains("and 1 more"), "{error}");
-    assert!(!error.contains("src/f.rs"), "{error}");
+    let error = from_check(&truncated_hides_source)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        error.contains("bounded sample") && error.contains("and N more"),
+        "{error}"
+    );
+
+    let policy_excludes_generated = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding(
+            "weakly_exposed",
+            Some("gap:c"),
+            "src/handwritten.rs",
+            1,
+        )],
+        configured_scope_exclusion_note(
+            "1 changed file(s) were outside the configured `generated_file_patterns` scope: src/generated_values.rs",
+        ),
+    );
+    assert!(
+        from_check(&policy_excludes_generated)
+            .is_ok_and(|report| super::baseline_entry_count(&report) == 1)
+    );
     Ok(())
 }
 
