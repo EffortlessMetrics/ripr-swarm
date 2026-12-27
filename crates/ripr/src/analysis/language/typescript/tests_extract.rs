@@ -2736,13 +2736,13 @@ fn default_member_only_locals(
         return Vec::new();
     }
     let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let mut pairs = Vec::new();
     // `code` keeps the text of strings, whose brackets group nothing. Read
     // once, for the first member the file does not call.
     let unquoted = std::cell::LazyCell::new(|| {
         byte_preserving_code_mask_for_source_type(source, source_type)
             .filter(|unquoted| unquoted.len() == code.len())
     });
-    let mut pairs = Vec::new();
     for import in imports
         .iter()
         .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
