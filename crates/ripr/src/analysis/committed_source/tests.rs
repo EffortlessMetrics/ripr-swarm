@@ -195,6 +195,12 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
     )?;
     let overlay = probe(&repo.0, DEADLINE)?.ok_or("untracked config must produce an overlay")?;
     with_overlay(Some(Arc::new(overlay)), || {
+        assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
+    });
+    git(&repo.0, &["add", "-f", ".cargo/config.toml"])?;
+    git(&repo.0, &["commit", "-q", "-m", "cargo config"])?;
+    let overlay = probe(&repo.0, DEADLINE)?.ok_or("the manifest is still edited")?;
+    with_overlay(Some(Arc::new(overlay)), || {
         assert!(!members.binary_imports_macro(bin, macro_file, "my_macros"));
     });
 
@@ -626,7 +632,12 @@ fn porcelain_parser_records_unrouted_snapshot_inputs() -> Result<(), String> {
     );
     assert_eq!(
         parsed.dirty,
-        vec!["vite.config.ts", "vitest.config.ts", "src/a.ts"]
+        vec![
+            "package.json",
+            "vite.config.ts",
+            "vitest.config.ts",
+            "src/a.ts"
+        ]
     );
     assert_eq!(parsed.ignored_files, vec!["jest.config.js"]);
     assert_eq!(parsed.untracked, Vec::<String>::new());

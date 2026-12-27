@@ -112,7 +112,42 @@ impl CommittedSourceOverlay {
                 || (discoverable_source(path)
                     && (content.is_none() || !self.root.join(path).exists()))
         }) || self.ignored.files.iter().any(|path| cargo_reads(path))
+            || member_glob_meets_a_new_directory(&self.root, |key| self.holds_files_in(key))
     }
+}
+
+/// Whether a `members` glob matches a directory `HEAD` does not hold. Cargo
+/// refuses the whole workspace over one with no manifest, even an empty one,
+/// which Git never reports. An edited root manifest is not asked: it moves the
+/// probe to the copy by itself.
+pub(super) fn member_glob_meets_a_new_directory(
+    root: &Path,
+    at_head: impl Fn(&str) -> bool,
+) -> bool {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok());
+    let members = manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("workspace")?.get("members")?.as_array());
+    members.into_iter().flatten().any(|member| {
+        let pattern = member.as_str().unwrap_or_default();
+        if !pattern.contains(['*', '?', '[']) {
+            return false;
+        }
+        // Only a glob in the last part gets a precise answer.
+        let parent = pattern.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let parent = parent.trim_start_matches("./");
+        let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
+            return true;
+        };
+        entries.flatten().any(|entry| {
+            let key = Path::new(parent).join(entry.file_name());
+            entry.file_name() != ".git"
+                && entry.path().is_dir()
+                && !normalized_key(&key).is_some_and(|key| at_head(&key))
+        })
+    })
 }
 
 fn cargo_reads(path: &str) -> bool {

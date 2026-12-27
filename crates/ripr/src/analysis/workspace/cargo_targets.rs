@@ -844,12 +844,14 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
     use crate::analysis::committed_source::{CargoMetadataRoot, cargo_metadata_root};
     #[cfg(test)]
     METADATA_PROBE_RUNS.with(|runs| runs.set(runs.get() + 1));
-    // A repository toolchain `path` would make rustup run the repository's
-    // own `cargo`; fail closed like any other unavailable metadata.
-    if crate::config::repository_toolchain_path_pin(workspace_root).is_some() {
-        return None;
-    }
     let head = match cargo_metadata_root(workspace_root) {
+        // A repository toolchain `path` would make rustup run the repository's
+        // own `cargo`; fail closed like any other unavailable metadata.
+        CargoMetadataRoot::Worktree
+            if crate::config::repository_toolchain_path_pin(workspace_root).is_some() =>
+        {
+            return None;
+        }
         CargoMetadataRoot::Worktree => None,
         CargoMetadataRoot::Head(head) => Some(head),
         CargoMetadataRoot::Unknown => return None,

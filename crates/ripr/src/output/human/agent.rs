@@ -33,6 +33,7 @@ use super::triage::{self, HumanTriage};
 use crate::app::{CheckDiffProvenance, CheckOutput, FindingDrillIn};
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, NextActionCheckCase, ProbeFamily, RelatedTest};
+use crate::output::gap_vocabulary::existing_tests_not_followed;
 use crate::output::next_action::render_next_action_plain_at_root;
 use crate::output::path::repository_display_path;
 use crate::output::python_repair_card::{
@@ -510,6 +511,15 @@ fn render_unanalyzed_changes(out: &mut String, output: &CheckOutput) -> bool {
     blocks
 }
 
+/// The terminal line for a finding whose existing tests ripr could not follow
+/// ([`existing_tests_not_followed`], #20570), with no value to assert: the
+/// tests may already notice the change, so the agent looks and reports.
+const UNFOLLOWED_TESTS_STOP: &str = "stop=ripr could not follow the existing tests to this change, so it cannot tell whether one already notices it; this is not a gap: read the related tests, report what they check, and add a test only if none checks this change; static advisory, not runtime proof";
+/// The same limit beside a concrete `missing=` value, in `ripr explain`.
+const UNFOLLOWED_TESTS_OPEN: &str = "open=preview-language evidence is advisory, and ripr cannot tell whether an existing test already covers this change; check the related tests for the missing= input first, and add it only if none has it; static advisory, not runtime proof";
+/// The `ripr check` line for that state, which offers no `open=` route.
+const UNFOLLOWED_TESTS_CHECK_STOP: &str = "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; ripr cannot tell whether an existing test already covers this change, so check the related tests for the missing= input before adding a test; static advisory, not runtime proof";
+
 /// A weakly exposed preview finding whose producer recorded both a missing
 /// discriminator and a contributing weak related test. Preview status does
 /// not decide repair availability. Requires the established discriminator,
@@ -586,7 +596,7 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
-    let edge_stop = unresolved_edge_stop(finding);
+    let edge_stop = unresolved_edge_stop(finding).or_else(|| unreported_gap_stop(finding));
     let (terminal, test) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
@@ -616,6 +626,15 @@ pub(super) fn render_finding(
             "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help",
             weak_row,
         )
+    } else if existing_tests_not_followed(finding) {
+        // #20570: ripr did not read the existing tests as too weak, it could
+        // not follow them, so neither "asserts too weakly" nor the co-located
+        // test route is true here. Looking comes first, a new test second.
+        if finding.activation.missing_discriminators.is_empty() {
+            (UNFOLLOWED_TESTS_STOP, finding.headline_related_test())
+        } else {
+            (UNFOLLOWED_TESTS_OPEN, finding.headline_related_test())
+        }
     } else if preview_leaves_test_side_open(finding) {
         // #13277: preview evidence remains advisory. The producer-owned
         // discriminator and related test are shown; this projection does
@@ -1183,6 +1202,11 @@ fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
         )
         && triage::is_preview_limited(finding)
         && !triage::is_static_limited(finding)
+        // #20570: with no `missing=` value, a finding whose existing tests
+        // ripr could not follow is a limit, not a listed gap to write a test
+        // for. It keeps its row, its class count and its `limits=` entry.
+        && !(existing_tests_not_followed(finding)
+            && finding.activation.missing_discriminators.is_empty())
 }
 
 /// How many listed records are gaps the static evidence cannot confirm
@@ -1382,6 +1406,7 @@ fn terminal_line(
             // bounded records above carry the locations.
             match shared_computed_arm_stop(triage.selected, output)
                 .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+                .or_else(|| triage.selected.and_then(unreported_gap_stop))
             {
                 Some(stop) => format!("{stop}\n"),
                 None => UNTRACED_LIMIT_STOP.to_string(),
@@ -1420,6 +1445,17 @@ fn terminal_line(
                 // test-side improvement is waiting. A carded finding keeps its
                 // card route; TypeScript named limitations leave
                 // `static_limit_kind` unset (#7384) and keep this line.
+                None if triage.selected.is_some_and(existing_tests_not_followed) => {
+                    let stop = if triage
+                        .selected
+                        .is_some_and(|finding| finding.activation.missing_discriminators.is_empty())
+                    {
+                        UNFOLLOWED_TESTS_STOP
+                    } else {
+                        UNFOLLOWED_TESTS_CHECK_STOP
+                    };
+                    format!("{stop}\n")
+                }
                 None => match triage
                     .selected
                     .filter(|finding| {
@@ -1857,6 +1893,25 @@ fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))
     ))
+}
+
+/// The agent `stop=` line for a current finding the producer did not report as
+/// a gap (`gap_evidence_unresolved`) because it could not follow an existing
+/// test's check: the producer's own step, which names the assertion to check
+/// first (#20570).
+fn unreported_gap_stop(finding: &Finding) -> Option<String> {
+    let withheld = finding.is_candidate_actionable()
+        && finding.class != ExposureClass::Exposed
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved);
+    let step = withheld.then(|| crate::output::next_step::reconcile_next_step(finding))?;
+    (!step.trim().is_empty()).then(|| {
+        format!(
+            "stop={}; static advisory, not runtime proof",
+            field(step.trim_end_matches('.'))
+        )
+    })
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is

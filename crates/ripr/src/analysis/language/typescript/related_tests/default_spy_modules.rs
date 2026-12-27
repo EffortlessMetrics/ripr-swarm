@@ -173,7 +173,7 @@ impl ReExportIndex {
 /// `workspace_root` scopes the committed-input read of `package.json`; a
 /// directory above the workspace is its own root.
 fn default_runner_directory(workspace_root: &Path, dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
         return false;
     };
     for entry in entries {

@@ -243,6 +243,22 @@ impl CommittedSourceOverlay {
         }
     }
 
+    /// Whether `HEAD` holds a file below the directory `key`; true when git
+    /// cannot answer.
+    fn holds_files_in(&self, key: &str) -> bool {
+        self.head_regular_files
+            .get_or_init(|| regular_files_at_head(&self.root))
+            .as_ref()
+            .is_none_or(|files| files.iter().any(|file| is_below(file, key)))
+    }
+
+    /// Whether a committed file below `key` differs or is gone on disk.
+    fn restores_files_in(&self, key: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(file, content)| content.is_some() && is_below(file, key))
+    }
+
     fn serves(&self, root: &Path) -> bool {
         root == self.root
             || self.canonical_root.as_deref() == Some(root)
@@ -307,6 +323,11 @@ impl CommittedSourceOverlay {
             Some(None) => CommittedSourceRead::AbsentAtHead,
         }
     }
+}
+
+fn is_below(file: &str, directory: &str) -> bool {
+    file.strip_prefix(directory)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// `path` from the working directory, resolved without following links.
@@ -427,7 +448,7 @@ pub(crate) struct SnapshotEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EntryKind {
+pub(crate) enum EntryKind {
     File,
     Directory,
     Symlink,
@@ -459,20 +480,25 @@ impl SnapshotEntry {
 
     fn on_disk(entry: std::io::Result<std::fs::DirEntry>) -> std::io::Result<Self> {
         let entry = entry?;
-        let kind = entry.file_type()?;
         Ok(Self {
             name: entry.file_name(),
             path: entry.path(),
-            kind: if kind.is_symlink() {
-                EntryKind::Symlink
-            } else if kind.is_dir() {
-                EntryKind::Directory
-            } else if kind.is_file() {
-                EntryKind::File
-            } else {
-                EntryKind::Other
-            },
+            kind: entry.file_type()?.into(),
         })
+    }
+}
+
+impl From<std::fs::FileType> for EntryKind {
+    fn from(kind: std::fs::FileType) -> Self {
+        if kind.is_symlink() {
+            EntryKind::Symlink
+        } else if kind.is_dir() {
+            EntryKind::Directory
+        } else if kind.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Other
+        }
     }
 }
 
@@ -820,16 +846,30 @@ pub(crate) fn is_dir_at(path: &Path) -> bool {
     match file_presence_at(path) {
         Some(true) => false,
         _ if path.is_dir() => !directory_absent_at_head(path),
-        _ => lookup_joined(path, |found| {
-            found.is_some_and(|(overlay, key)| {
-                overlay.entries.iter().any(|(file, content)| {
-                    content.is_some()
-                        && file
-                            .strip_prefix(key)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                })
-            })
-        }),
+        _ => restored_directory(path),
+    }
+}
+
+/// Whether committed files put a directory at a joined `path`, whatever the
+/// disk has there.
+fn restored_directory(path: &Path) -> bool {
+    lookup_joined(path, |found| {
+        found.is_some_and(|(overlay, key)| overlay.restores_files_in(key))
+    })
+}
+
+/// What a joined `path` is at the analysed snapshot, as
+/// [`std::fs::symlink_metadata`] would say in a clean checkout.
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) fn entry_kind_at(path: &Path) -> std::io::Result<EntryKind> {
+    if file_presence_at(path) == Some(true) {
+        Ok(EntryKind::File)
+    } else if restored_directory(path) {
+        Ok(EntryKind::Directory)
+    } else if absent_at_head(path) || directory_absent_at_head(path) {
+        Err(std::io::ErrorKind::NotFound.into())
+    } else {
+        std::fs::symlink_metadata(path).map(|metadata| metadata.file_type().into())
     }
 }
 
@@ -846,10 +886,7 @@ pub(crate) fn directory_absent_at_head(path: &Path) -> bool {
         let Some((overlay, key)) = found else {
             return false;
         };
-        let inside = |file: &str| {
-            file.strip_prefix(key)
-                .is_some_and(|rest| rest.starts_with('/'))
-        };
+        let inside = |file: &str| is_below(file, key);
         // Only a directory with something uncommitted in it can be new.
         let suspect = overlay.ignored.contains(key)
             || overlay.ignored.contains(&format!("{key}/_"))
@@ -864,12 +901,7 @@ pub(crate) fn directory_absent_at_head(path: &Path) -> bool {
                 .entries
                 .iter()
                 .any(|(file, content)| content.is_none() && inside(file));
-        suspect
-            && overlay
-                .head_regular_files
-                .get_or_init(|| regular_files_at_head(&overlay.root))
-                .as_ref()
-                .is_some_and(|files| !files.iter().any(|file| inside(file)))
+        suspect && !overlay.holds_files_in(key)
     })
 }
 
@@ -1039,12 +1071,21 @@ pub(crate) fn probe(
     args.extend(parent_specs.iter().map(String::as_str));
     let status = git_bytes(root, &args, deadline)?;
     let records = parse_porcelain_z(&status)?;
+    // Git reports a new manifest, but not the bare directory that stops Cargo.
+    let unreported_member = || {
+        head_cargo_root::member_glob_meets_a_new_directory(root, |key| {
+            root.join(key).join("Cargo.toml").is_file()
+                || regular_files_at_head(root)
+                    .is_none_or(|files| files.iter().any(|file| is_below(file, key)))
+        })
+    };
     if records.dirty.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
         && records.nested_repositories.is_empty()
         && records.unread_names.is_empty()
+        && !unreported_member()
     {
         return Ok(None);
     }
@@ -1108,6 +1149,7 @@ pub(crate) fn probe(
         && ignored.links.is_empty()
         && snapshot_inputs.is_empty()
         && !parent_snapshot_config_changed
+        && !unreported_member()
     {
         return Ok(None);
     }
