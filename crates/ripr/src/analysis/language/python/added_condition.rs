@@ -240,6 +240,7 @@ fn added_body_changes_the_rest(owner: &PythonOwner, source: &str, header_index: 
     ];
     let all: Vec<&str> = source.lines().collect();
     let indent = |line: &str| line.len() - line.trim_start().len();
+    let runs = |line: &str| !matches!(line.trim_start().chars().next(), None | Some('#'));
     let Some(header) = all.get(header_index) else {
         return true;
     };
@@ -247,7 +248,7 @@ fn added_body_changes_the_rest(owner: &PythonOwner, source: &str, header_index: 
         .iter()
         .enumerate()
         .skip(header_index + 1)
-        .find(|(_, line)| !line.trim().is_empty() && indent(line) <= indent(header))
+        .find(|(_, line)| runs(line) && indent(line) <= indent(header))
         .map_or(all.len(), |(index, _)| index);
     let body = header_index + 1..body_end;
     let owner_lines = owner.start_line.saturating_sub(1)..owner.end_line.min(all.len());
@@ -258,25 +259,57 @@ fn added_body_changes_the_rest(owner: &PythonOwner, source: &str, header_index: 
             .any(|parameter| parameter.name == name)
     };
     for line in all.get(body.clone()).unwrap_or(&[]) {
-        if line.contains(":=") || REFUSED.iter().any(|word| mentions(line, word) > 0) {
+        if !runs(line) {
+            continue;
+        }
+        // A `;` holds a second statement, and `name: type` alone makes the
+        // name local. Neither is read further.
+        let annotation_only = !line.contains('=')
+            && line.split_once(':').is_some_and(|(name, kind)| {
+                let name = name.trim();
+                !kind.trim().is_empty()
+                    && name != "else"
+                    && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            });
+        if line.contains(":=")
+            || line.contains(';')
+            || annotation_only
+            || REFUSED.iter().any(|word| mentions(line, word) > 0)
+        {
             return true;
         }
-        // The targets of an assignment: the text before a `=` that is no
-        // part of a comparison.
+        // The targets of an assignment: the text before the last `=` that is
+        // no part of a comparison and stands outside every bracket (a call
+        // keyword and a default are inside one).
         let bytes = line.as_bytes();
-        let Some(at) = (0..bytes.len()).find(|&at| {
-            bytes[at] == b'='
-                && bytes.get(at + 1) != Some(&b'=')
-                && !matches!(
-                    at.checked_sub(1).map(|before| bytes[before]),
-                    Some(b'=' | b'!' | b'<' | b'>')
-                )
-        }) else {
+        let mut depth = 0usize;
+        let mut last = None;
+        for (at, byte) in bytes.iter().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'=' if depth == 0 && bytes.get(at + 1) != Some(&b'=') => {
+                    let before = |back: usize| at.checked_sub(back).map(|index| bytes[index]);
+                    let shift = matches!(
+                        (before(2), before(1)),
+                        (Some(b'<'), Some(b'<')) | (Some(b'>'), Some(b'>'))
+                    );
+                    if shift || !matches!(before(1), Some(b'=' | b'!' | b'<' | b'>')) {
+                        last = Some(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(at) = last else {
             continue;
         };
-        let targets = line[..at].trim_end_matches(|ch: char| "+-*/%&|^@<>".contains(ch));
+        let targets = &line[..at];
         for target in targets.split([',', '=']) {
-            let name = target.trim().trim_matches(['(', ')', '[', ']', '*', ' ']);
+            let name = target
+                .trim_end_matches(|ch: char| "+-*/%&|^@<>".contains(ch))
+                .trim()
+                .trim_matches(['(', ')', '[', ']', '*', ' ']);
             let plain =
                 !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
             if !plain {

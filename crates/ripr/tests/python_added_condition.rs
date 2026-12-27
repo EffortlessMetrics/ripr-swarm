@@ -258,6 +258,11 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
         "        yield -1\n",
         "        sum = limit\n",
         "        import math\n",
+        "        kept = sum = limit\n",
+        "        kept = 1; sum = limit\n",
+        "        sum >>= limit\n",
+        "        sum: int\n",
+        "        print(limit)\n    # a note at the header's indent\n        sum = limit\n",
     ] {
         let new =
             format!("def f(values, limit=0):\n    if limit > 2:\n{body}    return sum(values)\n");
@@ -266,6 +271,19 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
             return Err(format!(
                 "the body changes the whole function ({body:?}): {class}"
             ));
+        }
+    }
+    // A comparison, a call keyword and an `else:` bind nothing.
+    for body in [
+        "        print(limit == 3, end=\"\")\n",
+        "        kept = limit <= 3\n",
+        "        if limit > 3:\n            print(limit)\n        else:\n            print(values)\n",
+    ] {
+        let new =
+            format!("def f(values, limit=0):\n    if limit > 2:\n{body}    return sum(values)\n");
+        let class = header_class(OLD, &new, DIRECT)?;
+        if class == "exposed" {
+            return Err(format!("no input makes the condition true ({body:?})"));
         }
     }
     // Prose in a docstring is no import statement.
