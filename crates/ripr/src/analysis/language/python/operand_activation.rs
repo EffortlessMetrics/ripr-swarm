@@ -26,6 +26,9 @@
 //! operand it cannot evaluate, a parameter the body may rebind, a call no
 //! row binds, or no call at all, leaves the verdict to the other rules.
 
+#[cfg(test)]
+mod bool_reading_tests;
+
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
@@ -685,62 +688,4 @@ fn truth(
         .collect::<Vec<_>>()
         .join(" ");
     operand_truth(&text, row, owner, constants)
-}
-
-#[cfg(test)]
-mod bool_reading_tests {
-    use super::bool_is_builtin;
-
-    #[test]
-    fn a_bool_that_is_only_read_or_annotates_is_the_builtin() {
-        for source in [
-            "def f(x) -> bool:\n    return bool(x)\n",
-            "def f(\n    x: bool = False,\n    *,\n    y: list[bool],\n) -> None:\n    pass\n",
-            "async def f(x: int) -> dict[str, bool]:\n    return not bool(x)\n",
-            "def f(x: \"bool | None\" = None) -> \"bool\":\n    return x\n",
-            "class K:\n    flag: bool\n    kind: type = bool\n    self.other: bool = bool(1)\n",
-            "def f(x):\n    \"\"\"Say so.\n\n    Returns:\n        bool: True if x == 1.\n    \"\"\"\n",
-            "from typing import Any  # bool: see below\n",
-            "def f(x, kind=bool):\n    return isinstance(x, (bool, int))\n",
-            "KINDS = (bool, int)\nNAMES: dict = {bool: \"b\"}\n",
-            "x = 1; y: bool = True\n",
-            "msg = f\"cannot convert to bool: {x!r}\"\n",
-        ] {
-            assert!(bool_is_builtin(source), "{source}");
-        }
-    }
-
-    #[test]
-    fn a_bool_that_may_be_rebound_is_not() {
-        for source in [
-            "bool = str\n",
-            "bool: type = str\n",
-            "flag = bool = str\n",
-            "flag, bool = 1, str\n",
-            "(\n    flag,\n    bool,\n) = 1, str\n",
-            "def f(bool):\n    pass\n",
-            "def f(x, bool: type = str):\n    pass\n",
-            "def f(x=lambda bool: 1):\n    pass\n",
-            "def f(x: (bool := str)) -> bool:\n    return x\n",
-            "def f() -> bool: bool = 1\n",
-            "def bool(x) -> bool:\n    return x\n",
-            "class bool:\n    pass\n",
-            "for (flag, bool) in pairs():\n    pass\n",
-            "with opened((1, 2)) as (flag, bool):\n    pass\n",
-            "if x: from copy import copy as bool\n",
-            "from tools import *\n",
-            "from tools import bool\n",
-            "match x:\n    case [bool]:\n        pass\n",
-            "match x:\n    case Flag(bool):\n        pass\n",
-            "globals()[\"bool\"] = str\n",
-            "globals().update(bool=str)\n",
-            "setattr(builtins, \"bool\", str)\n",
-            "builtins.bool = str\n",
-            "msg = f\"{(bool := 1)}\"\n",
-            "exec(\"bool = str\")\n",
-            "def f(:\n",
-        ] {
-            assert!(!bool_is_builtin(source), "{source}");
-        }
-    }
 }
