@@ -24,6 +24,10 @@ on:
         description: "Raw-byte SHA-256 of ripr-server-manifest-v<version>.json in that run"
         required: true
         type: string
+      rc_tag:
+        description: "The exact release candidate this VSIX is tried on, for example v0.11.0-rc.1"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -41,6 +45,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       SERVER_RUN_ID: ${{ inputs.server_run_id }}
       MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      RC_TAG: ${{ inputs.rc_tag }}
     steps:
       - name: Require exact inputs at the dispatched commit
         env:
@@ -53,6 +58,9 @@ jobs:
             || { echo "::error::source_sha must be 40 lowercase hex and manifest_sha256 64 lowercase hex"; exit 1; }
           [[ "$SERVER_RUN_ID" =~ ^[1-9][0-9]*$ ]] \
             || { echo "::error::server_run_id must be a run number"; exit 1; }
+          # The authorization packet refuses rc.0 as well.
+          [[ "$RC_TAG" =~ ^v[0-9.]+-rc\.[1-9][0-9]*$ && "${RC_TAG%-rc.*}" = "v${RAW_VERSION#v}" ]] \
+            || { echo "::error::rc_tag must be this version's release candidate such as v0.11.0-rc.1 (got $RC_TAG)"; exit 1; }
           [ "$RUN_SHA" = "$SOURCE_SHA" ] \
             || { echo "::error::dispatched at $RUN_SHA but source_sha is $SOURCE_SHA"; exit 1; }
 
@@ -98,17 +106,33 @@ jobs:
             --manifest "server/ripr-server-manifest-v${version}.json" \
             --manifest-sha256 "$MANIFEST_SHA256"
 
-      - name: Compile and package the VSIX
-        # `npm run package` applies the same inventory bounds and license-notice
-        # checks as CI.
-        working-directory: editors/vscode
+      - name: Write the release catalog
+        # One VSIX serves both releases: the catalog names the stable release
+        # first and this exact release candidate as the only fallback
+        # (ripr#1639). The command refuses a tag of another version.
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts
-          npm run compile
-          npm run package
+          version="${RAW_VERSION#v}"
+          cargo xtask release-distribution-catalog \
+            --product-version "$version" \
+            --channel stable \
+            --stable-tag "v${version}" \
+            --rc-tag "$RC_TAG" \
+            --repository "$GITHUB_REPOSITORY" \
+            --manifest "server/ripr-server-manifest-v${version}.json" \
+            --out server/distribution.json
+
+      - name: Compile and package the VSIX
+        # `vscode-package` admits the catalog with the extension's own parser
+        # and applies the same inventory and license-notice checks as CI.
+        run: |
+          set -euo pipefail
+          npm --prefix editors/vscode ci --ignore-scripts
+          cargo xtask vscode-package --catalog server/distribution.json
 
       - name: Verify the VSIX and record its digest
+        # The summary reads both releases from the VSIX, so a mistyped rc_tag
+        # shows before publication.
         working-directory: editors/vscode
         run: |
           set -euo pipefail
@@ -119,6 +143,10 @@ jobs:
           unzip -p "$vsix" extension/out/src/serverDescriptor.js > "$RUNNER_TEMP/serverDescriptor.js"
           grep -Fq "$MANIFEST_SHA256" "$RUNNER_TEMP/serverDescriptor.js" \
             || { echo "::error::VSIX does not embed the receipted manifest digest"; exit 1; }
+          unzip -p "$vsix" extension/distribution.json > "$RUNNER_TEMP/distribution.json"
+          cmp "$RUNNER_TEMP/distribution.json" ../../server/distribution.json \
+            || { echo "::error::VSIX does not carry the catalog written for this release"; exit 1; }
+          jq -r '"Looks for its server on \(.releaseTag), then \(.fallbackPlacements[].releaseTag)"' "$RUNNER_TEMP/distribution.json" >> "$GITHUB_STEP_SUMMARY"
           echo "VSIX sha256 $(sha256sum "$vsix" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain the VSIX for the release transaction

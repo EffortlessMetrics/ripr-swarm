@@ -24,7 +24,7 @@ Start here:
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

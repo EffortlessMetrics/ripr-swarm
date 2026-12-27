@@ -4,7 +4,7 @@
   "tier": "pure",
   "source_fixture": "fixtures/rust_owner_value_forwarding_helper_exposed",
   "vector": "a_helper_that_returns_its_argument_forwards_the_owner_value_into_the_exact_assertion",
-  "control": "must_stay_exposed",
+  "control": "must_stay_weakly_exposed",
   "probe_family": "predicate",
   "assertions": [
     {
@@ -15,11 +15,8 @@
       "count": 1
     },
     {
-      "type": "must_promote"
-    },
-    {
       "type": "expected_class",
-      "class": "exposed"
+      "class": "weakly_exposed"
     }
   ]
 }

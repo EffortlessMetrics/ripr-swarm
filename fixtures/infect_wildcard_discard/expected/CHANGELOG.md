@@ -159,6 +159,8 @@ Updated:
 ## Pending
 
 Reason:
+RIPR-SPEC-0096: add non-canonical whitespace wildcard-discard production fixture coverage for #1568
+
 RIPR-SPEC-0151: rebless check JSON for the additive source_currentness field; classifications, stages, confidence, counts, and recorded coordinates remain unchanged.
 
 Command:
@@ -640,6 +642,18 @@ Updated:
 ## Pending — infect_wildcard_discard (39)
 
 Reason:
+RIPR-SPEC-0096: public #1664 two-discard fixture input under the composed parser-shape probe families; both discard lines read static_unknown, never exposed
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — infect_wildcard_discard (40)
+
+Reason:
 RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
 
 Command:
@@ -662,7 +676,32 @@ Updated:
 ## Pending — infect_wildcard_discard (41)
 
 Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+- `expected/human.txt`
+
+## Pending — infect_wildcard_discard (42)
+
+Reason:
 RIPR-SPEC-0096: wildcard-discard let call reads infection_unknown
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — infect_wildcard_discard (43)
+
+Reason:
+RIPR-SPEC-0001: history-sync join; both wildcard-discard spellings in the joined input read as infection_unknown call deletions
 
 Command:
 `cargo xtask goldens bless infect_wildcard_discard --reason "..."`

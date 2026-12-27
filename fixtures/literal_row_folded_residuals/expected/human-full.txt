@@ -35,7 +35,7 @@ Evidence
   - infection yes: Detected related test input at the changed boundary
   - propagation yes: Changed behavior appears to influence returned value: qty >= 10
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing
+  - discriminator weak: Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)
   - local flow reaches returned value: qty >= 10 (line 2)
   - related test tests/folded.rs:13 a_folded_name_in_a_sum uses weak exact value oracle: assert_eq!(a + 0, e); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/folded.rs:29 a_folded_name_in_a_tuple uses weak exact value oracle: assert_eq!((a, 1), (e, 1)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
@@ -54,7 +54,7 @@ Evidence
   - source values (showing 8 of 51 read from related tests; --format json keeps a ranked 32)
 
 Weakness
-  - Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing
+  - No strong discriminator was detected
 
 Next step
   Add boundary tests for below, equal, and above the changed threshold with exact assertions

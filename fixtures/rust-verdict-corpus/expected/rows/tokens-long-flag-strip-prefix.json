@@ -12,12 +12,9 @@
   "followed_retarget": false,
   "changed_since_labeling": true,
   "observed_classifications": [
-    "exposed",
-    "infection_unknown"
+    "exposed"
   ],
-  "stop_reasons": [
-    "infection_evidence_unknown"
-  ],
+  "stop_reasons": [],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 2,

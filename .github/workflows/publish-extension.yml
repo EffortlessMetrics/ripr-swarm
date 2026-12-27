@@ -100,6 +100,11 @@ jobs:
       RAW_VERSION: ${{ github.event.inputs.version }}
       MANIFEST_SHA256: ${{ github.event.inputs.manifest_sha256 }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.inputs.source_sha }}
+          persist-credentials: false
+
       - name: Fetch the server manifest
         run: |
           version="${RAW_VERSION#v}"
@@ -116,36 +121,28 @@ jobs:
           echo "::error::server manifest was not available: $url"
           exit 1
 
-      - name: Verify the manifest against the receipted digest
-        run: |
-          version="${RAW_VERSION#v}"
-          generation="${version%%[-+]*}"
-          file="server/ripr-server-manifest-v${generation}.json"
-          actual="$(sha256sum "$file" | cut -d' ' -f1)"
-          [ "$actual" = "$MANIFEST_SHA256" ] \
-            || { echo "::error::manifest SHA-256 $actual does not match the receipted $MANIFEST_SHA256"; exit 1; }
-          jq -e --arg v "$generation" '.version == $v and (.assets | length) > 0' "$file" >/dev/null
-
       - name: Verify every archive the manifest names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.inputs.source_sha }}
         run: |
           set -euo pipefail
+          python3 -B .github/scripts/test_extension_release_assets.py
           version="${RAW_VERSION#v}"
           generation="${version%%[-+]*}"
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}"
-          jq -r '.assets | to_entries[] | [.key, .value.url, .value.sha256] | @tsv' \
-            "server/ripr-server-manifest-v${generation}.json" \
-            | while IFS=$'\t' read -r target url sha; do
-                case "$url" in
-                  *..*) echo "::error::asset $target url $url contains '..'"; exit 1 ;;
-                  "$base"/*) ;;
-                  *) echo "::error::asset $target url $url is outside $base"; exit 1 ;;
-                esac
-                curl -fsSL -o server/asset "$url"
-                got="$(sha256sum server/asset | cut -d' ' -f1)"
-                [ "$got" = "$sha" ] \
-                  || { echo "::error::asset $target digest $got does not match manifest $sha"; exit 1; }
-                echo "verified $target"
-              done
+          tag="v${version}"
+          file="server/ripr-server-manifest-v${generation}.json"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > server/inventory.json
+          admit=(python3 .github/scripts/extension_release_assets.py --manifest "$file"
+            --digest "$MANIFEST_SHA256" --version "$version" --repository "$GITHUB_REPOSITORY"
+            --commit "$SOURCE_SHA" --tree "$(git rev-parse 'HEAD^{tree}')" --inventory server/inventory.json)
+          "${admit[@]}" > server/subjects
+          mkdir server/archives
+          while IFS= read -r subject; do
+            curl -fsSL -o "server/archives/$subject" "$base/$subject"
+          done < server/subjects
+          "${admit[@]}" --archives server/archives
 
   package:
     # Admits the VSIX the release transaction published. Nothing is built here:
@@ -193,6 +190,11 @@ jobs:
           jq -e --arg v "$version" '.version == $v' editors/vscode/package.json >/dev/null \
             || { echo "::error::package.json version does not equal $version"; exit 1; }
           cargo xtask vscode-verify-vsix -- "dist/ripr-${version}.vsix"
+          unzip -p "dist/ripr-${version}.vsix" extension/distribution.json > distribution.json
+          jq -e --arg tag "v${version}" --arg digest "$MANIFEST_SHA256" \
+            '.channel == "stable" and .releaseTag == $tag and .manifestSha256 == $digest' \
+            distribution.json >/dev/null \
+            || { echo "::error::the published VSIX does not look for its server on v$version"; exit 1; }
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

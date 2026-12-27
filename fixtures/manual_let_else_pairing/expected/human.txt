@@ -58,10 +58,10 @@ Hidden:
     - ./src/eval.rs:143 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: same as above
     - ./src/eval.rs (old line 145) (unknown: propagation unclear, base-side); kind: return_value; reason: same as above
     - ./src/eval.rs (old line 144) (unknown: static analysis limited, base-side); kind: unclear; reason: No strong assertion was detected
-    - ./src/eval.rs:144 (unknown: infection unclear, lower-priority candidate); kind: predicate; reason: No detected boundary input for the changed predicate
-    - ./src/eval.rs:145 (unknown: infection unclear, lower-priority candidate); kind: predicate; reason: same as above
-    - ./src/eval.rs:145 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
-    - ./src/eval.rs:147 (unknown: infection unclear, lower-priority candidate); kind: predicate; reason: No detected boundary input for the changed predicate
+    - ./src/eval.rs:144 (unknown: infection unclear, lower-priority candidate); kind: predicate; reason: Changed boundary input is unresolved: boundary operand `cmp.major` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the…
+    - ./src/eval.rs:145 (unknown: infection unclear, lower-priority candidate); kind: predicate; reason: Changed boundary input is unresolved: boundary operands `ver.minor` and `minor` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which…
+    - ./src/eval.rs:145 (unknown: infection unclear, lower-priority candidate); kind: return_value; reason: same as above
+    - ./src/eval.rs:147 (unknown: infection unclear, lower-priority candidate); kind: predicate; reason: same as above
     - ./src/eval.rs:147 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
     - ./src/eval.rs (old line 152) (unknown: propagation unclear, base-side); kind: match_arm; reason: same as above
     - ./src/impls.rs:69 (unknown: infection unclear, lower-priority candidate); kind: return_value; reason: No reachable tests were found, so infection cannot be established

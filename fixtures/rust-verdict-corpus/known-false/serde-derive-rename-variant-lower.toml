@@ -1,0 +1,4 @@
+case = "serde-derive-rename-variant-lower"
+issue = 17712
+accepted_growth = 17712
+reason = "serde-derive-rename-variant-lower is a known false actionable on the composed history-sync tree: after #16197 the assertion in the rename table test is credited, because serde's macro expansion cannot rebind `assert_eq!` there. The imported #12010 identity gate then finds no route for an inherent method whose receiver is a loop variable, so it holds the finding at weakly_exposed (gap) although the test compares every rule. Before #16197 the blanket assertion refusal hid this as limited, and swarm main credits it. Reading the receiver's identity is #17712."

@@ -15,13 +15,13 @@ Start here:
   Why weak: test reach to this change is not established
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Wrapper::get:predicate_boundary:predicate:self.inner.get==10
   Changed behavior: self.inner.get() > 10
-  Missing check: No detected boundary input for the changed predicate
+  Missing check (1 of 2): No detected boundary input for the changed predicate
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step: The indexed related tests do not establish a call to the changed owner, and no test
     input that exercises the changed condition was detected. Inspect existing tests, doctests and
     examples for a call whose input makes that condition both true and false before changing
     assertions; add a test only if that inspection finds none
-  Evidence: reach weak · infection weak · propagation yes · observation yes · assertion not established
+  Evidence: reach weak · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: No test is seen calling get; tests share only its file or a name token: other_test
     - infection weak: Tests have literals [5, 9], but no detected value matches changed boundary [10]

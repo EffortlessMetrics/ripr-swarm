@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Verdict corpus: two Rust rows now reach the verdict their runtime truth supports, so their stale missed-credit acceptances were removed and their expected rows re-blessed. `cell-0005-wrapper-field-binding` (a wrapper's field binding, whose two mutants both fail the test) and `hex-from-hex-odd-variant` (an exact `assert_eq!` on an error variant) move from `limited` to `credited` (#12010).

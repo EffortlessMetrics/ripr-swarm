@@ -33,3 +33,40 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_closure_operand_custom_default (4)
+
+Reason:
+RIPR-SPEC-0411: history-sync join (#16016); the import's #12010 sink-identity refusal reads a closure-projected field assertion as identity_unresolved, an under-credit against main's #16551 expectation tracked for repair after the join
+
+Command:
+`cargo xtask goldens bless rust_field_construction_closure_operand_custom_default --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_field_construction_closure_operand_custom_default (5)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_closure_operand_custom_default --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_field_construction_closure_operand_custom_default (6)
+
+Reason:
+RIPR-SPEC-0225: the composed record-field credit route resolves the closure-projected field read through the test-local alias default; both rows read exposed as on main (#17109, #17352)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_closure_operand_custom_default --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

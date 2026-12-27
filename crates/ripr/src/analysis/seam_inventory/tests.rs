@@ -296,6 +296,68 @@ fn index_from_files(files: &[(PathBuf, &str)]) -> Result<RustIndex, String> {
     Ok(index)
 }
 
+#[test]
+fn shared_line_shapes_keep_exact_owners_in_full_and_bounded_inventory() -> Result<(), String> {
+    let path = PathBuf::from("src/lib.rs");
+    for (source, line) in [
+        (
+            include_str!("../../../tests/data/repo-shared-line/opening.rs"),
+            1,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/closing.rs"),
+            2,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/production-before-test.rs"),
+            1,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/production-after-test.rs"),
+            1,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/nested-helper.rs"),
+            1,
+        ),
+    ] {
+        for boundary in [9, 10] {
+            let source = source.replace("n > 10", &format!("n > {boundary}"));
+            let index = index_from_files(&[(path.clone(), &source)])?;
+            let full = inventory_seams_from_index_checked(std::slice::from_ref(&path), &index)?;
+            let bounded =
+                inventory_seams_from_index_bounded(std::slice::from_ref(&path), &index, Some(20))?;
+            assert_eq!(full, bounded.seams);
+            assert_eq!(
+                full.len(),
+                1,
+                "test-only shape or missing production: {source}"
+            );
+            let seam = &full[0];
+            assert_eq!(seam.owner(), "src/lib.rs::price");
+            assert_eq!(seam.expression(), format!("n > {boundary}"));
+            assert_eq!(seam.display_line(), line);
+            assert_eq!(
+                seam.byte_offset(),
+                source
+                    .find(&format!("n > {boundary}"))
+                    .ok_or("missing source predicate")?
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_line_field_admission_uses_the_exact_impl_owner() -> Result<(), String> {
+    let source = include_str!("../../../tests/data/repo-shared-line/field.rs");
+    assert_eq!(
+        written_field_seam_files(&[("src/counter.rs", source)])?,
+        vec!["src/counter.rs"]
+    );
+    Ok(())
+}
+
 /// #7203: the production inventory's seam IDs must not move when the
 /// identical committed tree is checked out with CRLF working-tree
 /// line endings instead of LF.
@@ -1327,7 +1389,23 @@ fn written_field_seam_files(files: &[(&str, &str)]) -> Result<Vec<String>, Strin
         index.extend_tests(adapter.summarize_file(path, source)?.tests.iter().cloned());
     }
     let paths: Vec<PathBuf> = owned.iter().map(|(path, _)| path.clone()).collect();
-    Ok(inventory_seams_from_index(&paths, &index)
+    let full = inventory_seams_from_index(&paths, &index);
+    let bounded = inventory_seams_from_index_bounded(&paths, &index, None)?;
+    let mut streamed = Vec::new();
+    visit_inventory_seams(&paths, &index, |seam| {
+        streamed.push(seam);
+        Ok(())
+    })?;
+    let keys = |seams: &[RepoSeam]| -> std::collections::BTreeSet<_> {
+        seams.iter().map(SeamSortKey::of).collect()
+    };
+    assert_eq!(keys(&full), keys(&bounded.seams), "bounded field admission");
+    assert_eq!(
+        keys(&full),
+        keys(&streamed),
+        "compact-prefill visitor field admission"
+    );
+    Ok(full
         .iter()
         .filter(|seam| seam.expression().starts_with("self."))
         .map(|seam| seam.file().display().to_string().replace('\\', "/"))
@@ -2101,7 +2179,7 @@ fn unique_suffix() -> String {
     format!("{}-{:x}", std::process::id(), nanos)
 }
 
-fn make_tempdir(label: &str) -> Result<PathBuf, String> {
+pub(super) fn make_tempdir(label: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("ripr-inv-{label}-{}", unique_suffix()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
@@ -2135,7 +2213,7 @@ fn identity_read_ignores_a_config_link_that_leaves_the_root() -> Result<(), Stri
     Ok(())
 }
 
-fn write_file(path: &Path, content: &str) -> Result<(), String> {
+pub(super) fn write_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
@@ -2395,19 +2473,21 @@ fn effective_snapshot_policy_invalidates_full_caches() -> Result<(), String> {
         write_file(
             &root.join("src/lib.rs"),
             r#"
-pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
+pub fn discount(amount: i32, threshold: i32) -> i32 { amount - threshold }
 #[cfg(test)] mod tests {
     use super::discount;
     #[test] fn snapshots_discount() { insta::assert_snapshot!(discount(12, 10)); }
 }
 "#,
         )?;
+        // A single numeric return keeps this policy control independent
+        // of comparison-boundary pairing. Require that one seam throughout.
         // The committed expected file is what lets the file-backed
         // snapshot discriminate at all (#12189); this test varies only
         // the configured strength.
         write_file(
             &root.join("src/snapshots/krate__tests__snapshots_discount.snap"),
-            "---\nsource: src/lib.rs\nexpression: discount(12, 10)\n---\ntrue\n",
+            "---\nsource: src/lib.rs\nexpression: discount(12, 10)\n---\n2\n",
         )?;
         let medium = if loaded {
             write_file(
@@ -2428,8 +2508,8 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
          -> Result<(), String> {
             assert_eq!(
                 seams.len(),
-                2,
-                "snapshot fixture must retain exactly two seams"
+                1,
+                "snapshot fixture must retain exactly its return-value seam"
             );
             let returned = seams
                 .iter()
@@ -2455,9 +2535,9 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             assert_eq!(
                 (strong, weak_count),
                 if class == SeamGripClass::StronglyGripped {
-                    (1, 1)
+                    (1, 0)
                 } else {
-                    (0, 2)
+                    (0, 1)
                 }
             );
             Ok(())
@@ -2469,9 +2549,9 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             SeamGripClass::StronglyGripped,
         )?;
         let counts = inventory_seam_grip_class_counts_at_with_config(&root, &medium)?;
-        assert_eq!(counts.analyzed_seams(), 2);
+        assert_eq!(counts.analyzed_seams(), 1);
         assert_eq!(counts.count_for(SeamGripClass::StronglyGripped), 1);
-        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 1);
+        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 0);
         let unchanged = inventory_classified_seams_report_at_with_config(&root, &medium)?;
         assert_eq!(
             serde_json::to_value(&cold.classified).map_err(|e| e.to_string())?,
@@ -2490,9 +2570,9 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             serde_json::to_value(&fresh).map_err(|e| e.to_string())?
         );
         let counts = inventory_seam_grip_class_counts_at_with_config(&root, &weak)?;
-        assert_eq!(counts.analyzed_seams(), 2);
+        assert_eq!(counts.analyzed_seams(), 1);
         assert_eq!(counts.count_for(SeamGripClass::StronglyGripped), 0);
-        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 2);
+        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 1);
         let reverse = inventory_classified_seams_report_at_with_config(&root, &medium)?;
         check(
             &reverse.classified,

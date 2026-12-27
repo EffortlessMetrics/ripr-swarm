@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches constructed field: index: idx + 2
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field
+  - discriminator weak: Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)
   - local flow reaches constructed field: index: idx + 2 (line 12)
   - related test src/lib.rs:23 invalid_second_char_reports_its_index uses strong exact error variant oracle: assert_eq!( check_pair(b"ag", 2).unwrap_err(), DecodeError::OddLength { index: 3 } ); misses: no assertion pins `index: idx + 2`
   - source assertion argument value 3 at line 24

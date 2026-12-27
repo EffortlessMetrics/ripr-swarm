@@ -634,6 +634,15 @@ impl SourceSnapshot {
         Some(true)
     }
 
+    pub(crate) fn owner_name_scopes(&self, owner: &FunctionSummary) -> Option<NameScopes> {
+        super::name_scope::name_scopes_in_tree(
+            &self.tree()?,
+            &self.lines,
+            owner.start_line,
+            &owner.name,
+        )
+    }
+
     /// RIPR-SPEC-0197 early-return literal guards: whether `function` is a plain
     /// module-level free `fn` whose body the declaration cannot rewrite or
     /// reinterpret. It carries no `async`/`const`/`unsafe`/`default`/ABI

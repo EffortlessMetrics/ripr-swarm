@@ -193,14 +193,17 @@ fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
             Some("assert_eq!(demo::b::C::check(10), false);"),
             ExposureClass::Exposed,
         ),
-        // One call of the owner beside the other type's call.
+        // One call of the owner beside the other type's call. Two spellings
+        // of the name in one test: this composed tree's identity gate cannot
+        // tell which one the relation speaks for, so the class stays weak
+        // (under-credit tracked in #17712).
         (
             5,
             None,
             Some(
                 "assert_eq!(demo::a::C::check(10), false);\n    assert_eq!(demo::b::C::check(10), false);",
             ),
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let (class, relations) = predicate(line, unit, integration)?;

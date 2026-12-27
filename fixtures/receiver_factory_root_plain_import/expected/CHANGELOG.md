@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — receiver_factory_root_plain_import (2)
+
+Reason:
+RIPR-SPEC-0197: history-sync join of main 22dd87bf; the joined reading is recorded, intended reading tracked in #17712
+
+Command:
+`cargo xtask goldens bless receiver_factory_root_plain_import --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

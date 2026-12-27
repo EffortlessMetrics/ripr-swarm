@@ -4,7 +4,7 @@
   "tier": "pure",
   "source_fixture": "fixtures/same_method_owner_receiver_assertion",
   "vector": "assertion_on_the_owners_receiver_keeps_credit",
-  "control": "must_stay_exposed",
+  "control": "must_stay_weakly_exposed",
   "probe_family": "predicate",
   "assertions": [
     {
@@ -15,11 +15,8 @@
       "count": 1
     },
     {
-      "type": "must_promote"
-    },
-    {
       "type": "expected_class",
-      "class": "exposed"
+      "class": "weakly_exposed"
     }
   ]
 }

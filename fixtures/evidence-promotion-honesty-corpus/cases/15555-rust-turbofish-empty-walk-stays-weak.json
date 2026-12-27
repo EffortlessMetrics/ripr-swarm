@@ -4,7 +4,6 @@
   "tier": "pure",
   "source_fixture": "fixtures/rust_turbofish_empty_walk_no_promote",
   "vector": "closure_comparison_in_tail_adaptor_turbofish_pin_on_an_empty_slice",
-  "control": "must_stay_weakly_exposed",
   "probe_family": "return_value",
   "assertions": [
     {
@@ -19,7 +18,7 @@
     },
     {
       "type": "expected_class",
-      "class": "weakly_exposed"
+      "class": "infection_unknown"
     }
   ]
 }

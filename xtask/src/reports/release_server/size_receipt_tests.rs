@@ -55,11 +55,9 @@ impl Fixture {
             fs::copy(repo.join(path), fixture.root.join(path))?;
         }
         let policy = fs::read_to_string(repo.join("policy/distribution.toml"))?;
-        let mut assets = json!({});
         let lock = sha256_file(&repo.join("Cargo.lock"))?;
         let qualification_hash = sha256_file(&repo.join(WORKFLOW))?;
         let rehearsal_hash = sha256_file(&repo.join(REHEARSAL))?;
-        let mut sums = String::new();
         for (index, row) in parse_distribution_contract("policy/distribution.toml", &policy)?
             .target
             .iter()
@@ -87,13 +85,20 @@ impl Fixture {
             }
             let archive_hash = sha256_file(&archive)?;
             let archive_size = fs::metadata(&archive)?.len();
-            let url = format!("https://github.com/fixture/releases/download/v{VERSION}/{asset}");
-            assets[target] = json!({"sha256":archive_hash, "url":url});
+            // The real per-target receipt, as the archive writer leaves it.
+            write_release_server_receipt_in(
+                &fixture.root.join("dist"),
+                VERSION,
+                target,
+                executable,
+                &row.archive,
+                &payload,
+                &archive,
+            )?;
             fs::write(
                 archive.with_file_name(format!("{asset}.sha256")),
                 &archive_hash,
             )?;
-            sums.push_str(&format!("{archive_hash}  {asset}\n"));
 
             let retained = fixture.root.join(format!(
                 "payload-identities/ripr-final-native-payload-{target}"
@@ -123,13 +128,19 @@ impl Fixture {
             )?;
             fixture.expected.push(build);
         }
-        let manifest = format!("ripr-server-manifest-v{VERSION}.json");
-        let manifest_hash = write_json(
-            &fixture.root.join("dist").join(&manifest),
-            &json!({"version":VERSION,"assets":assets}),
+        // The manifest, SHA256SUMS and assembly receipt come from the one
+        // validated server assembler, as `release-server-manifest` writes them.
+        let dist = fixture.root.join("dist");
+        let outputs = render_release_server_assembly(&dist, VERSION, "fixture")?;
+        fs::write(
+            dist.join(format!("ripr-server-manifest-v{VERSION}.json")),
+            outputs.manifest,
         )?;
-        sums.push_str(&format!("{manifest_hash}  {manifest}\n"));
-        fs::write(fixture.root.join("dist/SHA256SUMS"), sums)?;
+        fs::write(dist.join("SHA256SUMS"), outputs.checksums)?;
+        fs::write(
+            dist.join(format!("ripr-server-assembly-v{VERSION}.receipt.json")),
+            outputs.assembly_receipt,
+        )?;
         Ok(fixture)
     }
 

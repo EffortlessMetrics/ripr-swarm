@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_constructor_returns_sibling_type (3)
+
+Reason:
+RIPR-SPEC-0197: history-sync join wording for a missing test path; class unchanged
+
+Command:
+`cargo xtask goldens bless rust_constructor_returns_sibling_type --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

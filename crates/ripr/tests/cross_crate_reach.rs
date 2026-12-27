@@ -1382,6 +1382,7 @@ fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String>
 
 #[test]
 fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
+    // No row may read noticed where the import binds another item.
     for (module, expected) in [
         ("pub mod sub { pub use super::discount; }", NOTICED),
         ("pub mod sub { pub use super::*; }", NOTICED),

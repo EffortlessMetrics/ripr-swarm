@@ -2029,6 +2029,7 @@ fn promoted_vsix_violations(text: &str) -> Vec<String> {
     for builder in [
         "npm run package",
         "npm run compile",
+        "vscode-package",
         "release-bind-server-descriptor",
         "vsce package",
     ] {
@@ -2093,9 +2094,12 @@ fn vsix_builder_violations(text: &str) -> Vec<String> {
         "name: Require the server run to be this candidate's",
         "run-id: ${{ inputs.server_run_id }}",
         "--manifest-sha256 \"$MANIFEST_SHA256\"",
-        "npm run package",
+        "--stable-tag \"v${version}\"",
+        "--rc-tag \"$RC_TAG\"",
+        "cargo xtask vscode-package --catalog server/distribution.json",
         "cargo xtask vscode-verify-vsix",
         "grep -Fq \"$MANIFEST_SHA256\"",
+        "cmp \"$RUNNER_TEMP/distribution.json\" ../../server/distribution.json",
         "name: ripr-release-vsix",
     ] {
         match block[from..].find(needle) {
@@ -2310,8 +2314,8 @@ fn vsix_builder_keeps_an_artifact_and_publishes_nothing() -> Result<(), String> 
             ),
             (
                 "release upload added",
-                "          npm run package\n",
-                "          npm run package\n          gh release upload v1 dist/x.vsix\n",
+                "          npm --prefix editors/vscode ci --ignore-scripts\n",
+                "          gh release upload v1 dist/x.vsix\n",
                 "writes the GitHub Release",
             ),
             (
@@ -2331,6 +2335,24 @@ fn vsix_builder_keeps_an_artifact_and_publishes_nothing() -> Result<(), String> 
                 "--manifest-sha256 \"$MANIFEST_SHA256\"",
                 "",
                 "--manifest-sha256",
+            ),
+            (
+                "release candidate dropped from the catalog",
+                "--rc-tag \"$RC_TAG\"",
+                "",
+                "--rc-tag",
+            ),
+            (
+                "catalog not packaged",
+                "vscode-package --catalog server/distribution.json",
+                "vscode-package",
+                "--catalog",
+            ),
+            (
+                "packaged catalog not compared",
+                "cmp \"$RUNNER_TEMP/distribution.json\" ../../server/distribution.json",
+                "true",
+                "distribution.json",
             ),
             (
                 "commit binding dropped",
@@ -2611,6 +2633,49 @@ printf '%s' "$FAKE_BODY" > "$dir/$pattern"
                 stopped.transcript
             );
             assert_eq!(stopped.output, "", "{label}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vsix_builder_takes_only_a_release_candidate_of_its_own_version() -> Result<(), String> {
+        let text = repo_workflow("release-vsix.yml")?;
+        let script = named_step_script(
+            &text,
+            "build-vsix",
+            "Require exact inputs at the dispatched commit",
+        )?;
+        let head = "1".repeat(40);
+        for (rc_tag, admitted) in [
+            ("v0.11.0-rc.1", true),
+            ("v0.11.0-rc.12", true),
+            ("v0.11.0-rc.0", false),
+            ("v0.11.0-rc.01", false),
+            ("v0.11.1-rc.1", false),
+            ("0.11.0-rc.1", false),
+            ("v0.11.0", false),
+            ("", false),
+        ] {
+            let run = run_step(
+                &script,
+                "rc-tag",
+                &[],
+                &[
+                    ("RAW_VERSION", "0.11.0"),
+                    ("SOURCE_SHA", &head),
+                    ("RUN_SHA", &head),
+                    ("SERVER_RUN_ID", "7"),
+                    ("MANIFEST_SHA256", MANIFEST_SHA256),
+                    ("RC_TAG", rc_tag),
+                ],
+            )?;
+            assert_eq!(run.success, admitted, "{rc_tag}: {}", run.transcript);
+            assert_eq!(
+                run.transcript.contains("rc_tag must be"),
+                !admitted,
+                "{rc_tag}: {}",
+                run.transcript
+            );
         }
         Ok(())
     }

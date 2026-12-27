@@ -707,6 +707,17 @@ Updated:
 ## Pending — observation_verified_field_construction (59)
 
 Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless observation_verified_field_construction --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — observation_verified_field_construction (60)
+
+Reason:
 RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
 
 Command:

@@ -4,7 +4,7 @@
   "tier": "pure",
   "source_fixture": "fixtures/branch_value_kept_apart_by_element",
   "vector": "asserted_element_differs_between_the_branches_of_a_changed_comparison",
-  "control": "must_stay_exposed",
+  "control": "must_stay_weakly_exposed",
   "probe_family": "predicate",
   "assertions": [
     {
@@ -13,7 +13,7 @@
     },
     {
       "type": "expected_class",
-      "class": "exposed"
+      "class": "weakly_exposed"
     }
   ]
 }

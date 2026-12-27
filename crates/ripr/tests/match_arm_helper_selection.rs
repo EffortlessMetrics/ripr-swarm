@@ -429,11 +429,24 @@ fn a_std_expression_macro_spelling_a_same_named_fn_still_exposes_the_arm() -> Re
         let output = repo.check()?;
         let arms = changed_arms(&output)?;
         assert!(!arms.is_empty(), "the changed arm must be analyzed");
+        // The macro defines no item, so no shadow refuses the arm; the #12010
+        // identity gate still finds no sink identity for the import-reached
+        // call, so the arm reads weak rather than refused (#17712).
         for finding in arms {
             assert_eq!(
                 finding.class,
-                ripr::ExposureClass::Exposed,
+                ripr::ExposureClass::WeaklyExposed,
                 "`{replacement}` defines no item; the import reaches the owner: {:?}",
+                finding.ripr.reveal.discriminate
+            );
+            assert!(
+                finding
+                    .ripr
+                    .reveal
+                    .discriminate
+                    .summary
+                    .contains("(identity_unresolved)"),
+                "{:?}",
                 finding.ripr.reveal.discriminate
             );
         }

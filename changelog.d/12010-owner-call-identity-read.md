@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- Keep the #12010 sink-level identity on the same expression the oracle strength reads: a path-qualified free owner call (`crate::owner(..)`), an exact comparison over the call (`owner(..) == value`) and a `matches!` scrutinee over the call each observe the call's result and keep the identity their strength earned. A nested call, a method call and an associated call observe nothing of the owner and keep no identity. (#12010)
+- A builder setter that may keep the changed default now reads `weakly_exposed` instead of `exposed`: its assertion reads the built struct's field, never the default the owner call returned, so it holds no strong discrimination. (#12010)

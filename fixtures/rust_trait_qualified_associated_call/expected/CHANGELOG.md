@@ -69,3 +69,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_trait_qualified_associated_call (7)
+
+Reason:
+RIPR-SPEC-0108: history-sync join of main 22dd87bf; the joined reading is recorded, intended reading tracked in #17712
+
+Command:
+`cargo xtask goldens bless rust_trait_qualified_associated_call --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

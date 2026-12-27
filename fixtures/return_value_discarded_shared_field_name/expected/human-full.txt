@@ -35,7 +35,7 @@ Evidence
   - infection weak: Related tests contain the changed boundary literal [1] only outside the changed owner's inputs (for example as an expected value); no test input at the changed boundary was detected
   - propagation unknown: Propagation is not statically obvious from syntax-first analysis
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  - discriminator weak: Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)
   - related test tests/check.rs:4 discarded_value_then_field_read uses strong exact value oracle: assert_eq!(v.major, 1);
   - related test tests/check.rs:11 discarded_value_then_same_named_local uses strong exact value oracle: assert_eq!(major, 1);
   - source assertion argument value 1 at line 7
@@ -44,6 +44,7 @@ Evidence
 Weakness
   - ripr could not follow the changed value to something a test can check (a return value or side effect)
   - No detected boundary input for the changed predicate
+  - No strong discriminator was detected
 
 Stop reasons:
   - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)

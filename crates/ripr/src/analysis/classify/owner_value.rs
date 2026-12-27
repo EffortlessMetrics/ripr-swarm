@@ -3125,6 +3125,35 @@ pub(super) struct TupleOwner<'a> {
     pub(super) self_is_type: bool,
 }
 
+impl TupleOwner<'_> {
+    /// The selected literal call agrees across both versions of an otherwise
+    /// distinguishable edit. Unreadable and globally equivalent rewrites keep
+    /// their ordinary owner-pin reading (RIPR-SPEC-0197, #12808).
+    pub(super) fn agrees_on_distinguishable_change(
+        &self,
+        definition: &str,
+        name: &str,
+        changed_line: usize,
+        before: &str,
+        call: &str,
+    ) -> bool {
+        let Some(lowered) = lower_tuple_call(call, name, self.type_name) else {
+            return false;
+        };
+        if before.trim().is_empty() || before.contains('\n') {
+            return false;
+        }
+        let mut lines: Vec<&str> = definition.lines().collect();
+        let Some(line) = lines.get_mut(changed_line) else {
+            return false;
+        };
+        *line = before.trim_end();
+        ClosedChange::read_tuple_versions(definition, &lines.join("\n"), name, self).is_some_and(
+            |change| change.versions_agree(name, &lowered) && change.versions_differ_somewhere(),
+        )
+    }
+}
+
 fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }

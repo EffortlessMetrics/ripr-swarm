@@ -143,7 +143,19 @@ fn own_crate_qualified_constructor_receiver_is_a_direct_owner_call() -> Result<(
         ),
         "{found:#?}"
     );
-    assert_eq!(found.class, ExposureClass::Exposed, "{found:#?}");
+    // The relation stays a direct owner call; the #12010 identity gate does
+    // not take a method call on the constructed receiver as sink identity,
+    // so the finding reads weak rather than refused (#17712).
+    assert_eq!(found.class, ExposureClass::WeaklyExposed, "{found:#?}");
+    assert!(
+        found
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("(identity_unresolved)"),
+        "{found:#?}"
+    );
     Ok(())
 }
 
@@ -301,6 +313,18 @@ fn crate_qualified_receiver_of_the_only_type_in_a_module_stays_a_direct_owner_ca
         Some(RelationReason::DirectOwnerCall),
         "{found:#?}"
     );
-    assert_eq!(found.class, ExposureClass::Exposed, "{found:#?}");
+    // The relation stays a direct owner call; the #12010 identity gate does
+    // not take a method call on the constructed receiver as sink identity,
+    // so the finding reads weak rather than refused (#17712).
+    assert_eq!(found.class, ExposureClass::WeaklyExposed, "{found:#?}");
+    assert!(
+        found
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("(identity_unresolved)"),
+        "{found:#?}"
+    );
     Ok(())
 }

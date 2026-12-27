@@ -117,7 +117,12 @@ const FIELD: &str = "BTreeSet<String>";
 const BOUNDED: &str = "weakly_exposed";
 /// The carrier is refused, so the conservative whole-object reading credits
 /// the log equality.
-const REFUSED: &str = "exposed";
+///
+/// #17712: on the public history join the #12010 identity gate does not
+/// credit that whole-log equality either, so a refused carrier reads
+/// `weakly_exposed` (swarm main: `exposed`). Until the credit returns these
+/// cases cannot tell a refused carrier from a bounded one by class.
+const REFUSED: &str = "weakly_exposed";
 
 fn assert_classified(source: String, expected: &str) -> Result<(), String> {
     assert_eq!(classification(&source)?, expected);

@@ -12,7 +12,7 @@
 //! - `chars().next()` / `chars().next_back()`
 //! - `char::len_utf8`
 //! - `Option::map_or` with an evaluated bounded default and the identity closure
-//!   (`|idx| idx`, `|c| c`)
+//!   (`|idx| idx`, `|c| c`), plus typed eager `Option::unwrap_or`
 //! - `checked_add` / `checked_sub` on exact integers
 //! - bounded string slicing from exact indices on established UTF-8
 //!   boundaries
@@ -113,6 +113,60 @@ pub(crate) fn evaluate_initializer(initializer: &str, inputs: &ExactInputs) -> E
         },
         Err(outcome) => outcome,
     }
+}
+
+/// #10479: whether the expression rewrites a constant value the analyzer
+/// reads on its own.
+///
+/// Such an expression is an arithmetic operator between two operands over
+/// constants: no field read, no call, no index and no string among the
+/// operands. Its value is the analyzer's to read — the fold reads it, or
+/// fails to — and the owner's value flow says nothing about the value an
+/// assertion pins: a pin that observes the owner's whole return value cannot
+/// tell an equal value from a changed one (RIPR-SPEC-0158). A field read, a
+/// call, an index or a string makes the value something else, and the pin
+/// keeps its authority there.
+pub(super) fn constant_value_rewrite(expression: &str) -> bool {
+    if expression.contains('"') || expression.contains('\'') {
+        return false;
+    }
+    let text = expression.trim();
+    if text.is_empty() || text.contains('.') || text.contains('[') {
+        return false;
+    }
+    if names_a_call(text) {
+        return false;
+    }
+    operator_between_operands(text)
+}
+
+/// Whether the text spells a call: an identifier immediately followed by `(`.
+fn names_a_call(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        *byte == b'('
+            && index > 0
+            && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_')
+    })
+}
+
+/// Whether the text carries an arithmetic operator between two operands: a
+/// leading sign is not a rewrite.
+fn operator_between_operands(text: &str) -> bool {
+    let mut operand = false;
+    for byte in text.bytes() {
+        match byte {
+            b'+' | b'-' | b'*' | b'/' | b'%' => {
+                if operand {
+                    return true;
+                }
+                operand = false;
+            }
+            b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' => {}
+            _ => operand = true,
+        }
+    }
+    false
 }
 
 /// The folded decimal value of a literal-only integer expression (#10479):
@@ -224,9 +278,6 @@ fn eval_expression(text: &str, inputs: &ExactInputs, steps: &mut Vec<EvalStep>) 
         return outcome;
     }
     if let Some(outcome) = eval_slicing(text, inputs, steps) {
-        return outcome;
-    }
-    if let Some(outcome) = eval_map_or(text, inputs, steps) {
         return outcome;
     }
     eval_method_chain(text, inputs, steps)
@@ -399,6 +450,19 @@ fn eval_method_chain(text: &str, inputs: &ExactInputs, steps: &mut Vec<EvalStep>
             "expression `{text}` is not a supported operation chain"
         )));
     }
+    // A `?` try operator is never evaluated: the chain may propagate
+    // `None`/`Err`, so the value is statically unknown. Report the
+    // complete operation instead of a fragment of the final segment
+    // (#1724 review: `rest.rfind(close)?` reported `close)?`).
+    if segments
+        .iter()
+        .skip(1)
+        .any(|segment| segment.trim_end().ends_with('?'))
+    {
+        return Err(unsupported(&format!(
+            "expression `{text}` is not a supported operation chain"
+        )));
+    }
     let mut value = eval_expression(segments[0], inputs, steps)?;
     for segment in &segments[1..] {
         value = apply_method(value, segment, inputs, steps)?;
@@ -424,7 +488,7 @@ fn apply_method(
     };
     // Reject an unknown family before evaluating its arguments so the
     // named edge is the unsupported method itself, not its argument.
-    const EVALUATED_METHODS: [&str; 21] = [
+    const EVALUATED_METHODS: [&str; 23] = [
         "rfind",
         "find",
         "len",
@@ -433,6 +497,8 @@ fn apply_method(
         "contains",
         "strip_prefix",
         "strip_suffix",
+        "map_or",
+        "unwrap_or",
         "len_utf8",
         "checked_add",
         "checked_sub",
@@ -451,6 +517,13 @@ fn apply_method(
         return Err(unsupported(&format!(
             "method `.{name}({argument})` is not an evaluated operation family"
         )));
+    }
+    if name == "map_or" {
+        return eval_map_or(receiver, argument, inputs, steps);
+    }
+    if name == "unwrap_or" {
+        let default = eval_expression(argument, inputs, steps)?;
+        return option_default(receiver, default, argument, "unwrap_or", steps);
     }
     let evaluated_argument = if argument.is_empty() {
         None
@@ -501,6 +574,9 @@ fn apply_method(
         }
         (TypedValue::Str(value), "contains", Some(TypedValue::Str(needle))) => {
             TypedValue::Bool(value.contains(&needle))
+        }
+        (TypedValue::Str(value), "contains", Some(TypedValue::Char(needle))) => {
+            TypedValue::Bool(value.contains(needle))
         }
         (TypedValue::Str(value), "strip_prefix", Some(TypedValue::Str(prefix))) => {
             TypedValue::OptStr(value.strip_prefix(&prefix).map(str::to_string))
@@ -636,74 +712,87 @@ fn take_braced(text: &str) -> Option<(&str, &str)> {
 
 /// `Option::map_or(default, |param| param)`: the default must evaluate
 /// before selecting either option arm, as it does in Rust.
-fn eval_map_or(text: &str, inputs: &ExactInputs, steps: &mut Vec<EvalStep>) -> Option<EvalResult> {
-    let dot = text.find(".map_or(")?;
-    let (receiver_text, rest) = text.split_at(dot);
-    let argument = rest
-        .strip_prefix(".map_or(")
-        .and_then(|inner| inner.strip_suffix(')'))?;
-    let (default_text, closure_text) = split_call_arguments(argument)?;
-    let closure = closure_text.trim();
-    let identity_param = closure
+fn eval_map_or(
+    receiver: TypedValue,
+    argument: &str,
+    inputs: &ExactInputs,
+    steps: &mut Vec<EvalStep>,
+) -> EvalResult {
+    let Some((default_text, closure_text)) = split_call_arguments(argument) else {
+        return Err(unsupported(
+            "map_or requires a default and identity closure",
+        ));
+    };
+    // Rust evaluates the eager default even on Some, before invoking the closure.
+    let default = eval_expression(default_text.trim(), inputs, steps)?;
+    let identity = closure_text
+        .trim()
         .strip_prefix('|')
         .and_then(|rest| rest.split_once('|'))
         .map(|(parameter, body)| (parameter.trim(), body.trim().trim_end_matches(';').trim()));
-    let receiver = match eval_expression(receiver_text, inputs, steps) {
-        Ok(value) => value,
-        Err(outcome) => return Some(Err(outcome)),
-    };
-    let default_value = match eval_expression(default_text.trim(), inputs, steps) {
-        Ok(value) => value,
-        Err(outcome) => return Some(Err(outcome)),
-    };
-    let Some((parameter, body)) = identity_param else {
-        return Some(Err(unsupported(
+    let Some((parameter, body)) = identity else {
+        return Err(unsupported(
             "map_or closure is not the supported identity form",
-        )));
+        ));
     };
-    if body != parameter {
-        return Some(Err(unsupported(
+    if !is_identifier(parameter) || body != parameter {
+        return Err(unsupported(
             "map_or closure body is not the identity (only `|p| p` is evaluated)",
-        )));
+        ));
     }
+    option_default(receiver, default, default_text.trim(), "map_or", steps)
+}
+
+/// Both supported option consumers evaluate the eager default once and require
+/// its type to agree with the option's intrinsic element, including on Some.
+fn option_default(
+    receiver: TypedValue,
+    default: TypedValue,
+    default_source: &str,
+    operation: &str,
+    steps: &mut Vec<EvalStep>,
+) -> EvalResult {
     if steps.len() >= MAX_CHAIN_STEPS {
-        return Some(Err(unsupported(
-            "chain depth exceeds the bounded step limit",
-        )));
+        return Err(unsupported("chain depth exceeds the bounded step limit"));
     }
-    let applied = match receiver {
-        TypedValue::OptIndex(Some(value)) => TypedValue::Index(value),
-        TypedValue::OptChar(Some(value)) => TypedValue::Char(value),
-        TypedValue::OptStr(Some(value)) => TypedValue::Str(value),
-        TypedValue::OptIndex(None) | TypedValue::OptChar(None) | TypedValue::OptStr(None) => {
-            // The default was evaluated once, including its provenance,
-            // before selecting the None arm (#3295 review).
-            steps.push(EvalStep {
-                operation: "map_or".to_string(),
-                detail: format!(
-                    "default {} over none, default {}",
-                    default_text.trim(),
-                    default_value.render()
-                ),
-            });
-            return Some(Ok(default_value));
+    let receiver_text = receiver.render();
+    let absent = matches!(
+        &receiver,
+        TypedValue::OptIndex(None) | TypedValue::OptChar(None) | TypedValue::OptStr(None)
+    );
+    let default_text = default.render();
+    let value = match (receiver, default) {
+        (TypedValue::OptIndex(value), TypedValue::Index(default)) => {
+            TypedValue::Index(value.unwrap_or(default))
         }
-        other => {
-            return Some(Err(unsupported(&format!(
-                "map_or receiver {} is not an option value",
-                other.render()
-            ))));
+        (TypedValue::OptChar(value), TypedValue::Char(default)) => {
+            TypedValue::Char(value.unwrap_or(default))
+        }
+        (TypedValue::OptStr(value), TypedValue::Str(default)) => {
+            TypedValue::Str(value.unwrap_or(default))
+        }
+        _ => {
+            return Err(unsupported(&format!(
+                "{operation} receiver and default do not have matching option element types"
+            )));
         }
     };
     steps.push(EvalStep {
-        operation: "map_or".to_string(),
-        detail: format!(
-            "identity closure over {}, default {}",
-            applied.render(),
-            default_text.trim()
-        ),
+        operation: operation.to_string(),
+        detail: if operation == "map_or" {
+            if absent {
+                format!("default {default_source} over none, default {default_text}")
+            } else {
+                format!(
+                    "identity closure over {}, default {default_source}",
+                    value.render()
+                )
+            }
+        } else {
+            format!("{receiver_text} with eager default {default_text}")
+        },
     });
-    Some(Ok(applied))
+    Ok(value)
 }
 
 /// `&receiver[start..end]` / `&receiver[..end]` / `&receiver[start..]`
@@ -904,7 +993,9 @@ fn parse_index_literal(text: &str) -> Option<usize> {
     trimmed.parse().ok()
 }
 
-fn is_identifier(text: &str) -> bool {
+// Shared bare-identifier predicate so the guard producer (`activation`)
+// and the evaluator apply the same identifier rule.
+pub(in crate::analysis) fn is_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
@@ -914,6 +1005,5 @@ fn is_identifier(text: &str) -> bool {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
-
 #[cfg(test)]
 mod tests;

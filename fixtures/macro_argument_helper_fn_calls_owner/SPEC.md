@@ -17,6 +17,12 @@ The exact diff is analyzed.
 The block's function binds no name the owner call uses, so the call still
 reaches `over` at the boundary input. The findings keep their `exposed` reading.
 
+History-sync join (#17712): the joined tree carries the public
+oracle-identity rule, which withholds `exposed` here until the asserted
+value's identity is resolved through the block's helper. The expected files
+and the honesty corpus row record the joined reading; the intended reading
+above is restored by #17712.
+
 ## Must Not
 
 - Refuse an owner call only because the macro argument around it declares a

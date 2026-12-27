@@ -82,6 +82,12 @@ before release is a separate transaction, not an ordinary squash PR. Shared
 product development stays in swarm before that qualified integration; the
 source release tail runs in `ripr` afterward.
 
+For repository sync, route through
+`docs/SOURCE_PROMOTION.md#staged-integration`: public main into swarm first,
+conflicts/repairs and qualification there, then an ancestry-preserving return to
+current public main. Integration PRs preserve foreign history; ordinary feature
+PR policy is unchanged.
+
 Keep these states separate:
 
 ```text
