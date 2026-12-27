@@ -2748,7 +2748,7 @@ fn outer_condition_with_a_nested_dead_let_keeps_its_own_flow() {
     assert_eq!(inner.as_deref(), Some("unused"));
 }
 
-fn tail_owner(body: &str) -> FunctionSummary {
+pub(super) fn tail_owner(body: &str) -> FunctionSummary {
     let mut owner = FunctionSummary {
         returns: Vec::new(),
         ..function(body)
@@ -3004,7 +3004,7 @@ fn cache_insert_call_deletion_keeps_legacy_syntax_propagation() {
     );
 }
 
-fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
+pub(super) fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
     Probe {
         before_condition: None,
         id: ProbeId("probe:test".to_string()),

@@ -12,11 +12,11 @@ use crate::domain::{Probe, ProbeFamily};
 pub(super) struct FloatTailChange {
     before: f64,
     after: f64,
-    width: Width,
+    width: FloatWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Width {
+pub(in crate::analysis) enum FloatWidth {
     F32,
     F64,
 }
@@ -36,8 +36,8 @@ impl FloatTailChange {
             return None;
         }
         let width = match declared_return? {
-            "f64" => Width::F64,
-            "f32" => Width::F32,
+            "f64" => FloatWidth::F64,
+            "f32" => FloatWidth::F32,
             _ => return None,
         };
         let owner_lines = owner.start_line..=owner.end_line.saturating_add(1);
@@ -133,8 +133,8 @@ impl ArmFloatChange {
             .to_string()
             .as_str()
         {
-            "f64" => Width::F64,
-            "f32" => Width::F32,
+            "f64" => FloatWidth::F64,
+            "f32" => FloatWidth::F32,
             _ => return None,
         };
         let body = function.body()?;
@@ -360,15 +360,15 @@ fn exit_text(line: &str) -> &str {
 /// the type an unsuffixed literal takes in a `-> f32`/`-> f64` owner and in a
 /// pin compared with it. `None` for anything else, including an integer
 /// literal and a suffix that disagrees with `width`.
-fn float_literal_value(text: &str, width: Width) -> Option<f64> {
+pub(in crate::analysis) fn float_literal_value(text: &str, width: FloatWidth) -> Option<f64> {
     let (negative, body) = match text.strip_prefix('-') {
         Some(rest) => (true, rest.trim_start()),
         None => (false, text),
     };
     let (body, suffix) = if let Some(rest) = body.strip_suffix("f32") {
-        (rest, Some(Width::F32))
+        (rest, Some(FloatWidth::F32))
     } else if let Some(rest) = body.strip_suffix("f64") {
-        (rest, Some(Width::F64))
+        (rest, Some(FloatWidth::F64))
     } else {
         (body, None)
     };
@@ -381,8 +381,8 @@ fn float_literal_value(text: &str, width: Width) -> Option<f64> {
         return None;
     }
     let value = match width {
-        Width::F64 => digits.parse::<f64>().ok()?,
-        Width::F32 => f64::from(digits.parse::<f32>().ok()?),
+        FloatWidth::F64 => digits.parse::<f64>().ok()?,
+        FloatWidth::F32 => f64::from(digits.parse::<f32>().ok()?),
     };
     if !value.is_finite() {
         return None;
