@@ -47,6 +47,13 @@ pub struct LoadedDiff {
     /// diff used, rather than re-deriving a merge base that could differ
     /// from it if `HEAD` moved mid-analysis (#7716).
     pub merge_base_origin: Option<String>,
+    /// The commit id of `HEAD` the loader already resolved while loading
+    /// this diff (identity-probe `head_sha`, or a successful `HEAD^{commit}`
+    /// probe after a live-repository load). `None` when the load shape never
+    /// established one (diff file/stdin input, an unborn-`HEAD` worktree
+    /// bootstrap). The analyzed-revisions naming reuses this id instead of
+    /// spawning the identical `rev-parse` again (#7716, #20783).
+    pub resolved_head_commit: Option<String>,
 }
 
 /// Decode a supplied diff the same way the git-run path decodes its stdout
@@ -206,6 +213,7 @@ pub(crate) fn load_diff_with_effective_base_core(
                 effective_base: None,
                 resolved_base_commit: None,
                 merge_base_origin: None,
+                resolved_head_commit: None,
             });
         }
         // #4376(c): a directory is the common wrong `--diff` argument. On
@@ -242,6 +250,7 @@ pub(crate) fn load_diff_with_effective_base_core(
             effective_base: None,
             resolved_base_commit: None,
             merge_base_origin: None,
+            resolved_head_commit: None,
         });
     }
 
@@ -269,11 +278,13 @@ pub(crate) fn load_diff_with_effective_base_core(
         git_timeout,
         None,
     )?;
+    let resolved_head_commit = probe_head_commit_sha(root, git_timeout);
     Ok(LoadedDiff {
         text,
         effective_base: Some(base),
         resolved_base_commit,
         merge_base_origin: None,
+        resolved_head_commit,
     })
 }
 
@@ -346,6 +357,7 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
             effective_base: Some(cached.effective_base),
             resolved_base_commit: cached.resolved_base_commit,
             merge_base_origin: Some(cached.merge_base_origin),
+            resolved_head_commit: Some(cached.head_sha.clone()),
         });
     }
     warn_if_git_operation_in_progress(root, git_timeout);
@@ -378,6 +390,7 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
         // Default-base entries validate on the re-derived SELECTION (name +
         // commit), not one ref's identity, so a candidate appearing
         // mid-session always misses (see `cached_worktree_origin`, #10095).
+        let resolved_head_commit = Some(head_sha.clone());
         store_worktree_origin(
             root,
             base_arg,
@@ -398,11 +411,13 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
             // would spawn the identical command and could even name a
             // different merge base than the one this diff used (#7716).
             merge_base_origin: Some(origin),
+            resolved_head_commit,
         });
     }
 
     let origin = worktree_diff_origin(root, &base, git_timeout)?;
     let text = run_git_diff(root, &origin, &["--submodule=short"], git_timeout, None)?;
+    let resolved_head_commit = probe_head_commit_sha(root, git_timeout);
     Ok(LoadedDiff {
         text,
         effective_base: Some(base),
@@ -412,6 +427,7 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
         // spawn the identical command and could even name a different merge
         // base than the one this diff used (#7716).
         merge_base_origin: Some(origin),
+        resolved_head_commit,
     })
 }
 
@@ -461,6 +477,7 @@ fn unborn_head_worktree_diff(
                 effective_base: Some("HEAD".to_string()),
                 resolved_base_commit: None,
                 merge_base_origin: None,
+                resolved_head_commit: None,
             }
         }),
     )
@@ -3438,12 +3455,16 @@ pub(crate) fn resolve_analyzed_revisions(
     git_timeout: Option<Duration>,
     loaded_base_commit: Option<&str>,
     loaded_merge_base: Option<&str>,
+    loaded_head_commit: Option<&str>,
 ) -> AnalyzedRevisions {
     let base_commit = loaded_base_commit
         .map(str::to_string)
         .filter(|commit| !commit.is_empty())
         .or_else(|| resolve_base_commit(root, Some(base), git_timeout));
-    let head_commit = resolve_base_commit(root, Some("HEAD"), git_timeout);
+    let head_commit = loaded_head_commit
+        .map(str::to_string)
+        .filter(|commit| !commit.is_empty())
+        .or_else(|| resolve_base_commit(root, Some("HEAD"), git_timeout));
     let merge_base_commit = match loaded_merge_base {
         Some(commit) if !commit.is_empty() => Some(commit.to_string()),
         // No loaded origin (or an unusable one): fall back to the original
@@ -3469,6 +3490,75 @@ pub(crate) fn resolve_analyzed_revisions(
         head_commit,
         working_tree,
     }
+}
+
+/// Typed limitation for a live-repository run whose post-analysis `HEAD`
+/// naming probe could not run while `head.commit` stayed absent (#20783).
+pub(crate) fn head_commit_naming_limitation(
+    root: &Path,
+    revisions: &AnalyzedRevisions,
+    git_timeout: Option<Duration>,
+) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage,
+    };
+    if revisions.head_commit.is_some() {
+        return Ok(None);
+    }
+    // Git ran and reported `HEAD` absent — an unborn branch or legitimately
+    // unresolved head, not a silent infrastructure failure.
+    if git_ref_output(root, "HEAD^{commit}", git_timeout).is_some() {
+        return Ok(None);
+    }
+    Ok(Some(
+        AnalysisLimitation::new(
+            AnalysisLimitationKind::ProducerFailure,
+            AnalysisStage::AnalysisPipeline,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::Retry,
+                "Re-run the check when git can resolve HEAD (for example after lowering process load or raising the open-file limit).",
+            )?,
+        )
+        .with_detail(
+            "ripr could not resolve the HEAD commit id for this result (git rev-parse did not run), so head.commit is absent even though the diff ran against the repository.",
+        )?,
+    ))
+}
+
+/// Attach [`head_commit_naming_limitation`] to a finished diff pipeline result
+/// and downgrade a previously complete outcome when needed (#20783).
+pub(crate) fn merge_head_commit_naming_limitation(
+    result: &mut crate::analysis::AnalysisResult,
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<(), String> {
+    use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeKind};
+
+    let Some(revisions) = result.analyzed_revisions.as_ref() else {
+        return Ok(());
+    };
+    let Some(limitation) = head_commit_naming_limitation(root, revisions, git_timeout)? else {
+        return Ok(());
+    };
+    let Some(outcome) = result.analysis_outcome.as_mut() else {
+        return Ok(());
+    };
+    let mut limitations = outcome.limitations.clone();
+    limitations.push(limitation);
+    let kind = if outcome.kind.is_complete() {
+        AnalysisOutcomeKind::PartialWithLimitations
+    } else {
+        outcome.kind
+    };
+    let language_view = outcome.language_view.clone();
+    let changed_lines = outcome.changed_lines.take();
+    let check_findings_inputs = outcome.check_findings_inputs.clone();
+    *outcome = AnalysisOutcome::new(kind, outcome.identity.clone(), outcome.counts, limitations)?;
+    outcome.language_view = language_view;
+    outcome.changed_lines = changed_lines;
+    outcome.check_findings_inputs = check_findings_inputs;
+    Ok(())
 }
 
 /// The working-tree probe with its failure kept distinct from a clean tree,
