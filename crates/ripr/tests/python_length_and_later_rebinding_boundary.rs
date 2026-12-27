@@ -966,7 +966,7 @@ fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<
         ("if flag and value <= 5", "if flag and value > 5"),
     ] {
         let source = format!(
-            "def pick(value, flag=True):\n    if value is None:\n        return None\n    {after}:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+            "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    {after}:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
         );
         for elif in [false, true] {
             let (source, before, after) = if elif {
@@ -987,16 +987,16 @@ fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<
             };
             let found = finding(&source, &before, &after, &asserts(&[("9", "big")]))?;
             assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
-            let bound = "def test_pick():\n    got = pick(9)\n    assert got == \"big\"\n    assert pick(None) is None\n\n";
+            let bound = "def test_pick():\n    got = pick(9)\n    assert got == \"big\"\n    assert pick(None) == \"none\"\n\n";
             let found = finding(&source, &before, &after, bound)?;
             assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
             // One assertion that compares each call it holds reads them all.
             for check in [
-                "assert pick(9) == \"big\" and pick(None) is None",
-                "assert (pick(9), pick(None)) == (\"big\", None)",
-                "assert [pick(9), pick(None)] == [\"big\", None]",
+                "assert pick(9) == \"big\" and pick(None) == \"none\"",
+                "assert (pick(9), pick(None)) == (\"big\", \"none\")",
+                "assert [pick(9), pick(None)] == [\"big\", \"none\"]",
                 "assert pick(9) == \"big\", pick(9)",
-                "assert (\n        pick(9)\n        == \"big\"\n    )\n    assert pick(None) is None",
+                "assert (\n        pick(9)\n        == \"big\"\n    )\n    assert pick(None) == \"none\"",
             ] {
                 let tests = format!("def test_pick():\n    {check}\n\n");
                 let found = finding(&source, &before, &after, &tests)?;
@@ -1007,16 +1007,16 @@ fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<
                     missing(&found)
                 );
             }
-            let unittest = "import unittest\n\n\nclass PickTest(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(\n            pick(9),\n            \"big\",\n        )\n        self.assertIsNone(pick(None))\n\n";
+            let unittest = "import unittest\n\n\nclass PickTest(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(\n            pick(9),\n            \"big\",\n        )\n        self.assertEqual(pick(None), \"none\")\n\n";
             let found = finding(&source, &before, &after, unittest)?;
             assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
             // Nothing exact checks what `pick(9)` returns.
             for call in [
-                "pick(9)\n    assert pick(None) is None",
-                "assert pick(9)\n    assert pick(None) is None",
-                "got = pick(9)\n    assert got\n    assert pick(None) is None",
-                "args = (None,)\n    assert pick(9) and pick(*args) is None",
-                "args = (None,)\n    pick(9); assert pick(*args) is None",
+                "pick(9)\n    assert pick(None) == \"none\"",
+                "assert pick(9)\n    assert pick(None) == \"none\"",
+                "got = pick(9)\n    assert got\n    assert pick(None) == \"none\"",
+                "args = (None,)\n    assert pick(9) and pick(*args) == \"none\"",
+                "args = (None,)\n    pick(9); assert pick(*args) == \"none\"",
             ] {
                 let tests = format!("def test_pick():\n    {call}\n\n");
                 let found = finding(&source, &before, &after, &tests)?;
@@ -1040,9 +1040,12 @@ fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(),
     );
     // No assertion reads the one call that gets there, but it binds `value`,
     // and a call away from the boundary is not said to be on it.
-    let source = "def pick(value, flag=True):\n    if value is None:\n        return None\n    if flag and value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    if flag and value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
     for (before, second) in [
-        ("    if flag and value > 5:", "assert pick(None) is None"),
+        (
+            "    if flag and value > 5:",
+            "assert pick(None) == \"none\"",
+        ),
         (
             "    if flag and value < 5:",
             "assert pick(9, False) == \"small\"",
@@ -1073,7 +1076,7 @@ fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(),
         "{text}"
     );
     // A later operand decides here.
-    let source = "def pick(value, flag=True):\n    if value is None:\n        return None\n    if value >= 5 and flag:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    if value >= 5 and flag:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
     let found = finding(
         source,
         "    if value > 5 and flag:",
