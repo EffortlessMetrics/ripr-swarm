@@ -1739,14 +1739,16 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
    name) binds no receiver, so the assertion is not credited `direct`
-   through this branch, #19072; a string spells the name for such a write
-   unless it only mentions it: the name, or a dotted path holding it, is
-   called (`"Cls(total=1)"`), opens a rendered object (`"<Cls []>"`), is
-   hyphenated into another word, or stands beside a lower-case word of a
-   sentence on its line (`"Cls is frozen"`); in a file that splits
-   strings a string of only words and separators, and in a file that runs
-   text as code any string, spells every name in it, #22161), through
-   `changed_sink_token` as today, or through rule 17 when the test calls the method on a local bound to its
+   through this branch, #19072; any string of the module spells it for
+   such a write, except that when every writer the module names spells its
+   target as a plain literal (`setattr(x, "name", v)`, `patch("path")`,
+   `patch.object(x, "name")`) or only reads `sys.modules[key].attribute`, a
+   string that merely mentions the name does not: the name, or a dotted
+   path holding it, is called (`"Cls(total=1)"`), follows `<`
+   (`"<Cls []>"`), is hyphenated to another word, or stands beside an
+   all-lower-case word on its line (`"Cls is frozen"`), #22161), through
+   `changed_sink_token` as today, or
+   through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).

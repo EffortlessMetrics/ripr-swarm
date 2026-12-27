@@ -906,10 +906,10 @@ pub(super) struct PythonTestRebinding {
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
     /// module writes its namespace dynamically, any name the file spells as a
-    /// keyword (`globals().update(Stats=...)`) or in a string that can be a
-    /// written name (`globals()["Stats"] = ...`, `patch("m.Stats")`), not one
-    /// inside an expected repr or a sentence (#22161). Shared by every test of
-    /// the module (#19072).
+    /// keyword (`globals().update(Stats=...)`) or in a string
+    /// (`globals()["Stats"] = ...`, `patch("m.Stats")`), less a mention in an
+    /// expected repr or a message where every write spells its target
+    /// (#22161). Shared by every test of the module (#19072).
     #[serde(default)]
     pub(super) rewritten_names: Arc<Vec<String>>,
     /// The module binds names the walk cannot enumerate (a star import or a
