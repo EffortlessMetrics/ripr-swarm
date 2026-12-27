@@ -2473,7 +2473,6 @@ fn parametrize_case_on_boundary_stays_exposed() -> Result<(), String> {
 #[test]
 fn uncertain_parametrize_cases_fail_closed() -> Result<(), String> {
     for tests in [
-        "import pytest\nfrom src.subject import bulk_discount\n\nCASES = [(50, 0.0)]\n\n@pytest.mark.parametrize(\"quantity, rate\", CASES)\ndef test_bulk_discount(quantity, rate):\n    assert bulk_discount(quantity) == rate\n",
         "import pytest\nfrom src.subject import bulk_discount\n\n@pytest.mark.parametrize(\"quantity\", [50])\ndef test_bulk_discount(quantity):\n    quantity = quantity * 2\n    assert bulk_discount(quantity) == 0.0\n",
     ] {
         let finding = classify_case(

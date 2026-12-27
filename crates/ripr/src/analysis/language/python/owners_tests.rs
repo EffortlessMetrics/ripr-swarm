@@ -1342,6 +1342,8 @@ pub(super) fn collect_tests_from_statements(
         module_values: import_context.module_values,
         class_names: class_names.as_deref().unwrap_or_default(),
         class_opaque: class_names.is_none(),
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
     let local_classes = LocalTestClasses::of(
         file,
@@ -2666,6 +2668,8 @@ pub(super) fn collect_exported_mixin_tests(
         module_values: import_context.module_values,
         class_names: &[],
         class_opaque: false,
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
     let local_classes = LocalTestClasses::of(file, source, statements, &[], scope);
     let classes = ScopeClasses::of(statements);
@@ -2782,6 +2786,8 @@ pub(super) fn imported_mixin_uses(
         module_values,
         class_names: &[],
         class_opaque: false,
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
     let local_classes = LocalTestClasses::of(file, source, statements, &[], parametrize_scope);
     let scope = ScopeClasses::of(statements);

@@ -53,6 +53,22 @@ pub(super) struct PythonModuleConstant {
     pub(super) line: usize,
 }
 
+/// A test-class name bound once to a scalar literal (#21909).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PythonClassConstant {
+    pub(super) class_name: String,
+    pub(super) name: String,
+    pub(super) value: String,
+}
+
+/// Class constants and hook overrides recorded for one test module.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PythonClassConstantFacts {
+    pub(super) constants: Vec<PythonClassConstant>,
+    /// `(class_name, attribute)` pairs a setup hook or `__init__` may replace on `self`.
+    pub(super) instance_overrides: Vec<(String, String)>,
+}
+
 /// A write of `<module>.<attribute>` in one file (#11424).
 ///
 /// `module` is the dotted import path (`tests.test_pricing`), or `*` when
@@ -919,6 +935,12 @@ pub(super) struct PythonTestRebinding {
     /// (#20397). Empty until read, which identifies no application.
     #[serde(default)]
     pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
+    /// Scalar constants bound on test classes in this module (#21909).
+    #[serde(default)]
+    pub(super) class_constants: Arc<Vec<PythonClassConstant>>,
+    /// Class hook/instance stores that may override a class constant on `self`.
+    #[serde(default)]
+    pub(super) class_constant_overrides: Arc<Vec<(String, String)>>,
 }
 
 impl PythonTestRebinding {
@@ -953,6 +975,16 @@ impl PythonTestRebinding {
         self.foreign_attributes
             .iter()
             .any(|attribute| attribute == IMPORTED_BY_ANOTHER_FILE)
+    }
+
+    pub(super) fn class_constant_instance_overridden(
+        &self,
+        class_name: &str,
+        attribute: &str,
+    ) -> bool {
+        self.class_constant_overrides.iter().any(|(class, attr)| {
+            (class == class_name || class == "*") && (attr == attribute || attr == "*")
+        })
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -1014,6 +1046,8 @@ pub(super) fn python_test_rebinding(
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
         module_route_clients: Arc::default(),
+        class_constants: Arc::default(),
+        class_constant_overrides: Arc::default(),
     }
 }
 
@@ -1101,6 +1135,9 @@ pub(super) fn with_module_rebinding(
     let (module_instances, module_subclasses) = module_instance_facts(source, statements);
     let module_instances = Arc::new(module_instances);
     let module_subclasses = Arc::new(module_subclasses);
+    let class_facts = class_constant_facts(source, statements);
+    let class_constants = Arc::new(class_facts.constants);
+    let class_constant_overrides = Arc::new(class_facts.instance_overrides);
     let mut rewritten_names = assigned_attribute_names(statements);
     // A module-scope walrus (`(Stats := Other)`, also inside an `if` test or
     // a comprehension) rebinds the module name; the scan cannot place a
@@ -1116,6 +1153,8 @@ pub(super) fn with_module_rebinding(
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_instances = Arc::clone(&module_instances);
         rebinding.module_subclasses = Arc::clone(&module_subclasses);
+        rebinding.class_constants = Arc::clone(&class_constants);
+        rebinding.class_constant_overrides = Arc::clone(&class_constant_overrides);
         rebinding.module_constants = Arc::clone(&module_constants);
         rebinding.module_approx_bands = Arc::clone(&module_approx_bands);
         rebinding.noncallable_literals = Arc::clone(&noncallable_literals);
@@ -2728,6 +2767,197 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
             let after_ok = !text[end..].chars().next().is_some_and(is_word);
             (before_ok && after_ok).then_some(end)
         })
+}
+
+const CLASS_SETUP_HOOKS: [&str; 4] = ["setUp", "setUpClass", "setup_method", "setup_class"];
+
+const IN_PLACE_LIST_OPS: [&str; 8] = [
+    "append",
+    "extend",
+    "insert",
+    "clear",
+    "pop",
+    "remove",
+    "reverse",
+    "sort",
+];
+
+/// Whether import-time module code may mutate a list or tuple bound to `name`.
+pub(super) fn module_sequence_mutated(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    if !super::static_limits::is_simple_python_identifier(name) {
+        return true;
+    }
+    let Some(stable) = StableNames::of(source, statements, true) else {
+        return true;
+    };
+    if !stable.holds(name) {
+        return true;
+    }
+    let scanned = without_test_bodies(source, statements);
+    IN_PLACE_LIST_OPS
+        .iter()
+        .any(|op| scanned.contains(&format!("{name}.{op}")))
+        || scanned.contains(&format!("{name}["))
+        || scanned.contains(&format!("{name} +="))
+        || scanned.contains(&format!("{name}+="))
+}
+
+fn class_constant_facts(source: &SourceText<'_>, statements: &[Stmt]) -> PythonClassConstantFacts {
+    let Some(stable) = StableNames::of(source, statements, false) else {
+        return PythonClassConstantFacts::default();
+    };
+    let mut facts = PythonClassConstantFacts::default();
+    for statement in statements {
+        let Stmt::ClassDef(class) = statement else {
+            continue;
+        };
+        if !stable.holds(class.name.as_str())
+            || !class.decorator_list.is_empty()
+            || !class.keywords.is_empty()
+        {
+            continue;
+        }
+        let mut literals = std::collections::BTreeMap::new();
+        let mut duplicate = false;
+        for member in &class.body {
+            match member {
+                Stmt::Assign(assign) => {
+                    let [Expr::Name(target)] = assign.targets.as_slice() else {
+                        continue;
+                    };
+                    let value = text_for_range(source, assign.value.range());
+                    let Some(canonical) = super::boundary::literal_value(value.trim()) else {
+                        continue;
+                    };
+                    if literals
+                        .insert(target.id.to_string(), canonical)
+                        .is_some()
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                Stmt::AnnAssign(assign) if assign.simple => {
+                    let Expr::Name(target) = assign.target.as_ref() else {
+                        continue;
+                    };
+                    let Some(value) = assign.value.as_deref() else {
+                        continue;
+                    };
+                    let value = text_for_range(source, value.range());
+                    let Some(canonical) = super::boundary::literal_value(value.trim()) else {
+                        continue;
+                    };
+                    if literals
+                        .insert(target.id.to_string(), canonical)
+                        .is_some()
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if duplicate {
+            continue;
+        }
+        for (name, value) in literals {
+            facts.constants.push(PythonClassConstant {
+                class_name: class.name.to_string(),
+                name,
+                value,
+            });
+        }
+        for member in &class.body {
+            let Stmt::FunctionDef(function) = member else {
+                continue;
+            };
+            if function.name.as_str() == "__init__"
+                || CLASS_SETUP_HOOKS.contains(&function.name.as_str())
+            {
+                facts
+                    .instance_overrides
+                    .extend(self_attribute_stores(&function.body, &class.name));
+            }
+        }
+    }
+    facts
+}
+
+fn self_attribute_stores(body: &[Stmt], class_name: &str) -> Vec<(String, String)> {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(body, &mut bindings);
+    if bindings.opaque {
+        return vec![(class_name.to_string(), "*".to_string())];
+    }
+    let mut out = Vec::new();
+    walk_self_attribute_stores(body, class_name, &mut out);
+    out
+}
+
+fn walk_self_attribute_stores(body: &[Stmt], class_name: &str, out: &mut Vec<(String, String)>) {
+    for statement in body {
+        match statement {
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    if let Some(attr) = self_attribute_target(target) {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let Some(attr) = self_attribute_target(assign.target.as_ref()) {
+                    out.push((class_name.to_string(), attr));
+                }
+            }
+            Stmt::AugAssign(assign) => {
+                if let Some(attr) = self_attribute_target(assign.target.as_ref()) {
+                    out.push((class_name.to_string(), attr));
+                }
+            }
+            Stmt::If(branch) => {
+                walk_self_attribute_stores(&branch.body, class_name, out);
+                walk_self_attribute_stores(&branch.orelse, class_name, out);
+            }
+            Stmt::For(looped) => {
+                walk_self_attribute_stores(&looped.body, class_name, out);
+            }
+            Stmt::AsyncFor(looped) => {
+                walk_self_attribute_stores(&looped.body, class_name, out);
+            }
+            Stmt::While(looped) => {
+                walk_self_attribute_stores(&looped.body, class_name, out);
+            }
+            Stmt::With(with) => {
+                walk_self_attribute_stores(&with.body, class_name, out);
+            }
+            Stmt::Try(try_stmt) => {
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    walk_self_attribute_stores(&handler.body, class_name, out);
+                }
+                walk_self_attribute_stores(&try_stmt.body, class_name, out);
+                walk_self_attribute_stores(&try_stmt.orelse, class_name, out);
+                walk_self_attribute_stores(&try_stmt.finalbody, class_name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn self_attribute_target(expr: &Expr) -> Option<String> {
+    let Expr::Attribute(attribute) = expr else {
+        return None;
+    };
+    let Expr::Name(receiver) = attribute.value.as_ref() else {
+        return None;
+    };
+    (receiver.id.as_str() == "self").then(|| attribute.attr.to_string())
 }
 
 #[cfg(test)]

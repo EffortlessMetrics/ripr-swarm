@@ -366,6 +366,7 @@ mod module_value;
 mod overload_stub;
 mod range_activation;
 mod returned_function;
+mod class_constant;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
