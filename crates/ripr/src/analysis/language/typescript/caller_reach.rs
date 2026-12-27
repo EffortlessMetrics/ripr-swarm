@@ -98,8 +98,10 @@ struct Declared {
     /// something calls them; `false` for one that is another name's value,
     /// as `a` in `{ a }`.
     functions: BTreeMap<String, bool>,
-    /// The class it extends, whose members it has too.
+    /// The class it extends, whose members it has too, except those it
+    /// declares again without `super.a`.
     extends: Option<String>,
+    replaced: BTreeSet<String>,
     /// A function, so its code runs only where something calls it.
     function: bool,
     /// A function that does nothing but throw.
@@ -882,14 +884,15 @@ fn declarations_using(
         if uses(&declared.uses) {
             users.push(place(None, thrown(declared, &declared.uses)));
         }
-        // A private member is not inherited. One that this class declares again
-        // is, where its own code says `super.a()`.
-        let own = |name: &str| declared.members.iter().find(|(key, _)| key == name);
-        if let Some(name) = member.filter(|name| !name.starts_with('#'))
+        // A private member is not inherited.
+        if let Some(name) = member
+            && !name.starts_with('#')
+            && !declared.replaced.contains(name)
             && (declared.extends.as_ref()).is_some_and(|parent| locals.contains(parent))
-            && own(name).is_none_or(|(_, value)| value.properties.contains_key(name))
+            && let User::Place(mut place) = place(Some(name.to_string()), used.thrown)
         {
-            users.push(place(Some(name.to_string()), used.thrown));
+            place.function = used.function;
+            users.push(User::Place(place));
         }
         users.extend(
             declared
@@ -1264,6 +1267,7 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
     let mut members: BTreeMap<String, Uses> = BTreeMap::new();
     let mut rest = Uses::default();
     let mut functions = BTreeMap::new();
+    let mut replaced = BTreeSet::new();
     for decorator in &class.decorators {
         rest.visit_decorator(decorator);
     }
@@ -1295,6 +1299,16 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
             _ => None,
         };
         let uses = uses_of(|uses| uses.visit_class_element(element));
+        let given = match element {
+            ClassElement::MethodDefinition(method) => method.value.body.is_some(),
+            ClassElement::PropertyDefinition(field) => field.value.is_some(),
+            _ => false,
+        };
+        if let Some(name) = element.static_name().filter(|_| given)
+            && !uses.properties.contains_key(&format!("super.{name}"))
+        {
+            replaced.insert(name.to_string());
+        }
         match key {
             Some(key) => {
                 let accessor = matches!(element, ClassElement::MethodDefinition(method)
@@ -1313,8 +1327,8 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         members: members.into_iter().collect(),
         functions,
         extends,
-        function: false,
-        throws: false,
+        replaced,
+        ..Declared::default()
     }
 }
 
@@ -2102,6 +2116,9 @@ impl<'a> Visit<'a> for Uses {
         }
         if let Some(name) = property {
             self.take(name, root_of(member.object()), true);
+            if matches!(member.object(), Expression::Super(_)) {
+                self.property(&format!("super.{name}"), true);
+            }
             // Only the class itself reads `other.#a`.
             if private.is_some() || matches!(member.object(), Expression::ThisExpression(_)) {
                 self.this.insert(name.to_string());

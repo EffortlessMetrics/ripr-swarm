@@ -141,6 +141,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "it(\"a\", () => { const at = { s: new Service() }; expect(at.s.calledCount(1)).toBe(2); });",
         "it(\"a\", () => { expect(new Service().checked(1)).toBe(1); });",
         "it(\"a\", () => { expect(new Service().big(1)).toBe(2); });",
+        "class Own extends Service { persist = vi.fn((n: number) => super.persist(n)); }\nit(\"a\", () => { expect(new Own().persist(1)).toBe(2); });",
         "class Own extends Service { persist(n: number) { return super.persist(n); } }\nit(\"a\", () => { expect(new Own().persist(1)).toBe(2); });",
         "it(\"a\", () => { expect(new Service().other(new Service())).toBe(2); });",
         "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
@@ -157,6 +158,9 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "const setup = () => { const repo = { persist: vi.fn() }; return { repo, s: new Service(repo) }; };\nit(\"a\", () => { const at = setup(); at.repo.persist.mockReturnValue(1); expect(at.s.plain(1)).toBe(1); expect(at.repo.persist).toHaveBeenCalledWith(1); expect(at.repo.persist).to.have.been.calledWith(1); expect(at.repo.persist).to.have.been.calledOnce; sinon.assert.notCalled(at.repo.persist); });",
         // A stand-in runs, or nothing does.
         "class Fake extends Service { persist(n: number) { return n; } }\nit(\"a\", () => { expect(new Fake().persist(1)).toBe(1); });",
+        "class Fake extends Service { persist = vi.fn(); }\nit(\"a\", () => { const s = new Fake(); go(s); expect(s.persist).toHaveBeenCalledWith(1); });",
+        "class Own extends Service { a = 1; }\nit(\"a\", () => { const s = new Own(); expect(s.persist).toBeDefined(); });",
+        "class Fake extends Service { persist(n: number) { return this.repo.persist(n); } }\nit(\"a\", () => { expect(new Fake().persist(1)).toBe(1); });",
         "class Own extends Service { #own(n: number) { return n; } small(n: number) { return this.#own(n); } }\nit(\"a\", () => { expect(new Own().small(1)).toBe(1); });",
         "let s: any;\nbeforeEach(() => { s = m.get(Service); });\nit(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",
@@ -227,26 +231,20 @@ fn a_whole_default_export_counts_only_when_the_test_uses_it_whole() -> Result<()
         )
         .map(|finding| finding.class)
     };
+    let unknown = ExposureClass::StaticUnknown;
+    let gap = ExposureClass::NoStaticPath;
     for (label, uses, expected) in [
-        ("default-called", "lib(1)", ExposureClass::StaticUnknown),
-        (
-            "default-handed-on",
-            "[1].map(lib)[0]",
-            ExposureClass::StaticUnknown,
-        ),
-        ("default-member", "lib.zero()", ExposureClass::NoStaticPath),
+        ("default-called", "lib(1)", &unknown),
+        ("default-handed-on", "[1].map(lib)[0]", &unknown),
+        ("default-member", "lib.zero()", &gap),
         (
             "default-typeof",
             "typeof lib === \"function\" ? 2 : 0",
-            ExposureClass::NoStaticPath,
+            &gap,
         ),
-        (
-            "default-computed-member",
-            "lib[\"zero\"]()",
-            ExposureClass::NoStaticPath,
-        ),
+        ("default-computed-member", "lib[\"zero\"]()", &gap),
     ] {
-        assert_eq!(class(label, uses)?, expected, "{label}");
+        assert_eq!(&class(label, uses)?, expected, "{label}");
     }
     Ok(())
 }
@@ -314,11 +312,7 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
         ("unreached-shadowed", shadowed, TEST_PERSIST),
         // The test replaces what lies between it and the function.
         ("unreached-mock", caller, mocked("../src/width").as_str()),
-        (
-            "unreached-mock-caller",
-            caller,
-            mocked("../src/persist").as_str(),
-        ),
+        ("unreached-mock-caller", caller, &mocked("../src/persist")),
         ("unreached-spy", caller, spied),
         // Which of two exported objects the file ends with is not followed.
         ("unreached-exported-twice", twice, TEST_PERSIST),
@@ -448,6 +442,7 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
     let both = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  const wide = [n].map(width)[0];\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return wide;\n};\n";
     let unknown = ExposureClass::StaticUnknown;
     let gap = ExposureClass::NoStaticPath;
+    let throws = "expect(() => persist(10)).toThrow(\"11\");";
     let cases: [(&str, &ExposureClass, &[&str]); 7] = [
         (thrown, &gap, &["expect(persist(1)).toBe(1);"]),
         (
@@ -460,16 +455,12 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
             ],
         ),
         (both, &unknown, &["expect(persist(1)).toBe(1);"]),
-        (
-            thrown,
-            &unknown,
-            &["expect(() => persist(10)).toThrow(\"11\");"],
-        ),
+        (thrown, &unknown, &[throws]),
         (
             inline,
             &unknown,
             &[
-                "expect(() => persist(10)).toThrow(\"11\");",
+                throws,
                 "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
                 "const said = await Promise.resolve(10).then(persist).then(() => \"\", (e) => e.message); expect(said).toBe(\"11\");",
                 "expect(1).toBe(1); });\nfunction body() { expect(() => persist(10)).toThrow(\"11\"); }\nit(\"b\", body);\nit(\"c\", () => { expect(2).toBe(2);",
@@ -565,22 +556,15 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
     }
     let mocked = format!("vi.mock(\"../src/hook\");\n{PROBE}");
     let own = "(() => { const Probe = () => <p>2</p>; return render(<Probe />); })()";
+    let parameter = "function Probe({ useWidth }: any) { return <p>{useWidth(1)}</p>; }";
+    let import = "import { other } from \"../src/hook\";";
+    let other = "function Probe() { return <p>{other}</p>; }";
     for (label, imports, declarations, body) in [
         ("probe-unused", hook, PROBE, "render(<p>2</p>)"),
         ("probe-own", hook, PROBE, own),
         ("probe-mocked", hook, mocked.as_str(), RENDERED),
-        (
-            "probe-parameter",
-            hook,
-            "function Probe({ useWidth }: any) { return <p>{useWidth(1)}</p>; }",
-            RENDERED,
-        ),
-        (
-            "probe-other-export",
-            "import { other } from \"../src/hook\";",
-            "function Probe() { return <p>{other}</p>; }",
-            RENDERED,
-        ),
+        ("probe-parameter", hook, parameter, RENDERED),
+        ("probe-other-export", import, other, RENDERED),
     ] {
         let finding = finding(
             label,
