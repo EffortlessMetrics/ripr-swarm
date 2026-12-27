@@ -298,7 +298,7 @@ pub(in crate::analysis) use reach::{
     names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
-    reach_evidence_with_diff, relation_establishes_reach, unchained_language_dispatch_caller,
+    reach_evidence_with_diff, relation_establishes_reach,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,
@@ -354,6 +354,10 @@ pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
+
+// #20999: the caller the helper chain does not bind, for reach that is otherwise
+// ruled out.
+pub(in crate::analysis) use reach::unchained_language_dispatch_caller;
 // RIPR-SPEC-0106: re-export the variant parsers so test_grip_evidence.rs can
 // apply variant-binding without reaching into the private `text` submodule.
 pub(in crate::analysis) use text::{
