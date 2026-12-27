@@ -10,16 +10,18 @@
 //! `self.<name>` spelling the guard reads:
 //!
 //! - `__init__`: the method's own parameters; `self.p` is bound only when the
-//!   body's top level writes `self.p = p` and nothing else in the body writes
-//!   `self.p` or `p`.
+//!   body's top level writes `self.p = p` before anything reads `self.p`, and
+//!   nothing else in the body writes `self.p` or `p`. Another store that the
+//!   body never reads (`self.lock = Lock()`) leaves a check of plain names as
+//!   it is (#21868).
 //! - `__post_init__` of a `@dataclass` whose `__post_init__` takes only
 //!   `self`: the class body's annotated fields in order, with literal
 //!   defaults. Any field shape the reader does not model (`field(...)`,
 //!   `InitVar`, `ClassVar`, `KW_ONLY`, a dataclass option) gives no rows.
 //!
 //! No rows means the caller keeps its existing reading. Rows are given only
-//! when every strong related test is read whole: a body that stores another
-//! `self` attribute or rebinds an input, a call the reader cannot bind, an
+//! when every strong related test is read whole: a body that rebinds an input, or
+//! stores and reads another `self` attribute, a call the reader cannot bind, an
 //! argument it cannot evaluate (`Config(retries=int("-3"))`), or a test that
 //! may build the class another way (a factory, a subclass, the class passed
 //! as a value, a `self.` factory method) gives no rows, so the gate never
@@ -46,7 +48,7 @@ use crate::analysis::language::python::sink_alignment::blank_quoted_strings;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::text_for_range;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
-use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
 mod receiver_fields;
@@ -58,6 +60,7 @@ pub(super) use receiver_fields::bind_receiver_fields;
 pub(super) fn constructor_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
+    condition: &str,
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
 ) -> Option<Vec<CallRow>> {
@@ -70,7 +73,8 @@ pub(super) fn constructor_call_rows(
     }
     let lines: Vec<&str> = owner_source.lines().collect();
     let (parameters, aliases) = match owner.name.as_str() {
-        "__init__" => init_inputs(owner, owner_source, class)?,
+        "__init__" => init_inputs(owner, owner_source, class)
+            .or_else(|| plain_check_inputs(owner, owner_source, class, condition))?,
         "__post_init__" => dataclass_inputs(owner, owner_source, &lines, class)?,
         _ => return None,
     };
@@ -178,6 +182,90 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
         .iter()
         .any(|target| target.starts_with("self.") && !aliased(target))
     {
+        return None;
+    }
+    Some((parameters, aliases))
+}
+
+/// The inputs of an `__init__` that `init_inputs` refuses for a store nothing
+/// in the body reads (#21868): `self.lock = Lock()` beside a check of a
+/// parameter, or the store of the checked parameter itself after the check.
+/// None when the body reads any `self` attribute that is not a plain copy of a
+/// parameter, or when `condition` holds a call, a subscript, `in` or a local
+/// the body computes. A name from outside the method (`LIMIT`, `Cache.LIMIT`)
+/// is left to the rows, as in a plain function.
+fn plain_check_inputs(
+    owner: &PythonOwner,
+    owner_source: &str,
+    class: &str,
+    condition: &str,
+) -> Option<ConstructorInputs> {
+    let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
+    let (body, stored) = method_stores(owner, owner_source, class)?;
+    if parameters
+        .iter()
+        .any(|parameter| stored.contains(&parameter.name))
+    {
+        return None;
+    }
+    let mut aliases = Vec::new();
+    let plain_store_of = |statement: &Stmt| -> Option<String> {
+        let (target, value) = match statement {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, assign.value.as_ref()),
+                _ => return None,
+            },
+            Stmt::AnnAssign(assign) => (assign.target.as_ref(), assign.value.as_deref()?),
+            _ => return None,
+        };
+        let attribute = self_attribute(target)?;
+        matches!(value, Expr::Name(value) if value.id.as_str() == attribute)
+            .then(|| attribute.to_string())
+    };
+    for parameter in &parameters {
+        let name = parameter.name.as_str();
+        let attribute = format!("self.{name}");
+        // Only a store that runs before every read of `self.p` gives the
+        // guard the argument; one that reads `self.p` first reads a class
+        // default instead (#18123 review).
+        let plain_store = body
+            .iter()
+            .position(|statement| plain_store_of(statement).as_deref() == Some(name))
+            .is_some_and(|at| {
+                let mut read_before = false;
+                visit_exprs_in_statements(&body[..at], &mut |expression| {
+                    read_before |= self_attribute(expression) == Some(name);
+                });
+                !read_before
+            });
+        if plain_store && stored.iter().filter(|target| **target == attribute).count() == 1 {
+            aliases.push((name.to_string(), attribute));
+        }
+    }
+    let aliased = |target: &String| aliases.iter().any(|(_, attribute)| attribute == target);
+    // `condition` is the changed line alone. A stored flag may be read on
+    // another line of the same condition, or by an `if` around it, so a read
+    // of one anywhere in the body refuses, not only one in `condition`. The
+    // visitor skips a lambda's defaults, so a lambda with one refuses too.
+    let mut reads_other_store = false;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        reads_other_store |= matches!(expression, Expr::Lambda(lambda)
+            if lambda.args.defaults().next().is_some()
+                || lambda.args.kwonlyargs.iter().any(|arg| arg.default.is_some()));
+        reads_other_store |= matches!(expression, Expr::Attribute(attribute)
+            if attribute.ctx != ExprContext::Store
+                && self_attribute(expression)
+                    .is_some_and(|name| !aliased(&format!("self.{name}"))));
+    });
+    // A local computed from an input (`size = len(xs)`) may follow a store
+    // that changed the input (`self.first = xs.pop()`), and so may a call, a
+    // subscript or `in` in the check itself.
+    let compares_computed = condition.contains(['(', '[', '{'])
+        || mentions_identifier(condition, "in")
+        || stored
+            .iter()
+            .any(|target| !target.starts_with("self.") && mentions_identifier(condition, target));
+    if reads_other_store || compares_computed {
         return None;
     }
     Some((parameters, aliases))

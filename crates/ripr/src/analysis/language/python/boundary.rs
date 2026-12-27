@@ -490,7 +490,9 @@ fn boundary_evidence_from_test_calls(
     let mut constructor_unread = false;
     if constructor_dunder && let Some(source) = owner_source {
         let strong = strong_candidates(related_candidates, focus);
-        match constructor_rows::constructor_call_rows(owner, source, &constants, &strong) {
+        match constructor_rows::constructor_call_rows(
+            owner, source, &condition, &constants, &strong,
+        ) {
             Some(built) if !built.is_empty() => {
                 rows = built;
                 gaps = false;

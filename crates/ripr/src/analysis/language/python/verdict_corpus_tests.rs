@@ -3856,6 +3856,100 @@ fn a_rebound_constructor_receiver_gets_no_constructor_rows() -> Result<(), Strin
     Ok(())
 }
 
+/// #21868: a store the changed check never reads (the checked parameter's own
+/// store after the check, a lock or a list beside it) leaves the call's
+/// argument as the check's input, so a call on the boundary is credited and a
+/// test without one is not.
+#[test]
+fn a_constructor_check_before_its_store_reads_the_call_argument() -> Result<(), String> {
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let raised = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let at = format!("{raised}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    let class = |before: &str, read: &str, after: &str| {
+        format!(
+            "class Config:\n    def __init__(self, retries=3):\n{before}        if {read} <= 0:\n            raise ValueError(\"retries must be non-negative\")\n{after}"
+        )
+    };
+    let grade = |before: &str, read: &str, after: &str, tests: &str| {
+        let source = class(before, read, after);
+        classify_finding_with_source(
+            &source,
+            3 + before.lines().count(),
+            &format!("        if {read} < 0:"),
+            &test_module(imports, tests),
+            false,
+            Some(&source),
+        )
+        .map(|finding| (finding.class, source))
+    };
+    let store = "        self.retries = retries\n";
+    let typed = "        self.retries: int = retries\n";
+    let list = "        self.items = []\n";
+    let list_then_store = format!("{list}{store}");
+    let store_then_list = format!("{store}{list}");
+    for (before, read, after) in [
+        ("", "retries", store),
+        ("", "retries", typed),
+        (list, "retries", store),
+        (store, "retries", list),
+        (list_then_store.as_str(), "self.retries", ""),
+        (store_then_list.as_str(), "self.retries", ""),
+    ] {
+        let (credited, source) = grade(before, read, after, &at)?;
+        assert_eq!(credited, ExposureClass::Exposed, "{source}");
+        let (missed, _) = grade(before, read, after, raised)?;
+        assert_eq!(missed, ExposureClass::WeaklyExposed, "{source}");
+    }
+    // Deliberately cautious: some of these tests do catch the edit when run,
+    // but the reader cannot tell, so none is credited.
+    // The check reads something the call did not pass: a value computed from
+    // it, a class default, or a field another store or call may have written.
+    for (before, read, after) in [
+        ("        self.limit = retries - 1\n", "self.limit", store),
+        (
+            list,
+            "self.retries",
+            "        self.retries = retries\n\n    retries = 3\n",
+        ),
+        (
+            "        self.retries = retries\n        self.items = []\n        self.retries = retries - 1\n",
+            "self.retries",
+            "",
+        ),
+        // A stored flag read on another line than the changed one, spelled
+        // out or as a lambda's default.
+        (
+            "        self.strict = bool(retries)\n        on = lambda flag=self.strict: flag\n        if on():\n            pass\n",
+            "retries",
+            store,
+        ),
+        // A call, a subscript or `in` in the check itself.
+        ("", "int(retries)", store),
+        ("", "[retries][0]", store),
+        (
+            "        self.strict = False\n        if self.strict:\n            pass\n",
+            "retries",
+            store,
+        ),
+        // A local computed from an input a store may have changed.
+        ("        size = retries\n", "size", store),
+        (
+            "        size = retries\n        self.first = size\n",
+            "size",
+            store,
+        ),
+        (
+            "        self.retries = retries\n        self.items = register(self)\n",
+            "self.retries",
+            "",
+        ),
+    ] {
+        let (class, source) = grade(before, read, after, &at)?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{source}");
+    }
+    Ok(())
+}
+
 /// #17850: a constructor dunder is reached by building its class, so the
 /// boundary gate reads `Config(retries=...)` as the input to `self.retries`.
 #[test]

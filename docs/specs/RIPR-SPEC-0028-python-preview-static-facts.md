@@ -2390,7 +2390,16 @@ not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
 the class body binds again only to literals keeps its place among the
 inputs with an unknown default: a build that passes it is read, and one
-that leaves it out is an unread input (#19864 option 2). One rebinding is read
+that leaves it out is an unread input (#19864 option 2). A store in `__init__`
+that the body never reads does not make the inputs unreadable: when the
+changed line compares parameters, or fields stored unchanged from a
+parameter before anything reads them, with no call, subscript, `in` or local
+computed in the body, the
+call's own arguments are read whether `self.ttl = ttl` stands before the
+check or after it, and beside `self.items = []`. A body that reads any other
+stored field as `self.<name>` (`if self.strict and ttl < 0`), and a check
+that holds one of those forms, still fail closed (#21868); so does a
+parenthesized `if (ttl < 0):`. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
