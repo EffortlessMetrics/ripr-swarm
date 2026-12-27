@@ -2735,10 +2735,13 @@ pub(crate) fn resolve_repair_subject_outcome(
         }
         _ => true,
     };
-    let outcome = match &outcome {
-        RepairSubjectOutcome::Unknown => outcome,
-        _ if item.starts_with("probe:") => {
-            match live_check_diff(root, None, None).filter(|change| may_name_the_change(change)) {
+    // On a clean default branch this load runs a whole check, so the reading
+    // below reuses it instead of loading again (#16146).
+    let loaded = (item.starts_with("probe:") && !matches!(outcome, RepairSubjectOutcome::Unknown))
+        .then(|| live_check_diff(root, None, None));
+    let outcome = match &loaded {
+        Some(change) => {
+            match change.as_ref().filter(|change| may_name_the_change(change)) {
                 Some(change) => {
                     // #11400: check also prints the returned expression a
                     // changed `const` reaches, on a line the diff leaves alone.
@@ -2762,7 +2765,7 @@ pub(crate) fn resolve_repair_subject_outcome(
                 None => outcome,
             }
         }
-        _ => outcome,
+        None => outcome,
     };
     // #15278: the inventory reads the whole seam as already gripped, but the
     // item may sit on changed lines `ripr check` reads as a gap or a limit
@@ -2777,8 +2780,10 @@ pub(crate) fn resolve_repair_subject_outcome(
         && let Some(entry) = classified
             .iter()
             .find(|entry| entry.seam.id().as_str() == seam_id)
+        && let Some(change) = loaded.unwrap_or_else(|| live_check_diff(root, None, None))
         && let Some((kind, reason)) =
-            check_reading_of_gripped_seam(root, None, &config, entry, &classified).refusal()
+            check_reading_of_gripped_seam_on_change(root, None, &config, entry, &classified, change)
+                .refusal()
     {
         return Ok(RepairSubjectOutcome::Ineligible {
             seam_id: seam_id.clone(),
@@ -2823,27 +2828,7 @@ impl CheckReadingOfGrippedSeam {
     }
 }
 
-/// Ask the default `ripr check` about one already-gripped seam. The check
-/// runs only when the diff a bare `ripr check` would read touches the seam.
-/// The finding binds to the seam through the shared location join
-/// ([`finding_names_seam_by_location`]); a gap leads over a static limit on
-/// the same seam, as in [`reopen_gripped_that_check_reads_open`].
-///
-/// [`finding_names_seam_by_location`]: super::repair_card_handoff::finding_names_seam_by_location
-pub(crate) fn check_reading_of_gripped_seam(
-    root: &Path,
-    base: Option<&str>,
-    config: &crate::config::RiprConfig,
-    entry: &crate::analysis::ClassifiedSeam,
-    classified: &[crate::analysis::ClassifiedSeam],
-) -> CheckReadingOfGrippedSeam {
-    let Some(change) = live_check_diff(root, base, None) else {
-        return CheckReadingOfGrippedSeam::Stands;
-    };
-    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, change)
-}
-
-/// The changed files [`check_reading_of_gripped_seam`] scopes to, for a
+/// The changed files [`check_reading_of_gripped_seam_on_change`] scopes to, for a
 /// caller that tests overlap before it classifies a seam (#16082), and
 /// whether any of them is `file` (root-relative). `None` when no diff is
 /// readable; the reading then stands.
@@ -2861,8 +2846,14 @@ pub(crate) fn live_check_diff_files_touching(
         .then_some(change)
 }
 
-/// [`check_reading_of_gripped_seam`] against changed `files` the caller has
-/// already read.
+/// Ask the default `ripr check` about one already-gripped seam. The check
+/// runs only when `change`, the diff a bare `ripr check` would read, touches the
+/// seam.
+/// The finding binds to the seam through the shared location join
+/// ([`finding_names_seam_by_location`]); a gap leads over a static limit on
+/// the same seam, as in [`reopen_gripped_that_check_reads_open`].
+///
+/// [`finding_names_seam_by_location`]: super::repair_card_handoff::finding_names_seam_by_location
 pub(crate) fn check_reading_of_gripped_seam_on_change(
     root: &Path,
     base: Option<&str>,
@@ -2969,7 +2960,7 @@ pub(crate) fn changed_seam_no_path_start_refusal(
         .map(check_limited_reason)
 }
 
-/// The reading of [`check_reading_of_gripped_seam`] from check's findings,
+/// The reading of [`check_reading_of_gripped_seam_on_change`] from check's findings,
 /// for a seam already known to be on the change.
 fn check_reading_from_findings(
     findings: &[crate::domain::Finding],
