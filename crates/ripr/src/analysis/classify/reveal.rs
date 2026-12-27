@@ -69,9 +69,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// asserted value to the owner then requires a bare or module-qualified
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
-    /// #21840: some call of the changed owner may end without evaluating the
-    /// changed line, so a name in the test's own input confirms nothing.
-    pub(in crate::analysis) owner_may_skip_change: bool,
+    /// #21840: a call of the changed owner may end without evaluating the
+    /// changed line, and a name in the test's own input then confirms nothing.
+    pub(in crate::analysis) changed_line_reach: LineReach,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
     /// the owner pin and constructor-name token confirmation (rule 6).
@@ -310,7 +310,7 @@ fn reveal_evidence_closed_constant(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
-            owner_may_skip_change: false,
+            changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -378,7 +378,7 @@ fn reveal_evidence_with_exit(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
-            owner_may_skip_change: false,
+            changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -464,7 +464,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
-            owner_may_skip_change: false,
+            changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -5654,15 +5654,15 @@ fn analyze_related_assertions(
             // owner (`V::new(1, u64::MAX).next()`) belongs to the test's own
             // input, not to the changed line's `Some(V::new(self.a, b))`.
             // Drop such tokens and ask again; every later question starts
-            // from the tokens that are left. An owner that always runs the
-            // changed line keeps them: every call of it reaches the change.
-            let read_tokens = if has_token_match && return_admission.owner_may_skip_change {
+            // from the tokens that are left. The names stay when the call
+            // must have run the changed line.
+            let read_tokens = if has_token_match {
                 tokens_outside_owner_inputs(
                     &assertion_context,
                     &probe.expression,
                     &assertion.text,
                     override_owner.as_ref().and_then(|owner| owner.impl_type()),
-                    return_admission.owner_is_free_function,
+                    return_admission,
                 )
             } else {
                 None
@@ -7332,6 +7332,9 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+mod owner_call_inputs;
+pub(in crate::analysis) use owner_call_inputs::{LineReach, line_reach};
+
 #[cfg(any(test, kani))]
 mod cap_contract;
 
@@ -7340,8 +7343,6 @@ mod helper_literal_argument;
 mod twin_resolve;
 mod use_tree;
 
-mod owner_call_inputs;
-pub(in crate::analysis) use owner_call_inputs::may_skip_a_line;
 mod owner_selected_expected;
 
 #[cfg(kani)]
@@ -8274,6 +8275,31 @@ fn literal_value_tokens(expression: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The two sides an assertion compares: `assert_eq!(a, b)`,
+/// `assert!(a == b)` or `assert!(matches!(a, b))`.
+fn compared_operands(text: &str) -> Option<[&str; 2]> {
+    if let Some(operands) = assertion_comparison_operands(text) {
+        return Some(operands);
+    }
+    let arguments = |name: &str| {
+        let opening = text.find(name)? + name.len() - 1;
+        split_top_level_arguments(&text[opening + 1..matching_parenthesis(text, opening)?])
+    };
+    if let Some(arguments) = arguments("matches!(") {
+        return match arguments.as_slice() {
+            [value, pattern] if !text.contains("!matches!(") => Some([value, pattern]),
+            _ => None,
+        };
+    }
+    let condition = *arguments("assert!(")?.first()?;
+    let masked = crate::analysis::extract::mask_comments_and_strings(condition);
+    if masked.contains("&&") || masked.contains("||") || masked.trim_start().starts_with('!') {
+        return None;
+    }
+    let at = masked.find(" == ")?;
+    Some([condition.get(..at)?, condition.get(at + 4..)?])
+}
+
 /// #21840: the probe tokens left for a value probe once those the assertion
 /// names only in the inputs of an owner call are dropped, or `None` when it
 /// names none that way.
@@ -8288,8 +8314,11 @@ fn tokens_outside_owner_inputs(
     expression: &str,
     assertion_text: &str,
     impl_type: Option<&str>,
-    free: bool,
+    admission: &ReturnOracleAdmission<'_>,
 ) -> Option<Vec<String>> {
+    if admission.changed_line_reach == LineReach::Always {
+        return None;
+    }
     if !matches!(
         context.family,
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
@@ -8300,8 +8329,17 @@ fn tokens_outside_owner_inputs(
     let owner = owner_call_inputs::Callee {
         name: context.owner_callee?,
         impl_type,
-        free,
+        free: admission.owner_is_free_function,
     };
+    if admission.changed_line_reach == LineReach::UnlessEmpty
+        && owner_call_inputs::shows_a_filled_result(
+            assertion_text,
+            compared_operands(assertion_text),
+            owner,
+        )
+    {
+        return None;
+    }
     let outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
     if outside == assertion_text {
         return None;

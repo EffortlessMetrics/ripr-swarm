@@ -172,6 +172,12 @@ fn a_constructor_in_the_owner_call_input_does_not_observe_the_tail() -> Result<(
             false,
         ),
         (
+            "replaced result",
+            &TRY,
+            "assert_eq!(Version::new(1, u64::MAX).next().or(Some(Version { major: 1, minor: 3 })), Some(Version { major: 1, minor: 3 }));",
+            false,
+        ),
+        (
             "bound receiver",
             &TRY,
             "let v = Version::new(1, u64::MAX);\n        assert_eq!(v.next(), None);",
@@ -237,6 +243,21 @@ fn a_test_that_reaches_the_tail_and_pins_it_stays_exposed() -> Result<(), String
             "argument",
             &FREE,
             "assert_eq!(next_of(&Version::new(1, 2)), Some(Version::new(1, 3)));",
+        ),
+        (
+            "unwrapped field",
+            &TRY,
+            "assert_eq!(Version::new(1, 2).next().unwrap().minor, 3);",
+        ),
+        (
+            "mapped field",
+            &TRY,
+            "assert_eq!(Version::new(1, 2).next().map(|v| v.minor), Some(3));",
+        ),
+        (
+            "both exits in an array",
+            &TRY,
+            "assert_eq!([Version::new(1, 2).next(), Version::new(1, u64::MAX).next()], [Some(Version { major: 1, minor: 3 }), None]);",
         ),
         (
             "no other exit",

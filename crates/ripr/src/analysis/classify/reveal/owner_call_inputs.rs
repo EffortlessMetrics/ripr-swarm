@@ -13,6 +13,11 @@
 //! off the result) can still name the changed value. It narrows credit and
 //! never adds any.
 
+mod line_reach;
+
+pub(super) use line_reach::shows_a_filled_result;
+pub(in crate::analysis) use line_reach::{LineReach, line_reach};
+
 use crate::analysis::extract::mask_comments_and_strings;
 
 /// The changed owner as an assertion can call it.
@@ -53,60 +58,6 @@ pub(super) fn names_a_constant(expression: &str, name: &str) -> bool {
                 .trim_start()
                 .starts_with(['(', ':', '{'])
         })
-}
-
-/// Macros of the standard library that hand control back to the next line,
-/// or end the test.
-const PLAIN_MACROS: [&str; 16] = [
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "eprintln",
-    "format",
-    "matches",
-    "panic",
-    "println",
-    "todo",
-    "unimplemented",
-    "unreachable",
-    "vec",
-    "write",
-];
-
-/// Whether a call of the function with source `body` may return without
-/// evaluating one of its lines: an early exit, a branch, a loop, a closure,
-/// a short-circuit operator, or a macro whose expansion is not known.
-pub(in crate::analysis) fn may_skip_a_line(body: &str) -> bool {
-    let masked = mask_comments_and_strings(body);
-    if masked.contains(['?', '|']) || masked.contains("&&") {
-        return true;
-    }
-    let bytes = masked.as_bytes();
-    let mut at = 0;
-    while at < bytes.len() {
-        if !is_word(bytes[at]) {
-            at += 1;
-            continue;
-        }
-        let end = bytes[at..]
-            .iter()
-            .position(|byte| !is_word(*byte))
-            .map_or(bytes.len(), |length| at + length);
-        let word = &masked[at..end];
-        let is_macro = bytes.get(end) == Some(&b'!') && bytes.get(end + 1) != Some(&b'=');
-        if matches!(
-            word,
-            "return" | "break" | "continue" | "if" | "match" | "else" | "while" | "for" | "loop"
-        ) || is_macro && !PLAIN_MACROS.contains(&word)
-        {
-            return true;
-        }
-        at = end;
-    }
-    false
 }
 
 /// The byte ranges of what comes before the owner's name at `at` (its
