@@ -907,7 +907,8 @@ pub(super) enum HeldValue {
     Kept,
     /// Written on the way, so the call's own value may never arrive.
     Written,
-    /// The object is handed on, so a write elsewhere is possible.
+    /// Another field is written, or the object is handed on, so a clause or a
+    /// write elsewhere may not see what the call passed.
     Shared,
 }
 
@@ -955,6 +956,8 @@ pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldV
                 .is_some_and(|tail| starts_with_assignment(tail.trim_start()));
         match fields.as_slice() {
             [first] if written && *first == field => return HeldValue::Written,
+            // Another field: a clause may read it (`o.id = 1; if (o.id || ..)`).
+            [_] if written => shared = true,
             // `o.save()` can write `o`; so can `o["kind"] = 3`.
             [] | [_] if rest.starts_with(['(', '[', '`']) => shared = true,
             // `const { kind } = o`, `!o`, `if (o)`, `o && ..`, `o == null`.

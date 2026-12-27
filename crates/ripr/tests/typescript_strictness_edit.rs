@@ -419,6 +419,14 @@ fn defaults_and_object_fields_are_read_as_the_body_sees_them() -> Result<(), Str
         assert!(!reading.exposed, "{above} {check}: {reading:?}");
         assert_eq!(reading.repair, None, "{above} {check}");
     }
+    let reading = read_after(
+        "d.id = 1;",
+        "d: any",
+        "d.id || d.kind == null",
+        "d.id || d.kind === null",
+        &["expect(isBlank({})).toBe(1);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
     // Only one version passes each of these.
     for (above, signature, edit, check) in [
         (

@@ -698,8 +698,8 @@ A call witnesses the edit when all of these are read:
   `undefined`, a field an object literal does not have is `undefined`, and a
   cast (`undefined as any`) is looked through.
 - Nothing above the comparison writes that parameter. For a field, nothing
-  above it writes the field or hands the object on (`fill(o)`, `o.init()`,
-  `const p = o`).
+  above it writes a field of the object or hands it on (`fill(o)`,
+  `o.init()`, `const p = o`).
 - The call reaches the comparison: each `if` above it that may leave the
   function, and each `if` around it, has a test these arguments decide the
   right way. A loop, `switch`, `try` or nested function around the comparison,
