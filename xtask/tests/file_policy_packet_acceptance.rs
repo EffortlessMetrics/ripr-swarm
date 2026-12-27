@@ -1,6 +1,6 @@
 //! Real CLI acceptance over a dependency-free, fixture-sized Cargo inventory.
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +19,15 @@ const COMMON_SECOND: &str = "portable_consumer::tests::packet_digest_matches_the
 const NATIVE_FIRST: &str =
     "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback";
 const NATIVE_SECOND: &str = "native_packet_pilot_consumes_the_summary_artifact";
+
+/// The checkout's `target/`, where Cargo's fallback temp directory has always
+/// put these fixtures. Cargo now honours a caller's own temp directory
+/// (#13964), which can sit outside every Git work tree, and the policy check
+/// lists its fixture root's files with Git.
+fn checkout_temp_dir() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest.parent().unwrap_or(manifest).join("target")
+}
 
 struct Fixture(PathBuf);
 
@@ -45,7 +54,7 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
-        let temporary = std::env::temp_dir();
+        let temporary = checkout_temp_dir();
         fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
         let root = temporary.join(format!("rpc{}-{nonce:x}", std::process::id()));
         fs::create_dir(&root).map_err(|error| error.to_string())?;
