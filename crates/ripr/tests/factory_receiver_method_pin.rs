@@ -306,7 +306,7 @@ fn a_helper_that_returns_a_namesake_of_the_type_is_not_credited() -> Result<(), 
     };
     let as_string = |text: &str| {
         text.replace("Version", "String")
-            .replace("is_prerelease", "is_empty")
+            .replace("is_prerelease", "is_ascii")
             .replace("pre: String", "pre: std::string::String")
             .replace("<String, String>", "<String, std::string::String>")
     };
@@ -359,7 +359,7 @@ fn a_helper_that_returns_a_namesake_of_the_type_is_not_credited() -> Result<(), 
             &as_string,
             "",
             "pub fn built() -> String {\n    String::new()\n}\n",
-            "is_empty()",
+            "is_ascii()",
         )?,
         ExposureClass::Exposed
     );
