@@ -30,6 +30,16 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The JSON report for a one-line edit (`from` to `to`) of the owner file
 /// `src/history.ts`, with `files` as the rest of the project.
 fn report(files: &[(&str, &str)], source: &str, from: &str, to: &str) -> Result<Value, String> {
+    report_at("src/history.ts", files, source, from, to)
+}
+
+fn report_at(
+    owner_path: &str,
+    files: &[(&str, &str)],
+    source: &str,
+    from: &str,
+    to: &str,
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = source
         .lines()
@@ -54,16 +64,12 @@ fn report(files: &[(&str, &str)], source: &str, from: &str, to: &str) -> Result<
     for (path, contents) in files {
         write_file(root, path, contents)?;
     }
-    write_file(
-        root,
-        "src/history.ts",
-        &source.replacen(old_line, &new_line, 1),
-    )?;
+    write_file(root, owner_path, &source.replacen(old_line, &new_line, 1))?;
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/history.ts b/src/history.ts\n--- a/src/history.ts\n+++ b/src/history.ts\n@@ -{line} +{line} @@\n-{old_line}\n+{new_line}\n",
+            "diff --git a/{owner_path} b/{owner_path}\n--- a/{owner_path}\n+++ b/{owner_path}\n@@ -{line} +{line} @@\n-{old_line}\n+{new_line}\n",
             line = at + 1
         ),
     )?;
@@ -326,6 +332,21 @@ fn the_expected_result_must_distinguish_the_edit_at_equality() -> Result<(), Str
         let finding = comparison(&source, &format!("{IMPORTS}{AT}"), old, new, &[])?;
         assert_eq!(finding["classification"], class, "{source}: {finding}");
     }
+    let wrong = AT.replace("413", "777");
+    let above = AT.replace("'at'", "'above'").replace("10", "11");
+    let middle = predicate(APP, &format!("{IMPORTS}{BELOW}{wrong}{above}"))?;
+    assert_eq!(middle["classification"], "weakly_exposed", "{middle}");
+    assert_eq!(
+        middle["typescript_preview_card"]["related_test"]["name"], "at",
+        "{middle}"
+    );
+    let evidence = middle["evidence"].as_array().ok_or("missing evidence")?;
+    for fact in [
+        "typescript_oracle_observed: new App().handle(10)",
+        "typescript_oracle_expected: 777",
+    ] {
+        assert!(evidence.iter().any(|line| line == fact), "{middle}");
+    }
     let off_boundary = BELOW.replace("200", "413");
     let wrong_sibling = predicate(APP, &format!("{IMPORTS}{AT}{off_boundary}"))?;
     assert_eq!(
@@ -371,6 +392,23 @@ fn the_expected_result_must_distinguish_the_edit_at_equality() -> Result<(), Str
 
 #[test]
 fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(), String> {
+    for declaration in [
+        "const that: App = this;",
+        "let that = this;",
+        "const that = this; // instance",
+    ] {
+        let source = APP
+            .replace("if (", &format!("{declaration}\n    if ("))
+            .replace("this.max", "that.max");
+        let finding = predicate(&source, &format!("{IMPORTS}{AT}"))?;
+        assert!(
+            finding["missing"][0]
+                .as_str()
+                .is_some_and(|text| text.contains("that.max") && text.contains("cannot")),
+            "{finding}"
+        );
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+    }
     for (source, operand, receiver) in [
         (
             APP.replace("max = 10", "static max = 10")
@@ -427,6 +465,20 @@ fn a_runner_override_or_filtered_test_cannot_verify_the_field() -> Result<(), St
         ],
         vec![
             (
+                "ripr.toml",
+                "[languages]\nenabled = ['typescript']\n[languages.typescript]\nexcluded_file_patterns = ['*.config.ts']\n",
+            ),
+            (
+                "vitest.config.ts",
+                "export default { test: { setupFiles: ['./setup.ts'] } };",
+            ),
+            (
+                "setup.ts",
+                "import { App } from './src/history.ts'; App.prototype.handle = () => 413;",
+            ),
+        ],
+        vec![
+            (
                 "package.json",
                 r#"{"type":"module","scripts":{"test":"vitest run test/other.test.ts"},"devDependencies":{"vitest":"*"}}"#,
             ),
@@ -440,6 +492,68 @@ fn a_runner_override_or_filtered_test_cannot_verify_the_field() -> Result<(), St
         assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
         assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
         assert_eq!(finding["preview_actionability"]["gap_state"], "unknown");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_nested_package_can_replace_the_method_before_the_test_runs() -> Result<(), String> {
+    let test = format!("{IMPORTS}{AT}");
+    let files = [
+        ("packages/demo/test/history.test.ts", test.as_str()),
+        (
+            "packages/demo/package.json",
+            r#"{"type":"module","scripts":{"test":"vitest run --config ./custom.ts"},"devDependencies":{"vitest":"*"}}"#,
+        ),
+        (
+            "packages/demo/custom.ts",
+            "export default {test:{setupFiles:['./setup.ts']}};",
+        ),
+        (
+            "packages/demo/setup.ts",
+            "import { App } from './src/history.ts'; App.prototype.handle = () => 413;",
+        ),
+    ];
+    let report = report_at("packages/demo/src/history.ts", &files, APP, "n > ", "n >= ")?;
+    assert_eq!(
+        report["analysis_outcome"]["analysis_complete"], true,
+        "{report}"
+    );
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "weakly_exposed", "{report}");
+    assert_eq!(
+        finding["preview_actionability"]["gap_state"], "unknown",
+        "{finding}"
+    );
+    assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+    assert_eq!(
+        finding["typescript_preview_card"]["repair_packet_ready"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn a_comment_on_the_guard_does_not_establish_a_missed_boundary() -> Result<(), String> {
+    let source = APP.replace("max = 10;", "max = 10;\n  constructor() { this.max = 9; }");
+    let tests = format!("{IMPORTS}{AT}").replace("handle(10)", "handle(9)");
+    for guard in [
+        "if (n > this.max) { // compare",
+        "if (n > this.max) { /* compare */",
+    ] {
+        let finding = predicate(&source.replace("if (n > this.max) {", guard), &tests)?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert!(
+            finding["missing"][0]
+                .as_str()
+                .is_some_and(|s| s.contains("this.max") && s.contains("cannot")),
+            "{finding}"
+        );
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        assert!(
+            !finding.to_string().contains("boundary_input_not_matched"),
+            "{finding}"
+        );
     }
     Ok(())
 }

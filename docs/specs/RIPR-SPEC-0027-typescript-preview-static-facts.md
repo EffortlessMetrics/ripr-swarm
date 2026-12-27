@@ -771,8 +771,10 @@ boundary without changing the guards (#4104 E):
   literals on its two paths. A direct Vitest `toBe` assertion on a fresh
   `new Class().method(input)` witnesses the change when the literal input
   equals the field and the expected value matches one of the two results.
-  Only plain, unaliased imports and direct registrations in one test file
-  qualify. The tests must agree on the expected value at equality and
+  Only plain, unaliased imports and up to 16 direct registrations in one
+  test file in the root package qualify. The source scan must be complete,
+  with no runner configuration, nested package or custom test command.
+  The tests must agree on the expected value at equality and
   check the common result at every other input. The preview card and
   oracle evidence identify the assertion at equality.
   Constructors, inheritance, getters, writes, static and `#private` fields,

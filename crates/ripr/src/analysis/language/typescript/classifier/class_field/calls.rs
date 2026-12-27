@@ -5,6 +5,46 @@ use std::collections::BTreeSet;
 
 const MAX_CHECKS: usize = 16;
 
+/// Restrict the proof to the root package and ordinary Vitest discovery.
+/// Another package's script can select a custom setup or skip this test.
+/// Require absence in the same snapshot as the inputs, including for a
+/// nested package with no declaration in the root manifest.
+fn plain_package(root: &Path, owner: &Path, test: &Path) -> Option<()> {
+    for file in [owner, test] {
+        let path = file.strip_prefix(root).unwrap_or(file);
+        if path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        for dir in path.parent()?.ancestors() {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            if related_tests::import_file_present(root, &dir.join("package.json"))? {
+                return None;
+            }
+        }
+    }
+    let source = bounded_read::read_small_source(root, Path::new("package.json"))?;
+    let value: serde_json::Value = serde_json::from_str(&source).ok()?;
+    let package = value.as_object()?;
+    if package.contains_key("workspaces") {
+        return None;
+    }
+    if let Some(scripts) = package.get("scripts") {
+        let scripts = scripts.as_object()?;
+        if !scripts.is_empty()
+            && (scripts.len() != 1
+                || !matches!(scripts.get("test")?.as_str()?, "vitest" | "vitest run"))
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
 /// Bind the extracted assertions to the parsed calls by byte offset. Require
 /// every registration in this file to be a direct, side-effect-free check.
 pub(super) fn checked_calls(
@@ -92,9 +132,6 @@ pub(super) fn checked_calls(
     // The workspace checks can be expensive. Only a closed registration
     // with one admitted assertion per row needs them.
     if checks.len() != rows.len()
-        || vitest_config_selection::manifest_scripts(
-            &read_config_capped(root, &root.join("package.json")).ok()?,
-        ) == vitest_config_selection::Scripts::Other
         || sources
             .keys()
             .any(|file| setup_file_mocks::is_runner_config_source(file))
@@ -102,6 +139,7 @@ pub(super) fn checked_calls(
     {
         return None;
     }
+    plain_package(root, &owner.file, &test.file)?;
     rows.iter()
         .map(|row| {
             let [assertion] = row.test.assertions.as_slice() else {

@@ -17,13 +17,26 @@ pub(super) struct Reading<'a> {
     activations: Vec<Activation>,
 }
 
-impl Reading<'_> {
+impl<'a> Reading<'a> {
     fn limited(gap: Gap) -> Self {
         Self {
             gap: Some(gap),
             observer_order: None,
             activations: Vec::new(),
         }
+    }
+
+    // Oracle metadata selects the last equally strong assertion. Move
+    // the row with its activation. The classifier puts that row first on
+    // the card after the indexed decisions, including on a failed check.
+    fn focus(mut self, rows: &[TypeScriptRelatedCandidate<'a>], index: usize) -> Self {
+        let mut order = rows.to_vec();
+        order[index..].rotate_left(1);
+        if !self.activations.is_empty() {
+            self.activations[index..].rotate_left(1);
+        }
+        self.observer_order = Some(order);
+        self
     }
 
     pub(super) fn apply(&self, rows: &mut [row_evidence::RowEvidence<'_>]) {
@@ -75,11 +88,14 @@ fn names_this(owner: &TypeScriptOwner, receiver: &str) -> bool {
     is_bare_identifier(receiver)
         && owner.source_text.as_deref().is_some_and(|body| {
             body.lines().any(|line| {
+                let line = line.split_once("//").map_or(line, |(code, _)| code);
                 let Some((binding, value)) = line.trim().split_once('=') else {
                     return false;
                 };
-                binding
-                    .strip_prefix("const ")
+                ["const ", "let ", "var "]
+                    .into_iter()
+                    .find_map(|keyword| binding.strip_prefix(keyword))
+                    .and_then(|decl| decl.split(':').next())
                     .is_some_and(|name| name.trim() == receiver)
                     && value.trim().trim_end_matches(';') == "this"
             })
@@ -96,7 +112,11 @@ pub(super) fn assess<'a>(
     rows: &[TypeScriptRelatedCandidate<'a>],
 ) -> Option<Reading<'a>> {
     let class = owner.class_name.as_deref()?;
-    let test = text
+    let masked =
+        (text.contains("//") || text.contains("/*")).then(|| ts_mask_literals_and_comments(text));
+    let test = masked
+        .as_deref()
+        .unwrap_or(text)
         .trim()
         .strip_prefix("if")?
         .trim_start()
@@ -110,9 +130,14 @@ pub(super) fn assess<'a>(
         .find(|(op, _)| rest.starts_with(*op))?;
     let member = rest.strip_prefix(op)?.trim();
     let (receiver, key) = member.split_once('.')?;
+    let receiver = receiver.trim();
+    let key = key.trim();
     if !owner.params.iter().any(|name| name == param.trim())
         || !(receiver == "this" || receiver == class || names_this(owner, receiver))
-        || !is_bare_identifier(key.strip_prefix('#').unwrap_or(key))
+        || !key.split('.').all(|part| {
+            let part = part.trim();
+            is_bare_identifier(part.strip_prefix('#').unwrap_or(part))
+        })
     {
         return None;
     }
@@ -137,6 +162,7 @@ pub(super) fn assess<'a>(
         .get(&owner.file)
         .filter(|source| {
             receiver == "this"
+                && masked.is_none()
                 && text.trim().replacen(op, reverse, 1) == old.trim()
                 && source.len() as u64 <= bounded_read::MAX_WITNESS_SOURCE_BYTES
                 && source.lines().nth(line.saturating_sub(1)).map(str::trim) == Some(text.trim())
@@ -166,7 +192,7 @@ pub(super) fn assess<'a>(
     // result at equality and check every other literal on its common path.
     let mut at_boundary = None;
     let mut activations = Vec::with_capacity(checks.len());
-    for check in checks {
+    for (index, check) in checks.into_iter().enumerate() {
         if check.input != bound.value {
             let result = bound.result(op, check.input)?;
             if check.expected != result {
@@ -177,7 +203,7 @@ pub(super) fn assess<'a>(
                     ),
                     step: "Check the existing assertion before using these tests to compare the versions.".to_owned(),
                     cap: ConfidenceCap::ObservationNotConfirmed,
-                }));
+                }).focus(rows, index));
             }
             activations.push(Activation::MissedBoundary);
         } else if check.expected != before && check.expected != after {
@@ -189,7 +215,7 @@ pub(super) fn assess<'a>(
                     "Check which return value `{call}` should have and correct the existing assertion."
                 ),
                 cap: ConfidenceCap::ObservationNotConfirmed,
-            }));
+            }).focus(rows, index));
         } else if at_boundary
             .replace(check.expected)
             .is_some_and(|prior| prior != check.expected)
@@ -202,23 +228,20 @@ pub(super) fn assess<'a>(
                     "Decide which result `{call}` should return and reconcile the conflicting assertions."
                 ),
                 cap: ConfidenceCap::ObservationNotConfirmed,
-            }));
+            }).focus(rows, index));
         } else {
             activations.push(Activation::Witnessed);
         }
     }
     if let Some(index) = activations.iter().position(|a| *a == Activation::Witnessed) {
-        // The last equally strong assertion supplies the oracle metadata.
-        // Move its activation with it. The public card selects the first
-        // row, so the classifier moves this row back after projection.
-        let mut order = rows.to_vec();
-        order[index..].rotate_left(1);
-        activations[index..].rotate_left(1);
-        return Some(Reading {
-            gap: None,
-            observer_order: Some(order),
-            activations,
-        });
+        return Some(
+            Reading {
+                gap: None,
+                observer_order: None,
+                activations,
+            }
+            .focus(rows, index),
+        );
     }
     Some(Reading {
         gap: Some(Gap {

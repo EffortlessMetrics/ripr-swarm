@@ -11693,6 +11693,7 @@ fn classify_resolved_owner_once(
             sources.filter(|_| {
                 owner.owner_kind == OwnerKind::Method
                     && context.single_line_replacement
+                    && context.collection_member_scan.workspace_read_complete
                     && matches!(
                         ts_predicate_boundary(&probe_shape, line_text),
                         TsPredicateBoundary::Parsed { .. }
@@ -14166,7 +14167,10 @@ fn classify_resolved_owner_once(
             witness.after
         ));
     }
-    if field_order.is_some() && class == ExposureClass::Exposed && static_limit.is_none() {
+    if field_order.is_some()
+        && matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed)
+        && static_limit.is_none()
+    {
         related.rotate_right(1);
     }
     if let Some(witness) = &comparison {
