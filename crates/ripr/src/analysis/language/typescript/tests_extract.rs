@@ -163,44 +163,32 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .errors
                     .is_empty()
             };
-            let mut tabled: Option<String> = None;
+            let mut tabled: Option<super::table_forms::Rewritten> = None;
             if table_forms {
                 for step in [
                     super::table_forms::tagged_tables_as_arrays,
                     super::table_forms::suite_tables_as_test_tables,
                 ] {
-                    let text = tabled.as_deref().unwrap_or(source);
+                    let text = tabled
+                        .as_ref()
+                        .map_or(source, |tabled| tabled.text.as_str());
                     let ret = Parser::new(allocator, text, source_type_for(file)).parse();
                     if !ret.errors.is_empty() {
                         return None;
                     }
-                    let next = step(&ret.program, text).filter(parses);
-                    tabled = next.or(tabled);
+                    let next = step(&ret.program, text).filter(|next| parses(&next.text));
+                    tabled = match (tabled, next) {
+                        (Some(tabled), Some(next)) => Some(tabled.then(next)),
+                        (tabled, next) => next.or(tabled),
+                    };
                 }
             }
-            let source = tabled.as_deref().unwrap_or(source);
-            if !suite_values && !source.contains("require(") {
-                return tabled;
-            }
-            let ret = Parser::new(allocator, source, source_type_for(file)).parse();
-            if !ret.errors.is_empty() {
-                return None;
-            }
-            let copied = suite_values
-                .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
-                .flatten()
-                .filter(parses);
-            if !source.contains("require(") {
-                return copied.or(tabled);
-            }
-            let hoisted = match &copied {
-                Some(copied) => {
-                    let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
-                    super::inline_require::hoist_inline_requires(&ret.program, copied)
-                }
-                None => super::inline_require::hoist_inline_requires(&ret.program, source),
-            };
-            hoisted.filter(parses).or(copied).or(tabled)
+            let source = tabled
+                .as_ref()
+                .map_or(source, |tabled| tabled.text.as_str());
+            let hoisted = hoist_suite_values_and_requires(file, source, allocator, suite_values)
+                .or_else(|| tabled.as_ref().map(|tabled| tabled.text.clone()))?;
+            Some((tabled, hoisted))
         }) {
             Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
             Ok(hoisted) => hoisted,
@@ -209,14 +197,27 @@ pub(crate) fn try_extract_tests_with_expansion(
     } else {
         None
     };
-    let Some(hoisted) = hoisted else {
+    let Some((tabled, hoisted)) = hoisted else {
         return try_extract_tests_without_hoisting(file, source);
     };
     let mut extraction = try_extract_tests_without_hoisting(file, &hoisted)?;
     if extraction.0.is_empty() {
         return try_extract_tests_without_hoisting(file, source);
     }
-    keep_offsets_within_original_prefix(&mut extraction.0, source, &hoisted);
+    let read = tabled
+        .as_ref()
+        .map_or(source, |tabled| tabled.text.as_str());
+    keep_offsets_within_original_prefix(&mut extraction.0, read, &hoisted);
+    if let Some(tabled) = &tabled {
+        let tests = extraction.0.iter_mut();
+        for assertion in tests.flat_map(|test| test.assertions.iter_mut()) {
+            let len = assertion.observed_expression.as_deref().map_or(0, str::len);
+            assertion.observed_start = assertion
+                .observed_start
+                .and_then(|start| tabled.original_offset(start as usize, len))
+                .and_then(|start| u32::try_from(start).ok());
+        }
+    }
     // The tests' `body_text` is cut from the rewritten source, so the
     // whole-file passes must walk that source, as after helper inlining.
     if extraction.2.is_none() {
@@ -228,6 +229,46 @@ pub(crate) fn try_extract_tests_with_expansion(
         });
     }
     Ok(extraction)
+}
+
+/// `source` with suite values copied into their tests and in-body `require`
+/// calls hoisted, when either applies.
+fn hoist_suite_values_and_requires(
+    file: &Path,
+    source: &str,
+    allocator: &Allocator,
+    suite_values: bool,
+) -> Option<String> {
+    let requires = source.contains("require(");
+    if !suite_values && !requires {
+        return None;
+    }
+    // A rewrite that fails to parse degrades to the source before it.
+    let parses = |text: &String| {
+        Parser::new(allocator, text, source_type_for(file))
+            .parse()
+            .errors
+            .is_empty()
+    };
+    let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+    if !ret.errors.is_empty() {
+        return None;
+    }
+    let copied = suite_values
+        .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
+        .flatten()
+        .filter(parses);
+    if !requires {
+        return copied;
+    }
+    let hoisted = match &copied {
+        Some(copied) => {
+            let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
+            super::inline_require::hoist_inline_requires(&ret.program, copied)
+        }
+        None => super::inline_require::hoist_inline_requires(&ret.program, source),
+    };
+    hoisted.filter(parses).or(copied)
 }
 
 fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {

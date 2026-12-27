@@ -14,7 +14,7 @@
 //! The first was never linked to `free`, and the rows of the second were not
 //! read. Like the inline-`require` pass, this rewrites the file's source to the
 //! array form and lets the unchanged extractor and row readers run on it. No
-//! line number moves.
+//! line number moves, and [`Rewritten`] leads an offset back to the file.
 //!
 //! A tagged table becomes the array of row objects that Vitest and Jest build
 //! from it. A `describe.each` table moves to each test of the suite, which is
@@ -28,9 +28,7 @@
 //! - the suite declares a row value's name again, which would clash with the
 //!   parameter once it moves to the test.
 
-use super::tests_extract::{
-    byte_preserving_code_mask, file_is_opaque, identifier_occurrences, runtime_expression,
-};
+use super::tests_extract::{byte_preserving_code_mask, file_is_opaque, runtime_expression};
 use oxc_allocator::Vec as ArenaVec;
 use oxc_ast::ast::{
     Argument, ArrayExpression, BindingIdentifier, BindingPattern, CallExpression, Expression,
@@ -49,13 +47,53 @@ const MAX_TABLE_COLUMNS: usize = 64;
 
 type Edit = (Range<usize>, String);
 
+/// A source with its tables moved, and what it takes to find a place of it in
+/// the file.
+pub(crate) struct Rewritten {
+    pub(crate) text: String,
+    /// The replaced ranges of each step's input with the length of the new
+    /// text, in source order; the steps in the order they ran.
+    steps: Vec<Vec<(Range<usize>, usize)>>,
+}
+
+impl Rewritten {
+    /// This text after `next` ran on it.
+    pub(crate) fn then(mut self, next: Self) -> Self {
+        self.steps.extend(next.steps);
+        Self {
+            text: next.text,
+            steps: self.steps,
+        }
+    }
+
+    /// The offset in the file of `len` bytes at `start` that no step wrote.
+    pub(crate) fn original_offset(&self, start: usize, len: usize) -> Option<usize> {
+        self.steps.iter().rev().try_fold(start, |start, edits| {
+            // `written` bytes stand where the step's input had `replaced`.
+            let (mut written, mut replaced) = (0, 0);
+            for (range, new) in edits {
+                let at = range.start - replaced + written;
+                if start + len <= at {
+                    break;
+                }
+                if start < at + new {
+                    return None;
+                }
+                written += new;
+                replaced += range.len();
+            }
+            Some(start - written + replaced)
+        })
+    }
+}
+
 /// Whether the file may hold one of the two forms.
 pub(crate) fn may_hold_table_form(source: &str) -> bool {
     source.contains("describe.each") || source.contains(".each`") || source.contains(">`")
 }
 
 /// The source with every readable tagged table in array form.
-pub(crate) fn tagged_tables_as_arrays(program: &Program<'_>, source: &str) -> Option<String> {
+pub(crate) fn tagged_tables_as_arrays(program: &Program<'_>, source: &str) -> Option<Rewritten> {
     rewrite(program, source, |forms, call| {
         forms.tagged_table(call);
     })
@@ -63,7 +101,10 @@ pub(crate) fn tagged_tables_as_arrays(program: &Program<'_>, source: &str) -> Op
 
 /// The source with the table of every readable `describe.each` suite moved to
 /// the suite's tests.
-pub(crate) fn suite_tables_as_test_tables(program: &Program<'_>, source: &str) -> Option<String> {
+pub(crate) fn suite_tables_as_test_tables(
+    program: &Program<'_>,
+    source: &str,
+) -> Option<Rewritten> {
     rewrite(program, source, |forms, call| {
         if let Some(edits) = forms.suite_table(call) {
             forms.edits.extend(edits);
@@ -75,7 +116,7 @@ fn rewrite(
     program: &Program<'_>,
     source: &str,
     read: impl Fn(&mut Forms<'_>, &CallExpression<'_>),
-) -> Option<String> {
+) -> Option<Rewritten> {
     let code = byte_preserving_code_mask(source)?;
     if code.len() != source.len() || file_is_opaque(&code) {
         return None;
@@ -84,7 +125,6 @@ fn rewrite(
     imports.visit_program(program);
     let mut forms = Forms {
         source,
-        code: &code,
         other_runners: imports.0,
         edits: Vec::new(),
     };
@@ -100,14 +140,19 @@ fn rewrite(
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut out = String::with_capacity(source.len());
     let mut at = 0;
+    let mut step = Vec::with_capacity(edits.len());
     for (range, text) in edits {
         // Two forms that overlap (a table inside a table) are not read.
         out.push_str(source.get(at..range.start)?);
         out.push_str(&text);
         at = range.end;
+        step.push((range, text.len()));
     }
     out.push_str(source.get(at..)?);
-    Some(out)
+    Some(Rewritten {
+        text: out,
+        steps: vec![step],
+    })
 }
 
 /// Names a file imports from anything but [`TABLE_RUNNERS`].
@@ -141,8 +186,6 @@ impl<'a, F: Fn(&mut Forms<'_>, &CallExpression<'_>)> Visit<'a> for Calls<'_, '_,
 
 struct Forms<'s> {
     source: &'s str,
-    /// `source` with comments and literals blanked, byte for byte.
-    code: &'s str,
     other_runners: Vec<String>,
     edits: Vec<Edit>,
 }
@@ -356,8 +399,8 @@ impl Forms<'_> {
         Some(edits)
     }
 
-    /// The plain tests of a suite body. `None` when another statement names a
-    /// row value.
+    /// The plain tests of a suite body that name a row value. `None` when
+    /// another statement names one.
     fn suite_tests(
         &self,
         statements: &[Statement<'_>],
@@ -366,19 +409,16 @@ impl Forms<'_> {
     ) -> Option<()> {
         for statement in statements {
             match self.suite_member(statement) {
-                Some(SuiteMember::Test(test)) => tests.push(test),
-                Some(SuiteMember::Suite(inner)) => self.suite_tests(inner, names, tests)?,
-                None if never_runs(statement) => {}
-                None => {
-                    let at = statement.span();
-                    let code = self.code.get(at.start as usize..at.end as usize)?;
-                    if names
-                        .iter()
-                        .any(|name| identifier_occurrences(code, name).next().is_some())
-                    {
-                        return None;
+                // A test that names no row value runs alike for every row.
+                Some(SuiteMember::Test(test)) => {
+                    if names_any(statement, names) {
+                        tests.push(test);
                     }
                 }
+                Some(SuiteMember::Suite(inner)) => self.suite_tests(inner, names, tests)?,
+                None if never_runs(statement) => {}
+                None if names_any(statement, names) => return None,
+                None => {}
             }
         }
         Some(())
@@ -448,6 +488,16 @@ fn never_runs(statement: &Statement<'_>) -> bool {
         && matches!(&member.object, Expression::Identifier(root)
             if matches!(root.name.as_str(), "it" | "test"))
         && matches!(call.arguments.first(), Some(Argument::StringLiteral(_)))
+}
+
+/// Whether `statement` names one of `names`.
+fn names_any(statement: &Statement<'_>, names: &[String]) -> bool {
+    let mut named = Named {
+        names,
+        found: false,
+    };
+    named.visit_statement(statement);
+    named.found
 }
 
 enum SuiteMember<'b, 'a> {
@@ -524,6 +574,21 @@ fn rows_hold_objects(rows: &ArrayExpression<'_>) -> bool {
     })
 }
 
+/// Finds a use of one of `names`.
+struct Named<'n> {
+    names: &'n [String],
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Named<'_> {
+    fn visit_identifier_reference(&mut self, reference: &IdentifierReference<'a>) {
+        self.found |= self
+            .names
+            .iter()
+            .any(|name| name.as_str() == reference.name.as_str());
+    }
+}
+
 /// Finds a declaration that spells one of `names`.
 struct DeclaredAgain<'n> {
     names: &'n [String],
@@ -548,7 +613,7 @@ struct HandedOn<'n> {
 impl<'a> Visit<'a> for HandedOn<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         // `row.valueOf()` is the row object again.
-        if let Expression::StaticMemberExpression(member) = &call.callee
+        if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
             && let Expression::Identifier(object) = &member.object
         {
             self.visit_identifier_reference(object);
@@ -567,5 +632,31 @@ impl<'a> Visit<'a> for HandedOn<'_> {
             .names
             .iter()
             .any(|name| name.as_str() == reference.name.as_str());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rewritten;
+
+    #[test]
+    fn an_offset_is_led_back_through_both_steps() {
+        // `ab[XX]cdef` became `ab[Y]cdef`, then `cd` became `Q` and `Z` was
+        // put in after it.
+        let first = Rewritten {
+            text: "abYcdef".to_string(),
+            steps: vec![vec![(2..4, 1)]],
+        };
+        let both = first.then(Rewritten {
+            text: "abYQZef".to_string(),
+            steps: vec![vec![(3..5, 1), (5..5, 1)]],
+        });
+        assert_eq!(both.original_offset(0, 2), Some(0));
+        assert_eq!(both.original_offset(1, 1), Some(1));
+        // Written by a step, or reaching into what one wrote.
+        for (start, len) in [(2, 1), (1, 2), (3, 1), (4, 1), (4, 2)] {
+            assert_eq!(both.original_offset(start, len), None, "{start} {len}");
+        }
+        assert_eq!(both.original_offset(5, 2), Some(6));
     }
 }

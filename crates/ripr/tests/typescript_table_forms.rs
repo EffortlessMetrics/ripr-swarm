@@ -28,6 +28,16 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The finding for `n > 50` becoming `n >= 50` in `free`, tested by `tests`.
 /// Only a test at 50 tells the versions apart.
 fn finding_of(tests: &str) -> Result<Value, String> {
+    finding_of_edit(
+        [
+            "export const free = (n: number): boolean => n > 50;",
+            "export const free = (n: number): boolean => n >= 50;",
+        ],
+        tests,
+    )
+}
+
+fn finding_of_edit([old, new]: [&str; 2], tests: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-table-forms-{}-{}",
@@ -46,7 +56,7 @@ fn finding_of(tests: &str) -> Result<Value, String> {
     write_file(
         root,
         "src/m.ts",
-        "export const free = (n: number): boolean => n >= 50;\nexport const same = (x: any): any => x;\n",
+        &format!("{new}\nexport const same = (x: any): any => x;\n"),
     )?;
     write_file(
         root,
@@ -58,7 +68,9 @@ fn finding_of(tests: &str) -> Result<Value, String> {
     write_file(
         root,
         "change.diff",
-        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,2 +1,2 @@\n-export const free = (n: number): boolean => n > 50;\n+export const free = (n: number): boolean => n >= 50;\n export const same = (x: any): any => x;\n",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,2 +1,2 @@\n-{old}\n+{new}\n export const same = (x: any): any => x;\n"
+        ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -86,7 +98,10 @@ fn finding_of(tests: &str) -> Result<Value, String> {
 }
 
 fn class_of(tests: &str) -> Result<String, String> {
-    let finding = finding_of(tests)?;
+    class_in(&finding_of(tests)?)
+}
+
+fn class_in(finding: &Value) -> Result<String, String> {
     finding["classification"]
         .as_str()
         .map(str::to_string)
@@ -180,6 +195,34 @@ fn a_rewritten_table_moves_no_line() -> Result<(), String> {
     Ok(())
 }
 
+/// The check that a test's inputs give the same value on both versions finds
+/// the assertion by its place in the file, also behind a rewritten table.
+#[test]
+fn an_assertion_behind_a_table_keeps_its_place() -> Result<(), String> {
+    let edit = [
+        "export const free = (n: number, k: number): number => n + k;",
+        "export const free = (n: number, k: number): number => n - k;",
+    ];
+    let test = "it('reads', () => { const k = {k}; expect(free(5, k)).toBe({want}); });";
+    let tagged = "it.each`\n  a\n  ${1}\n`('$a', ({ a }) => { expect(same(a)).toBe(1); });";
+    let suite = "describe.each([1])('%d', (a) => {\n  it('other', () => { expect(same(a)).toBe(1); });\n});";
+    for tests in [
+        test.to_string(),
+        format!("{tagged}\n{test}"),
+        format!("{suite}\n{test}"),
+        format!("{tagged}\n{suite}\n{test}"),
+        format!("describe.each([1])('%d', (a) => {{\n  {test}\n}});"),
+    ] {
+        // 5 + 0 and 5 - 0 are the same; 5 + 1 and 5 - 1 are not.
+        for (k, want, expected) in [("0", "5", "weakly_exposed"), ("1", "4", "exposed")] {
+            let tests = tests.replace("{k}", k).replace("{want}", want);
+            let finding = finding_of_edit(edit, &tests)?;
+            assert_eq!(class_in(&finding)?, expected, "{tests}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_suite_that_may_change_a_row_keeps_no_credit() -> Result<(), String> {
     // Every one of these passes on both versions: the test never reads 50.
@@ -188,6 +231,7 @@ fn a_suite_that_may_change_a_row_keeps_no_credit() -> Result<(), String> {
         "describe.each([[50, false]])('%d', (n, want) => {\n  it('writes', () => { n = 3; });\n  it('reads', () => { expect(free(n)).toBe(want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { row.n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { row.valueOf().n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
+        "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { (row.valueOf)().n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('hands on', () => { same(row).n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
     ] {
         assert_eq!(class_of(tests)?, "weakly_exposed", "{tests}");

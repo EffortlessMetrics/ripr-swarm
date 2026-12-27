@@ -201,7 +201,7 @@ Test discovery:
     `${..}` per name, separated by `|`. A table of another shape (a missing
     cell, a comment line, a repeated name, a tab after a name) stays unindexed and disclosed.
   - An inline `describe.each` table is read as the `it.each` table of each test
-    in the suite (#21890) when its rows are plain literals, or arrays or objects
+    in the suite that names a row value (#21890) when its rows are plain literals, or arrays or objects
     of them, and only plain tests (`it("..", () => ..)`, also inside a nested
     `describe`) name a row value. Another statement of the suite may stay when
     it names none or is a skipped test. When a hook, a `const`, a helper or a
