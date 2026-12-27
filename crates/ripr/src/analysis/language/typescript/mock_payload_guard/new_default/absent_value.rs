@@ -29,21 +29,25 @@ impl Input {
     /// The input that `value` stands for on the line `text`, the first such
     /// line from `start_line` of the owner's module on. `None` when the owner
     /// can give it another value: a parameter default, a second binding of the
-    /// name, or a write.
+    /// name, or a write. With it, the parameter that a `const { value } =
+    /// props` in the body reads.
     pub(super) fn find(
         file: &Path,
         module: &str,
         start_line: usize,
         text: &str,
         value: &str,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Option<String>)> {
         let from: usize = module
             .split_inclusive('\n')
             .take(start_line.checked_sub(1)?)
             .map(str::len)
             .sum();
         let at = from + module.get(from..)?.find(text.trim())?;
-        let path: Vec<String> = value.split('.').map(str::to_string).collect();
+        let path: Vec<String> = value
+            .split('.')
+            .map(|part| part.trim_end_matches(['?', '!']).to_string())
+            .collect();
         parse_on_worker(file, module, move |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
             if parsed.panicked || !parsed.errors.is_empty() {
@@ -67,7 +71,7 @@ struct OwnerSearch<'p> {
     from: usize,
     at: usize,
     path: &'p [String],
-    found: Option<Option<Input>>,
+    found: Option<Option<(Input, Option<String>)>>,
 }
 
 impl OwnerSearch<'_> {
@@ -105,8 +109,12 @@ fn read_input(
     params: &FormalParameters<'_>,
     body: &FunctionBody<'_>,
     path: &[String],
-) -> Option<Input> {
+) -> Option<(Input, Option<String>)> {
     let (root, members) = path.split_first()?;
+    // `props.config.position`: other code can hold `props.config`.
+    if members.len() > 1 {
+        return None;
+    }
     let mut names = Names::default();
     names.visit_formal_parameters(params);
     names.visit_function_body(body);
@@ -117,7 +125,8 @@ fn read_input(
     };
     // An object whose members the owner may change is no longer the caller's.
     let untouched = |name: &str| settled(name) && !names.changed.iter().any(|it| it == name);
-    if !settled(root) {
+    // `arguments` is a second way to every parameter.
+    if !settled(root) || names.reads_arguments {
         return None;
     }
     let whole_parameter = |name: &str| {
@@ -128,8 +137,8 @@ fn read_input(
     };
     if let Some(index) = whole_parameter(root) {
         return match members.first() {
-            None => Some(Input::Argument(index)),
-            Some(member) => untouched(root).then(|| Input::Member(index, member.clone())),
+            None => Some((Input::Argument(index), None)),
+            Some(member) => untouched(root).then(|| (Input::Member(index, member.clone()), None)),
         };
     }
     if !members.is_empty() {
@@ -141,7 +150,7 @@ fn read_input(
             return item
                 .initializer
                 .is_none()
-                .then_some(Input::Member(index, member));
+                .then_some((Input::Member(index, member), None));
         }
     }
     names
@@ -150,7 +159,7 @@ fn read_input(
         .find(|(local, _, _)| local == root)
         .and_then(|(_, member, object)| {
             let index = whole_parameter(object)?;
-            untouched(object).then(|| Input::Member(index, member.clone()))
+            untouched(object).then(|| (Input::Member(index, member.clone()), Some(object.clone())))
         })
 }
 
@@ -175,9 +184,11 @@ struct Names {
     bound: Vec<String>,
     /// `(local, member, object)` for each `const { member: local } = object`.
     picked: Vec<(String, String, String)>,
-    /// Objects with a member written, or handed to `Object.assign` and the
-    /// like as the first argument.
+    /// Names used other than to read a member, to take members out with a
+    /// pattern, or to copy the members with a spread. Whoever gets the object
+    /// that way can write its members.
     changed: Vec<String>,
+    reads_arguments: bool,
 }
 
 impl<'a> Visit<'a> for Names {
@@ -203,31 +214,76 @@ impl<'a> Visit<'a> for Names {
                 }
             }
         }
-        walk::walk_variable_declarator(self, declarator);
+        self.visit_binding_pattern(&declarator.id);
+        if let Some(value) = &declarator.init {
+            match (&declarator.id, value.get_inner_expression()) {
+                (BindingPattern::ObjectPattern(_), Expression::Identifier(_)) => {}
+                _ => self.visit_expression(value),
+            }
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.reads_arguments |= id.name == "arguments";
+        self.changed.push(id.name.to_string());
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.object(&member.object);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.object(&member.object);
+        self.visit_expression(&member.expression);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.object(&spread.argument);
+    }
+
+    fn visit_jsx_spread_attribute(&mut self, spread: &JSXSpreadAttribute<'a>) {
+        self.object(&spread.argument);
     }
 
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-        if let Some(Expression::Identifier(object)) = target
-            .as_member_expression()
-            .map(|member| member.object().get_inner_expression())
-        {
-            self.changed.push(object.name.to_string());
+        if let Some(member) = target.as_member_expression() {
+            self.written(member.object());
         }
         walk::walk_simple_assignment_target(self, target);
     }
 
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::StaticMemberExpression(callee) = &call.callee
-            && matches!(&callee.object, Expression::Identifier(id) if id.name == "Object" || id.name == "Reflect")
-            && let Some(Expression::Identifier(object)) = call
-                .arguments
-                .first()
-                .and_then(Argument::as_expression)
-                .map(Expression::get_inner_expression)
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == UnaryOperator::Delete
+            && let Some(member) = unary.argument.get_inner_expression().as_member_expression()
         {
-            self.changed.push(object.name.to_string());
+            self.written(member.object());
+        }
+        self.visit_expression(&unary.argument);
+    }
+
+    // `props.fill()` gets the object as `this`.
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Some(member) = call.callee.get_inner_expression().as_member_expression() {
+            self.written(member.object());
         }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+}
+
+impl Names {
+    fn written(&mut self, object: &Expression<'_>) {
+        if let Expression::Identifier(object) = object.get_inner_expression() {
+            self.changed.push(object.name.to_string());
+        }
+    }
+
+    /// An object that is only read here.
+    fn object(&mut self, object: &Expression<'_>) {
+        if !matches!(object.get_inner_expression(), Expression::Identifier(_)) {
+            self.visit_expression(object);
+        }
     }
 }
 
@@ -503,6 +559,10 @@ impl UseScan<'_> {
                 continue;
             }
             passed = match &attribute.value {
+                // The parser keeps `&#116;` as it is written.
+                Some(JSXAttributeValue::StringLiteral(text)) if text.value.contains('&') => {
+                    Passed::Unknown
+                }
                 Some(JSXAttributeValue::StringLiteral(text)) => self.text(text.value.as_str()),
                 Some(JSXAttributeValue::ExpressionContainer(value)) => value
                     .expression

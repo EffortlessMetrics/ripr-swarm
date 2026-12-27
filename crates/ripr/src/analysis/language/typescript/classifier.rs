@@ -10965,6 +10965,8 @@ pub(crate) struct OwnerLineContext<'a> {
     pub(crate) removed_throw_candidates: Vec<String>,
     /// The text of every line the diff removes from the changed file.
     pub(crate) removed_lines: Vec<String>,
+    /// The same for every changed file.
+    pub(crate) removed_in_run: std::sync::Arc<super::mock_payload_guard::RemovedLines>,
     /// More exports of other modules call the owner than
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
@@ -11033,6 +11035,7 @@ pub(crate) fn owner_line_context<'a>(
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         removed_lines: Vec::new(),
+        removed_in_run: std::sync::Arc::default(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
@@ -11922,7 +11925,12 @@ fn classify_resolved_owner_once(
             },
         );
         if let (Some(module), Some(sources)) = (module_source.as_deref(), sources) {
-            let modules = super::mock_payload_guard::Modules::new(root, sources, alias_map);
+            let modules = super::mock_payload_guard::Modules::new(
+                root,
+                sources,
+                alias_map,
+                &context.removed_in_run,
+            );
             mock_facts.read_new_default(
                 line_text,
                 owner_body,

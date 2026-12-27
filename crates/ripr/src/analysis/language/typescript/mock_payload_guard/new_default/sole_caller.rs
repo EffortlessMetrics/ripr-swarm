@@ -11,7 +11,9 @@
 use super::super::super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs};
 use super::super::super::related_tests::{normalized_module_path, package_root_for_file_path};
 use super::super::super::tsconfig::TsAliasMap;
+use super::OwnerModule;
 use super::module_scan::{Load, LoadKind, Mention, ModuleScan, Use};
+use super::old_version::{is_comment, reached_nothing};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -32,6 +34,8 @@ pub(super) struct Export {
     pub(super) importer: PathBuf,
     pub(super) specifier: String,
     pub(super) name: String,
+    /// What the importer calls it.
+    pub(super) local: String,
 }
 
 /// The run's sources and how a specifier finds one.
@@ -40,6 +44,28 @@ pub(crate) struct Modules<'a> {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) sources: &'a HashMap<PathBuf, String>,
     pub(crate) alias_map: Option<&'a TsAliasMap>,
+    pub(crate) removed: &'a RemovedLines,
+}
+
+/// The lines a diff removes, by the module path of their file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RemovedLines(HashMap<String, Vec<String>>);
+
+impl RemovedLines {
+    pub(crate) fn of<'c>(files: impl IntoIterator<Item = (&'c Path, Vec<String>)>) -> Self {
+        let mut by_module: HashMap<String, Vec<String>> = HashMap::new();
+        for (file, lines) in files {
+            by_module
+                .entry(normalized_module_path(file))
+                .or_default()
+                .extend(lines);
+        }
+        Self(by_module)
+    }
+
+    fn from_module(&self, module: &str) -> &[String] {
+        self.0.get(module).map_or(&[], Vec::as_slice)
+    }
 }
 
 impl<'a> Modules<'a> {
@@ -47,13 +73,22 @@ impl<'a> Modules<'a> {
         root: &'a Path,
         sources: &'a HashMap<PathBuf, String>,
         alias_map: Option<&'a TsAliasMap>,
+        removed: &'a RemovedLines,
     ) -> Self {
         Self {
             root,
             files: sources.keys().cloned().collect(),
             sources,
             alias_map,
+            removed,
         }
+    }
+
+    /// Whether the workspace holds a `__mocks__` module.
+    pub(super) fn has_manual_mocks(&self) -> bool {
+        self.files
+            .iter()
+            .any(|file| file.iter().any(|part| part == "__mocks__"))
     }
 
     fn inputs(&self) -> ModuleGraphInputs<'_> {
@@ -70,7 +105,7 @@ impl<'a> Modules<'a> {
     pub(super) fn with_walk<T>(
         &self,
         method: &str,
-        owner_file: &Path,
+        owner: &OwnerModule<'_>,
         ask: impl FnOnce(&Walk<'_>) -> T,
     ) -> T {
         let inputs = self.inputs();
@@ -78,7 +113,8 @@ impl<'a> Modules<'a> {
             graph: ModuleGraph::new(&inputs),
             modules: self,
             method,
-            owner: normalized_module_path(owner_file),
+            owner: normalized_module_path(owner.file),
+            owner_name: owner.name,
         })
     }
 
@@ -149,6 +185,7 @@ pub(super) struct Walk<'a> {
     method: &'a str,
     /// The module path of the owner's file.
     owner: String,
+    owner_name: &'a str,
 }
 
 impl Walk<'_> {
@@ -252,7 +289,11 @@ impl Walk<'_> {
             let Some(scan) = ModuleScan::read(file, source, self.method) else {
                 return false;
             };
-            if scan.opaque_load {
+            let names = [self.method, self.owner_name, &class.name];
+            if scan.opaque_load
+                || scan.rebuilds_elements
+                || !reached_nothing(self.modules.removed.from_module(&module), &names)
+            {
                 return false;
             }
             queue.extend(
@@ -299,7 +340,13 @@ impl Walk<'_> {
                     && scan.mentions == [Mention::Definition]
                     && !scan.this_escapes
                     && !scan.opaque
-                    && !scan.opaque_load;
+                    && !scan.opaque_load
+                    && self
+                        .modules
+                        .removed
+                        .from_module(&module)
+                        .iter()
+                        .all(|line| is_comment(line.trim()));
                 return plain.then(|| (module, file.to_path_buf(), scan.loads));
             }
             let next = scan.loads.iter().find_map(|load| match &load.kind {

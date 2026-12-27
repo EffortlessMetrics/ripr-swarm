@@ -14,7 +14,7 @@ use super::*;
 mod new_default;
 mod spy;
 
-pub(crate) use new_default::{Modules, OwnerModule};
+pub(crate) use new_default::{Modules, OwnerModule, RemovedLines};
 
 /// The facts rule 1 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

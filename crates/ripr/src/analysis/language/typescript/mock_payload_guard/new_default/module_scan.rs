@@ -57,6 +57,9 @@ pub(super) enum Use {
 /// dependency list holds, without calling into either.
 pub(super) const HOOK_PACKAGES: [&str; 3] = ["react", "preact/hooks", "preact/compat"];
 
+/// The modules a test file imports its runner from.
+const RUNNERS: [&str; 3] = ["vitest", "@jest/globals", "bun:test"];
+
 /// How a module is loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LoadKind {
@@ -76,6 +79,8 @@ pub(super) struct Load {
     pub(super) names: Vec<(String, String)>,
     /// The test that runs an `import()` or `require()`.
     pub(super) test: Option<Lines>,
+    /// The loaded module goes somewhere this scan does not follow by name.
+    pub(super) unbound: bool,
 }
 
 /// A call that empties mocks.
@@ -112,7 +117,16 @@ pub(super) struct ModuleScan {
     pub(super) plain_functions: Vec<String>,
     /// The modules `vi.mock` replaces, each with the exports its factory names.
     pub(super) replaced: Vec<(String, Vec<String>)>,
+    /// Some `vi.mock` gives no factory.
+    pub(super) replaced_without_factory: bool,
     pub(super) clears: Vec<Clear>,
+    /// `cloneElement`, or JSX code that reads an element's `type`: it can make
+    /// the element again with other props.
+    pub(super) rebuilds_elements: bool,
+    reads_type: bool,
+    has_jsx: bool,
+    /// `mock.contexts`, `mock.instances` or `mockReturnThis`.
+    pub(super) reads_mocked_this: bool,
     /// The imported names behind each React hook this scan relied on.
     pub(super) hooks: Vec<String>,
     /// `this` is handed on, so other code may call the method on it.
@@ -136,12 +150,16 @@ impl ModuleScan {
                 method: &method,
                 found: Self::default(),
                 test: None,
-                suite: None,
                 factory: None,
             };
             scan.found.plain_functions = plain_functions(&parsed.program);
             scan.visit_program(&parsed.program);
-            Some(scan.found)
+            scan.read_hooks(&parsed.program.body, None);
+            let mut found = scan.found;
+            let is_solid = |load: &Load| load.specifier.starts_with("solid-js");
+            found.rebuilds_elements |=
+                found.reads_type && found.has_jsx && !found.loads.iter().any(is_solid);
+            Some(found)
         })
         .ok()?
     }
@@ -155,6 +173,32 @@ impl ModuleScan {
 
     pub(super) fn bound_once(&self, name: &str) -> bool {
         self.bound.iter().filter(|bound| *bound == name).count() == 1
+    }
+
+    /// Whether no name of the test runner, nor `undefined`, has a meaning of
+    /// the file's own.
+    pub(super) fn runner_names_are_the_runners(&self) -> bool {
+        const NAMES: [&str; 9] = [
+            "describe",
+            "it",
+            "test",
+            "expect",
+            "beforeEach",
+            "afterEach",
+            "vi",
+            "jest",
+            "undefined",
+        ];
+        NAMES.iter().all(|name| {
+            let imported = self
+                .loads
+                .iter()
+                .filter(|load| RUNNERS.contains(&load.specifier.as_str()))
+                .flat_map(|load| &load.names)
+                .filter(|(export, local)| local == name && export == name)
+                .count();
+            self.bound.iter().filter(|bound| bound == name).count() == imported
+        })
     }
 
     pub(super) fn calls_or_reads_the_method(&self) -> usize {
@@ -227,7 +271,6 @@ struct Scanner<'s> {
     method: &'s str,
     found: ModuleScan,
     test: Option<Lines>,
-    suite: Option<Lines>,
     factory: Option<Factory>,
 }
 
@@ -269,8 +312,49 @@ impl Scanner<'_> {
                 kind,
                 names,
                 test: self.test.clone(),
+                unbound: false,
             }),
             None => self.found.opaque_load = true,
+        }
+    }
+
+    fn load_unbound(&mut self, specifier: Option<&str>) {
+        self.load(specifier, LoadKind::Import, Vec::new());
+        if specifier.is_some()
+            && let Some(load) = self.found.loads.last_mut()
+        {
+            load.unbound = true;
+        }
+    }
+
+    /// Records the clears of the hooks that surely run: statements of the file
+    /// or of a plain `describe`, not hooks some call or branch may skip.
+    fn read_hooks(&mut self, statements: &[Statement<'_>], suite: Option<&Lines>) {
+        for statement in statements {
+            let Statement::ExpressionStatement(statement) = statement else {
+                continue;
+            };
+            let Expression::CallExpression(call) = statement.expression.get_inner_expression()
+            else {
+                continue;
+            };
+            let Expression::Identifier(name) = &call.callee else {
+                continue;
+            };
+            match name.name.as_str() {
+                "beforeEach" => self
+                    .callback_clears(call.arguments.first(), |_| Runs::BeforeEach(suite.cloned())),
+                "afterEach" if suite.is_none() => {
+                    self.callback_clears(call.arguments.first(), |_| Runs::AfterEach);
+                }
+                "describe" => {
+                    let lines = self.lines(call.span);
+                    if let Some(body) = callback_body(call.arguments.get(1)) {
+                        self.read_hooks(&body.statements, Some(&lines));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -336,21 +420,36 @@ impl Scanner<'_> {
 
     /// Records the clears that surely run in a hook or test callback.
     fn callback_clears(&mut self, callback: Option<&Argument<'_>>, runs: impl Fn(usize) -> Runs) {
-        let body = match callback
-            .and_then(Argument::as_expression)
-            .map(Expression::get_inner_expression)
-        {
-            Some(Expression::ArrowFunctionExpression(arrow)) => &arrow.body,
-            Some(Expression::FunctionExpression(function)) => match &function.body {
-                Some(body) => body,
-                None => return,
-            },
-            _ => return,
+        let Some(body) = callback_body(callback) else {
+            return;
         };
-        for statement in &body.statements {
+        // A branch or a `return` can end the callback before a later clear.
+        for statement in body.statements.iter().take_while(|statement| {
+            matches!(
+                statement,
+                Statement::ExpressionStatement(_) | Statement::VariableDeclaration(_)
+            )
+        }) {
             let line = *self.lines(oxc_span::GetSpan::span(statement)).start();
             self.clears(statement, runs(line));
         }
+    }
+}
+
+fn callback_body<'e, 'a>(callback: Option<&'e Argument<'a>>) -> Option<&'e FunctionBody<'a>> {
+    match callback?.as_expression()?.get_inner_expression() {
+        Expression::ArrowFunctionExpression(arrow) => Some(&arrow.body),
+        Expression::FunctionExpression(function) => function.body.as_deref(),
+        _ => None,
+    }
+}
+
+/// The name at the start of `name.a.b`.
+fn root_name<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
+    let value = value.get_inner_expression();
+    match value {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        _ => root_name(value.as_member_expression()?.object()),
     }
 }
 
@@ -508,6 +607,7 @@ impl<'a> Visit<'a> for Scanner<'_> {
         if matches!(id.name.as_str(), "eval" | "Function") {
             self.found.opaque = true;
         }
+        self.found.rebuilds_elements |= id.name == "cloneElement";
         self.used(id.name.as_str(), Use::Other);
     }
 
@@ -533,10 +633,16 @@ impl<'a> Visit<'a> for Scanner<'_> {
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if member.property.name == self.method {
+        let name = member.property.name.as_str();
+        if name == self.method {
             self.mention(Mention::Other);
         }
-        self.object(&member.object, member.property.name.as_str());
+        self.reads_member(name);
+        // `import.meta.glob(..)` loads modules by pattern.
+        if matches!(&member.object, Expression::MetaProperty(_)) && name.starts_with("glob") {
+            self.found.opaque_load = true;
+        }
+        self.object(&member.object, name);
     }
 
     fn visit_private_field_expression(&mut self, member: &PrivateFieldExpression<'a>) {
@@ -548,7 +654,7 @@ impl<'a> Visit<'a> for Scanner<'_> {
             Expression::NumericLiteral(_) => {}
             key => match plain_text(key) {
                 Some(name) if name == self.method => self.mention(Mention::Other),
-                Some(_) => {}
+                Some(name) => self.reads_member(name),
                 None => self.found.opaque = true,
             },
         }
@@ -629,6 +735,9 @@ impl<'a> Visit<'a> for Scanner<'_> {
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
         self.key(&property.key, property.computed, Mention::Other);
+        if let Some(name) = property.key.static_name() {
+            self.reads_member(&name);
+        }
         self.visit_binding_pattern(&property.value);
     }
 
@@ -713,8 +822,28 @@ impl<'a> Visit<'a> for Scanner<'_> {
     }
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
-        // Its module goes somewhere this scan does not follow by name.
-        self.load(plain_text(&import.source), LoadKind::Import, Vec::new());
+        self.load_unbound(plain_text(&import.source));
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.found.has_jsx = true;
+        walk::walk_jsx_element(self, element);
+    }
+
+    fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
+        self.reads_member(member.property.name.as_str());
+        walk::walk_jsx_member_expression(self, member);
+    }
+
+    // A write to a member may change what the object hands out later.
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let Some(root) = target
+            .as_member_expression()
+            .and_then(|member| root_name(member.object()))
+        {
+            self.used(root, Use::Other);
+        }
+        walk::walk_simple_assignment_target(self, target);
     }
 
     fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
@@ -736,6 +865,8 @@ impl<'a> Visit<'a> for Scanner<'_> {
                 }
             })
             .collect();
+        // It makes a `require` of its own.
+        self.found.opaque_load |= names.iter().any(|(export, _)| export == "createRequire");
         self.found
             .bound
             .extend(names.iter().map(|(_, local)| local.clone()));
@@ -776,6 +907,16 @@ impl<'a> Visit<'a> for Scanner<'_> {
             );
             return;
         }
+        // `export const devtools = new Devtools()`.
+        if let Some(Declaration::VariableDeclaration(variables)) = &export.declaration {
+            for id in variables
+                .declarations
+                .iter()
+                .flat_map(|one| one.id.get_binding_identifiers())
+            {
+                self.used(id.name.as_str(), Use::Exported);
+            }
+        }
         for one in &export.specifiers {
             // Another name for it is a way in that callers can use unseen.
             let how = if one.local.name() == one.exported.name() || one.exported.name() == "default"
@@ -801,8 +942,7 @@ impl<'a> Visit<'a> for Scanner<'_> {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(specifier) = dynamic_load_of(call) {
-            // Its module goes somewhere this scan does not follow by name.
-            self.load(specifier, LoadKind::Import, Vec::new());
+            self.load_unbound(specifier);
             return;
         }
         if let Expression::Identifier(id) = &call.callee {
@@ -821,15 +961,6 @@ impl<'a> Visit<'a> for Scanner<'_> {
                         return;
                     }
                 }
-                "beforeEach" => {
-                    let suite = self.suite.clone();
-                    self.callback_clears(call.arguments.first(), |_| {
-                        Runs::BeforeEach(suite.clone())
-                    });
-                }
-                "afterEach" if self.suite.is_none() => {
-                    self.callback_clears(call.arguments.first(), |_| Runs::AfterEach);
-                }
                 "it" | "test" if self.test.is_none() => {
                     let lines = self.lines(call.span);
                     self.callback_clears(call.arguments.get(1), |line| {
@@ -843,11 +974,9 @@ impl<'a> Visit<'a> for Scanner<'_> {
                 _ => {}
             }
         }
-        if self.is_suite(&call.callee) {
-            let outer = self.suite.replace(self.lines(call.span));
-            walk::walk_call_expression(self, call);
-            self.suite = outer;
-            return;
+        // `require.context(..)`.
+        if named_member(&call.callee).is_some_and(|(object, _)| object == "require") {
+            self.found.opaque_load = true;
         }
         if let Some((object, member)) = named_member(&call.callee)
             && is_runner(object)
@@ -864,6 +993,7 @@ impl<'a> Visit<'a> for Scanner<'_> {
                         return;
                     };
                     self.found.replaced.push((module.to_string(), Vec::new()));
+                    self.found.replaced_without_factory |= call.arguments.len() < 2;
                     let outer = self.factory.replace(Factory {
                         module: module.to_string(),
                         export: None,
@@ -939,11 +1069,11 @@ impl Scanner<'_> {
         }
     }
 
-    fn is_suite(&self, callee: &Expression<'_>) -> bool {
-        match callee.get_inner_expression() {
-            Expression::Identifier(id) => id.name == "describe",
-            other => named_member(other).is_some_and(|(object, _)| object == "describe"),
-        }
+    /// `value.name`, or `name` taken out of a value.
+    fn reads_member(&mut self, name: &str) {
+        self.found.rebuilds_elements |= name == "cloneElement";
+        self.found.reads_type |= name == "type";
+        self.found.reads_mocked_this |= matches!(name, "contexts" | "instances" | "mockReturnThis");
     }
 }
 

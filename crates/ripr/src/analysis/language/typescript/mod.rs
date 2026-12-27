@@ -1573,6 +1573,15 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
+        let removed_in_run = std::sync::Arc::new(mock_payload_guard::RemovedLines::of(
+            changed_files.iter().map(|changed| {
+                let lines = changed.removed_lines.iter();
+                (
+                    changed.path.as_path(),
+                    lines.map(|removed| removed.text.clone()).collect(),
+                )
+            }),
+        ));
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1992,6 +2001,7 @@ impl TypeScriptAdapter {
                                 .iter()
                                 .map(|removed| removed.text.clone())
                                 .collect();
+                            context.removed_in_run = removed_in_run.clone();
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

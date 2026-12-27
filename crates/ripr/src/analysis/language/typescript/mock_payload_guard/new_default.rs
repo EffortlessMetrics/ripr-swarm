@@ -17,12 +17,14 @@
 
 mod absent_value;
 mod module_scan;
+mod old_version;
 mod sole_caller;
 
-pub(crate) use self::sole_caller::Modules;
+pub(crate) use self::sole_caller::{Modules, RemovedLines};
 
 use self::absent_value::{Input, OwnerNames, OwnerUses, Reading, Recorder};
 use self::module_scan::{HOOK_PACKAGES, Load, Mention, ModuleScan, Use};
+use self::old_version::ChangedCall;
 use self::sole_caller::{Export, Walk};
 use super::super::classifier::ts_mask_literals_and_comments;
 use super::super::{TypeScriptMockPayload, TypeScriptMockPayloadKind, TypeScriptTest};
@@ -87,37 +89,33 @@ impl NewDefault {
         if !is_path(value) || literal.is_empty() || spellings(owner_source, literal) != 1 {
             return None;
         }
-        let same_value = |argument: &str| {
-            argument == value
-                || (is_name(argument)
-                    && removed.iter().any(|line| {
-                        line.trim()
-                            .trim_end_matches(';')
-                            .strip_prefix("const ")
-                            .and_then(|binding| binding.split_once('='))
-                            .is_some_and(|(name, bound)| {
-                                name.trim() == argument && bound.trim() == value
-                            })
-                    }))
-        };
-        let from_the_caller = removed.iter().all(|line| {
-            spellings(line, literal) == 0
-                && match method_calls(&ts_mask_literals_and_comments(line), method) {
-                    0 => true,
-                    1 => plain_argument(line, method).is_some_and(same_value),
-                    _ => false,
-                }
-        });
-        if !from_the_caller {
-            return None;
-        }
         let scan = ModuleScan::read(owner.file, owner.module, method)?;
         let class = called_class(&scan, receiver, owner)?;
+        let (input, object) = Input::find(owner.file, owner.module, owner.start_line, line, value)?;
+        let mut others = vec![owner.name, class.name.as_str(), class.local.as_str()];
+        others.extend(
+            value
+                .split('.')
+                .map(|part| part.trim_end_matches(['?', '!'])),
+        );
+        others.extend(object.as_deref());
+        let call = ChangedCall {
+            receiver,
+            method,
+            value,
+            literal,
+            others,
+        };
+        // A name the body takes from a parameter has no other binding the old
+        // call could have read.
+        if !call.is_the_only_source(removed) || (object.is_some() && !scan.bound_once(value)) {
+            return None;
+        }
         Some(Self {
             method: method.to_string(),
             literal: literal.to_string(),
             operator,
-            input: Input::find(owner.file, owner.module, owner.start_line, line, value)?,
+            input,
             class,
             owner_loads: scan.loads,
             files: Vec::new(),
@@ -127,7 +125,7 @@ impl NewDefault {
     /// Records what `source`, the text of a test file, puts in place of the
     /// method, when nothing but the owner can call it from there.
     pub(super) fn admit_file(&mut self, file: &Path, source: &str, owner: &OwnerModule<'_>) {
-        let admitted = owner.modules.with_walk(&self.method, owner.file, |walk| {
+        let admitted = owner.modules.with_walk(&self.method, owner, |walk| {
             self.read_file(file, source, owner, walk)
         });
         self.files.extend(admitted);
@@ -144,12 +142,33 @@ impl NewDefault {
         if scan.opaque || scan.opaque_load || scan.calls_or_reads_the_method() != 0 {
             return None;
         }
-        // A replaced hook gets the instance in its dependency list.
+        // A replaced hook gets the instance in its dependency list, and a
+        // manual mock is a module this rule does not read.
         if scan
             .replaced
             .iter()
             .any(|(module, _)| HOOK_PACKAGES.contains(&module.as_str()))
+            || (scan.replaced_without_factory && owner.modules.has_manual_mocks())
         {
+            return None;
+        }
+        // The file can change an element's props, read the instance from a
+        // mock, or give a runner name or `undefined` its own meaning.
+        if scan.rebuilds_elements
+            || scan.reads_mocked_this
+            || scan.this_escapes
+            || !scan.runner_names_are_the_runners()
+        {
+            return None;
+        }
+        // A load whose names this rule does not know, outside a test or of the
+        // owner itself.
+        if scan.loads.iter().any(|load| {
+            load.unbound
+                && walk.is_workspace(file, &load.specifier)
+                && (load.test.is_none() || walk.loads_owner(file, &load.specifier))
+                && !walk.same_module(&self.class, file, &load.specifier)
+        }) {
             return None;
         }
         // Another module that a test loads while it runs can use the owner in
@@ -212,10 +231,7 @@ impl NewDefault {
                     .filter(|name| **name == self.class.name)
                     .count()
                     == 1;
-                if once
-                    && !scan.this_escapes
-                    && walk.is_closed(file, &roots(None), &self.class, None)
-                {
+                if once && walk.is_closed(file, &roots(None), &self.class, None) {
                     mock = self.only_mock(&scan, module, source);
                 }
             }
@@ -333,7 +349,7 @@ fn called_class(scan: &ModuleScan, receiver: &str, owner: &OwnerModule<'_>) -> O
         && scan.mentions == [Mention::Other]
         && scan.bound_once(receiver)
         && scan.uses_of(receiver).all(|how| {
-            matches!(how, Use::Member(member) if member != "[]") || *how == Use::Dependency
+            matches!(how, Use::Member(member) if !["[]", "valueOf", "constructor", "__proto__"].contains(&member.as_str())) || *how == Use::Dependency
         })
         && scan.uses_of(class).eq([&Use::Constructed])
         && scan.bound_once(class)
@@ -350,6 +366,7 @@ fn called_class(scan: &ModuleScan, receiver: &str, owner: &OwnerModule<'_>) -> O
             importer: owner.file.to_path_buf(),
             specifier: load.specifier.clone(),
             name: name.clone(),
+            local: class.clone(),
         })
     })
 }
@@ -378,25 +395,6 @@ fn whole_method_call(line: &str) -> Option<(&str, &str, &str)> {
     let code = masked.get(open + 1..masked.len().checked_sub(1)?)?;
     (is_name(receiver) && is_name(method) && !code.contains([',', '(', ')', '`', '{', '[']))
         .then_some((receiver, method, argument))
-}
-
-/// `position` of `if (position) devtools.setPosition(position);`: what the one
-/// call of `method` on the line passes, up to the first `)`.
-fn plain_argument<'a>(line: &'a str, method: &str) -> Option<&'a str> {
-    let (_, call) = line.split_once(&format!(".{method}("))?;
-    let (argument, _) = call.split_once(')')?;
-    Some(argument.trim())
-}
-
-/// `.method(` in masked code.
-fn method_calls(masked: &str, method: &str) -> usize {
-    masked
-        .match_indices(method)
-        .filter(|(at, _)| {
-            masked[..*at].ends_with('.')
-                && !masked[at + method.len()..].starts_with(is_identifier_part)
-        })
-        .count()
 }
 
 /// How often `text` holds `content` between two equal quotes.

@@ -59,15 +59,17 @@ fn is_credited_in(
     setup: &str,
     body: &str,
 ) -> Result<bool, String> {
-    is_credited_with(&[], head, old, then, setup, body)
+    is_credited_with(&[], "", head, old, then, setup, body)
 }
 
 /// Whether some finding on the changed line reads `exposed`, after `old`
 /// became `DEFAULTED` in front of `then` in the function that begins with
 /// `head`, beside a test file that runs `setup` at its top and `body` in its
-/// test. `files` are written last, so they may replace `DEVTOOLS`.
+/// test. `files` are written last, so they may replace `DEVTOOLS`. `more` is
+/// the rest of the diff.
 fn is_credited_with(
     files: &[(&str, &str)],
+    more: &str,
     head: &str,
     old: &str,
     then: &str,
@@ -110,11 +112,13 @@ fn is_credited_with(
     }
     // One import, one empty line, `head`, and the line that makes `devtools`.
     let line = head.lines().count() + 4;
+    let count = old.lines().count();
+    let old = old.replace('\n', "\n-");
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/open.tsx b/src/open.tsx\n--- a/src/open.tsx\n+++ b/src/open.tsx\n@@ -{line},1 +{line},1 @@\n-  {old}\n+  {DEFAULTED}\n"
+            "diff --git a/src/open.tsx b/src/open.tsx\n--- a/src/open.tsx\n+++ b/src/open.tsx\n@@ -{line},{count} +{line},1 @@\n-  {old}\n+  {DEFAULTED}\n{more}"
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -368,6 +372,27 @@ fn a_new_default_is_credited_only_when_the_test_leaves_the_value_out() -> Result
             "open({});",
         ),
         (
+            "helper that gets the object",
+            false,
+            "export function open(props: { position?: string }) {\n  fill(props);\n  const { position } = props;",
+            REPLACED,
+            "open({});",
+        ),
+        (
+            "element made again",
+            false,
+            PANEL,
+            &format!("import {{ cloneElement }} from 'react';\n{REPLACED}"),
+            "render(cloneElement(<Panel />, { position: FALLBACK }));",
+        ),
+        (
+            "encoded attribute",
+            false,
+            PANEL,
+            REPLACED,
+            "render(<Panel />);\n  render(<Panel position=\"bot&#116;om\" />);",
+        ),
+        (
             "from elsewhere",
             false,
             "export function open(at?: string) {\n  const position = at ?? FALLBACK;",
@@ -588,6 +613,42 @@ fn a_new_default_is_credited_only_when_no_other_code_can_call_the_mock() -> Resu
             SPY.replace("Devtools.prototype", "Panel.prototype"),
         ),
         (
+            "the module exports the instance",
+            false,
+            vec![],
+            "export const devtools = new Devtools();\nexport function open(position?: string) {",
+            "",
+            String::new(),
+            SPY.to_string(),
+        ),
+        (
+            "a load whose names are not followed",
+            false,
+            vec![],
+            OPEN,
+            "",
+            replaced("beforeEach(() => import('../src/open').then(({ open: go }) => go(FALLBACK)));"),
+            RUN.to_string(),
+        ),
+        (
+            "a hook that a branch skips",
+            false,
+            vec![],
+            OPEN,
+            "",
+            earlier("if (FALLBACK === 'top') beforeEach(() => { vi.clearAllMocks(); });"),
+            RUN.to_string(),
+        ),
+        (
+            "a hook of a suite that may be skipped",
+            false,
+            vec![],
+            OPEN,
+            "",
+            earlier("describe.skipIf(true)('x', () => { beforeEach(() => { vi.clearAllMocks(); }); });"),
+            RUN.to_string(),
+        ),
+        (
             "another mock cleared",
             false,
             vec![],
@@ -637,7 +698,100 @@ fn a_new_default_is_credited_only_when_no_other_code_can_call_the_mock() -> Resu
             .iter()
             .map(|(path, contents)| (*path, contents.as_str()))
             .collect();
-        if is_credited_with(&files, head, GUARDED, then, &setup, &body)? != credited {
+        if is_credited_with(&files, "", head, GUARDED, then, &setup, &body)? != credited {
+            wrong.push(format!("{label}: expected credit {credited}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+/// The refused rows changed code that already handed the mock `'bottom'`.
+#[test]
+fn a_new_default_is_credited_only_when_the_removed_lines_had_no_default() -> Result<(), String> {
+    const CHECK: &str = "open();\n  expect(setPositionMock).toHaveBeenCalledWith('bottom');";
+    const SPIED: &str = "const placed = vi.spyOn(Devtools.prototype, 'setPosition');\n  open();\n  expect(placed).toHaveBeenCalledWith('bottom');";
+    const CLASS: &str = "diff --git a/src/devtools.ts b/src/devtools.ts\n--- a/src/devtools.ts\n+++ b/src/devtools.ts\n@@ -3,1 +2,0 @@\n-  constructor() { this.setPosition(FALLBACK); }\n";
+    let mut wrong = Vec::new();
+    for (label, credited, old, more, setup, body) in [
+        (
+            "a block",
+            true,
+            "if (position) {\n  devtools.setPosition(position);\n}",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "a copy of the value",
+            true,
+            "const pos = position;\nif (pos) {\n  devtools.setPosition(pos)\n}",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "an early return",
+            true,
+            "if (!position) return;\ndevtools.setPosition(position);",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "an unrelated line",
+            true,
+            "const log = makeLog();\nif (position) devtools.setPosition(position);",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "a default written above",
+            false,
+            "position ||= FALLBACK;\ndevtools.setPosition(position);",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "a default for the copy",
+            false,
+            "let pos = position;\npos ??= FALLBACK;\ndevtools.setPosition(pos);",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "a parameter default",
+            false,
+            "devtools.setPosition(position);",
+            "@@ -20,1 +20,0 @@\n-export function open(position: string = FALLBACK) {\n",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "the instance handed on",
+            false,
+            "init(devtools);\nif (position) devtools.setPosition(position);",
+            "",
+            REPLACED,
+            CHECK,
+        ),
+        (
+            "a constructor that called the method",
+            false,
+            GUARDED,
+            CLASS,
+            "",
+            SPIED,
+        ),
+        ("the spied class unchanged", true, GUARDED, "", "", SPIED),
+    ] {
+        if is_credited_with(&[], more, OPEN, old, "", setup, body)? != credited {
             wrong.push(format!("{label}: expected credit {credited}"));
         }
     }
