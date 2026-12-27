@@ -103,6 +103,10 @@ Hidden:                                    (only when N > 0)
   Machine data: rerun with --format json
 ```
 
+When the run analyzed `--base HEAD~1` (including the bare check's last-commit
+fallback, #13644), each `rerun with` hint reads
+`--base HEAD~1 --format <format>`, so the rerun reads the same commit (#20454).
+
 The Summary names how many findings were found and how many the reader's
 suppression policy removed (`N found, M suppressed by your settings`),
 disclosing the suppressed remainder; the word is never "shown" and never
@@ -605,6 +609,19 @@ same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because
 the stub producer refuses them.
 
+When the stub that command prints already holds inputs ripr derived from the
+changed comparison, the block names them on one line above the command,
+`Inputs from the changed code: <name> = <value>, ...` (#20283), in the stub's
+order and under the label `ripr agent stub` prints for the same stub. The
+line restates that stub: it comes from the stub `check` built to validate the
+route, it is spelled single-line and terminal-safe, and it does not change
+the finding's class, readiness, routes or JSON. A stub that derived no input
+adds no line. Only the `--at` form for the finding's own function carries the
+line: a changed constant routed to a consuming function and the `--seam-id`
+form print the command alone, because `check` does not hold the exact stub
+those commands produce. The line is not shortened, so it stays equal to the
+stub command's own line.
+
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
 the same root. For a file under the root and a `--kind`, which the printed
@@ -994,7 +1011,15 @@ completeness, with the shared repair-packet validator as the only authority:
   that calls the code when no test reaches it (`no_static_path`); check by hand
   whether a test observes the change for an unknown class (`static_unknown`,
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
-  visibility limit); otherwise add or strengthen a test by hand. The routing
+  visibility limit). A `weakly_exposed` finding that is weak because ripr
+  could not follow an existing check asks for the same hand check, and for a
+  test only if none observes the change (#20570): a TypeScript strong oracle
+  it could not tie to the changed line, an assertion whose expected value it
+  could not read, or Python tests that reach the change only through helper
+  calls. For the TypeScript cases `Why weak:` says ripr could not tell whether
+  the test would notice the change, never that the test does not observe it.
+  Class, counts, severity and routing are unchanged. Otherwise the step is to
+  add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
   readiness; it never decides it. When the Next step of a TypeScript or JavaScript
   `no_static_path` finding asks for inspection of existing test calls first,
@@ -1098,7 +1123,10 @@ matching boundary-observed Next step, the missing boundary-value item is
 replaced by a sentence saying a related test already reaches the changed
 boundary input but ripr grades its assertion as a weak check (true for a loose
 check and for an exact comparison written in a form ripr grades relational); a pairing, refused or unverified-observation
-limitation keeps the generic wording, #10622), and sends the reader
+limitation keeps the generic wording, #10622; that Next step is emitted only
+when one related test both supplied an observed boundary value and holds a
+weak oracle, so a boundary input and a weak check that sit in different tests
+keep the generic wording, #10671), and sends the reader
 to the Next step above and the `ripr check` rerun, carrying the refusal kind
 and missing list as typed fields rather than parsing the reason text (the
 shared `repair route not ready` label that `ripr repair`, `ripr continue` and

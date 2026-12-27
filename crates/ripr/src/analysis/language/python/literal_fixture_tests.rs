@@ -481,9 +481,17 @@ fn a_partly_parsed_or_unread_conftest_keeps_the_limit() -> Result<(), String> {
         }
     }
     attach_fixture_defs(&mut tests, &defs);
-    mark_isolated_fixture_defs(&mut tests, &defs, &side, |conftest| {
-        conftest == Path::new("conftest.py")
-    });
+    mark_isolated_fixture_defs(
+        &mut tests,
+        &defs,
+        &side,
+        |conftest| conftest == Path::new("conftest.py"),
+        |file| {
+            files
+                .iter()
+                .find_map(|(path, source)| (Path::new(path) == file).then_some(*source))
+        },
+    );
     let finding = classify_change(
         Path::new("shop/__init__.py"),
         6,
@@ -539,5 +547,34 @@ fn a_conftest_fixture_built_from_nested_calls_stays_limited_with_non_circular_ad
         "the fixture is already defined: {advice}"
     );
     assert!(advice.contains("inline"), "{advice}");
+    Ok(())
+}
+
+/// Whether a fixture builds the owner is settled before the test is parsed:
+/// on a large suite nearly every fixture builds something else, and the parse
+/// ran for each of them and each changed method (#11613).
+#[test]
+fn a_fixture_that_builds_no_owner_instance_does_not_parse_the_test() -> Result<(), String> {
+    let parses = |conftest: &str, expected: bool| -> Result<usize, String> {
+        let (owners, tests) = workspace(&[
+            ("shop/__init__.py", SHOP),
+            ("tests/conftest.py", conftest),
+            ("tests/test_shop.py", TEST),
+        ]);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.qualified_name == "Account.deposit")
+            .ok_or("the shop declares Account.deposit")?;
+        let test = tests.first().ok_or("the workspace holds one test")?;
+        let before = super::fixtures::TEST_SIGNATURE_PARSES.with(std::cell::Cell::get);
+        assert_eq!(
+            super::fixtures::literal_owner_instance_fixture(test, owner, "account"),
+            expected
+        );
+        Ok(super::fixtures::TEST_SIGNATURE_PARSES.with(std::cell::Cell::get) - before)
+    };
+    assert_eq!(parses(CONFTEST, true)?, 1);
+    let other = CONFTEST.replace("Account(100)", "object()");
+    assert_eq!(parses(&other, false)?, 0);
     Ok(())
 }

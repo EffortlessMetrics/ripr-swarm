@@ -246,6 +246,13 @@ pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
 }
 
+/// Whether `file` is a build script or sits under a `bin` directory: a build
+/// or a subprocess runs such code without any source naming it.
+pub(in crate::analysis) fn file_is_a_program_entry(file: &std::path::Path) -> bool {
+    file.file_name().is_some_and(|name| name == "build.rs")
+        || file.components().any(|part| part.as_os_str() == "bin")
+}
+
 /// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
 /// `(unreferenced in workspace)`. Stricter than
 /// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was
@@ -280,6 +287,8 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
         return false;
     }
+    // `fn r#name` is called as `name(..)` too (#20755).
+    let name = owner.name.strip_prefix("r#").unwrap_or(&owner.name);
     let mut own_file_seen = false;
     for file in index.files().values() {
         let own_file = file.path == owner.file;
@@ -289,7 +298,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 return false;
             }
         }
-        if !file.source.contains(owner.name.as_str()) {
+        if !file.source.contains(name) {
             continue;
         }
         let mut signature_open = true;
@@ -307,7 +316,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 }
                 continue;
             }
-            if contains_word(line, &owner.name) {
+            if contains_word(line, name) {
                 return false;
             }
         }

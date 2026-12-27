@@ -1,0 +1,10 @@
+# Runtime-rewrite closure scan reads each file once per run (#20335).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::runtime_rewrite_blocks_only_the_written_method_of_the_written_class",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::runtime_rewrite_reads_each_closure_file_once_for_every_class",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bool_oracle/method/runtime_rewrite.rs",
+]

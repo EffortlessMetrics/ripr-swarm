@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_vitest_config_selection.rs|Command::new|1|typescript-preview|#17986: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare a Vitest test file the project's Vitest config leaves out with files it runs and configs this rule does not read; no shell, network, or user-repository mutation.

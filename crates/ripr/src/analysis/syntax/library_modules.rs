@@ -8,15 +8,33 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 
+use super::run_memo::{self, Product};
 use super::{parse_clean_source_file, ra::path_target_from_attributes};
 use crate::analysis::facts::{ModulePathTarget, cfg_predicates::attribute_build_availability};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LibraryModulePath {
     Default(PathBuf),
     Literal(PathBuf),
 }
 
+/// The production module files `source` declares, or `None` when it does not
+/// parse or may not be built. One check walks the same library for each
+/// inventory it prepares, so the answer is kept for the run's memo scope.
 pub(crate) fn library_module_paths(
+    source: &str,
+    directory: &Path,
+    default_directory: &Path,
+) -> Option<Vec<LibraryModulePath>> {
+    // `Debug` escapes what a lossy conversion would merge, so two directories
+    // never share an entry.
+    let directories = format!("{directory:?} {default_directory:?}");
+    run_memo::memoize_with(Product::LibraryModulePaths, 0, &directories, source, || {
+        read_library_module_paths(source, directory, default_directory)
+    })
+}
+
+fn read_library_module_paths(
     source: &str,
     directory: &Path,
     default_directory: &Path,
@@ -69,3 +87,6 @@ fn collect(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

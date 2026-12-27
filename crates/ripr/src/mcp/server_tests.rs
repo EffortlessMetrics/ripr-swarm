@@ -2713,6 +2713,109 @@ fn absolute_file_filter_is_relativized_under_the_root_and_refused_outside() -> R
     Ok(())
 }
 
+/// #20653: on Windows the analysis root is the canonical verbatim form while
+/// a client sends the plain spelling its editor or shell holds. Every such
+/// spelling under the root narrows as the relative form, a backslash-relative
+/// filter takes the `/` item paths use, and containment stays lexical and
+/// whole-segment. The host is named, so the Linux matrix runs the Windows
+/// rule too; the drive is assembled so no host path literal sits in source.
+#[test]
+fn windows_file_filter_reads_plain_spellings_against_a_verbatim_root() -> Result<(), String> {
+    let drive = concat!("C", ":");
+    let lower = concat!("c", ":");
+    let verbatim_root = std::path::PathBuf::from(format!(r"\\?\{drive}\work\repo"));
+    let plain_root = std::path::PathBuf::from(format!(r"{drive}\work\repo"));
+    for root in [&verbatim_root, &plain_root] {
+        for spelling in [
+            format!(r"{drive}\work\repo\src\lib.rs"),
+            format!("{drive}/work/repo/src/lib.rs"),
+            format!(r"{lower}\work\repo\src\lib.rs"),
+            format!(r"{drive}\Work\Repo\src\lib.rs"),
+            format!(r"\\?\{drive}\work\repo\src\lib.rs"),
+        ] {
+            assert_eq!(
+                workspace_relative_file_filter_on(spelling.clone(), Some(root), true),
+                Ok("src/lib.rs".to_string()),
+                "{spelling} under {root:?}"
+            );
+        }
+        // The remainder keeps the caller's own case: item matching is exact.
+        assert_eq!(
+            workspace_relative_file_filter_on(
+                format!(r"{drive}\work\repo\Src\Lib.rs"),
+                Some(root),
+                true
+            ),
+            Ok("Src/Lib.rs".to_string())
+        );
+        assert_eq!(
+            workspace_relative_file_filter_on(
+                format!(r"{drive}\work\repo\sale%off\lib.rs"),
+                Some(root),
+                true
+            ),
+            Ok("sale%25off/lib.rs".to_string())
+        );
+        let outside = "does not resolve below this workspace root";
+        for (spelling, needle) in [
+            (format!(r"{drive}\work\repo-sibling\lib.rs"), outside),
+            (format!(r"{drive}\work\repo\..\lib.rs"), outside),
+            (format!(r"D{}\work\repo\src\lib.rs", ":"), outside),
+            (format!(r"{drive}\work"), outside),
+            (
+                format!(r"{drive}\work\repo"),
+                "omit file to list every item",
+            ),
+            (
+                format!(r"{lower}/work/repo/"),
+                "omit file to list every item",
+            ),
+        ] {
+            let error = workspace_relative_file_filter_on(spelling.clone(), Some(root), true)
+                .err()
+                .ok_or_else(|| format!("{spelling} must be refused under {root:?}"))?;
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(error.message.contains(needle), "{}", error.message);
+            assert!(
+                !error.message.contains(spelling.as_str()),
+                "{}",
+                error.message
+            );
+        }
+    }
+    // A rootless server still refuses an absolute filter.
+    let rootless =
+        workspace_relative_file_filter_on(format!(r"{drive}\work\repo\src\lib.rs"), None, true)
+            .err()
+            .ok_or("an absolute filter without a root must be refused")?;
+    assert!(rootless.message.contains("does not resolve below"));
+
+    // Relative filters: separators unified on Windows only.
+    for (sent, windows, applied) in [
+        (r"src\lib.rs", true, "src/lib.rs"),
+        (r".\src\lib.rs", true, "./src/lib.rs"),
+        (r"src\", true, "src/"),
+        ("src/lib.rs", true, "src/lib.rs"),
+        (r"src\lib.rs", false, r"src\lib.rs"),
+    ] {
+        assert_eq!(
+            workspace_relative_file_filter_on(sent.to_string(), Some(&verbatim_root), windows),
+            Ok(applied.to_string()),
+            "{sent} (windows={windows})"
+        );
+    }
+    // A drive spelling is not a Windows path on other hosts: the native rule
+    // still passes it through as the relative text it is there.
+    let spelling = format!(r"{drive}\work\repo\src\lib.rs");
+    if !cfg!(windows) {
+        assert_eq!(
+            workspace_relative_file_filter_on(spelling.clone(), Some(&verbatim_root), false),
+            Ok(spelling)
+        );
+    }
+    Ok(())
+}
+
 /// A symlinked spelling of the canonical root still resolves when the file
 /// exists, which is the macOS `/tmp` versus `/private/tmp` case.
 #[cfg(unix)]

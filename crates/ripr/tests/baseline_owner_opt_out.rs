@@ -497,3 +497,95 @@ fn a_legacy_baseline_without_changed_owner_is_not_read_as_resolved() -> Result<(
     assert_eq!(delta["delta"]["resolved"], 0, "{delta}");
     Ok(())
 }
+
+/// `twice` holds the same comparison on two lines, so its two gaps share one
+/// canonical gap id; `limit` holds the gap the later test closes.
+const SHARED_ID_LIB: &str = "pub fn twice(level: u32) -> u32 {
+    let mut total = 0;
+    if level > 3 {
+        total += 1;
+    }
+    total *= 2;
+    if level > 3 {
+        total += 1;
+    }
+    total
+}
+
+pub fn limit(level: u32) -> u32 {
+    if level > 7 {
+        1
+    } else {
+        0
+    }
+}
+";
+
+const SHARED_ID_TESTS: &str = "#[test]\nfn far_from_boundary() {\n    assert_eq!(fx::twice(10), 3);\n    assert_eq!(fx::limit(10), 1);\n}\n";
+
+/// #20367: a commit that only adds the missing test changes no production
+/// file, so the repo route is the one that can retire the entry. The two gaps
+/// sharing an id used to refuse that route as conflicting.
+#[test]
+fn a_test_only_fix_retires_its_entry_through_the_repo_route() -> Result<(), String> {
+    let repo = Repo::new(SHARED_ID_LIB, SHARED_ID_TESTS)?;
+    let baseline_path = repo.baseline_create()?;
+    let baseline = read_json(&baseline_path)?;
+    let limit = owner_seam_ids(&baseline, "src/lib.rs::limit");
+    let twice = owner_seam_ids(&baseline, "src/lib.rs::twice");
+    if limit.is_empty() || twice.is_empty() {
+        return Err(format!(
+            "fixture: want baseline entries for both owners, got {baseline}"
+        ));
+    }
+    repo.write(
+        SHARED_ID_LIB,
+        &format!(
+            "{SHARED_ID_TESTS}\n#[test]\nfn at_the_boundary() {{\n    assert_eq!(fx::limit(7), 0);\n}}\n"
+        ),
+    )?;
+    repo.commit("test only")?;
+    let after_gate = repo.gate("after")?;
+    let ledger = read_json(&repo.path("after-ledger.json"))?;
+    let ids: Vec<&str> = ledger["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|record| record["canonical_gap_id"].as_str())
+        .collect();
+    let distinct: std::collections::BTreeSet<&&str> = ids.iter().collect();
+    if distinct.len() == ids.len() {
+        return Err(format!(
+            "fixture: want a shared canonical gap id, got {ids:?}"
+        ));
+    }
+    let updated_path = repo.path("updated-baseline.json");
+    repo.ripr(&[
+        "baseline",
+        "update",
+        "--baseline",
+        &baseline_path,
+        "--current",
+        &after_gate,
+        "--remove-resolved",
+        "--out",
+        &updated_path,
+    ])?;
+    let updated = read_json(&updated_path)?;
+    assert_eq!(
+        owner_seam_ids(&updated, "src/lib.rs::twice"),
+        twice,
+        "{updated}"
+    );
+    // A dirty dev build has no stable analyzer identity, so its gate refuses
+    // the whole-workspace scope and keeps every entry.
+    let complete = read_json(&after_gate)?["analysis_scope"]["scope"] == "rust_workspace_complete";
+    if complete || !repo.dirty_build()? {
+        assert_eq!(
+            owner_seam_ids(&updated, "src/lib.rs::limit"),
+            Vec::<String>::new(),
+            "{updated}"
+        );
+    }
+    Ok(())
+}
