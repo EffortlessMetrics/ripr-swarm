@@ -208,3 +208,72 @@ fn cancelled_token_aborts_language_detection_walk_promptly() -> Result<(), Strin
     assert!(!outcome.partial);
     Ok(())
 }
+
+#[test]
+fn doctor_inventory_has_its_own_budget_and_keeps_the_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let package = root.path().join("tools/py");
+    std::fs::create_dir_all(&package)?;
+    std::fs::write(package.join("pyproject.toml"), "[project]")?;
+    std::fs::write(root.path().join("tsconfig.json"), "{}")?;
+    let scope = detect_languages_with_budget(root.path(), 100);
+    let inventory = doctor_language_inventory(root.path(), &scope);
+    if scope.languages != [LanguageId::TypeScript]
+        || scope.partial
+        || inventory.languages != [LanguageId::TypeScript, LanguageId::Python]
+        || inventory.partial
+        || inventory.entries_visited == 0
+    {
+        return Err(format!("scope {scope:?}, inventory {inventory:?}").into());
+    }
+    // Root detection that spent all of its entries leaves the inventory its own.
+    let spent = LanguageDetectionOutcome {
+        entries_visited: inventory.entries_visited,
+        entry_budget: inventory.entries_visited,
+        ..scope.clone()
+    };
+    let whole = doctor_language_inventory(root.path(), &spent);
+    if whole.partial || whole.languages != inventory.languages {
+        return Err(format!("scope {spent:?}, inventory {whole:?}").into());
+    }
+    let short = LanguageDetectionOutcome {
+        entries_visited: 0,
+        entry_budget: 1,
+        ..scope
+    };
+    let limited = doctor_language_inventory(root.path(), &short);
+    if !limited.partial
+        || limited.entries_visited != 1
+        || limited.languages != short.languages
+        || doctor_language_inventory(root.path(), &limited) != limited
+    {
+        return Err(format!("scope {short:?}, inventory {limited:?}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_inventory_honors_cancellation_after_root_detection()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("pkg"))?;
+    std::fs::write(root.path().join("pkg/pyproject.toml"), "[project]")?;
+    std::fs::write(root.path().join("Cargo.toml"), "[workspace]")?;
+    let scope = detect_languages_with_outcome(root.path());
+    if !doctor_language_inventory(root.path(), &scope)
+        .languages
+        .contains(&LanguageId::Python)
+    {
+        return Err("control did not find the nested package".into());
+    }
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let stopped = with_token(&token, || doctor_language_inventory(root.path(), &scope));
+    if stopped != scope {
+        return Err(format!("cancelled inventory continued: {stopped:?}").into());
+    }
+    Ok(())
+}

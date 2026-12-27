@@ -97,6 +97,32 @@ fn given_an_instance_built_by_a_class_method_when_getitem_changes_then_the_findi
     Ok(())
 }
 
+/// #21980: a test that may not run does not change what the running one shows.
+#[test]
+fn given_a_skipped_test_beside_the_running_one_then_the_finding_still_abstains() -> Check {
+    let owners = owners();
+    let line = owner(&owners, "__getitem__")?.start_line + 1;
+    for mark in ["skip(reason=\"off\")", "xfail"] {
+        let source = format!(
+            "import pytest\n\n{}\n\n@pytest.mark.{mark}\ndef test_other():\n    assert Parts.parse(\"1.2.3\")[2] == 3\n",
+            index_test("    assert Parts.parse(\"1.2.3\")[1] == 2")
+        );
+        let tests = extract_tests(Path::new("tests/test_parts.py"), &source);
+        assert_eq!(tests.len(), 2, "{mark}");
+        let finding = classify_change_with_old(
+            Path::new("parts.py"),
+            line,
+            "        if index < -1:",
+            Some("        if index < 0:"),
+            &owners,
+            &tests,
+        )
+        .ok_or_else(|| "the change must yield a finding".to_string())?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{mark}");
+    }
+    Ok(())
+}
+
 #[test]
 fn given_a_raises_block_over_a_class_method_built_local_then_the_finding_abstains() -> Check {
     let test_src = format!(
