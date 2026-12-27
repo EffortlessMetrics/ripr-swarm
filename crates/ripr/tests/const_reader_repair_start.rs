@@ -1293,6 +1293,11 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
     };
     let gated = |import: &str| format!("#![cfg(test)]\nuse {import};\n{}", unit(10));
     let mounts = |module: &str| format!("{mods}pub use self::{module}::scale;\nmod checks;\n");
+    let within_file = |value: u32| format!("use crate::scale;\n{}", unit(value));
+    let helped = "#![cfg(test)]\nmod common;\nuse self::common::scale;\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let remounted = |file: &str, other: &str| {
+        format!("{other}#[path = \"{file}.rs\"]\npub mod r;\nmod checks;\n")
+    };
     let within = |module: &str, import: &str| {
         format!(
             "{mods}pub use self::{module}::scale;\nmod tests {{\n    #![cfg(test)]\n    use {import};\n{}}}\n",
@@ -1446,6 +1451,55 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
                     within("rates", "crate::scale"),
                 ),
                 ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test file below one that gates itself",
+            vec![
+                ("src/lib.rs", mounts("rates"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                ),
+                ("src/checks/below.rs", held(6), within_file(10)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test file below one that gates itself, beside a turned re-export",
+            vec![
+                ("src/lib.rs", mounts("tw"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                ),
+                ("src/checks/below.rs", held(10), within_file(10)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a helper of a file that gates itself, beside a turned module",
+            vec![
+                (
+                    "src/lib.rs",
+                    remounted("tw", "pub mod rates;\n"),
+                    remounted("rates", ""),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/checks.rs", helped.to_string(), helped.to_string()),
+                (
+                    "src/checks/common.rs",
+                    "pub use crate::rates::scale;\n".to_string(),
+                    "pub use crate::r::scale;\n".to_string(),
+                ),
             ],
             String::new(),
             false,

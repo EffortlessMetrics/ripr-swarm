@@ -274,16 +274,25 @@ fn qualifiers(source: &str) -> Option<BTreeSet<String>> {
 }
 
 /// Whether `file` is in no build but that of the tests: an integration test, or
-/// a file with a test-only gate, at its `mod` or of its own. A name such as
-/// `load_test.rs` says nothing.
+/// a file with a test-only gate, at its `mod`, of its own or of a file that
+/// mounts it. A name such as `load_test.rs` says nothing.
 fn is_test_only(file: &Path, index: &RustIndex) -> bool {
+    let gates_itself = |file: &Path| {
+        index
+            .files()
+            .get(file)
+            .and_then(|facts| parse_clean_source_file_memoized(&facts.source))
+            .is_some_and(|parse| is_gated(parse.tree().syntax()))
+    };
     integration_test_root(index, file)
+        || gates_itself(file)
         || index.files().get(file).is_some_and(|facts| {
             let mounts = &facts.role_provenance;
             mounts.earliest_unresolved_reason.is_none()
-                && mounts.edges.iter().any(|edge| edge.requires_test)
-                || parse_clean_source_file_memoized(&facts.source)
-                    .is_some_and(|parse| is_gated(parse.tree().syntax()))
+                && mounts
+                    .edges
+                    .iter()
+                    .any(|edge| edge.requires_test || gates_itself(&edge.parent))
         })
 }
 
