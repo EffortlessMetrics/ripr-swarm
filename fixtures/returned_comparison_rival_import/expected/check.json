@@ -180,7 +180,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:predicate:3fde5abd",

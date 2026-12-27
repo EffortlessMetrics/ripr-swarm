@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — receiver_factory_root_renamed_import (3)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless receiver_factory_root_renamed_import --reason "..."`
+
+Updated:
+- `expected/check.json`

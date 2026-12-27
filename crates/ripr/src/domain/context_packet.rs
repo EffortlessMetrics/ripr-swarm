@@ -22,11 +22,11 @@ pub struct ContextPacket {
     /// packet states the verdict outright instead of making the consumer
     /// derive it.
     pub classification: &'static str,
-    /// The finding's configured severity, the same `ConfigSeverity::as_str`
-    /// value `ripr check --json` findings carry. `from_finding` seeds the
-    /// class profile default; renderers holding a `RiprConfig` re-resolve it
-    /// through `SeverityConfig::for_exposure` so a user override applies here
-    /// exactly as it does on the check surface.
+    /// The finding's effective severity, the same `ConfigSeverity::as_str`
+    /// value `ripr check --json` findings carry (#17794). `from_finding` seeds
+    /// the class profile default; renderers holding a `RiprConfig` re-resolve
+    /// it through `output::finding_severity` so a user override and the
+    /// shared lowering apply here exactly as they do on the check surface.
     pub severity: &'static str,
     /// The finding's confidence score (`0.0..=1.0`), wire-identical to the
     /// `confidence` float on the check finding (#8743).

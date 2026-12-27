@@ -125,7 +125,7 @@
 
       },
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.84,
       "probe": {
         "id": "probe:src_lib.rs:match_arm:a1a2fadc",

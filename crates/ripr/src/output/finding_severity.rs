@@ -1,6 +1,7 @@
 //! The severity a finding is shown at, shared by every surface that turns a
-//! configured severity into a reader-facing level: the human report, GitHub
-//! annotations, SARIF results (#17756) and LSP finding diagnostics.
+//! configured severity into a reader-facing level: the human report, check JSON
+//! `findings[].severity`, `ripr context` packets (#17794), GitHub annotations,
+//! SARIF results (#17756) and LSP finding diagnostics.
 //!
 //! A configured `warning` reads as "you have a test gap". These kinds of
 //! finding cannot support that claim, so they are shown at `note` instead:
@@ -20,8 +21,7 @@
 //!   missed at about the `exposed` rate, so they are possible gaps (#19531).
 //!
 //! A configured `off`, `info` or `note` is kept, so nothing is ever shown more
-//! severely than configured. Classification, counts and the JSON `severity`
-//! field are unchanged: they keep the configured severity.
+//! severely than configured. Classification and counts are unchanged.
 
 use crate::config::{ConfigSeverity, RiprConfig};
 use crate::domain::{CALLEE_ONLY_REACH_PREFIX, ExposureClass, Finding, RiprEvidence, StageState};

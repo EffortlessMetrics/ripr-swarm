@@ -14,7 +14,7 @@
       "id": "probe:src_middleware_persist.ts:typescript_preview:abbd803d",
       "canonical_gap_id": "gap:typescript:typescript_preview:abbd803d",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},

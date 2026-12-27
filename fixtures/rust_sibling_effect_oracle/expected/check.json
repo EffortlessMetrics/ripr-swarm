@@ -24,7 +24,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.79,
       "probe": {
         "id": "probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55",

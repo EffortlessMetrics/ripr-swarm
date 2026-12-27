@@ -12,7 +12,7 @@
     {
       "id": "probe:src_lib.rs:match_arm:f9032269",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:match_arm:f9032269",
@@ -99,7 +99,7 @@
     {
       "id": "probe:src_lib.rs:return_value:3068903e",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:return_value:3068903e",

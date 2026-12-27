@@ -13,7 +13,7 @@
     {
       "id": "probe:src_trimEnd.ts:typescript_preview:46aeaab8",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},

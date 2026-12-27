@@ -36,3 +36,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_type_asserted_export_alias (4)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless typescript_type_asserted_export_alias --reason "..."`
+
+Updated:
+- `expected/check.json`

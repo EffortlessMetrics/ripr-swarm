@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_bare_constructor_rival_root_type (3)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless rust_bare_constructor_rival_root_type --reason "..."`
+
+Updated:
+- `expected/check.json`

@@ -24,7 +24,7 @@
 
       },
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:call_deletion:0fc3c3da",
@@ -137,7 +137,7 @@
     {
       "id": "probe:src_lib.rs:error_path:a560dfc2",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:error_path:a560dfc2",

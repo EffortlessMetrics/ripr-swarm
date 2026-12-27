@@ -57,3 +57,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_into_from_doctest_own_types (6)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless rust_into_from_doctest_own_types --reason "..."`
+
+Updated:
+- `expected/check.json`
