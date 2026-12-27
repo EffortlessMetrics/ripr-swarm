@@ -1492,17 +1492,18 @@ mod tests {
         version.insert(consumer_path.to_string(), consumer);
         version.insert(target_path.to_string(), target_old.clone());
         let sensitive = sensitive_schema_ref_targets(&[&version]);
-        let sensitive_paths = sensitive
-            .get(target_path)
-            .expect("external oneOf target must become sensitive");
-        assert!(sensitive_paths.contains("#/$defs/a"));
+        let sensitive_paths = sensitive.get(target_path).cloned().unwrap_or_default();
+        assert!(
+            sensitive_paths.contains("#/$defs/a"),
+            "missing external oneOf target in {sensitive:?}"
+        );
         assert!(
             matches!(
-                assess_with_sensitive_paths(&target_old, &target_new, sensitive_paths),
+                assess_with_sensitive_paths(&target_old, &target_new, &sensitive_paths),
                 Compat::Violations(_)
             ),
             "{:?}",
-            assess_with_sensitive_paths(&target_old, &target_new, sensitive_paths)
+            assess_with_sensitive_paths(&target_old, &target_new, &sensitive_paths)
         );
 
         let inline_old = json!({"oneOf":[old_a.clone(),sibling.clone()]});
@@ -1540,12 +1541,13 @@ mod tests {
         version.insert(consumer_path.to_string(), consumer);
         version.insert(target_path.to_string(), target_old.clone());
         let sensitive = sensitive_schema_ref_targets(&[&version]);
-        let sensitive_paths = sensitive
-            .get(target_path)
-            .expect("external oneOf target must become sensitive");
-        assert!(sensitive_paths.contains("#/$defs/inner"));
+        let sensitive_paths = sensitive.get(target_path).cloned().unwrap_or_default();
+        assert!(
+            sensitive_paths.contains("#/$defs/inner"),
+            "missing transitive external oneOf target in {sensitive:?}"
+        );
         assert!(matches!(
-            assess_with_sensitive_paths(&target_old, &target_new, sensitive_paths),
+            assess_with_sensitive_paths(&target_old, &target_new, &sensitive_paths),
             Compat::Violations(_)
         ));
     }
