@@ -892,10 +892,492 @@ fn base_expression(text: &str) -> &str {
 fn assignment_follows(after: &str) -> bool {
     let after = after.trim_start();
     let compound = [
-        "+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
+        "+=", "-=", "*=", "/=", "%=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
     ];
     (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
         || compound.iter().any(|op| after.starts_with(op))
+}
+
+/// `true` when `source` may replace members on the prototype object of the
+/// same-file class `class_name` (#21710). A bare read (`create.prototype =
+/// Num.prototype`, `assert.equal(Num.prototype, p)`) does not count.
+pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name: &str) -> bool {
+    if !source.contains(class_name) || !source.contains("prototype") {
+        return false;
+    }
+    let aliases = class_prototype_aliases(source, class_name);
+    let bound_constructors = constructors_prototype_bound_to_class(source, class_name, &aliases);
+    let rebound = NameAnswers::new(source, |_, _| false);
+    if class_prototype_self_assigned(source, class_name, &aliases) {
+        return true;
+    }
+    if class_prototype_destructured(source, class_name) {
+        return true;
+    }
+    let mut named = Vec::new();
+    let dynamic =
+        class_prototype_passed_to_call(
+            source,
+            class_name,
+            &aliases,
+            &bound_constructors,
+            &rebound,
+            &mut named,
+        ) || class_prototype_index_written(
+            source,
+            class_name,
+            &aliases,
+            &bound_constructors,
+            &mut named,
+        ) || class_prototype_escapes(source, class_name, &aliases, &bound_constructors, &rebound);
+    class_prototype_members_written(
+        source,
+        class_name,
+        &aliases,
+        &bound_constructors,
+        &mut named,
+    );
+    dynamic || !named.is_empty()
+}
+
+/// Constructors whose `.prototype` property was set from this class's
+/// prototype object (`create.prototype = Num.prototype`), so later writes
+/// through `create.prototype.member` mutate the class prototype too.
+fn constructors_prototype_bound_to_class(
+    source: &str,
+    class_name: &str,
+    aliases: &[String],
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for (idx, _) in source.match_indices(".prototype") {
+        let after = &source[idx + ".prototype".len()..];
+        if after
+            .chars()
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        if !assignment_follows(after) {
+            continue;
+        }
+        let base = base_expression(&source[..idx]);
+        let Some(owner) = base.strip_suffix(".prototype") else {
+            continue;
+        };
+        let owner = owner.trim();
+        if owner == class_name
+            || owner.is_empty()
+            || !owner
+                .chars()
+                .all(|ch| is_javascript_identifier_char(ch) || ch == '$' || ch == '_')
+        {
+            continue;
+        }
+        let rhs = assignment_rhs(after);
+        if refers_to_class_prototype_object(rhs, class_name, aliases, &names) {
+            names.push(owner.to_string());
+        }
+    }
+    names
+}
+
+fn assignment_rhs(after: &str) -> &str {
+    let after = after.trim_start();
+    let start = if after.starts_with('=') && !after.starts_with("==") {
+        1
+    } else {
+        0
+    };
+    let rest = after[start..].trim_start();
+    rest.find([';', '\n']).map_or(rest, |end| &rest[..end])
+}
+
+fn refers_to_class_prototype_object(
+    expr: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+) -> bool {
+    class_prototype_shaped(expr, class_name, aliases)
+        || bound_constructors.iter().any(|name| {
+            expr.trim() == format!("{name}.prototype")
+                || expr
+                    .trim()
+                    .strip_prefix('(')
+                    .and_then(|inner| inner.strip_suffix(')'))
+                    .is_some_and(|inner| inner.trim() == format!("{name}.prototype"))
+        })
+}
+
+/// Locals that alias only `class_name.prototype` (transitively).
+fn class_prototype_aliases(source: &str, class_name: &str) -> Vec<String> {
+    let mut aliases: Vec<String> = Vec::new();
+    loop {
+        let before = aliases.len();
+        for keyword in ["const ", "let ", "var "] {
+            for (idx, _) in source.match_indices(keyword) {
+                if source[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_javascript_identifier_char)
+                {
+                    continue;
+                }
+                let rest = &source[idx + keyword.len()..];
+                let name_len: usize = rest
+                    .chars()
+                    .take_while(|ch| is_javascript_identifier_char(*ch))
+                    .map(char::len_utf8)
+                    .sum();
+                if name_len == 0 {
+                    continue;
+                }
+                let name = &rest[..name_len];
+                let after = rest[name_len..].trim_start();
+                let Some(eq) = after.find('=') else { continue };
+                if after[..eq].contains([';', '\n', '{'])
+                    && !after[..eq].trim_start().starts_with(':')
+                {
+                    continue;
+                }
+                let value = &after[eq + 1..];
+                if value.starts_with(['=', '>']) {
+                    continue;
+                }
+                let end = value.find([';', '\n']).unwrap_or(value.len());
+                if class_prototype_shaped(&value[..end], class_name, &aliases)
+                    && !aliases.iter().any(|alias| alias == name)
+                {
+                    aliases.push(name.to_string());
+                }
+            }
+        }
+        late_class_prototype_aliases(source, class_name, &mut aliases);
+        if aliases.len() == before {
+            return aliases;
+        }
+    }
+}
+
+fn late_class_prototype_aliases(source: &str, class_name: &str, aliases: &mut Vec<String>) {
+    for (idx, _) in source.match_indices('=') {
+        let value = &source[idx + 1..];
+        if value.starts_with(['=', '>']) {
+            continue;
+        }
+        let target = &source[..idx];
+        if target
+            .chars()
+            .next_back()
+            .is_some_and(|ch| "=!<>+-*/%&|^?".contains(ch))
+        {
+            continue;
+        }
+        let target = target.trim_end();
+        let name_len: usize = target
+            .chars()
+            .rev()
+            .take_while(|ch| is_javascript_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum();
+        let (head, name) = target.split_at(target.len() - name_len);
+        if name.is_empty() || head.trim_end().ends_with(['.', ':']) {
+            continue;
+        }
+        let end = value.find([';', '\n']).unwrap_or(value.len());
+        if class_prototype_shaped(&value[..end], class_name, aliases)
+            && !aliases.iter().any(|alias| alias == name)
+        {
+            aliases.push(name.to_string());
+        }
+    }
+}
+
+fn class_prototype_shaped(expr: &str, class_name: &str, aliases: &[String]) -> bool {
+    let mut text = expr.trim();
+    loop {
+        let before = text;
+        text = text.trim().trim_end_matches('!').trim();
+        if let Some(inner) = text.strip_prefix('(')
+            && matching_close_offset(inner, ')') == Some(inner.len().saturating_sub(1))
+        {
+            text = inner[..inner.len() - 1].trim();
+            continue;
+        }
+        if let Some((head, _)) = text.split_once(" as ") {
+            text = head.trim();
+        }
+        if let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            text = inner.trim();
+        }
+        if text == before {
+            break;
+        }
+    }
+    if text.is_empty() {
+        return false;
+    }
+    if aliases.iter().any(|alias| alias == text) {
+        return true;
+    }
+    bounded_class_prototype(text, class_name)
+}
+
+fn bounded_class_prototype(expr: &str, class_name: &str) -> bool {
+    expr == format!("{class_name}.prototype")
+}
+
+fn class_prototype_self_assigned(source: &str, class_name: &str, aliases: &[String]) -> bool {
+    let key = format!("{class_name}.prototype");
+    source.match_indices(&key).any(|(idx, _)| {
+        if !bounded_name_before(source, idx, class_name) {
+            return false;
+        }
+        let rest = &source[idx + key.len()..];
+        if rest
+            .chars()
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+        {
+            return false;
+        }
+        assignment_follows(rest)
+            || rest
+                .strip_prefix(".constructor")
+                .is_some_and(assignment_follows)
+    }) || aliases.iter().any(|alias| {
+        let bind = format!("{alias}.constructor");
+        source.match_indices(&bind).any(|(idx, _)| {
+            !source[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+                && assignment_follows(&source[idx + bind.len()..])
+        })
+    })
+}
+
+fn bounded_name_before(source: &str, at: usize, name: &str) -> bool {
+    at >= name.len()
+        && &source[at - name.len()..at] == name
+        && source[..at - name.len()]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+}
+
+fn class_prototype_destructured(source: &str, class_name: &str) -> bool {
+    source.match_indices('{').any(|(idx, _)| {
+        let Some(end) = source[idx + 1..].find('}') else {
+            return false;
+        };
+        let inner = &source[idx + 1..idx + 1 + end];
+        let after = source[idx + 2 + end..].trim_start();
+        if !after.starts_with('=')
+            || after.starts_with("==")
+            || after.starts_with("=>")
+            || !inner
+                .split(|ch: char| !is_javascript_identifier_char(ch))
+                .any(|token| token == "prototype")
+        {
+            return false;
+        }
+        let value = after[1..].trim_start();
+        let end = value.find([';', '\n']).unwrap_or(value.len());
+        let value = value[..end].trim();
+        value == class_name
+            && value
+                .chars()
+                .all(|ch| is_javascript_identifier_char(ch) || ch == '$' || ch == '_')
+    })
+}
+
+fn class_prototype_members_written(
+    source: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+    named: &mut Vec<String>,
+) {
+    for (idx, _) in source.match_indices('.') {
+        let rest = &source[idx + 1..];
+        let name_len: usize = rest
+            .chars()
+            .take_while(|ch| is_javascript_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum();
+        if name_len == 0 || !assignment_follows(&rest[name_len..]) {
+            continue;
+        }
+        let base = base_expression(&source[..idx]);
+        if refers_to_class_prototype_base(base, class_name, aliases, bound_constructors) {
+            named.push(rest[..name_len].to_string());
+        }
+    }
+}
+
+fn refers_to_class_prototype_base(
+    base: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+) -> bool {
+    if class_prototype_shaped(base, class_name, aliases) {
+        return true;
+    }
+    bound_constructors
+        .iter()
+        .any(|name| class_prototype_shaped(base, name, &[]))
+}
+
+fn class_prototype_index_written(
+    source: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+    named: &mut Vec<String>,
+) -> bool {
+    let mut dynamic = false;
+    for (idx, _) in source.match_indices(']') {
+        if !assignment_follows(&source[idx + 1..]) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut open = None;
+        for (at, ch) in source[..=idx].char_indices().rev() {
+            match ch {
+                ']' => depth += 1,
+                '[' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        open = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(open) = open else { continue };
+        let key = &source[open + 1..idx];
+        if key.trim().is_empty()
+            || !refers_to_class_prototype_base(
+                base_expression(&source[..open]),
+                class_name,
+                aliases,
+                bound_constructors,
+            )
+        {
+            continue;
+        }
+        match string_literal(key) {
+            Some(member) => named.push(member.to_string()),
+            None => dynamic = true,
+        }
+    }
+    dynamic
+}
+
+fn class_prototype_passed_to_call(
+    source: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+    rebound: &NameAnswers<'_>,
+    named: &mut Vec<String>,
+) -> bool {
+    let mut dynamic = false;
+    for (idx, _) in source.match_indices('(') {
+        let callee = source[..idx].trim_end();
+        let Some(last) = callee.chars().next_back() else {
+            continue;
+        };
+        if !(is_javascript_identifier_char(last) || last == '>') {
+            continue;
+        }
+        if read_only_intrinsic_call(rebound, callee) || intrinsic_method_borrowed(rebound, callee) {
+            continue;
+        }
+        let args = &source[idx + 1..];
+        let Some(end) = super::classifier::balanced_close_offset(args) else {
+            dynamic = true;
+            continue;
+        };
+        if end > MAX_ARGUMENT_BYTES {
+            dynamic = true;
+            continue;
+        }
+        let args = &args[..end];
+        let Some(first) = first_argument(args) else {
+            continue;
+        };
+        if !refers_to_class_prototype_object(first, class_name, aliases, bound_constructors) {
+            continue;
+        }
+        match string_literal(next_argument(&args[first.len() + 1..])) {
+            Some(member) => named.push(member.to_string()),
+            None => dynamic = true,
+        }
+    }
+    dynamic
+}
+
+fn class_prototype_escapes(
+    source: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+    rebound: &NameAnswers<'_>,
+) -> bool {
+    for (idx, open) in source.match_indices(['(', '[']) {
+        let before = source[..idx].trim_end();
+        let path_len: usize = before
+            .chars()
+            .rev()
+            .take_while(|ch| is_javascript_identifier_char(*ch) || *ch == '.')
+            .map(char::len_utf8)
+            .sum();
+        let path = &before[before.len() - path_len..];
+        let after_value = before
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || matches!(ch, ')' | ']' | '>'));
+        let skip_first = if open == "[" {
+            if after_value && !NON_CALL_KEYWORDS.contains(&path) {
+                continue;
+            }
+            false
+        } else {
+            if !after_value
+                || NON_CALL_KEYWORDS.contains(&path)
+                || declares_function(&before[..before.len() - path_len])
+                || (NON_WRITING_CALLEES.contains(&path) && !path_receiver_rebound(rebound, path))
+                || read_only_intrinsic_call(rebound, before)
+                || intrinsic_method_borrowed(rebound, before)
+            {
+                continue;
+            }
+            true
+        };
+        let inner = &source[idx + 1..];
+        let close = if open == "[" { ']' } else { ')' };
+        let Some(end) = matching_close_offset(inner, close) else {
+            continue;
+        };
+        let items = top_level_items(&inner[..end]);
+        let unread = if skip_first && items.len() > 1 {
+            &items[1..]
+        } else {
+            &items[..]
+        };
+        if unread.iter().any(|item| {
+            !item.trim_start().starts_with("typeof ")
+                && refers_to_class_prototype_object(item, class_name, aliases, bound_constructors)
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

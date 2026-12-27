@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a line such as `create.prototype = Num.prototype` only reads the class prototype to wire a factory function, so exported instance factories are no longer withheld and factory-built receivers can still relate when that pattern appears in the same file (#21710).

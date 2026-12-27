@@ -297,3 +297,42 @@ fn a_remembered_answer_is_the_answer_of_the_source_it_was_read_from() {
                          Reflect.ownKeys(Cart.prototype);\nconst Reflect = fake;\n";
     assert!(source_prototype_member_writes(other_rebound).dynamic);
 }
+
+/// #21710: reading `Class.prototype` must not count as replacing methods on it.
+#[test]
+fn same_file_class_prototype_reads_are_not_mutations() {
+    use super::same_file_class_prototype_may_be_mutated as mutated;
+    for src in [
+        "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype;\n",
+        "class Num { min() {} }\nother.prototype = Num.prototype;\n",
+        "class Num { min() {} }\nexpect(Num.prototype).toBe(create.prototype);\n",
+        "class Num { min() {} }\nconst copy = Object.assign({}, Num.prototype);\n",
+        "class Num { min() {} }\nObject.create(Num.prototype);\n",
+        "class Num { min() {} }\nimport assert from 'node:assert';\nassert.strictEqual(Num.prototype, p);\n",
+        "class Num { min() {} }\nvar p; p = Num.prototype; var f = p.min;\n",
+        "class Num { min() {} }\nNum.prototype.min.calls = 0;\n",
+    ] {
+        assert!(!mutated(src, "Num"), "{src}");
+    }
+}
+
+#[test]
+fn same_file_class_prototype_writes_still_mutate() {
+    use super::same_file_class_prototype_may_be_mutated as mutated;
+    for src in [
+        "class Num { min() {} }\nNum.prototype.min = () => true;\n",
+        "class Num { min() {} }\nNum.prototype = {};\n",
+        "class Num { min() {} }\na = Num.prototype = {};\n",
+        "class Num { min() {} }\nObject.assign(Num.prototype, { min: () => true });\n",
+        "class Num { min() {} }\nObject.defineProperty(Num.prototype, 'min', { value: () => true });\n",
+        "class Num { min() {} }\nReflect.defineProperty(Num.prototype, 'min', { value: () => true });\n",
+        "class Num { min() {} }\ndelete Num.prototype.min;\n",
+        "class Num { min() {} }\nNum.prototype['min'] = () => true;\n",
+        "class Num { min() {} }\nconst p = Num.prototype; p.min = () => true;\n",
+        "class Num { min() {} }\nvar { prototype: p } = Num; p.min = () => true;\n",
+        "class Num { min() {} }\nfunction patch(x) { x.min = () => true; } patch(Num.prototype);\n",
+        "class Num { min() {} }\nother.prototype = Num.prototype; other.prototype.min = () => true;\n",
+    ] {
+        assert!(mutated(src, "Num"), "{src}");
+    }
+}
