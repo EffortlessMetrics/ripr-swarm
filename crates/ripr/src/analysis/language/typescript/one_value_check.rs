@@ -120,7 +120,7 @@ pub(super) enum SingleValueReach {
     /// readers of a condition judge the input it takes.
     Decided(Vec<String>),
     /// The changed line gives the owner's result.
-    Returned(Option<ReturnedValues>),
+    Returned(Option<Box<ReturnedValues>>),
 }
 
 /// The two versions of a returned expression that every call evaluates.
@@ -141,9 +141,9 @@ impl SingleValueReach {
     ) -> Self {
         match family {
             ProbeFamily::FieldConstruction | ProbeFamily::SideEffect => Self::OnTheWay,
-            ProbeFamily::ReturnValue => {
-                Self::Returned(ReturnedValues::read(line, old, new, owner, workspace_root))
-            }
+            ProbeFamily::ReturnValue => Self::Returned(
+                ReturnedValues::read(line, old, new, owner, workspace_root).map(Box::new),
+            ),
             ProbeFamily::Predicate => {
                 Self::Decided(earlier_returns(line, owner, workspace_root).unwrap_or_default())
             }
