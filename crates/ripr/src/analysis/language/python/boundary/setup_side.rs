@@ -11,9 +11,15 @@
 //! reaches it. Such a channel is an unread input: the boundary is not
 //! handed out as a repair target, the same as a `*args` row.
 
-use super::super::related_tests::{PythonRelatedCandidate, PythonRelationKind, fixture_owner_call};
+use super::super::assertion_selection::PythonAssertionFocus;
+use super::super::caller_rows::may_check_caller;
+use super::super::constant_arithmetic::{RunOwnersAndTests, names_outside};
+use super::super::related_tests::{
+    PythonRelatedCandidate, PythonRelationKind, fixture_owner_call, helper_owner_call_candidates,
+};
 use super::super::{PythonOwner, PythonTest};
-use crate::domain::OwnerKind;
+use crate::domain::{OracleStrength, OwnerKind};
+use rustpython_parser::{Mode, parse};
 
 /// A description of the first related test file whose code outside the test
 /// functions names the owner, or of a related test that requests a fixture
@@ -48,6 +54,89 @@ pub(super) fn setup_side_owner_channel(
         }
     }
     None
+}
+
+/// How a test may run the owner with inputs no reader sees: through a caller, a
+/// setup hook, a fixture, a helper module or the owner's name handed on
+/// (#21949). The owner's own calls in related tests, and the tests of
+/// `forwarded`, are read as rows and are no other route. A caller, a helper
+/// module or a handed-on name counts only in a test with a strong assertion.
+pub(in super::super) fn another_route(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    forwarded: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    (owners, all_tests): RunOwnersAndTests<'_>,
+) -> Option<String> {
+    let strong = |test: &PythonTest| {
+        test.assertions
+            .iter()
+            .any(|assertion| assertion.oracle_strength.rank() >= OracleStrength::Strong.rank())
+    };
+    if let Some(channel) = setup_side_owner_channel(owner, related_candidates) {
+        return Some(channel);
+    }
+    if let Some(test) = all_tests
+        .iter()
+        .find(|test| named_outside_tests(owner, test) == Some(true))
+    {
+        return Some(format!(
+            "code outside the test functions of {} names `{}`",
+            display_path(&test.file),
+            owner.name
+        ));
+    }
+    if let Some(helper) = helper_owner_call_candidates(owner, owners, all_tests)
+        .into_iter()
+        .find(|helper| {
+            helper.candidate.relation != PythonRelationKind::ActivationLimited
+                && may_check_caller(helper.candidate.test, &helper.caller, focus)
+                && !forwarded
+                    .iter()
+                    .any(|read| std::ptr::eq(read.test, helper.candidate.test))
+        })
+    {
+        return Some(format!(
+            "`{}` in {} reaches `{}` through `{}`",
+            helper.candidate.test.name,
+            display_path(&helper.candidate.test.file),
+            owner.name,
+            helper.caller
+        ));
+    }
+    all_tests
+        .iter()
+        .filter(|test| strong(test))
+        .find_map(|test| {
+            let way = if uses_a_support_module(owner, test) {
+                "uses a helper module that may call"
+            } else if passes_the_owner_on(owner, test) {
+                "hands on or stores"
+            } else {
+                return None;
+            };
+            Some(format!(
+                "`{}` in {} {way} `{}`",
+                test.name,
+                display_path(&test.file),
+                owner.name
+            ))
+        })
+}
+
+/// Whether the module of `owner` uses it at import time, as in
+/// `short = partial(total, limit=2)` or a dispatch table: a test may then run
+/// it with inputs that no call in a test shows.
+pub(in super::super) fn used_by_its_module(owner: &PythonOwner, source: &str) -> Option<String> {
+    let module = parse(source, Mode::Module, "<owner>").ok()?;
+    let names = names_outside(source, &module.module()?.body, |_| true)?;
+    names.contains(&owner.name).then(|| {
+        format!(
+            "module-level code of {} uses `{}`",
+            display_path(&owner.file),
+            owner.name
+        )
+    })
 }
 
 /// Whether the code of the test's file outside its test functions names the

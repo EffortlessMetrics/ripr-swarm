@@ -2142,6 +2142,10 @@ a test helper module that such a test uses, a test that names the owner without
 calling it there (`run = pick`), or a setup hook, a fixture or other code outside
 the test functions that names the owner. A changed line the rows never reach then
 keeps the oracle's verdict.
+Direct calls that never reach the changed line keep it `weakly_exposed` beside
+such a test. The finding then names that way and no missing input, and carries
+no repair card: ripr does not read which inputs the test passes. A caller that
+only forwards its arguments is read as calls of the owner.
 When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in

@@ -768,6 +768,81 @@ fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way(
     Ok(())
 }
 
+/// #21949: direct calls never enter the changed arm. When another test may do
+/// so by a way that no reader follows, the finding stays weak but names no
+/// missing input and offers no repair card; otherwise it names the input.
+#[test]
+fn no_input_is_asked_for_when_another_test_may_already_pass_it() -> Result<(), String> {
+    let source = "def pick(size):\n    if size > 5:\n        return \"large\"\n    return \"small\"\n\n\ndef show(size):\n    return \"<\" + pick(size) + \">\"\n\n\ndef same(size):\n    return pick(size)\n";
+    for (name, other, route) in [
+        (
+            "a caller",
+            "def test_show():\n    assert show(9) == \"<large>\"\n",
+            Some("`test_show` in tests/test_size.py reaches `pick` through `show`"),
+        ),
+        (
+            "a setup hook",
+            "class TestBig:\n    def setup_method(self):\n        self.found = pick(9)\n\n    def test_found(self):\n        assert self.found == \"large\"\n",
+            Some("code outside the test functions of tests/test_size.py"),
+        ),
+        (
+            "a fixture",
+            "@pytest.fixture\ndef found():\n    return pick(9)\n\n\ndef test_found(found):\n    assert found == \"large\"\n",
+            Some("`pick`"),
+        ),
+        (
+            "a helper beside the tests",
+            "from tests.helpers import found\n\n\ndef test_found():\n    assert found() == \"large\"\n",
+            Some("uses a helper module that may call `pick`"),
+        ),
+        (
+            "another name for the function",
+            "def test_big():\n    run = pick\n    assert run(9) == \"large\"\n",
+            Some("`test_big` in tests/test_size.py hands on or stores `pick`"),
+        ),
+        ("no other test", "", None),
+        (
+            "a caller nobody checks",
+            "def test_show():\n    show(9)\n",
+            None,
+        ),
+        (
+            "a forwarder with an input that misses too",
+            "def test_same():\n    assert same(1) == \"small\"\n",
+            None,
+        ),
+    ] {
+        let tests = format!(
+            "from size import same, show\n\n\ndef test_small():\n    assert pick(1) == \"small\"\n\n\n{other}"
+        );
+        let found = finding(
+            source,
+            "        return \"big\"",
+            "        return \"large\"",
+            &tests,
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        let asked = !found["missing_discriminators"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
+        assert_eq!(asked, route.is_none(), "{name}: {found}");
+        assert_eq!(
+            found
+                .get("python_repair_card")
+                .is_some_and(|card| !card.is_null()),
+            route.is_none(),
+            "{name}: {found}"
+        );
+        if let Some(route) = route {
+            assert!(
+                found["missing"].to_string().contains(route),
+                "{name}: {found}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// #22073 review: pytest puts a test folder without `__init__.py` on the
 /// path, so a helper there is imported by its bare name.
 #[test]

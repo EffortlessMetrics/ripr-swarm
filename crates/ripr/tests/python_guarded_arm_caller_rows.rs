@@ -3,10 +3,11 @@
 //! pure same-module forwarder of the owner (#19203, `parse(s)` returning
 //! `to_int(s)`) passes the owner its own input, so that call is read as an
 //! owner row: an input that enters the changed arm refuses the reading, one
-//! that does not keeps it. A caller that is not a pure forwarder, a caller
-//! test with only a weak assertion, or no caller test at all keeps the
-//! reading and its "add a test input" advice. The predicate boundary
-//! reading reads forwarded calls the same way (#19441).
+//! that does not keeps it. A caller test with only a weak assertion, or no
+//! caller test at all, keeps the reading and its "add a test input" advice. A
+//! caller that is not a pure forwarder keeps the reading too, but its test may
+//! already pass that input, so the finding names the test instead (#21949).
+//! The predicate boundary reading reads forwarded calls the same way (#19441).
 #![cfg(feature = "lang-python")]
 
 use std::fs;
@@ -23,6 +24,7 @@ const GET_DIFF: &str = "diff --git a/app.py b/app.py\nindex 0000000..1111111 100
 const GET_DIRECT_TEST: &str =
     "from app import look, lookup\n\n\ndef test_look():\n    assert look(\"a\") == 1\n";
 
+const UNREAD_ROUTE: &str = "`test_parse_bad` in tests/test_app.py reaches `to_int` through `parse`";
 const UNENTERED_ADVICE: &str = "every observed input leaves the";
 
 fn check(label: &str, source: &str, diff: &str, test: &str) -> Result<String, String> {
@@ -199,13 +201,14 @@ fn strong_forwarder_test_missing_the_arm_keeps_the_unentered_reading() -> Result
 }
 
 /// A caller that replaces its input is not a forwarder: `parse("x")` runs
-/// `to_int("y")`, which misses the arm, so the reading stands.
+/// `to_int("y")`, which misses the arm, so the reading stands. No input is asked
+/// for: ripr does not read what the caller passes.
 #[test]
 fn caller_that_replaces_its_input_keeps_the_unentered_reading() -> Result<(), String> {
     let source = GUARD_SOURCE.replace("return to_int(s)\n", "return to_int(\"y\")\n");
     let test = format!("{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") == 4\n");
     let out = check("replaced", &source, GUARD_DIFF, &test)?;
-    if is_exposed(&out) || !out.contains(UNENTERED_ADVICE) {
+    if is_exposed(&out) || !out.contains(UNREAD_ROUTE) || out.contains(UNENTERED_ADVICE) {
         return Err(format!(
             "a caller that replaces its input must keep the reading:\n{out}"
         ));
@@ -223,7 +226,7 @@ fn caller_with_its_own_guard_keeps_the_unentered_reading() -> Result<(), String>
     );
     let test = format!("{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") == 0\n");
     let out = check("guarded", &source, GUARD_DIFF, &test)?;
-    if is_exposed(&out) || !out.contains(UNENTERED_ADVICE) {
+    if is_exposed(&out) || !out.contains(UNREAD_ROUTE) || out.contains(UNENTERED_ADVICE) {
         return Err(format!(
             "a caller with its own guard must keep the reading:\n{out}"
         ));

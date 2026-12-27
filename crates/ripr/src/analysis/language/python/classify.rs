@@ -2308,6 +2308,11 @@ fn classify_change_for_owner_inner<'a>(
     // reading is read again with that test's forwarder calls as owner rows.
     // Other callers are not read (`caller_rows.rs`). A gap about what the
     // assertion reads (`chained_receiver`) is not about inputs.
+    // #21949: a test may also run the owner in a way no row shows (a caller, a
+    // fixture, `run = pick`). The gap then speaks only for the calls that are
+    // read: it stays a weak finding, but asks for no input that a test may
+    // already pass.
+    let mut other_route = None;
     let guarded_arm_gap = match (guarded_arm_gap, owner_source) {
         (Some(gap), Some(source)) if !gap.chained_receiver => {
             let forwarded = super::caller_rows::forwarded_caller_candidates(
@@ -2321,15 +2326,27 @@ fn classify_change_for_owner_inner<'a>(
                 (owners, all_tests),
             ) {
                 None
-            } else if forwarded.is_empty() {
-                Some(gap)
             } else {
-                let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
-                    .iter()
-                    .copied()
-                    .chain(forwarded)
-                    .collect();
-                read_guarded_arm(&with_forwarded)
+                if !gap.no_input_runs {
+                    other_route = super::boundary::setup_side::another_route(
+                        owner,
+                        &related_candidates,
+                        &forwarded,
+                        &focus,
+                        (owners, all_tests),
+                    )
+                    .or_else(|| super::boundary::setup_side::used_by_its_module(owner, source));
+                }
+                if forwarded.is_empty() {
+                    Some(gap)
+                } else {
+                    let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+                        .iter()
+                        .copied()
+                        .chain(forwarded)
+                        .collect();
+                    read_guarded_arm(&with_forwarded)
+                }
             }
         }
         (gap, _) => gap,
@@ -3175,6 +3192,11 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {}; no test input can run the changed line (observation_unverified).",
                 owner.name, gap.reason,
             )
+        } else if let Some(route) = other_route.as_ref() {
+            format!(
+                "A strong Python oracle reaches `{}`, but every direct test call leaves the changed line behind `{}` unexecuted. Also, {route}, and static evidence does not read the inputs passed that way (observation_unverified). Check whether that test runs the changed line before adding one.",
+                owner.name, gap.discriminator,
+            )
         } else {
             format!(
                 "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the guarding arm `{}`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.",
@@ -3636,6 +3658,8 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded && other_route.is_some() {
+            "Every direct call of the changed owner in a strong related test fails the guarding arm; another test may run the changed line with inputs that are not read.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
@@ -3816,6 +3840,7 @@ fn classify_change_for_owner_inner<'a>(
             // the strong related calls actually bind.
             guarded_arm_gap
                 .as_ref()
+                .filter(|_| other_route.is_none())
                 .map(|gap| {
                     MissingDiscriminatorFact::equality_spelled(
                         gap.discriminator.clone(),
