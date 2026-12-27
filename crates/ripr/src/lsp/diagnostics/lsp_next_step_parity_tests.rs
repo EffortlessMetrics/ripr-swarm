@@ -270,14 +270,12 @@ fn lsp_diagnostic_withholds_complete_step_without_repair_witness() {
 /// stays bare.
 #[test]
 fn ready_typescript_hover_roots_verify_at_the_package_directory() -> Result<(), String> {
-    let rooted = if cfg!(windows) {
-        "Verify: `jest tests/discount.test.ts`"
-    } else {
-        "Verify: `(cd -- packages/app && jest tests/discount.test.ts)`"
-    };
     for (package_root, expected) in [
         (".", "Verify: `jest tests/discount.test.ts`"),
-        ("packages/app", rooted),
+        (
+            "packages/app",
+            "Verify: `(cd -- packages/app && jest tests/discount.test.ts)`",
+        ),
     ] {
         let mut finding = complete_ts_finding();
         for line in &mut finding.evidence {

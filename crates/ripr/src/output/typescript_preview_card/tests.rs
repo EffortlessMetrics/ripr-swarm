@@ -1054,9 +1054,8 @@ test("blob copies shared and resizable buffers through copy path", async () => {
 /// root never becomes a `cd` target, on the card or in its JSON.
 #[test]
 fn nested_verify_cwd_roots_only_at_a_plain_relative_package_directory() -> Result<(), String> {
-    let nested = (!cfg!(windows)).then_some("packages/app");
     for (package_root, expected) in [
-        ("packages/app", nested),
+        ("packages/app", Some("packages/app")),
         (".", None),
         ("../outside", None),
         ("packages/../../outside", None),
