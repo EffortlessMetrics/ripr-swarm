@@ -50,8 +50,8 @@ fn plain(path: &str) -> &str {
     path.strip_prefix("./").unwrap_or(path)
 }
 
-/// Truth for one line. A caught hunk or function clears a line only when it is
-/// a hunk of that one line: a test may have noticed a neighbour.
+/// Truth for one line. A caught version clears a line only when it changes that
+/// line alone: a test may have noticed a neighbour.
 pub fn truth(receipt: &Value, file: &str, line: u64) -> (Truth, Vec<String>) {
     let list = |key: &str| receipt[key].as_array().map_or(&[][..], Vec::as_slice);
     let variants = list("variants");
@@ -85,10 +85,8 @@ pub fn truth(receipt: &Value, file: &str, line: u64) -> (Truth, Vec<String>) {
     if !gaps.is_empty() {
         return (Truth::Gap, gaps);
     }
-    let one_line = |v: &Value| {
-        matches!(text(v, "kind"), "expression_mutant" | "deleted_statement")
-            || (text(v, "kind") == "revert_hunk" && v["first_line"] == v["last_line"])
-    };
+    let one_line =
+        |v: &Value| text(v, "kind") != "function_body_mutant" && v["first_line"] == v["last_line"];
     let undone = ids(&|v| is_gap(text(v, "verdict")) && old(v));
     if !undone.is_empty() {
         return (Truth::Undone, undone);
@@ -416,20 +414,24 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
             return Err(format!("the receipts differ in {key}"));
         }
     }
-    let count = |receipt: &Value| {
-        let targets = receipt["tests"]["by_target"].as_object();
+    if before["restored"] != true || after["restored"] != true {
+        return Err("a receipt's head version did not come back".to_string());
+    }
+    let names = |receipt: &Value| -> BTreeSet<String> {
+        let targets = receipt["tests"]["names"].as_object().into_iter().flatten();
         targets
-            .into_iter()
-            .flatten()
-            .map(|(label, n)| (label.clone(), n.as_u64().unwrap_or(0)))
-            .collect::<BTreeMap<_, _>>()
+            .flat_map(|(label, names)| {
+                let names = names.as_array().into_iter().flatten();
+                names
+                    .filter_map(Value::as_str)
+                    .map(move |name| format!("{label} {name}"))
+            })
+            .collect()
     };
-    let (old, new) = (count(before), count(after));
-    if let Some((label, _)) = old
-        .iter()
-        .find(|(label, n)| new.get(*label).copied().unwrap_or(0) < **n)
-    {
-        return Err(format!("{label} has fewer passing tests than before"));
+    if let Some(gone) = names(before).difference(&names(after)).next() {
+        return Err(format!(
+            "{gone} passed before and is gone or no longer passes"
+        ));
     }
     let verdicts = |receipt: &Value| -> BTreeMap<String, Value> {
         let variants = receipt["variants"].as_array();
@@ -521,7 +523,7 @@ mod tests {
 
     fn receipt(variants: Vec<Value>) -> Value {
         json!({"schema": "rust-truth/1", "restored": true, "variants": variants,
-            "subject": {"head": "h"}, "tests": {"stable": 3, "by_target": {"t": 3}}})
+            "subject": {"head": "h"}, "tests": {"stable": 1, "names": {"t": ["old"]}}})
     }
 
     #[test]
@@ -579,6 +581,29 @@ mod tests {
         );
         assert_eq!(score["first_claimed_gap"], "misleading_gap");
         assert_eq!(score["repeats"], 2, "{score:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_over_several_lines_clears_none_of_them() {
+        for kind in ["expression_mutant", "deleted_statement"] {
+            let all = receipt(vec![variant(kind, 4, 6, "caught")]);
+            assert_eq!(truth(&all, "src/a.rs", 5).0, Truth::Undecided, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_repair_that_loses_another_answer_is_not_accepted() -> Result<(), String> {
+        let before = receipt(vec![
+            variant("expression_mutant", 1, 1, "missed"),
+            variant("expression_mutant", 2, 2, "caught"),
+        ]);
+        let mut after = before.clone();
+        after["variants"][0]["verdict"] = json!("caught");
+        after["variants"][0]["noticed_by"] = json!(["t new"]);
+        assert_eq!(verify_repair(&before, &after)?["accepted"], true);
+        after["variants"][1]["verdict"] = json!("missed");
+        assert_eq!(verify_repair(&before, &after)?["accepted"], false);
         Ok(())
     }
 
@@ -671,7 +696,17 @@ mod tests {
         after["tests"]["unstable_or_failing_at_head"] = json!(["t flicker"]);
         let named = verify_repair(&before, &after)?["new_tests_not_counted"].clone();
         assert_eq!(named, json!(["t flicker"]));
-        after["tests"]["by_target"]["t"] = json!(2);
+        // As many tests as before, but the old one is gone.
+        after["tests"]["names"]["t"] = json!(["new"]);
+        assert!(verify_repair(&before, &after).is_err());
+        after["tests"]["names"]["t"] = json!(["new", "old"]);
+        assert!(verify_repair(&before, &after).is_ok());
+        for key in ["head", "base"] {
+            let mut other = after.clone();
+            other["subject"][key] = json!("other");
+            assert!(verify_repair(&before, &other).is_err(), "{key}");
+        }
+        after["restored"] = json!(false);
         assert!(verify_repair(&before, &after).is_err());
         Ok(())
     }

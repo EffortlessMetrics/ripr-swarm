@@ -39,10 +39,10 @@ receipts and run nothing:
 
 | Verdict | Meaning | Counts as |
 | --- | --- | --- |
-| `caught` | A named test that passes twice on the head version fails twice with the wrong version in place, or its process aborts. | tested |
+| `caught` | A named test passes twice on the head version, fails twice with the wrong version in place (or aborts its process), and then passes on the head version again. | tested |
 | `missed` | Every stable test and doc test gave a result, and none failed. | gap |
-| `in_no_test_program` | The compiler reads the place, but every test program is byte-identical. | gap |
-| `not_run` (a line) | Coverage has the line and no test runs it. | gap |
+| `in_no_test_program` | The compiler reads the place, every program is byte-identical, and coverage says no test runs it. Needs `--coverage`. | gap |
+| `not_run` (a line) | Coverage has the line, no test runs it, and nothing says that coverage is blind there. | gap |
 | `tests_do_not_build` | Every compiler error is in test code, for example because a test names a function that is gone. | tested |
 | `same_code`, `not_in_this_build` | Only comments or layout changed, or the code is compiled out here. | no code |
 | `no_program_difference`, `unviable`, `skipped_after_unviable`, `timeout`, `flaky`, `inconclusive`, `not_run_budget` | Nothing was settled. | nothing |
@@ -52,31 +52,39 @@ meant to alter behavior, and right when it was a refactor or a speed-up. So
 `score` counts it apart as `undone_unnoticed`, and `cards` says it in one line
 instead of spending a card on it.
 
-A caught hunk clears a line only when the hunk is that one line, because a test
-may have noticed a neighbour. `caught` covers the versions tried, not every
+A caught version clears a line only when it changes that line alone, because a
+test may have noticed a neighbour. `caught` covers the versions tried, not every
 possible mistake. `missed` can be a harmless version; a person still decides.
 
-## Why a green run cannot fool it
+## What stands behind an answer
 
 - A result counts per test name. Exit status 0 with no result line is nothing.
-- A test program with the same bytes as on the head version did not contain the
-  wrong version, so it cannot report one as missed.
+- When no program differs from the head version, nothing is reported as missed.
+  When old code only moves line numbers, a build with the same blank lines shows
+  that, and nothing is reported either.
+- Every test program runs, changed or not. A test may start another program or
+  read the source.
+- What a test or a version leaves in the tree is removed after each version. If
+  a test then still fails on the head version, its failure is not counted.
 - The list of tests must be the same on both versions.
-- Unit tests run first and may only answer `caught`. Every other answer needs
-  the complete set, doc tests included unless `--no-doctests` says otherwise.
+- In a project without other programs, unit tests run first and may only answer
+  `caught`. Every other answer needs the complete set, doc tests included
+  unless `--no-doctests` says otherwise.
 - Tests that fail or flicker on the head version are named and never counted.
 - The head version is rebuilt at the end. If its programs are not
   byte-identical to the first build, `score` refuses the receipt.
 - The checkout you name is cloned, never edited. All writes go to `--out`.
-
-- `repair` needs a test that fails. Old code that merely stops compiling against
+- `repair` needs a test that fails, and every test that passed before by name. Old code that merely stops compiling against
   a new test closes nothing, since an empty test can do that.
 
 A receipt records the commits, tree, `Cargo.lock`, compiler, cargo-mutants
 version, package and feature selection, relevant environment, program digests,
 test counts, and the time for the cold build, the baseline and each version.
 
-Known blind spots: functions that return `Poll` or another type cargo-mutants
+Known blind spots: a test that checks source layout can fail on the blank lines
+that keep line numbers, and is then counted as noticing. A program that a test
+ends by force writes no coverage; its lines stay open only when no line of the
+file ran. Also functions that return `Poll` or another type cargo-mutants
 cannot make up, gaps in type bounds (the programs stay byte-identical), and
 versions that hang (`timeout` settles nothing). Each test process gets 8 GiB of
 address space by default; one the system kills is `inconclusive`.

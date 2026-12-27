@@ -21,6 +21,9 @@ pub struct Options {
     pub cargo_args: Vec<String>,
     pub budget: Duration,
     pub build_limit: Duration,
+    /// Test programs get three times what the head version took, but at least
+    /// this long.
+    pub shortest_limit: Duration,
     /// Address space for each test process; 0 for no limit.
     pub memory_gb: u64,
     pub doctests: bool,
@@ -32,11 +35,17 @@ pub struct Options {
 
 /// No test program holds a trace of the variant.
 const NO_DIFFERENCE: &str = "no_program_difference";
+/// The compiler reads the place, coverage says nothing runs it, and no test
+/// program holds a trace of the variant.
+const UNUSED: &str = "in_no_test_program";
 
 type Roster = BTreeMap<String, Option<BTreeSet<String>>>;
 
 pub struct Session<'a> {
     options: &'a Options,
+    /// Full commit ids, resolved in the caller's repository.
+    base: String,
+    head: String,
     root: PathBuf,
     target: PathBuf,
     scratch: PathBuf,
@@ -47,9 +56,25 @@ pub struct Session<'a> {
 struct Observed {
     verdict: &'static str,
     detail: String,
-    noticed_by: Vec<String>,
+    noticed: Option<Noticed>,
     tests_run: usize,
     test_ms: u128,
+}
+
+/// A test that failed with a wrong version in place, twice.
+#[derive(Clone)]
+enum Noticed {
+    /// Target label and test name.
+    Test(String, String),
+    Doc(String),
+}
+
+/// What [`Session::judge`] found, and how to check it against the head version.
+struct Judged {
+    noticed: Option<Noticed>,
+    /// A program that is no test differs from the head version.
+    program_changed: bool,
+    programs: BTreeMap<String, String>,
 }
 
 struct Change {
@@ -68,7 +93,7 @@ type Lines = BTreeSet<(String, usize)>;
 struct Reach {
     /// Changed lines with code that no stable test runs.
     not_run: Lines,
-    /// Lines a documentation test runs, or that could not be asked about.
+    /// Lines something may run without coverage seeing it.
     left_open: Lines,
     tests: BTreeMap<(String, usize), Vec<String>>,
 }
@@ -111,20 +136,38 @@ impl<'a> Session<'a> {
         std::fs::create_dir_all(&scratch).map_err(io(&scratch))?;
         let mut session = Self {
             options,
+            base: String::new(),
+            head: String::new(),
             target: out.join("target"),
             root,
             scratch,
             library_path: String::new(),
         };
         let repo = options.repo.canonicalize().map_err(io(&options.repo))?;
-        let minute = Duration::from_secs(300);
+        let limit = Duration::from_secs(300);
+        // Names mean what they mean to the caller: inside a clone,
+        // `origin/main` would be the caller's own `main`.
+        let ask = |args: &[&str]| {
+            let mut git = Command::new("git");
+            git.arg("-C").arg(&repo).args(args);
+            session
+                .must(&mut git, limit)
+                .map(|done| done.stdout.trim().to_string())
+        };
+        let commit = |name: &str| ask(&["rev-parse", "--verify", &format!("{name}^{{commit}}")]);
+        let (base, head) = (commit(&options.base)?, commit(&options.head)?);
+        let objects = repo.join(ask(&["rev-parse", "--git-path", "objects"])?);
+        (session.base, session.head) = (base, head);
         let mut clone = Command::new("git");
         clone
             .args(["clone", "--quiet", "--no-checkout"])
             .arg(&repo)
             .arg(&session.root);
-        session.must(&mut clone, minute)?;
-        session.git(&["checkout", "--quiet", "--detach", &options.head])?;
+        session.must(&mut clone, limit)?;
+        // Commits that no branch holds are readable too.
+        let alternates = session.root.join(".git/objects/info/alternates");
+        std::fs::write(&alternates, format!("{}\n", objects.display())).map_err(io(&alternates))?;
+        session.git(&["checkout", "--quiet", "--detach", &session.head])?;
         // Libraries often leave Cargo.lock untracked; the caller's own choice
         // of versions is part of the subject.
         let lock = repo.join("Cargo.lock");
@@ -134,17 +177,24 @@ impl<'a> Session<'a> {
         if let Some(overlay) = &options.overlay {
             let mut copy = Command::new("cp");
             copy.arg("-R").arg(overlay.join(".")).arg(&session.root);
-            session.must(&mut copy, minute)?;
+            session.must(&mut copy, limit)?;
         }
         let mut sysroot = Command::new("rustc");
         sysroot
             .args(["--print", "sysroot"])
             .current_dir(&session.root);
-        let sysroot = session.must(&mut sysroot, minute)?;
+        let sysroot = session.must(&mut sysroot, limit)?;
+        let mut libdir = Command::new("rustc");
+        libdir
+            .args(["--print", "target-libdir"])
+            .current_dir(&session.root);
+        let libdir = session.must(&mut libdir, limit)?;
+        // The last one holds `std` for tests of a proc-macro crate.
         session.library_path = format!(
-            "{0}/debug:{0}/debug/deps:{1}/lib",
+            "{0}/debug:{0}/debug/deps:{1}/lib:{2}",
             session.target.display(),
-            sysroot.stdout.trim()
+            sysroot.stdout.trim(),
+            libdir.stdout.trim()
         );
         Ok(session)
     }
@@ -162,6 +212,33 @@ impl<'a> Session<'a> {
         command.arg("-C").arg(&self.root).args(args);
         self.must(&mut command, Duration::from_secs(300))
             .map(|done| done.stdout)
+    }
+
+    /// Makes the tree as it stands the state to return to: the head version,
+    /// the lock file, a repair, and whatever the first build wrote.
+    fn keep(&self) -> Result<(), String> {
+        self.git(&["add", "--all", "--force"])?;
+        self.git(&[
+            "-c",
+            "user.name=rust-truth",
+            "-c",
+            "user.email=rust-truth@localhost",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message=state",
+        ])
+        .map(|_| ())
+    }
+
+    /// Back to the kept state, whatever a test or a variant left behind.
+    fn reset(&self) -> Result<(), String> {
+        self.git(&["reset", "--quiet", "--hard"])?;
+        self.git(&["clean", "-ffdxq"]).map(|_| ())
     }
 
     fn selection(&self) -> Vec<String> {
@@ -227,6 +304,13 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Results of the documentation tests; empty for a package without a
+    /// library, which `cargo test --doc` refuses.
+    fn doc_results(&self) -> Result<BTreeMap<String, TestResult>, String> {
+        self.doctests()
+            .map(|done| libtest::parse_doc_results(&done.stdout))
+    }
+
     fn doctests(&self) -> Result<Finished, String> {
         proc::run(
             &mut self.cargo_test(&["--doc"]),
@@ -272,25 +356,20 @@ impl<'a> Session<'a> {
         Ok((listed, stable, unstable, slowest))
     }
 
-    /// Runs every executable whose bytes changed, or every one when a
-    /// program that tests may start changed.
+    /// Runs every test program, changed or not: a test may start another
+    /// program, load a library or read the source itself.
     fn observe(
         &self,
         products: &[Product],
-        before: &BTreeMap<String, String>,
         listed: &Roster,
         stable: &Roster,
         limit: Duration,
     ) -> Result<Observed, String> {
         let runner = self.runner();
-        let changed = |p: &Product| before.get(&p.label) != Some(&p.sha256);
-        let program_changed = products
-            .iter()
-            .any(|p| !p.is_test && p.label.contains(":bin:") && changed(p));
         let mut seen = Observed {
             verdict: "missed",
             detail: String::new(),
-            noticed_by: Vec::new(),
+            noticed: None,
             tests_run: 0,
             test_ms: 0,
         };
@@ -300,9 +379,6 @@ impl<'a> Session<'a> {
             Ok(seen)
         };
         for product in products.iter().filter(|p| p.is_test) {
-            if !changed(product) && !program_changed {
-                continue;
-            }
             let Some(Some(expected)) = stable.get(&product.label) else {
                 return stop(
                     seen,
@@ -334,11 +410,11 @@ impl<'a> Session<'a> {
                 seen.test_ms += again.elapsed.as_millis();
                 let again = product::results_of(&again, is_listed);
                 if again.get(*name) == Some(&TestResult::Failed) {
-                    seen.noticed_by.push(format!("{} {name}", product.label));
+                    seen.noticed = Some(Noticed::Test(product.label.clone(), name.to_string()));
                     break;
                 }
             }
-            if !seen.noticed_by.is_empty() {
+            if seen.noticed.is_some() {
                 return stop(seen, "caught", format!("{} tests failed", failed.len()));
             }
             if run.stopped_by_system() {
@@ -363,7 +439,7 @@ impl<'a> Session<'a> {
                     let alone = runner.run(product, Some(name), limit, None)?;
                     seen.test_ms += alone.elapsed.as_millis();
                     if !alone.success() && !alone.timed_out() && !alone.stopped_by_system() {
-                        seen.noticed_by.push(format!("{} {name}", product.label));
+                        seen.noticed = Some(Noticed::Test(product.label.clone(), name.to_string()));
                         return stop(seen, "caught", "the test process aborted".to_string());
                     }
                 }
@@ -393,8 +469,18 @@ impl<'a> Session<'a> {
     }
 
     fn variants(&self) -> Result<Change, String> {
-        let (base, head) = (&self.options.base, &self.options.head);
-        let common = ["diff", "--no-color", "--no-ext-diff", "--no-renames"];
+        let (base, head) = (&self.base, &self.head);
+        // The caller's git settings must not change what the diff looks like.
+        let common = [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ];
         let range = [base.as_str(), head.as_str(), "--", "*.rs"];
         let zero = self.git(&[&common[..], &["-U0"], &range[..]].concat())?;
         let full = self.git(&[&common[..], &range[..]].concat())?;
@@ -419,7 +505,7 @@ impl<'a> Session<'a> {
             let tests = variant::test_ranges(&source);
             let in_tests = |line: &usize| tests.iter().any(|(a, b)| (*a..=*b).contains(line));
             if !in_tests(&at) {
-                variants.push(variant::revert(&source, &hunk)?);
+                variants.push(variant::revert_checked(&source, &hunk)?);
                 let changed: Vec<usize> = (at..at + hunk.new_lines.len())
                     .filter(|line| !in_tests(line))
                     .collect();
@@ -485,6 +571,7 @@ impl<'a> Session<'a> {
         &self,
         changed: &Lines,
         wanted: &Lines,
+        noticed: &Lines,
         stable: &Roster,
         doc_roster: &BTreeSet<String>,
     ) -> Result<Reach, String> {
@@ -585,11 +672,35 @@ impl<'a> Session<'a> {
             .filter(|line| counts.get(*line) == Some(&false))
             .cloned()
             .collect();
-        let left_open = if doc_roster.is_empty() || not_run.is_empty() {
-            Lines::new()
-        } else {
-            self.run_by_doctests(&not_run, doc_roster)?
+        // Coverage is blind where a program is ended before it writes its
+        // counts, and where the compiler runs the code: a `const fn`, a macro
+        // crate. A line that a failing test already answered for is no gap
+        // either.
+        let ran: BTreeSet<&String> = counts
+            .iter()
+            .filter(|(_, ran)| **ran)
+            .map(|((file, _), _)| file)
+            .collect();
+        let in_macro_crate = |file: &str| {
+            products.iter().any(|p| {
+                p.label.contains(":proc-macro:") && self.root.join(file).starts_with(&p.harness_dir)
+            })
         };
+        let mut left_open = Lines::new();
+        for (file, line) in &not_run {
+            let source = std::fs::read_to_string(self.root.join(file)).unwrap_or_default();
+            if noticed.contains(&(file.clone(), *line))
+                || (!programs.is_empty() && !ran.contains(file))
+                || in_macro_crate(file)
+                || variant::in_const_fn(&source, *line)
+            {
+                left_open.insert((file.clone(), *line));
+            }
+        }
+        not_run.retain(|line| !left_open.contains(line));
+        if !doc_roster.is_empty() && !not_run.is_empty() {
+            left_open.extend(self.run_by_doctests(&not_run, doc_roster)?);
+        }
         not_run.retain(|line| !left_open.contains(line));
         Ok(Reach {
             not_run,
@@ -615,10 +726,9 @@ impl<'a> Session<'a> {
             let original = std::fs::read_to_string(&path).map_err(io(&path))?;
             let (source, alarmed) = variant::with_alarms(&original, &lines);
             std::fs::write(&path, source).map_err(io(&path))?;
-            let done = self.doctests();
-            std::fs::write(&path, &original).map_err(io(&path))?;
-            let done = done?;
-            let results = libtest::parse_doc_results(&done.stdout);
+            let results = self.doc_results();
+            self.reset()?;
+            let results = results?;
             let quiet = doc
                 .iter()
                 .all(|name| results.get(name) == Some(&TestResult::Passed));
@@ -656,6 +766,11 @@ impl<'a> Session<'a> {
             ));
         }
         let before = product::digests(&products);
+        for product in products.iter().filter(|p| p.is_test) {
+            let copy = product.head_copy();
+            std::fs::copy(&product.path, &copy).map_err(io(&copy))?;
+        }
+        self.keep()?;
         let lock_path = self.root.join("Cargo.lock");
         let lock = product::sha256_file(&lock_path)?;
         let baseline_started = Instant::now();
@@ -664,21 +779,22 @@ impl<'a> Session<'a> {
         if roster == 0 {
             return Err("no test passes on the head version; nothing could notice".to_string());
         }
-        let doc_before = if options.doctests {
-            let done = self.doctests()?;
-            // `cargo test --doc` refuses a package without a library.
-            (!done.stderr.contains("no library targets found")).then_some(done)
-        } else {
-            None
-        };
-        let doc_roster: BTreeSet<String> = doc_before
-            .iter()
-            .flat_map(|done| libtest::parse_doc_results(&done.stdout))
-            .filter(|(_, result)| *result == TestResult::Passed)
-            .map(|(name, _)| name)
-            .collect();
+        let mut doc_roster = BTreeSet::new();
+        if options.doctests {
+            let (first, second) = (self.doc_results()?, self.doc_results()?);
+            let passed = |results: &BTreeMap<String, TestResult>, name: &String| {
+                results.get(name) == Some(&TestResult::Passed)
+            };
+            doc_roster.extend(
+                first
+                    .keys()
+                    .filter(|name| passed(&first, name) && passed(&second, name))
+                    .cloned(),
+            );
+        }
+        self.reset()?;
         let baseline_ms = baseline_started.elapsed().as_millis();
-        let limit = (slowest * 3).max(Duration::from_secs(20));
+        let limit = (slowest * 3).max(options.shortest_limit);
 
         let mut rows = Vec::new();
         let mut hopeless: BTreeMap<(String, usize), usize> = BTreeMap::new();
@@ -719,43 +835,56 @@ impl<'a> Session<'a> {
                 rows.push(row);
                 continue;
             }
-            let mut originals = Vec::new();
-            let mut same = true;
             let first = (&variant.file, &variant.source);
             let files = || std::iter::once(first).chain(variant.others.iter().map(|(a, b)| (a, b)));
+            let mut same = true;
             for (file, source) in files() {
                 let path = self.root.join(file);
                 let original = std::fs::read_to_string(&path).map_err(io(&path))?;
                 same &= variant::same_code(&original, source);
-                originals.push((path, original));
             }
             if same {
                 row["verdict"] = json!("same_code");
                 rows.push(row);
                 continue;
             }
-            for ((path, _), (_, source)) in originals.iter().zip(files()) {
-                std::fs::write(path, source).map_err(io(path))?;
+            self.write(files())?;
+            let judged = self.judge(&before, &listed, &stable, &doc_roster, limit, &mut row)?;
+            self.reset()?;
+            let shifted = || variant.shifted.iter().map(|(a, b)| (a, b));
+            if row["verdict"] == "missed" && shifted().next().is_some() {
+                self.write(shifted())?;
+                let (_, control) = self.build(&[])?;
+                self.reset()?;
+                if product::digests(&control) == judged.programs {
+                    row["verdict"] = json!(NO_DIFFERENCE);
+                    row["detail"] = json!("only line numbers moved in the programs");
+                }
             }
-            let mut made = self.judge(&before, &listed, &stable, &doc_roster, limit, &mut row);
-            if let (Ok(()), Some(probe), Some((path, _))) =
-                (&made, &variant.probe, originals.first())
-                && row["verdict"] == NO_DIFFERENCE
+            if row["verdict"] == NO_DIFFERENCE
+                && let Some(probe) = &variant.probe
             {
-                let written = std::fs::write(path, probe).map_err(io(path));
-                made = written.and_then(|()| self.build(&[])).map(|(built, _)| {
-                    if built.success() {
-                        row["verdict"] = json!("not_in_this_build");
-                    } else if crate::coverage::diagnostics(&built.stdout).contains(variant::UNKNOWN)
-                    {
-                        row["verdict"] = json!("in_no_test_program");
-                    }
-                });
+                self.write([(&variant.file, probe)].into_iter())?;
+                let (built, _) = self.build(&[])?;
+                self.reset()?;
+                if built.success() {
+                    row["verdict"] = json!("not_in_this_build");
+                } else if crate::coverage::diagnostics(&built.stdout).contains(variant::UNKNOWN) {
+                    // Unused code, or code that compiles to the same thing.
+                    // Coverage tells them apart below.
+                    row["verdict"] = json!(UNUSED);
+                }
             }
-            for (path, original) in &originals {
-                std::fs::write(path, original).map_err(io(path))?;
+            if let Some(noticed) = &judged.noticed
+                && !self.passes_on_head(noticed, &products, judged.program_changed, limit)?
+            {
+                row["verdict"] = json!("inconclusive");
+                row["noticed_by"] = json!([]);
+                row["detail"] = json!(
+                    "the test that failed fails on the head version too, after it had passed"
+                );
+                self.reset()?;
             }
-            made?;
             if variant.kind == Kind::Body && row["verdict"] == "unviable" {
                 *hopeless.entry(body).or_default() += 1;
             }
@@ -781,13 +910,26 @@ impl<'a> Session<'a> {
             let last = line("last_line").unwrap_or(first);
             (first..=last).map(move |line| (file.clone(), line))
         };
+        let noticed: Lines = rows
+            .iter()
+            .filter(|row| row["verdict"] == "caught")
+            .filter(|row| {
+                !row["kind"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("revert")
+                    || row["first_line"] == row["last_line"]
+            })
+            .flat_map(span)
+            .collect();
         let missed = |row: &Value| row["verdict"] == "missed";
         let wanted: Lines = rows.iter().filter(|r| missed(r)).flat_map(span).collect();
         let mut coverage = json!({"state": "not_requested"});
         let mut lines = json!([]);
+        let mut unused = Lines::new();
         if options.coverage && !changed_lines.is_empty() {
             let coverage_started = Instant::now();
-            match self.reach(&changed_lines, &wanted, &stable, &doc_roster) {
+            match self.reach(&changed_lines, &wanted, &noticed, &stable, &doc_roster) {
                 Ok(reach) => {
                     for row in rows.iter_mut().filter(|row| missed(row)) {
                         let tests: BTreeSet<&String> = span(row)
@@ -797,13 +939,20 @@ impl<'a> Session<'a> {
                         row["reached_by"] = json!(tests.into_iter().take(5).collect::<Vec<_>>());
                     }
                     let state = |line: &(String, usize), state: &str| json!({"file": line.0, "line": line.1, "state": state});
-                    let open = reach.left_open.iter().map(|l| state(l, "maybe_doctest"));
+                    let open = reach.left_open.iter().map(|l| state(l, "open"));
                     let not_run = reach.not_run.iter().map(|l| state(l, "not_run"));
                     lines = not_run.chain(open).collect();
+                    unused = reach.not_run;
                     let ms = coverage_started.elapsed().as_millis();
                     coverage = json!({"state": "measured", "ms": u64::try_from(ms).ok()});
                 }
                 Err(why) => coverage = json!({"state": "unavailable", "why": why}),
+            }
+        }
+        for row in rows.iter_mut().filter(|row| row["verdict"] == UNUSED) {
+            if !span(row).any(|line| unused.contains(&line)) {
+                row["verdict"] = json!(NO_DIFFERENCE);
+                row["detail"] = json!("unused code, or code that compiles to the same program");
             }
         }
         let env: BTreeMap<String, String> = std::env::vars()
@@ -819,9 +968,8 @@ impl<'a> Session<'a> {
         Ok(json!({
             "schema": "rust-truth/1",
             "subject": {
-                "head": self.git(&["rev-parse", "HEAD"])?.trim(),
-                "base": self.git(&["rev-parse", &format!("{}^{{commit}}", options.base)])?.trim(),
-                "tree": self.git(&["rev-parse", "HEAD^{tree}"])?.trim(),
+                "head": self.head, "base": self.base,
+                "tree": self.git(&["rev-parse", &format!("{}^{{tree}}", self.head)])?.trim(),
                 "diff_sha256": diff_sha, "cargo_lock_sha256": lock,
                 "overlay": options.overlay,
             },
@@ -836,9 +984,7 @@ impl<'a> Session<'a> {
                 "stable": roster, "stable_doctests": doc_roster.len(),
                 "doctests": if options.doctests { "included" } else { "left out" },
                 "unstable_or_failing_at_head": unstable,
-                "by_target": stable.iter().map(|(label, names)| {
-                    (label.clone(), names.as_ref().map_or(0, BTreeSet::len))
-                }).collect::<BTreeMap<_, _>>(),
+                "names": stable,
                 "roster_sha256": product::sha256(format!("{stable:?}{doc_roster:?}").as_bytes()),
                 "memory_limit_gb": options.memory_gb,
                 "limit_ms": u64::try_from(limit.as_millis()).ok(),
@@ -877,15 +1023,19 @@ impl<'a> Session<'a> {
         doc_roster: &BTreeSet<String>,
         limit: Duration,
         row: &mut Value,
-    ) -> Result<(), String> {
+    ) -> Result<Judged, String> {
         let mut build_ms = 0;
         let mut test_ms = 0;
         let mut tests_run = 0;
         let mut verdict = "missed";
         let mut detail = String::new();
-        let mut noticed = Vec::new();
+        let mut noticed = None;
+        let mut programs = BTreeMap::new();
+        let mut program_changed = false;
         // Unit tests alone settle most variants, but only as "caught": every
-        // other answer needs the complete roster.
+        // other answer needs the complete roster. A build of the library alone
+        // leaves other programs as the last variant made them, so it is no
+        // shortcut where a test could start one.
         let has_lib = before
             .keys()
             .any(|label| label.contains("lib:") && label.ends_with(":test"));
@@ -894,7 +1044,8 @@ impl<'a> Session<'a> {
             .filter(|label| label.ends_with(":test"))
             .count()
             > 1;
-        let stages: &[&[&str]] = if has_lib && more {
+        let alone = before.keys().all(|label| label.ends_with(":test"));
+        let stages: &[&[&str]] = if has_lib && more && alone {
             &[&["--lib"], &[]]
         } else {
             &[&[]]
@@ -924,55 +1075,122 @@ impl<'a> Session<'a> {
                 detail = first_error(&text);
                 break;
             }
+            let differ = |p: &&Product| before.get(&p.label) != Some(&p.sha256);
             changed = products
                 .iter()
-                .filter(|p| before.get(&p.label) != Some(&p.sha256))
+                .filter(differ)
                 .map(|p| p.label.clone())
                 .collect();
-            if changed.is_empty() {
-                (verdict, detail) = (
-                    NO_DIFFERENCE,
-                    "every test program is byte-identical to the head version".to_string(),
-                );
+            program_changed = products.iter().filter(differ).any(|p| !p.is_test);
+            programs = product::digests(&products);
+            if changed.is_empty() && !last {
                 continue;
             }
-            let seen = self.observe(&products, before, listed, stable, limit)?;
+            let seen = self.observe(&products, listed, stable, limit)?;
             test_ms += seen.test_ms;
             tests_run += seen.tests_run;
-            (verdict, detail, noticed) = (seen.verdict, seen.detail, seen.noticed_by);
-            if matches!(verdict, "caught" | "timeout") || (last && verdict != "missed") {
+            (verdict, detail, noticed) = (seen.verdict, seen.detail, seen.noticed);
+            if changed.is_empty() && verdict == "missed" {
+                (verdict, detail) = (
+                    NO_DIFFERENCE,
+                    "every program is byte-identical to the head version".to_string(),
+                );
+            }
+            if matches!(verdict, "caught" | "timeout") {
                 break;
             }
         }
         // Documentation tests link the library afresh, so they can notice code
         // that no test program holds.
         if matches!(verdict, "missed" | NO_DIFFERENCE) && !doc_roster.is_empty() {
-            let done = self.doctests()?;
-            test_ms += done.elapsed.as_millis();
-            let results = libtest::parse_doc_results(&done.stdout);
+            let started = Instant::now();
+            let results = self.doc_results()?;
             tests_run += doc_roster
                 .iter()
                 .filter(|n| results.contains_key(*n))
                 .count();
-            let failed = doc_roster
-                .iter()
-                .find(|name| results.get(*name) == Some(&TestResult::Failed));
-            if let Some(name) = failed {
-                verdict = "caught";
-                detail = "a documentation test failed".to_string();
-                noticed.push(format!("doc {name}"));
+            let failed = |results: &BTreeMap<String, TestResult>, name: &String| {
+                results.get(name) == Some(&TestResult::Failed)
+            };
+            let first: Vec<&String> = doc_roster.iter().filter(|n| failed(&results, n)).collect();
+            if !first.is_empty() {
+                let again = self.doc_results()?;
+                if let Some(name) = first.iter().find(|name| failed(&again, name)) {
+                    verdict = "caught";
+                    detail = "a documentation test failed".to_string();
+                    noticed = Some(Noticed::Doc(name.to_string()));
+                } else {
+                    (verdict, detail) = ("flaky", format!("doc {} failed once only", first[0]));
+                }
             } else if let Some(name) = doc_roster.iter().find(|n| !results.contains_key(*n)) {
                 (verdict, detail) = ("inconclusive", format!("no result for doc test {name}"));
             }
+            test_ms += started.elapsed().as_millis();
         }
         row["verdict"] = json!(verdict);
         row["detail"] = json!(detail);
-        row["noticed_by"] = json!(noticed);
+        row["noticed_by"] = json!(
+            noticed
+                .iter()
+                .map(|noticed| match noticed {
+                    Noticed::Test(label, name) => format!("{label} {name}"),
+                    Noticed::Doc(name) => format!("doc {name}"),
+                })
+                .collect::<Vec<_>>()
+        );
         row["changed_products"] = json!(changed);
         row["tests_run"] = json!(tests_run);
         row["build_ms"] = json!(u64::try_from(build_ms).ok());
         row["test_ms"] = json!(u64::try_from(test_ms).ok());
+        Ok(Judged {
+            noticed,
+            program_changed,
+            programs,
+        })
+    }
+
+    fn write<'f>(
+        &self,
+        files: impl Iterator<Item = (&'f String, &'f String)>,
+    ) -> Result<(), String> {
+        for (file, source) in files {
+            let path = self.root.join(file);
+            std::fs::write(&path, source).map_err(io(&path))?;
+        }
         Ok(())
+    }
+
+    /// Whether the test that failed passes on the head version right now. It
+    /// passed before, but an earlier failure may have left something behind
+    /// that fails it for good. Uses the kept test program, or a fresh build
+    /// where the test may start a program that the variant changed.
+    fn passes_on_head(
+        &self,
+        noticed: &Noticed,
+        head: &[Product],
+        program_changed: bool,
+        limit: Duration,
+    ) -> Result<bool, String> {
+        let (label, name) = match noticed {
+            Noticed::Doc(name) => {
+                return Ok(self.doc_results()?.get(name) == Some(&TestResult::Passed));
+            }
+            Noticed::Test(label, name) => (label, name),
+        };
+        let mut product = head
+            .iter()
+            .find(|p| p.label == *label)
+            .ok_or_else(|| format!("{label}: not a head target"))?
+            .clone();
+        if program_changed {
+            self.build(&[])?;
+        } else {
+            product.path = product.head_copy();
+        }
+        let only = (name != WHOLE).then_some(name.as_str());
+        let run = self.runner().run(&product, only, limit, None)?;
+        let results = product::results_of(&run, only.is_some());
+        Ok(results.get(name) == Some(&TestResult::Passed))
     }
 }
 

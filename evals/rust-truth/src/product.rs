@@ -21,6 +21,16 @@ pub struct Product {
     pub harness_dir: PathBuf,
 }
 
+impl Product {
+    /// Beside the original, since tests look for other programs from where
+    /// they are.
+    pub fn head_copy(&self) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(".head");
+        PathBuf::from(name)
+    }
+}
+
 pub fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()

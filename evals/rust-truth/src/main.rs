@@ -20,6 +20,7 @@ rust-truth run --repo DIR --base REV --head REV --out NEW_DIR [options]
     --cargo-arg ARG       extra argument for every `cargo test` (repeatable)
     --cargo-mutants FILE  the cargo-mutants program (default: from PATH)
     --budget-secs N       start no new version after N seconds (default 600)
+    --limit-secs N        shortest time limit for one test program (default 20)
     --memory-gb N         address space for each test process (default 8, 0: none)
     --only TEXT           only versions whose name contains TEXT
     --overlay DIR         copy these files onto the head version first
@@ -100,6 +101,7 @@ fn run(raw: &[String]) -> Result<(), String> {
             "--budget-secs",
             "--only",
             "--memory-gb",
+            "--limit-secs",
             "--overlay",
         ],
         &["--no-doctests", "--coverage"],
@@ -117,6 +119,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         cargo_args: args.all("--cargo-arg"),
         budget: Duration::from_secs(args.number("--budget-secs", 600)?),
         build_limit: Duration::from_secs(900),
+        shortest_limit: Duration::from_secs(args.number("--limit-secs", 20)?),
         memory_gb: args.number("--memory-gb", 8)?,
         doctests: args.one("--no-doctests").is_none(),
         coverage: args.one("--coverage").is_some(),

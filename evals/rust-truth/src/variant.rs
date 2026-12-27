@@ -47,6 +47,10 @@ pub struct Variant {
     pub probe: Option<String>,
     /// More files that change with `file`, complete.
     pub others: Vec<(String, String)>,
+    /// The head version with blank lines where old code would push later lines
+    /// down. A program that differs from head only as this one does holds the
+    /// new line numbers and nothing of the old code. Empty: no line moves.
+    pub shifted: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +79,9 @@ pub fn parse_hunks(diff: &str) -> Result<Vec<Hunk>, String> {
             file = None;
         } else if let Some(path) = line.strip_prefix("+++ ") {
             file = path.strip_prefix("b/").map(str::to_string);
+            if file.is_none() && path != "/dev/null" {
+                return Err(format!("unreadable path in the diff: {path}"));
+            }
         } else if let Some(header) = line.strip_prefix("@@ ") {
             let mut parts = header.split(' ');
             let old = parts.next().and_then(range);
@@ -149,7 +156,28 @@ pub fn revert(head: &str, hunk: &Hunk) -> Result<Variant, String> {
         source,
         probe: None,
         others: Vec::new(),
+        shifted: Vec::new(),
     })
+}
+
+/// `hunk` with its new text kept and blank lines added up to the old height.
+fn blank(hunk: &Hunk) -> Hunk {
+    let mut lines = hunk.new_lines.clone();
+    lines.resize(lines.len().max(hunk.old_lines.len()), String::new());
+    Hunk {
+        old_lines: lines,
+        ..hunk.clone()
+    }
+}
+
+/// [`revert`] with its line-shift control.
+pub fn revert_checked(head: &str, hunk: &Hunk) -> Result<Variant, String> {
+    let mut variant = revert(head, hunk)?;
+    let shifted = revert(head, &blank(hunk))?.source;
+    if shifted != head {
+        variant.shifted.push((hunk.file.clone(), shifted));
+    }
+    Ok(variant)
 }
 
 /// Undoes several hunks together. Hunks that depend on each other do not build
@@ -158,15 +186,20 @@ pub fn revert_all(
     sources: &std::collections::BTreeMap<String, String>,
     hunks: &[Hunk],
 ) -> Result<Option<Variant>, String> {
-    let mut files: std::collections::BTreeMap<String, String> = Default::default();
     // From the bottom up, so that the places above keep their numbers.
-    for hunk in hunks.iter().rev() {
-        let head = files.get(&hunk.file).or_else(|| sources.get(&hunk.file));
-        let head = head.ok_or_else(|| format!("{}: not read", hunk.file))?;
-        let source = revert(head, hunk)?.source;
-        files.insert(hunk.file.clone(), source);
-    }
-    let mut files = files.into_iter();
+    let apply = |change: &dyn Fn(&Hunk) -> Hunk| {
+        let mut files: std::collections::BTreeMap<String, String> = Default::default();
+        for hunk in hunks.iter().rev() {
+            let head = files.get(&hunk.file).or_else(|| sources.get(&hunk.file));
+            let head = head.ok_or_else(|| format!("{}: not read", hunk.file))?;
+            let source = revert(head, &change(hunk))?.source;
+            files.insert(hunk.file.clone(), source);
+        }
+        Ok::<_, String>(files)
+    };
+    let mut shifted = apply(&blank)?;
+    shifted.retain(|file, source| sources.get(file) != Some(source));
+    let mut files = apply(&Hunk::clone)?.into_iter();
     Ok(files.next().map(|(file, source)| Variant {
         kind: Kind::Whole,
         file,
@@ -176,6 +209,7 @@ pub fn revert_all(
         source,
         probe: None,
         others: files.collect(),
+        shifted: shifted.into_iter().collect(),
     }))
 }
 
@@ -284,6 +318,7 @@ pub fn from_mutant(head: &str, record: &Value) -> Result<Variant, String> {
         source,
         probe: Some(format!("{}{stand_in}{tail}", &head[..from])),
         others: Vec::new(),
+        shifted: Vec::new(),
     })
 }
 
@@ -313,7 +348,13 @@ fn first_word(text: &[char]) -> String {
 
 /// Words that open an item, a binding or a jump. Taking one of those out is
 /// another program, not the same one with an effect missing.
-const NOT_AN_EFFECT: [&str; 22] = [
+/// Blocks end without a `;`, so they cannot be cut at one.
+const NOT_AN_EFFECT: [&str; 27] = [
+    "if",
+    "for",
+    "while",
+    "loop",
+    "match",
     "let",
     "return",
     "break",
@@ -352,11 +393,23 @@ pub fn deletions(file: &str, head: &str, lines: &[usize]) -> Vec<Variant> {
         }
         let mut depth = 0usize;
         let mut end = None;
+        let mut closed = false;
         for (at, c) in masked.iter().enumerate().skip(from) {
+            // `name! { .. }` also ends without a `;`. What follows a closing
+            // brace tells whether the statement goes on.
+            if closed && !c.is_whitespace() {
+                if !matches!(c, ';' | '.' | '?' | ')' | ']' | '}' | ',') {
+                    break;
+                }
+                closed = false;
+            }
             match c {
                 '(' | '[' | '{' => depth += 1,
                 ')' | ']' | '}' if depth == 0 => break,
-                ')' | ']' | '}' => depth -= 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    closed = depth == 0 && *c == '}';
+                }
                 ';' if depth == 0 => {
                     end = Some(at + 1);
                     break;
@@ -386,6 +439,7 @@ pub fn deletions(file: &str, head: &str, lines: &[usize]) -> Vec<Variant> {
             source,
             probe: None,
             others: Vec::new(),
+            shifted: Vec::new(),
         });
     }
     variants
@@ -499,7 +553,7 @@ fn lex(source: &str, literal: char) -> String {
                     break;
                 }
             }
-        } else if c == 'r' && matches!(next, Some('"' | '#')) && !out.ends_with(is_ident) {
+        } else if c == 'r' && matches!(next, Some('"' | '#')) && starts_literal(&chars[..i]) {
             let hashes = chars[i + 1..].iter().take_while(|c| **c == '#').count();
             if chars.get(i + 1 + hashes) != Some(&'"') {
                 out.push(c);
@@ -555,6 +609,18 @@ fn lex(source: &str, literal: char) -> String {
         }
     }
     out
+}
+
+/// Whether an `r` after `before` can open a raw string: alone, or after the
+/// `b` or `c` of a byte or C string.
+fn starts_literal(before: &[char]) -> bool {
+    let word: Vec<char> = before
+        .iter()
+        .rev()
+        .take_while(|c| is_ident(**c))
+        .copied()
+        .collect();
+    word.is_empty() || word == ['b'] || word == ['c']
 }
 
 /// Whether two texts hold the same code once comments and spacing are gone.
@@ -640,6 +706,22 @@ pub fn test_ranges(source: &str) -> Vec<(usize, usize)> {
         ranges.push((first, index));
     }
     ranges
+}
+
+/// Whether the function that holds `line` is a `const fn`.
+pub fn in_const_fn(source: &str, line: usize) -> bool {
+    let masked = mask(source);
+    let above: Vec<&str> = masked.lines().take(line).collect();
+    let header = above
+        .iter()
+        .rev()
+        .find(|text| text.split(|c| !is_ident(c)).any(|word| word == "fn"));
+    header.is_some_and(|text| {
+        let words = text
+            .split(|c| !is_ident(c))
+            .take_while(|word| *word != "fn");
+        words.into_iter().any(|word| word == "const")
+    })
 }
 
 /// Puts small edits first and takes the files in turn, so that neither guessed
@@ -799,6 +881,45 @@ mod tests {
     }
 
     #[test]
+    fn a_block_does_not_take_the_next_statement_with_it() {
+        let head = "fn f(v: &mut V) {\n    if v.full() { return; }\n    v.push(1);\n    \
+            log! { x }\n    v.push(2);\n    v.each(|x| { x }).run();\n}\n";
+        let made = deletions("a.rs", head, &[2, 3, 4, 5, 6]);
+        let lines: Vec<usize> = made.iter().map(|v| v.first_line).collect();
+        assert_eq!(lines, [3, 5, 6]);
+    }
+
+    #[test]
+    fn a_raw_byte_string_ends_where_it_ends() {
+        let source = "const S: &[u8] = br\"\\\";\n#[cfg(test)]\nmod tests {\n}\nfn f() {}\n";
+        assert_eq!(test_ranges(source), vec![(2, 4)]);
+    }
+
+    #[test]
+    fn a_longer_old_text_has_a_control_that_moves_the_same_lines() -> Result<(), String> {
+        let mut hunk = parse_hunks(DIFF)?.remove(0);
+        assert!(revert_checked(HEAD, &hunk)?.shifted.is_empty());
+        hunk.old_lines = vec!["    a();".into(), "    b();".into(), "    c()".into()];
+        let made = revert_checked(HEAD, &hunk)?;
+        let (_, control) = made.shifted.first().ok_or("no control")?;
+        assert_eq!(control.lines().count(), made.source.lines().count());
+        assert!(same_code(control, HEAD));
+        Ok(())
+    }
+
+    #[test]
+    fn a_diff_with_unknown_prefixes_is_refused() {
+        assert!(parse_hunks(&DIFF.replace("+++ b/", "+++ ")).is_err());
+    }
+
+    #[test]
+    fn knows_a_const_fn_from_a_const_beside_a_fn() {
+        let source = "pub const unsafe fn a() {\n    x\n}\nconst C: u8 = 1;\nfn b() {\n    x\n}\n";
+        let inside: Vec<bool> = [2, 6].iter().map(|l| in_const_fn(source, *l)).collect();
+        assert_eq!(inside, [true, false]);
+    }
+
+    #[test]
     fn a_struct_field_is_not_a_statement() {
         let head = "fn f() -> S {\n    S {\n        a: g(),\n    };\n}\n";
         assert!(deletions("a.rs", head, &[3]).is_empty());
@@ -824,6 +945,7 @@ mod tests {
             source: String::new(),
             probe: None,
             others: Vec::new(),
+            shifted: Vec::new(),
         };
         let order = in_order(vec![
             make(Kind::Body, "a", 1),
