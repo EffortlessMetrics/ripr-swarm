@@ -248,7 +248,7 @@ pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
-    AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
+    AssertionRefusal, ExpectedNames, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
     equality_condition_operands, expected_operand_value, function_declaration_is_async,
     helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
@@ -270,6 +270,7 @@ pub(in crate::analysis) use owner_value_sink::{
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
+pub(in crate::analysis) use propagation_witness::error_payload_witness;
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,

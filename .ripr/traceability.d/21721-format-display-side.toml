@@ -1,0 +1,7 @@
+# A whole `format!` side of an exact check of a `Display` (#21721).
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/format_display_side_21721.rs::a_formatted_value_is_an_exact_check",
+  "crates/ripr/tests/format_display_side_21721.rs::a_side_that_may_lose_the_changed_text_earns_nothing",
+]

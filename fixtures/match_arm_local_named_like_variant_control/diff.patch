@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@
+ 
+ pub fn rate(tone: Tone) -> u32 {
+     match tone {
+-        Tone::Alpha => 1,
++        Tone::Alpha => 2,
+         Tone::Beta => 7,
+     }
+ }

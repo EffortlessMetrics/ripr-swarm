@@ -633,8 +633,10 @@ fn format_fragments(template: &[(char, String)]) -> Option<(Vec<String>, Vec<Str
 /// RIPR-SPEC-0297: `assert_eq!(value.to_string(), "literal")` pins the whole
 /// text a `Display::fmt` writes when `value` is typed as the owner's self
 /// type and the test reaches that `fmt` by dispatch. One side is a string
-/// literal and the other a `.to_string()` call; every other shape (a
-/// `format!` side, a computed expected string, a `Debug` owner) is not read.
+/// literal and the other a `.to_string()` call or, #21721, a whole `format!`
+/// whose placeholders carry no flags, either of them also through one plain
+/// `let`; every other shape (a computed expected string, a `Debug` owner) is
+/// not read.
 pub(in crate::analysis) fn assertion_pins_display_string(
     test: &TestSummary,
     assertion: &crate::analysis::facts::OracleFact,
@@ -691,23 +693,104 @@ pub(in crate::analysis) fn assertion_pins_display_string(
         _ => return false,
     };
     let masked = mask_comments_and_strings(&test.body);
+    let bound = value
+        .trim()
+        .bytes()
+        .all(is_ident_byte)
+        .then(|| bound_text(&test.body, &masked, value.trim()))
+        .flatten();
+    let value = bound.unwrap_or(value.trim());
     // The assertion's own span: a side repeated elsewhere in the test is
     // ambiguous, so it fails closed.
-    if test.body.matches(value.as_str()).count() != 1 {
+    if test.body.matches(value).count() != 1 {
         return false;
     }
-    let Some(side_start) = test.body.find(value.as_str()) else {
+    let Some(side_start) = test.body.find(value) else {
         return false;
     };
-    let Some(tail) = value.trim_end().strip_suffix(".to_string()") else {
+    let side = side_start..side_start + value.len();
+    if let Some(tail) = value.strip_suffix(".to_string()") {
+        // The `.to_string` offset inside the masked body.
+        let at = side_start + tail.len();
+        return masked
+            .get(at..)
+            .is_some_and(|rest| rest.starts_with(".to_string"))
+            && to_string_dispatch_at(&masked, at, &self_type, &context.constructors);
+    }
+    let (Some(raw_side), Some(masked_side)) =
+        (test.body.get(side.clone()), masked.get(side.clone()))
+    else {
         return false;
     };
-    // The `.to_string` offset inside the masked body.
-    let at = side_start + tail.len();
-    masked
-        .get(at..)
-        .is_some_and(|rest| rest.starts_with(".to_string"))
-        && to_string_dispatch_at(&masked, at, &self_type, &context.constructors)
+    if !is_whole_plain_format(raw_side, masked_side) {
+        return false;
+    }
+    // Only this side is searched for the macro; the typing evidence still
+    // reads the whole body.
+    let only_the_side = [
+        " ".repeat(side.start),
+        masked_side.to_string(),
+        " ".repeat(masked.len().saturating_sub(side.end)),
+    ]
+    .concat();
+    macro_dispatch(
+        &test.body,
+        &only_the_side,
+        &masked,
+        FmtTrait::Display,
+        &self_type,
+        &context,
+    )
+}
+
+/// The initializer of the test's one plain `let name = ..;`. A `mut`, typed
+/// or repeated binding is not read.
+fn bound_text<'a>(body: &'a str, masked: &str, name: &str) -> Option<&'a str> {
+    let binding = format!("let {name} = ");
+    let mut found = masked.match_indices(&binding);
+    let (at, _) = found.next()?;
+    let words = |text: &str| {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|word| *word == name)
+            .count()
+    };
+    // The binding and the assertion are the only two uses.
+    if found.next().is_some() || words(masked) != 2 {
+        return None;
+    }
+    let start = at + binding.len();
+    let end = start + super::super::reveal::twin_statement(masked.get(start..)?).len();
+    Some(body.get(start..end)?.trim())
+}
+
+/// `side` is one `format!(..)` with no macro in its arguments, which could
+/// print the value and keep only its length, and nothing else; and no placeholder of its
+/// template has flags, which could cut or pad the changed text away.
+fn is_whole_plain_format(side: &str, masked: &str) -> bool {
+    let Some(open) = masked
+        .strip_prefix("format!")
+        .filter(|rest| rest.starts_with('('))
+        .map(|rest| masked.len() - rest.len())
+    else {
+        return false;
+    };
+    if masked.matches('!').count() != 1
+        || matching_close(masked.as_bytes(), open) != Some(masked.len() - 1)
+    {
+        return false;
+    }
+    let arguments = split_top_level(masked, side, open + 1, masked.len() - 1);
+    arguments
+        .first()
+        .and_then(|(_, template)| string_literal_content(template))
+        .is_some_and(|template| {
+            let fixed = template.replace("{{", "").replace("}}", "");
+            fixed.split('{').skip(1).all(|hole| {
+                hole.split('}')
+                    .next()
+                    .is_some_and(|hole| !hole.contains(':'))
+            })
+        })
 }
 
 /// The receiver expression ending at `dot`: an identifier or a bracketed

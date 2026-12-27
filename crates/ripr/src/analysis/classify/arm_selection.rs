@@ -848,6 +848,7 @@ mod parent_scope;
 use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod literal_payload;
 mod shared_result;
+mod test_locals;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 pub(in crate::analysis) use shared_result::shared_result_variants;
@@ -1118,6 +1119,10 @@ pub(in crate::analysis) struct ArmSelector {
     /// literal, or the call is fed by a constant-row table (#5328) one of
     /// whose cells selects. Same key as `pattern_pins`.
     lent_selections: std::collections::BTreeSet<PatternPinKey>,
+    /// #21775: assertions that select this arm through the test's own plain
+    /// locals, with what each expected value names. Same key as
+    /// `pattern_pins`.
+    local_selections: std::collections::BTreeMap<PatternPinKey, super::ExpectedNames>,
 }
 
 type PatternPinKey = (std::path::PathBuf, usize, String, usize, String);
@@ -1610,6 +1615,7 @@ impl ArmSelector {
             constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
+            local_selections: std::collections::BTreeMap::new(),
         })
     }
 

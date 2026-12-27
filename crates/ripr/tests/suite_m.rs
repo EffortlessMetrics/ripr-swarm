@@ -8,6 +8,8 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "macro_argument_21779.rs"]
+mod macro_argument_21779;
 #[path = "macro_argument_item_shadow.rs"]
 mod macro_argument_item_shadow;
 #[path = "macro_emitted_owner_name.rs"]

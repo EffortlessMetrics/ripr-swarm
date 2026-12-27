@@ -20,6 +20,8 @@ mod gated_doctest_unread;
 mod generator_header_skip;
 #[path = "generic_trait_dispatch_reach.rs"]
 mod generic_trait_dispatch_reach;
+#[path = "glob_beside_std_prelude_21719.rs"]
+mod glob_beside_std_prelude_21719;
 #[path = "glob_call_identity.rs"]
 mod glob_call_identity;
 #[path = "guard_return_closed_pin.rs"]

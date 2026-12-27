@@ -1,0 +1,11 @@
+# A glob import cannot replace a macro of the std prelude (#21719).
+[[extend]]
+id = "RIPR-SPEC-0369"
+tests = [
+  "crates/ripr/tests/glob_beside_std_prelude_21719.rs::a_nested_format_beside_a_glob_keeps_the_credit_of_other_files",
+  "crates/ripr/tests/glob_beside_std_prelude_21719.rs::a_macro_that_may_be_another_one_still_refuses",
+  "crates/ripr/src/analysis/facts/drop_in/tests.rs::a_crate_links_std_unless_a_possible_root_says_otherwise",
+]
+code = [
+  "crates/ripr/src/analysis/facts/drop_in/macro_prelude.rs",
+]

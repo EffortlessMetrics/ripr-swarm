@@ -145,6 +145,10 @@ use crate::analysis::workspace::ProviderPass;
 /// `alloc` (asking for plain `alloc`) does not receive.
 pub(crate) const ALLOC_MACRO_IMPORT_ROOT: &str = "alloc::<macro import>";
 
+/// The key that asks whether the scanned file's crate has the `std` macro
+/// prelude, whose names no glob import can take over (#21719).
+pub(crate) const STD_MACRO_PRELUDE: &str = "std::<macro prelude>";
+
 /// A rustdoc example links normal and dev dependencies, never a build-only or
 /// inactive target dependency. Cache this narrower proof separately.
 pub(crate) const DOCTEST_CLAIMS_ROOT: &str = "claims::<doc example>";
@@ -281,6 +285,8 @@ impl DropInManifests {
     pub(crate) fn verified_root(&self, file: &Path, krate: &str) -> bool {
         if krate == ALLOC_MACRO_IMPORT_ROOT {
             self.unbound_standard_macro_root(file, "alloc")
+        } else if krate == STD_MACRO_PRELUDE {
+            self.links_std(file)
         } else if matches!(krate, "std" | "core" | "alloc") {
             self.unbound_standard_root(file, krate)
         } else {
@@ -301,6 +307,26 @@ impl DropInManifests {
     /// facade over `alloc` keeps its stricter refusal.
     pub(crate) fn unbound_standard_macro_root(&self, file: &Path, krate: &str) -> bool {
         matches!(krate, "std" | "core" | "alloc") && self.manifest_unbound_root(file, krate)
+    }
+
+    fn links_std(&self, file: &Path) -> bool {
+        let Some(root) = self.root() else {
+            return false;
+        };
+        let file = root.join(file);
+        let Some(directory) = file.parent() else {
+            return false;
+        };
+        let key = (directory.to_path_buf(), STD_MACRO_PRELUDE.to_string());
+        let kept = |verdicts: &BTreeMap<_, bool>| verdicts.get(&key).copied();
+        if let Some(verdict) = self.standard_roots.lock().ok().and_then(|all| kept(&all)) {
+            return verdict;
+        }
+        let verdict = macro_prelude::links_std(root, directory);
+        if let Ok(mut verdicts) = self.standard_roots.lock() {
+            verdicts.insert(key, verdict);
+        }
+        verdict
     }
 
     fn manifest_unbound_root(&self, file: &Path, krate: &str) -> bool {
@@ -652,6 +678,7 @@ pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<Path
     Ok(root)
 }
 
+mod macro_prelude;
 mod requirement;
 #[cfg(test)]
 mod tests;

@@ -479,6 +479,25 @@ impl ClassifiedProbeEvidence {
                 context.index,
                 &flow_sinks,
             )
+            .or_else(|| {
+                crate::analysis::classify::error_payload_witness(
+                    context.probe,
+                    owner,
+                    context
+                        .index
+                        .files()
+                        .get(&owner.file)
+                        .map(|facts| facts.data().source.as_ref()),
+                    &flow_sinks,
+                    context.index.macro_scope_crates(),
+                    &|krate| {
+                        context
+                            .index
+                            .drop_in_manifests
+                            .verified_root(&owner.file, krate)
+                    },
+                )
+            })
         });
         // The text's own words in an assertion say nothing about which exit the
         // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
@@ -571,6 +590,13 @@ impl ClassifiedProbeEvidence {
                         .get(&owner.file)
                         .map(|facts| facts.data().source.as_ref()),
                     &flow_sinks,
+                    context.index.macro_scope_crates(),
+                    &|krate| {
+                        context
+                            .index
+                            .drop_in_manifests
+                            .verified_root(&owner.file, krate)
+                    },
                 )
             })
         })
@@ -1566,8 +1592,13 @@ impl ClassifiedProbeEvidence {
                     && context.workspace_complete
                     && callee_is_unique(&owner.name, context.index)
             })
-            .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
-            .map(|selector| {
+            .and_then(|owner| {
+                Some((
+                    ArmSelector::establish(selector_probe.as_ref()?, owner)?,
+                    owner,
+                ))
+            })
+            .map(|(selector, owner)| {
                 selector
                     .in_workspace(
                         context.index,
@@ -1597,6 +1628,13 @@ impl ClassifiedProbeEvidence {
                     // #17419: `let`-bound tuple arguments of a projected
                     // tuple scrutinee, the shape `ripr agent stub` prints.
                     .with_let_bound_inputs(context.related_tests.iter().map(|(test, _)| *test))
+                    // #21775: the call or its input held in a plain local.
+                    .with_test_locals(
+                        context.related_tests.iter().map(|(test, _)| *test),
+                        pin_syntax,
+                        context.index,
+                        owner,
+                    )
             });
         let field_oracle_needs_admission = arm_selector
             .as_ref()
