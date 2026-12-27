@@ -34,6 +34,25 @@ const DECLARATIONS: [(&str, &str); 8] = [
     ("method", "        ) as customer:"),
 ];
 
+/// Lines that carry behavior on the `def` line itself (#22106).
+const DEF_BEARING_CODE: [(&str, &str); 6] = [
+    ("function", "def load(key, lim=3):"),
+    ("function", "def load(key, lim=4):"),
+    ("function", "def big(a): return a > 10"),
+    ("function", "def big(a): return a >= 10"),
+    ("function", "async def f(x): return x + 1"),
+    ("function", "def f(*, key=None):"),
+];
+
+/// Still declaration-only headers when nothing on the line runs.
+const DEF_STILL_DECLARATIONS: [(&str, &str); 5] = [
+    ("method", "    def validate(self, attrs):"),
+    ("function", "def renamed(x, y):"),
+    ("function", "def typed(x: int) -> bool:"),
+    ("function", "def f(x):  # note"),
+    ("function", "async def load(key):"),
+];
+
 #[test]
 fn start_here_names_code_before_a_declaration_above_it() {
     for (owner_kind, expression) in DECLARATIONS {
@@ -77,4 +96,34 @@ fn another_language_is_not_read_as_python() {
     finding.language = Some(LanguageId::TypeScript);
 
     assert!(!is_python_declaration(&finding));
+}
+
+#[test]
+fn def_line_with_default_or_one_line_body_is_not_a_declaration() {
+    for (owner_kind, expression) in DEF_BEARING_CODE {
+        let def_line = python(1, owner_kind, expression);
+        assert!(
+            !is_python_declaration(&def_line),
+            "should rank as code: {expression}"
+        );
+        let print_line = python(6, "function", "    print(a, 1)");
+        assert_eq!(
+            selected(vec![def_line, print_line]),
+            Some(1),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn plain_def_headers_still_rank_as_declarations() {
+    for (owner_kind, expression) in DEF_STILL_DECLARATIONS {
+        let declaration = python(1, owner_kind, expression);
+        assert!(
+            is_python_declaration(&declaration),
+            "should stay declaration-only: {expression}"
+        );
+        let code = python(6, "function", "    print(a, 1)");
+        assert_eq!(selected(vec![declaration, code]), Some(6), "{expression}");
+    }
 }

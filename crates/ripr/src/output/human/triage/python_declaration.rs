@@ -5,10 +5,12 @@
 //! can write a test for. `Start here` uses this only between findings that tie
 //! on every other key; no finding is hidden or reclassified by it.
 
+mod def_line;
+
 use crate::domain::{Finding, LanguageId};
 
 /// Starts of a line that names something and runs no changed behavior itself.
-const DECLARATION_STARTS: [&str; 6] = ["class ", "def ", "async def ", "import ", "from ", "@"];
+const DECLARATION_STARTS: [&str; 4] = ["class ", "import ", "from ", "@"];
 
 pub(super) fn is_python_declaration(finding: &Finding) -> bool {
     if finding.language != Some(LanguageId::Python) {
@@ -23,11 +25,15 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
             "owner_kind: module_function" | "owner_kind: class"
         )
     });
-    outside_a_function
-        || line.starts_with([')', ']', '}'])
-        || DECLARATION_STARTS
-            .iter()
-            .any(|start| line.starts_with(start))
+    if outside_a_function || line.starts_with([')', ']', '}']) {
+        return true;
+    }
+    if line.starts_with("def ") || line.starts_with("async def ") {
+        return def_line::is_plain_python_def_header(line);
+    }
+    DECLARATION_STARTS
+        .iter()
+        .any(|start| line.starts_with(start))
 }
 
 #[cfg(test)]
