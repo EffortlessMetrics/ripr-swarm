@@ -120,7 +120,8 @@ fn an_assert_on_an_inline_receiver_pins_a_bool_method() -> Result<(), String> {
         "assert!(Item { size: 1.5, name: String::new() }.is_blank());",
         "assert!(!Item { size: 1f64, name: String::from(\"a.b\") }.is_blank());",
         "assert!(!Item { name: String::from(\"a\"), ..Default::default() }.is_blank());",
-        "assert!((Item { size: 1f64, name: \"\".to_string() }).is_blank());",
+        // The owner's name in the receiver's string or comment is no call.
+        "assert!(!Item { size: 1.5, /* is_blank() */ name: String::from(\"is_blank()\") }.is_blank());",
         "assert!(\n        !Item {\n            size: 1.5,\n            name: \"}.\".to_string(),\n        }\n        .is_blank(),\n        \"named\"\n    );",
     ] {
         assert_eq!(class_of("", test)?, ExposureClass::Exposed, "{test}");

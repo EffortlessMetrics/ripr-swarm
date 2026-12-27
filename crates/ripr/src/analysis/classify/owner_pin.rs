@@ -10401,7 +10401,7 @@ impl OwnerReturnPin {
                         // An inline constructor types the receiver the same way
                         // a `let receiver = Type::constructor(..);` binding does.
                         CallShape::Constructed(receiver) => binding_type(
-                            &format!("= {}", without_outer_parens(receiver)),
+                            &format!("= {receiver}"),
                             test,
                             test_source,
                             index,
@@ -12129,17 +12129,8 @@ fn inline_method_receiver(receiver: &str) -> bool {
     receiver[closing + 1..].trim().is_empty()
 }
 
-/// `receiver` without the parentheses around all of it.
-fn without_outer_parens(receiver: &str) -> &str {
-    let mut receiver = receiver.trim();
-    while let Some(inner) = group_inner(receiver, '(', ')') {
-        receiver = inner.trim();
-    }
-    receiver
-}
-
 /// Where the first bracket group of an inline receiver ends in `operand`
-/// (`V { .. }`, `V(..)`, `(V { .. })`), read on masked text so that a bracket
+/// (`V { .. }`, `V(..)`), read on masked text so that a bracket
 /// in a string or comment does not close it. `None` when `operand` starts
 /// with neither a group nor one name followed by a group.
 fn inline_receiver_end(operand: &str) -> Option<usize> {
@@ -12207,10 +12198,16 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
         }
         if let Some(end) = inline_end {
             // Argument readers find the call by its literal `name(`, so a
-            // receiver that spells it again would lend them its own call.
+            // receiver that calls the name again would lend them that call.
+            let calls_name = receiver.contains('.') && {
+                let masked = mask_comments_and_strings(receiver);
+                whole_word_offsets(&masked, name)
+                    .into_iter()
+                    .any(|at| masked[at + name.len()..].trim_start().starts_with('('))
+            };
             if !operand[end..dot].trim().is_empty()
                 || !inline_method_receiver(receiver)
-                || receiver.contains(&format!("{name}("))
+                || calls_name
             {
                 return None;
             }
