@@ -12,6 +12,7 @@ tests = [
   "crates/ripr/tests/rust_function_end_alignment.rs::an_added_impl_and_match_report_only_what_they_open",
   "crates/ripr/tests/rust_function_end_alignment.rs::an_opening_line_that_can_change_a_result_is_still_reported",
   "crates/ripr/tests/rust_function_end_alignment.rs::a_finding_on_what_follows_the_arms_is_kept",
+  "crates/ripr/tests/rust_function_end_alignment.rs::an_opening_line_that_holds_more_is_still_reported",
   "crates/ripr/tests/rust_function_end_alignment.rs::an_edited_method_with_a_copy_beside_it_keeps_its_match",
 ]
 code = [

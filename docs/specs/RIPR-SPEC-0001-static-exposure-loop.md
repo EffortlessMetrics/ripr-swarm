@@ -1498,20 +1498,25 @@ gets no finding for its opening text (#22053, #22051). There are two:
 
 - the header of an inherent `impl` block with no attribute but doc comments,
   when every line of the block is added;
-- the opening line of a `match` whose scrutinee only names a value (a path or a
-  field read, behind `&`, `*` or parentheses), when every line of the enclosing
-  function is added and the old file declares no function of that name. Git can
-  match an edited function's old text with a copy beside it, so an added
-  function is not new when its name was there.
+- the opening line of a `match` that is a statement or the last value of a
+  block, whose scrutinee only names a value (a path or a field read, behind `&`,
+  `*` or parentheses), when every line of the enclosing function is added and the
+  old file neither declares a function of that name nor spells the same arms. Git
+  can match an edited function's old text with a copy beside it, so an added
+  function is not new when either was there.
 
-In both, each item or arm must hold a probe that stays, the opening brace must
-end its line, and a blank line or a lone closer may read as unchanged. The file
-must parse. An `impl Trait for V {` header, a scrutinee that computes something
-and an opening line with an old text keep their probes, and so does a larger
-expression that starts on the line: the `?`, comparison or call after the last
-arm is no arm's finding. A function that was renamed, or moved from another
-file, with its scrutinee edited on the way reads as a new function here; its old
-lines are still reported as removed.
+In both, the opening must fill its line or lines. No two items or arms may share
+a line, each item must hold a probe of added code that stays, and each arm must
+hold one on the lines of its pattern. A blank line or a lone closer may read as
+unchanged. Both sides of the file must parse.
+
+An `impl Trait for V {` header, a scrutinee that computes something and an
+opening line with an old text keep their probes. So does a `match` that something
+around it uses (`total += match k {`, `let x = match k {`, `0 => match k {`,
+`match k { .. }?`), because that probe can be the only one the rest of the line
+has. Limits: a function moved from another file with its scrutinee edited on the
+way reads as new here, and so does one in this file whose name, scrutinee and
+arms all changed beside a copy of the old one.
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header

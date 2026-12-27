@@ -285,9 +285,29 @@ fn an_added_impl_and_match_report_only_what_they_open() -> Result<(), String> {
     assert_lines(KIND, &format!("{KIND}{method}"), &[9, 10])?;
     let test = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn codes() {\n        assert_eq!(V::Red.code(), 2);\n        assert_eq!(V::Blue.code(), 9);\n    }\n}\n";
     assert_lines(KIND, &format!("{KIND}{method}{test}"), &[9, 10])?;
-    // One `match` inside another: neither opening line speaks for the other.
-    let nested = "pub fn pick(a: u8, b: u8) -> u8 {\n    match a {\n        0 => match b {\n            0 => 1,\n            _ => 2,\n        },\n        _ => 3,\n    }\n}\n";
-    assert_lines(KIND, &format!("{KIND}{nested}"), &[9, 10, 12])
+    // One `match` inside another, each on a line of its own.
+    let nested = "pub fn pick(a: u8, b: u8) -> u8 {\n    match a {\n        0 => {\n            match b {\n                0 => 1,\n                _ => 2,\n            }\n        }\n        _ => 3,\n    }\n}\n";
+    assert_lines(KIND, &format!("{KIND}{nested}"), &[8, 10, 11, 14])
+}
+
+/// Controls: the probe on the opening line is the only one the rest of that
+/// line has, or an arm has none of its own.
+#[test]
+fn an_opening_line_that_holds_more_is_still_reported() -> Result<(), String> {
+    for added in [
+        // The arm `4` has no other finding, so `match a` stays with it.
+        "pub fn f(a: u8, b: u8) -> u8 {\n    match a {\n        4 => match b {\n            0 => 11,\n            _ => 12,\n        },\n        _ => 30,\n    }\n}\n",
+        "pub fn f(t: &mut u8, k: u8) {\n    *t += match k {\n        0 => 3,\n        _ => 4,\n    };\n}\n",
+        "pub fn f(k: u8) -> u8 {\n    let x = match k {\n        0 => 3,\n        _ => 4,\n    };\n    x\n}\n",
+        // Two arms on one line: one finding cannot speak for both.
+        "pub fn f(k: u8) -> u8 {\n    match k {\n        0 => 10, 1 => 11,\n        _ => 12,\n    }\n}\n",
+    ] {
+        assert_reports(KIND, &format!("{KIND}{added}"), 7)?;
+    }
+    let nested = "pub fn f(a: u8, b: u8) -> u8 {\n    match a {\n        4 => match b {\n            0 => 11,\n            _ => 12,\n        },\n        _ => 30,\n    }\n}\n";
+    assert_reports(KIND, &format!("{KIND}{nested}"), 8)?;
+    let items = "impl V {\n    pub fn a(&self) -> u32 { 11 } pub fn b(&self) -> u32 { 22 }\n}\n";
+    assert_reports(KIND, &format!("{KIND}{items}"), 6)
 }
 
 /// Controls: the opening line can carry a change of its own.
@@ -343,31 +363,40 @@ fn a_finding_on_what_follows_the_arms_is_kept() -> Result<(), String> {
         {
             return Err(format!("no finding holds `{kept}`: {found:?}"));
         }
-        if found.iter().any(|(_, text)| text == "match k") {
-            return Err(format!("the opening line itself is reported: {found:?}"));
-        }
     }
     Ok(())
 }
 
 /// Control: `A::code` was edited and copied to `B`. Git matches the old text
-/// with the copy, so the edited one reads as wholly added.
+/// with the copy, so the edited one reads as wholly added, however its name is
+/// spelled and also when the edited one was renamed.
 #[test]
 fn an_edited_method_with_a_copy_beside_it_keeps_its_match() -> Result<(), String> {
-    let method = |owner: &str, name: &str| {
+    let method = |owner: &str, name: &str, value: &str| {
         format!(
-            "impl {owner} {{\n    pub fn code(a: u8, b: u8) -> u8 {{\n        match {name} {{\n            0 => 1,\n            _ => 2,\n        }}\n    }}\n}}\n"
+            "impl {owner} {{\n    pub fn {name}(a: u8, b: u8) -> u8 {{\n        match {value} {{\n            0 => 1,\n            _ => 2,\n        }}\n    }}\n}}\n"
         )
     };
     let types = "pub struct A;\npub struct B;\n";
-    let before = format!("{types}{}", method("A", "a"));
-    let after = format!("{types}{}\n{}", method("B", "a"), method("A", "b"));
-    let found = checked(&before, &after)?;
-    if !found.added.contains(&14) || !found.probes.contains(&(14, "match b".to_string())) {
-        return Err(format!(
-            "added {:?}, probes {:?}",
-            found.added, found.probes
-        ));
+    for (old, new) in [
+        ("code", "code"),
+        ("code", "r#code"),
+        ("r#type", "r#type"),
+        ("code", "renamed"),
+    ] {
+        let before = format!("{types}{}", method("A", old, "a"));
+        let after = format!(
+            "{types}{}\n{}",
+            method("B", old, "a"),
+            method("A", new, "b")
+        );
+        let found = checked(&before, &after)?;
+        if !found.added.contains(&14) || !found.probes.contains(&(14, "match b".to_string())) {
+            return Err(format!(
+                "{old} to {new}: added {:?}, probes {:?}",
+                found.added, found.probes
+            ));
+        }
     }
     Ok(())
 }
