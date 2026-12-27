@@ -214,7 +214,13 @@ fn defining_module<'a>(
 }
 
 /// Ways to put another function in the place of a marked one.
-const REPLACING_WORDS: [&str; 4] = ["setattr", "wraps", "__init_subclass__", "__getattribute__"];
+const REPLACING_WORDS: [&str; 5] = [
+    "setattr",
+    "wraps",
+    "__init_subclass__",
+    "__getattribute__",
+    "__new__",
+];
 
 /// Whether code beside the decorator may read an attribute it sets, and wrap
 /// the function for it (#21932): a base class whose `__init_subclass__` rounds

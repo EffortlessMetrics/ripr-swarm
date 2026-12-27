@@ -146,6 +146,11 @@ fn a_mark_that_other_code_acts_on_keeps_the_limit() {
         wraps.replace('\n', "\n    ")
     );
     assert!(decorators(&beside, "").is_empty(), "its own file does");
+    // A metaclass puts the wrapped function into the class namespace.
+    let meta = format!(
+        "{MARKS}\n\nclass Meta(type):\n    def __new__(cls, name, bases, space):\n        for key, fn in list(space.items()):\n            if getattr(fn, \"kind\", 0):\n                space[key] = wrap(fn)\n        return super().__new__(cls, name, bases, space)\n"
+    );
+    assert!(decorators(&meta, "").is_empty(), "a metaclass beside it");
     let reads = format!("{MARKS}\n\ndef kind_of(f):\n    return getattr(f, \"kind\", 0)\n");
     assert_eq!(decorators(&reads, ""), [false], "a plain read");
     for store in ["ALL.append(f)", "TABLE[f.__name__] = f"] {

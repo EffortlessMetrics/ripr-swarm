@@ -2527,8 +2527,8 @@ can show:
   later import, assignment, loop target or `global`). Any other form keeps
   the limit. Two of these forms keep it as well (#21932): an attribute the
   decorator sets is named in another workspace file, or in its own file beside
-  `setattr`, `wraps`, `__init_subclass__` or `__getattribute__`, so other code
-  may wrap the marked function; and a decorator that stores the function in a
+  `setattr`, `wraps`, `__init_subclass__`, `__getattribute__` or `__new__`, so
+  other code may wrap the marked function; and a decorator that stores the function in a
   `list`, `dict` or `set`, unless a related test's selected assertion is
   strong, because `run("price", 3)` tests the function and names no call of it.
 - a changed line of an `@overload` stub yields no finding
