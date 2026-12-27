@@ -30,7 +30,7 @@ impl<'a> ControlApi<'a> {
         Ok((id, login.to_string()))
     }
 
-    pub(super) fn post_start(
+    pub(super) fn post_record(
         &self,
         repository: &str,
         issue: u64,
@@ -40,7 +40,7 @@ impl<'a> ControlApi<'a> {
         let json = serde_json::to_vec(&json!({"body": body})).map_err(|error| error.to_string())?;
         let response = self.request("POST", &endpoint, Some(&json))?;
         parse_comment(&response, repository)
-            .map_err(|_error| "start POST did not return a complete comment".to_string())
+            .map_err(|_error| "journal POST did not return a complete comment".to_string())
     }
 
     fn request(&self, method: &str, endpoint: &str, body: Option<&[u8]>) -> Result<Value, String> {

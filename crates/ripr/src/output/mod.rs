@@ -63,10 +63,11 @@ pub(crate) mod bun_cross_language_registered_edge;
 pub(crate) mod check_findings;
 pub(crate) mod next_action;
 pub(crate) mod next_step;
+mod not_enabled_reason;
 pub(crate) mod observed_values;
 pub(crate) mod outcome;
 pub(crate) mod path;
-#[cfg(all(test, feature = "lang-perl"))]
+#[cfg(test)]
 mod perl_composition_tests;
 pub(crate) mod perl_gap_record_projection;
 pub(crate) mod pilot;
@@ -88,6 +89,7 @@ pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
 pub(crate) mod refusal;
 pub(crate) mod related_test_miss;
+pub(crate) mod related_test_window;
 pub(crate) mod render;
 pub(crate) mod repo_exposure;
 #[cfg(test)]

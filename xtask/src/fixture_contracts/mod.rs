@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 mod benchmark_oracles;
 mod denominator_floor;
 mod editor_validators;
+mod effect;
 mod gap_validators;
 mod general_validators;
 mod go_judged;
@@ -90,6 +91,7 @@ pub(crate) fn check_fixture_contracts() -> Result<(), String> {
     }
 
     let mut violations = floor.violations;
+    effect::validate(&mut violations)?;
     let go_pack = fixtures_dir.join("go-judged-corpus");
     if go_pack.exists() {
         match go_judged::check(&go_pack) {

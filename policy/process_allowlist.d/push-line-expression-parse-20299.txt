@@ -1,0 +1,2 @@
+crates/ripr/tests/push_line_expression_parse.rs|Command::new|1|cli-tests|#20299: built-binary witness that `ripr check --diff` finishes on a changed `push` line holding a second statement or nested past the parse budget, instead of a contained panic or a stack-overflow abort. One spawn of CARGO_BIN_EXE_ripr per case against an isolated temp crate; no shell, network, or user-repository mutation.
+crates/ripr/tests/push_line_expression_parse.rs|use std::process::Command|1|cli-tests|#20299: import for the single built-binary spawn above.

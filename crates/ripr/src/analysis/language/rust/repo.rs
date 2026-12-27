@@ -11,7 +11,7 @@ use super::super::super::{
 use super::super::LanguageRepoResult;
 use super::{
     GeneratedRustSources, LanguageId, RustAdapter, apply_repo_classified_finding, oracles,
-    positive_limit_from_env, probe_shape, push_retained_finding,
+    positive_limit_from_env, probe_shape,
 };
 use crate::analysis::diagnostic_origin::{
     OriginBuildContext, origin_sources, origins_for_rust_findings,
@@ -221,10 +221,11 @@ impl RustAdapter {
                     );
                 }
                 dependency_edges.disclose_dependent_test_host(&mut finding, path);
-                push_retained_finding(&mut findings, finding);
+                findings.push(finding);
             }
         }
 
+        crate::analysis::witness::retain_finding_projections(&findings);
         let rust_diagnostic_origins = origins_for_rust_findings(
             &findings,
             &OriginBuildContext {

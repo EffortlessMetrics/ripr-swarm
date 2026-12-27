@@ -49,7 +49,7 @@ This example reads a diff file, so `check` offers no guided repair start; add
 the test by hand as above. In a Git repository with the change committed,
 `check` prints a `ripr agent repair --gap-id ...` start instead (see the
 [repair route](../../docs/QUICKSTART.md#python-and-typescript-repair-route)).
-To run the tests themselves: `cd project && python -m pytest`.
+To run the tests themselves (needs `pytest`): `(cd project && python -m pytest)`.
 
 Restore the starting point with
 `git checkout -- project/tests/test_pricing.py`.

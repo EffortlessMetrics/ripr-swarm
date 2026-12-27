@@ -162,7 +162,21 @@ pub(super) fn coverage<'a>(
             }
             if error.builtin_class_only && pinned != "Error" && (pinned == old || pinned == new) {
                 ExactlyDiscriminates
-            } else if error.message_only && old == new && pinned == new {
+            } else if error.message_only
+                && old == new
+                && pinned == new
+                && pinned != "Error"
+                && error.old_message.is_some()
+                && error.new_message.is_some()
+                && has_single_literal_message(context.line_text, pinned)
+                && class_check_is_the_only_statement(candidate.test, observed, pinned)
+                // A module declaration can hide a built-in constructor even
+                // when imports and the owner's parameters are unambiguous.
+                && !candidate.test.imports_in_file.iter().any(|import| import.local == pinned)
+                && context.workspace_root
+                    .and_then(|root| classifier::owner_module_source(context.owner, root))
+                    .is_some_and(|source| classifier::word_occurrences(&source, pinned) == 1)
+            {
                 ObservesSurfaceButNotExact(fact)
             } else {
                 Unresolved
@@ -170,6 +184,58 @@ pub(super) fn coverage<'a>(
         }
         _ => Unresolved,
     }
+}
+
+/// The finding's discriminator quotes the first literal. It must describe
+/// the whole message, including when the message itself contains ` == `.
+fn has_single_literal_message(line: &str, class: &str) -> bool {
+    let argument = line
+        .trim()
+        .trim_end_matches(';')
+        .trim_end()
+        .strip_prefix("throw new ")
+        .and_then(|text| text.strip_prefix(class))
+        .and_then(|text| text.trim_start().strip_prefix('('))
+        .and_then(|text| text.strip_suffix(')'));
+    matches!(
+        argument.and_then(|text| literal_value(text.trim())),
+        Some(spread_override_guard::LiteralValue::Text(_))
+    )
+}
+
+/// The shared reason describes the whole test. A second assertion, a helper
+/// or a conditional can check the message outside the selected assertion.
+fn class_check_is_the_only_statement(test: &TypeScriptTest, observed: &str, pinned: &str) -> bool {
+    if test.assertions.len() != 1
+        || test.conditional_registration.is_some()
+        || test.factory_call_line.is_some()
+        || test
+            .scope_bindings
+            .iter()
+            .any(|binding| binding.name == "expect" && !binding.file_level)
+    {
+        return false;
+    }
+    let Some(body) = classifier::test_callback_block(&test.body_text) else {
+        return false;
+    };
+    // The first arrow might be inside the test title. Match the callback
+    // against the end of the registration too.
+    let Some(ending) = test
+        .body_text
+        .trim_end()
+        .trim_end_matches(';')
+        .trim_end()
+        .strip_suffix(')')
+    else {
+        return false;
+    };
+    if !ending.trim_end().ends_with(&format!("{{{body}}}")) {
+        return false;
+    }
+    let body = body.trim();
+    body.strip_suffix(';').unwrap_or(body).trim_end()
+        == format!("expect({observed}).toThrow({pinned})")
 }
 
 fn single_statement(owner: &TypeScriptOwner, changed: &str) -> bool {

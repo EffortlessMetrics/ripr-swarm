@@ -80,6 +80,27 @@ bind:
   only when some call fails it. It says no input satisfies a guard only when
   every call provably fails that guard, so a guard ripr cannot evaluate is
   never called unsatisfied.
+- Every statement form (#20142): the exits are read from the parsed module,
+  so a one-line `if X: return ...` reads as the two-line form does, and so
+  does an arm whose body leaves through a nested `if`/`else`, a `while X:`
+  body, or an `elif` arm below arms that all leave. A statement that leaves
+  on every input (`return`, `raise`, an `if`/`else` or `match` whose arms
+  all leave, `while True:` without `break`, a `for` over a non-empty literal
+  display, a `try` whose body and handlers all leave) means the changed line
+  runs under no input: the finding is `weakly_exposed`, says so, and names
+  no missing input. A `for` whose body leaves excludes every input not shown
+  to iterate nothing, with missing discriminator `not (len(xs) > 0)` for a
+  parameter `xs`; a `match` with a leaving `case` excludes every input not
+  shown to take none of those cases (literal, singleton, sequence, `_`,
+  capture, `|` and builtin class patterns are read). Unlike an unread `if`
+  condition, an undecided loop or `match` exit is not a proof that the line
+  runs: the finding is `weakly_exposed`, says no input is shown to get past
+  it, and names no missing input; where a message-pin reading already
+  withholds credit, that reading is reported instead, since it names the
+  missing check. A `try` body that only may raise, a
+  `with` body, and an exit nested deeper (a `return` under an `if` inside a
+  loop) are not read and keep the existing verdict, as does a run with no
+  readable call row.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -178,6 +199,15 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- an `and` guard that holds a call or a walrus (#17965): Python evaluates
+  the operands in order and stops at the first false one, so an operand ahead
+  of the first call or walrus is read with the call's own values. One that is
+  false for a row excludes the row: `display_name(None, "guest")` never
+  enters `if name is not None and name.strip():`. An operand at or after the
+  first call or walrus never excludes a row, because the call may change what
+  it reads (#14273); a true or unread leading operand leaves the row its
+  credit; and a condition with a top-level `or` beside the call is refused
+  whole;
 - `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
   module-level tuple of scalar literals that the module binds once, at top
   level, and never rebinds (`membership_constant.rs`, #17965). It is read as
@@ -247,8 +277,17 @@ an `and` chain (split outside quotes and brackets) may be:
   operand when every operand before it was read. An operand the reader
   cannot read ends the read with no answer: it may hold, and it may raise
   before a later operand runs. A condition holding a call other than the
-  two call-shaped forms, a walrus, a conditional expression or an `or`
-  inside brackets is not read.
+  two call-shaped forms, a walrus or a conditional expression is not read,
+  and neither is one with an `or` inside brackets other than the grouped
+  operand of the next entry;
+- a parenthesized operand, and `not` over a comparison, a parenthesized
+  operand or another `not` (#17965). `(a > 5 or b > 5)` standing as one
+  operand is read as its own condition by the rules here, and `not` reverses
+  an operand that was read: `shipping_label(None, False)` never enters
+  `if not (weight is None or express):`, and `grade(9)` never enters
+  `if not a > 5:`. An operand that was not read stays unread under `not`.
+  The parentheses must enclose the whole operand and hold one expression: a
+  tuple, an empty pair, a generator expression and a lambda are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
@@ -524,13 +563,18 @@ line and explicit test writes between the owner call and selected assertion.
 Same-named field assignments, augmented assignments, loop/comprehension
 targets or deletions, including writes through possible aliases, withhold
 credit. Native AST store contexts distinguish these writes from read-only
-truthiness conditions, dictionary keys, slices and call arguments. An
-annotation without a value does not store to the field. An assignment
-containing the owner call stores after that call, including when its target
-is spelled first; an earlier semicolon-separated setup remains outside the
-observation interval. Different-field writes and read-only uses preserve
-credit. A later write on an unresolved receiver can conservatively withhold
-credit even when that receiver is a fresh object.
+truthiness conditions, dictionary keys, slices and call arguments. Replacing
+or deleting the instance's `__dict__` withholds credit. Writes and deletions
+through `__dict__`, `vars(instance)`, `__setattr__` or `__delattr__` also
+withhold credit when the field name matches or cannot be determined. This
+includes mapping methods such as `dict.update(vars(instance), last=value)`
+and in-place unions. Updating only other literal keys or reading the
+namespace preserves the observation. An annotation without a value does
+not store to the field. An assignment containing the owner call stores
+after that call, including when its target is spelled first. An earlier
+semicolon-separated setup remains outside the observation interval.
+A later write on an unresolved receiver can conservatively withhold credit
+even when that receiver is a fresh object.
 Arbitrary helper effects and general object-flow inference remain outside
 this bounded reader. Direct-write retention and exclusion-side decisions are
 unchanged.
@@ -646,6 +690,12 @@ text is display only and never feeds a decision:
   `python_guard_body_loop_input` (`weakly_exposed`) and
   `python_guard_body_loop_negative_input` (`exposed`) pin the verdict pair end
   to end.
+
+- `analysis::language::python::guard_activation::earlier_exit_tests` (#20142)
+  covers each exit form with an input that takes it and one that gets past
+  it, exits every input takes, and undecided loop and `match` exits;
+  fixtures `python_earlier_loop_return_takes_the_input` (`weakly_exposed`)
+  and `python_earlier_loop_return_empty_input` (`exposed`) pin the pair.
 
 - `analysis::language::python::guard_activation::tests` covers condition
   reading, the `or`/`not` fail-open, rebound-parameter detection, and

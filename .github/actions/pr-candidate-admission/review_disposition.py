@@ -83,8 +83,13 @@ TAIL_LITERALS = (
 )
 # Any line that speaks about disposition or readiness state. After the first line,
 # such a line is only allowed when it is itself an exact positive line.
+# #14755: the prefixed refusal family (``SOURCE_REVIEW_NOT_READY``,
+# ``REVIEW_WITHDRAWN``, ...) is a state token too. Without it a line opening with
+# one matched no alternative at its start, so the body read as neutral and a
+# description carrier admitted the head over that refusal.
 STATE_TOKEN = re.compile(
-    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED",
     re.IGNORECASE,
 )
@@ -115,7 +120,8 @@ STATE_LINE_PREFIX = r"^(?:[ \t>*\-+_#~`]|\d{1,9}[.)]|\[[ \txX]?\])*"
 # arrow or an equals sign. A positive value (``- **Status:** REVIEW_READY``) is not
 # matched here, so it stays narration rather than voiding the body (#14653).
 NEGATIVE_STATE_TOKEN = (
-    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED"
 )
 LABELLED_STATE_FIELD = (
@@ -292,7 +298,11 @@ BENIGN_REMAINDER = re.compile(
 # "no code change needed. The build is red." still refuses.
 NEGATED_CHANGE = re.compile(
     r"\b(?:no|without)\b[ \t]+"
-    r"(?:(?:a|an|any|further|code|source|production)[ \t]+){0,2}"
+    r"(?:(?:a|an|any|further|code|source|production"
+    # #16193: subject words seen in real resolved-work statements, such as
+    # "so no cache version change is needed." The set stays closed.
+    r"|cache|version|test|docs?|config|fixtures?|workflow|schema|api|public"
+    r"|breaking|behaviou?r|logic)[ \t]+){0,2}"
     r"(?:repairs?|changes?|fix(?:es)?)\b[ \t]+"
     r"(?:(?:is|are)[ \t]+)?(?:still[ \t]+)?(?:required|needed)\b",
     re.IGNORECASE,
@@ -1956,6 +1966,20 @@ def self_test() -> None:
         ("REVIEW_READY\nCode change needed.", False),
         ("REVIEW_READY\nA change is needed.", False),
         ("REVIEW_READY\nChanges required.", False),
+        # #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            True,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", True),
+        ("REVIEW_READY\nNo schema change is required.", True),
+        ("REVIEW_READY\nCache version change is needed.", False),
+        ("REVIEW_READY\nNo cache version change needed. The build is red.", False),
+        ("REVIEW_READY\nNo findings and schema change needed.", False),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            False,
+        ),
         ("REVIEW_READY\nRepairs required.", False),
         ("REVIEW_READY\nNo code change needed, but repairs required.", False),
         # #14355: the real #14117 line 6 is mid-line, followed by other sentences.
