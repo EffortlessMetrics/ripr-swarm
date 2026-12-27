@@ -1291,6 +1291,18 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
             unit(10)
         )
     };
+    let below = |root: &str| {
+        format!(
+            "use {root}::rates::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
+            unit(10)
+        )
+    };
+    let nested = |file: &str, other: &str, import: &str| {
+        format!(
+            "{other}#[path = \"{file}.rs\"]\npub mod r;\nmod tests {{\n    use {import};\n    mod inner {{\n        use super::scale;\n{}}}\n}}\n",
+            unit(10)
+        )
+    };
     let target = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"score\"\npath = \"checks/score.rs\"\n";
     let plain = |factor| rates("", factor, "");
     let with_doc = |import: &str, factor, value| rates(&doc(import, value), factor, "");
@@ -1361,6 +1373,52 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
             ],
             String::new(),
             false,
+        ),
+        (
+            "a test-only module below an import that is spelled otherwise",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub mod foo;\n"),
+                    format!("{mods}pub mod foo;\n"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/foo.rs", below("super"), below("crate")),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test in a module of that one",
+            vec![
+                (
+                    "src/lib.rs",
+                    nested("tw", "pub mod rates;\n", "crate::rates::scale"),
+                    nested("rates", "", "crate::r::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test target outside `tests` that only turns its own import",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub use self::rates::scale;\n"),
+                    format!("{mods}pub use self::rates::scale;\n"),
+                ),
+                ("Cargo.toml", target.to_string(), target.to_string()),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "checks/score.rs",
+                    outside("fx::rates::scale"),
+                    outside("fx::scale"),
+                ),
+            ],
+            String::new(),
+            true,
         ),
         (
             "a test target outside `tests` that also turns its import",

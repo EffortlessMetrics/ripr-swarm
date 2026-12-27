@@ -146,10 +146,10 @@ impl OldBuild {
 }
 
 impl Changed {
-    /// Whether an import of one of `names` changed in the module of `test`. In
-    /// a module that only a test build has, it is in the old project as it is
-    /// now; anywhere else the old project has the old one, which is not what
-    /// the test of today says.
+    /// Whether an import of one of `names`, or a glob, changed in the module of
+    /// `test` or in one around it, which `use super::name` goes through. A test
+    /// in a test-only module is in the old project with the imports it has now;
+    /// any other has the old ones beside it, which is not what it says today.
     fn imports_beside(
         &self,
         test: &TestSummary,
@@ -177,11 +177,12 @@ impl Changed {
                 function
                     .name()
                     .is_some_and(|name| name.text() == test.name.as_str())
+                    && !stands_in_a_test_only_item(function.syntax())
             })
             .any(|function| {
                 let around = enclosing(function.syntax());
                 self.imports.iter().any(|(file, modules, name)| {
-                    *file == test.file && *modules == around && names.contains(name)
+                    *file == test.file && around.ends_with(modules) && names.contains(name)
                 })
             })
     }
@@ -443,6 +444,14 @@ fn stands_in_a_module(item: &SyntaxNode) -> bool {
     item.parent().is_some_and(|around| {
         ast::ItemList::can_cast(around.kind()) || ast::SourceFile::can_cast(around.kind())
     })
+}
+
+/// Whether `item` or a module around it is gated on a test build.
+fn stands_in_a_test_only_item(item: &SyntaxNode) -> bool {
+    let attributes = item
+        .ancestors()
+        .flat_map(|around| around.children().filter_map(ast::Attr::cast));
+    attributes_require_test(attributes.map(|attribute| attribute.syntax().text().to_string()))
 }
 
 /// The outermost items under `file` that only a test build has.

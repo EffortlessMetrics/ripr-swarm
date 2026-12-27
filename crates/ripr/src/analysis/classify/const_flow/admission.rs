@@ -23,9 +23,9 @@ const INERT: [&str; 6] = ["allow", "deny", "doc", "expect", "inline", "must_use"
 type Declared = (ast::Name, Vec<ast::Attr>);
 
 /// Whether `source` declares `constant` and each of `readers` in items that
-/// carry only inert attributes, in modules without a `cfg`. A `cfg` may compile another declaration in
-/// their place, and an attribute macro may rewrite them. An item a macro
-/// writes is not found and refuses.
+/// carry only inert attributes, in modules without a `cfg`. A `cfg` may compile
+/// another declaration in their place, and an attribute macro may rewrite them.
+/// An item a macro writes is not found and refuses.
 pub(in crate::analysis) fn const_items_are_plain(
     source: &str,
     constant: &str,
