@@ -5958,15 +5958,15 @@ fn analyze_related_assertions(
             {
                 has_token_match = false;
             }
-            let agreeing_tuple_rule6_withhold =
-                (return_admission.agreeing_tuple_token_withhold)(test, assertion);
-            if has_token_match && agreeing_tuple_rule6_withhold {
-                has_token_match = false;
-            }
             if has_token_match
                 && *reason == RelationReason::DirectOwnerCall
                 && (return_admission.written_field_missed)(test, assertion)
             {
+                has_token_match = false;
+            }
+            let agreeing_tuple_rule6_withhold =
+                (return_admission.agreeing_tuple_token_withhold)(test, assertion);
+            if has_token_match && agreeing_tuple_rule6_withhold {
                 has_token_match = false;
             }
             // #17327: in a test that calls the owner itself, a shared name
