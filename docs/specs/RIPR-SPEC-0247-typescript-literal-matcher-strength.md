@@ -605,9 +605,11 @@ changed call's when all of these hold:
   file-level `afterEach`, or by this test before it uses the owner. The hook is
   a statement of the file or of the suite, not one a branch, a helper or
   `describe.skipIf` may leave out. The clear is a plain statement in front of
-  any branch or `return`, and clears every mock or this one. When the changed
-  call sits in a callback other than an effect of the render, no clear helps: a
-  listener that the earlier test registered can still fire in this one;
+  any branch or `return`, and clears every mock or this one. A spy that this
+  test installs starts empty, when no other test spies on the method. Neither
+  helps when the owner is a component or a hook, is `async`, or makes the
+  changed call in a callback: a component that the earlier test left mounted
+  can render again in this one, and its listener can fire;
 - `receiver` holds the one instance the owner makes of an imported class
   (`new Class(..)`, or the one value of a React `useState` or `useMemo`
   callback). The module uses the instance only as `receiver.member` and in the
@@ -640,7 +642,8 @@ reading any later `.mockClear()` as a clear of this mock. Both credited tests
 that pass before and after the change.
 
 Not read: runner setup files, a call that an earlier test starts and does not
-wait for, and whether the assertion itself runs.
+wait for or leaves behind through a module it loads while it runs, and whether
+the assertion itself runs.
 
 The recorded call then shows that the line ran, inside whatever callback holds
 it, with an input that needs the default. So the rules that ask a test for
@@ -671,7 +674,8 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
 ## Non-Goals
 
 - No credit for `toHaveBeenCalledWith` on a module mock, a spy (except
-  rule 4's spy on an exported module object), a mock
+  rule 4's spy on an exported module object, and rule 7's replaced class and
+  prototype spy), a mock
   made by a helper (except the test-file mock factory of decision 8), an
   object payload, a mock the owner reaches other
   than through a parameter of the same name, or any mock another call
@@ -908,7 +912,7 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
   `NewDefault` (rule 7), read through `MockCallFacts::read_new_default` and
   `sees_new_default_in`. `new_default/absent_value.rs`: `ReadCall` and
   `OwnerUses`, what the owner reads and what the test file passes.
-`new_default/module_scan.rs`: `ModuleScan`, how one module uses the method,
+  `new_default/module_scan.rs`: `ModuleScan`, how one module uses the method,
   the class and the mocks. `new_default/sole_caller.rs`: `Walk::is_closed` and
   `Walk::plain_class`, whether other code can call the mock.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:

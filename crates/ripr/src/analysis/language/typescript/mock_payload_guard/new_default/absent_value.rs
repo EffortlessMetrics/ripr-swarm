@@ -9,7 +9,7 @@
 use super::super::super::owners::identifier_writes;
 use super::super::super::parse::parse_on_worker;
 use super::super::super::source_type_for;
-use super::module_scan::{Clear, HOOK_PACKAGES, Lines, Runs, plain_functions};
+use super::module_scan::{Clear, Lines, Runs, plain_functions};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -30,8 +30,8 @@ pub(super) struct ReadCall {
     pub(super) input: Input,
     /// The names the owner's body gives the value or its object.
     pub(super) locals: Vec<String>,
-    /// The call runs while the owner runs, or in an effect of its render: not
-    /// in a callback that a later test can fire.
+    /// The call runs only while the caller of the owner waits for it: not in a
+    /// callback or another render that a later test can start.
     pub(super) runs_at_once: bool,
 }
 
@@ -49,8 +49,7 @@ impl ReadCall {
             let function = functions.iter().find(|function| function.name == owner)?;
             let mut search = CallSearch {
                 method: &method,
-                effects: effect_names(&parsed.program),
-                later: !function.runs_at_once,
+                later: !function.runs_at_once || runs_again(&owner),
                 found: None,
             };
             search.visit_function_body(function.body);
@@ -66,55 +65,15 @@ impl ReadCall {
     }
 }
 
-/// The imported names of effect hooks, and of modules that hold them.
-fn effect_names(program: &Program<'_>) -> Vec<String> {
-    program
-        .body
-        .iter()
-        .filter_map(|statement| match statement {
-            Statement::ImportDeclaration(import) => Some(import),
-            _ => None,
-        })
-        .filter(|import| {
-            let from = import.source.value.as_str();
-            HOOK_PACKAGES.contains(&from) || from == "solid-js"
-        })
-        .flat_map(|import| import.specifiers.iter().flatten())
-        .map(|specifier| specifier.local().name.to_string())
-        .collect()
-}
-
 /// Finds the argument of the one `.method(argument)`.
 struct CallSearch<'s> {
     method: &'s str,
-    effects: Vec<String>,
     /// Inside a function that something else calls.
     later: bool,
     found: Option<(Vec<String>, bool)>,
 }
 
 impl CallSearch<'_> {
-    fn is_effect(&self, callee: &Expression<'_>) -> bool {
-        let (root, hook) = match callee.get_inner_expression() {
-            Expression::Identifier(id) => (id.name.as_str(), id.name.as_str()),
-            Expression::StaticMemberExpression(member) => match &member.object {
-                Expression::Identifier(object) => {
-                    (object.name.as_str(), member.property.name.as_str())
-                }
-                _ => return false,
-            },
-            _ => return false,
-        };
-        [
-            "useEffect",
-            "useLayoutEffect",
-            "useInsertionEffect",
-            "createEffect",
-        ]
-        .contains(&hook)
-            && self.effects.iter().any(|name| name == root)
-    }
-
     fn nested(&mut self, body: &FunctionBody<'_>) {
         let outer = std::mem::replace(&mut self.later, true);
         self.visit_function_body(body);
@@ -131,14 +90,6 @@ impl<'a> Visit<'a> for CallSearch<'_> {
         {
             self.found = Some((path, self.later));
         }
-        if self.is_effect(&call.callee)
-            && let Some(Expression::ArrowFunctionExpression(work)) =
-                call.arguments.first().and_then(Argument::as_expression)
-            && !work.r#async
-        {
-            self.visit_function_body(&work.body);
-            return;
-        }
         walk::walk_call_expression(self, call);
     }
 
@@ -151,6 +102,15 @@ impl<'a> Visit<'a> for CallSearch<'_> {
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.nested(&arrow.body);
     }
+}
+
+/// A component or a hook: while it stays mounted, a later test can render it
+/// again with the old props.
+fn runs_again(owner: &str) -> bool {
+    owner.starts_with(|first: char| first.is_ascii_uppercase())
+        || owner
+            .strip_prefix("use")
+            .is_some_and(|rest| rest.starts_with(|next: char| next.is_ascii_uppercase()))
 }
 
 /// `position` or `props.position`, in front of a string default or alone.
@@ -402,6 +362,8 @@ enum Passed {
     Other,
     /// Anything else.
     Unknown,
+    /// Whatever a module does that the test loads while it runs.
+    Unseen,
 }
 
 /// What a test file calls the owner.
@@ -486,7 +448,7 @@ impl OwnerUses {
     pub(super) fn unseen(&mut self, tests: impl IntoIterator<Item = Lines>) {
         for test in tests {
             let line = *test.start();
-            self.uses.push((Passed::Unknown, Some(test), line));
+            self.uses.push((Passed::Unseen, Some(test), line));
         }
     }
 
@@ -500,9 +462,16 @@ impl OwnerUses {
             .iter()
             .any(|(passed, lines, _)| *passed == Passed::Absent && here(lines));
         let unknown = |among: &dyn Fn(&Option<Lines>) -> bool| {
-            self.uses
-                .iter()
-                .any(|(passed, lines, _)| *passed == Passed::Unknown && among(lines))
+            self.uses.iter().any(|(passed, lines, _)| {
+                matches!(passed, Passed::Unknown | Passed::Unseen) && among(lines)
+            })
+        };
+        let starts_later = || {
+            !self.run_at_once
+                && self
+                    .uses
+                    .iter()
+                    .any(|(passed, lines, _)| *passed == Passed::Unknown && !here(lines))
         };
         // Calls from before this test: a file mock holds them, and so does a
         // spy that another test put on the same method and left there.
@@ -515,8 +484,9 @@ impl OwnerUses {
         };
         left_out
             && !unknown(&|lines| here(lines))
-            // An earlier test's listener can still fire in this one.
-            && (self.run_at_once || !unknown(&|lines| !here(lines)))
+            // An earlier test's listener or mounted component can still make
+            // its call in this one.
+            && !starts_later()
             && (!kept || self.starts_empty(line, recorder) || !unknown(&|lines| !here(lines)))
     }
 

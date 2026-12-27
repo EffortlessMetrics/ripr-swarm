@@ -8,7 +8,7 @@
 //!
 //! `expect(setPositionMock).toHaveBeenCalledWith('bottom')` passes only when
 //! some call hands `'bottom'` over. The owner names it once, on the changed
-//! line; the old call passed the same expression without it; the test shows
+//! line; the old call passed the same value without it; the test shows
 //! that it leaves that value out ([`absent_value`]), so no prop or argument
 //! carries the literal; and no other code can call the mock ([`sole_caller`]).
 //! The mock need not be passed to the owner: it stands for the called method
@@ -130,13 +130,19 @@ impl NewDefault {
         })
     }
 
-    /// Records what `source`, the text of a test file, puts in place of the
+    /// Records what each test file, given with its text, puts in place of the
     /// method, when nothing but the owner can call it from there.
-    pub(super) fn admit_file(&mut self, file: &Path, source: &str, owner: &OwnerModule<'_>) {
-        let admitted = owner.modules.with_walk(&self.method, owner, |walk| {
-            self.read_file(file, source, owner, walk)
+    pub(super) fn admit_files<'t>(
+        &mut self,
+        files: impl Iterator<Item = (&'t Path, String)>,
+        owner: &OwnerModule<'_>,
+    ) {
+        let admitted: Vec<TestFile> = owner.modules.with_walk(&self.method, owner, |walk| {
+            files
+                .filter_map(|(file, source)| self.read_file(file, &source, owner, walk))
+                .collect()
         });
-        self.files.extend(admitted);
+        self.files = admitted;
     }
 
     fn read_file(

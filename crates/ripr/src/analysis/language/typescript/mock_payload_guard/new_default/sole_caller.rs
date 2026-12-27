@@ -15,8 +15,10 @@ use super::OwnerModule;
 use super::module_scan::{Load, LoadKind, Mention, ModuleScan, Use};
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Most modules one walk reads before it refuses.
 const MAX_MODULES: usize = 192;
@@ -42,7 +44,6 @@ pub(super) struct Export {
 /// The run's sources and how a specifier finds one.
 pub(crate) struct Modules<'a> {
     pub(crate) root: &'a Path,
-    pub(crate) files: Vec<PathBuf>,
     pub(crate) sources: &'a HashMap<PathBuf, String>,
     pub(crate) alias_map: Option<&'a TsAliasMap>,
     pub(crate) changes: &'a Changes,
@@ -83,18 +84,8 @@ impl<'a> Modules<'a> {
         alias_map: Option<&'a TsAliasMap>,
         changes: &'a Changes,
     ) -> Self {
-        // Of `run.js` beside `run.ts` the loader takes one, by its own order.
-        let mut beside: HashMap<String, usize> = HashMap::new();
-        for file in sources.keys() {
-            *beside.entry(normalized_module_path(file)).or_default() += 1;
-        }
         Self {
             root,
-            files: sources
-                .keys()
-                .filter(|file| beside.get(&normalized_module_path(file)) == Some(&1))
-                .cloned()
-                .collect(),
             sources,
             alias_map,
             changes,
@@ -103,14 +94,33 @@ impl<'a> Modules<'a> {
 
     /// Whether the workspace holds a `__mocks__` module.
     pub(super) fn has_manual_mocks(&self) -> bool {
-        self.files
-            .iter()
+        self.sources
+            .keys()
             .any(|file| file.iter().any(|part| part == "__mocks__"))
     }
 
-    fn inputs(&self) -> ModuleGraphInputs<'_> {
+    /// The files with a module path of their own. Of `run.js` beside `run.ts`
+    /// the loader takes one, by its own order.
+    fn files(&self) -> Vec<PathBuf> {
+        let mut by_module: HashMap<String, Vec<&PathBuf>> = HashMap::new();
+        for file in self.sources.keys() {
+            by_module
+                .entry(normalized_module_path(file))
+                .or_default()
+                .push(file);
+        }
+        by_module
+            .into_values()
+            .filter_map(|files| match files.as_slice() {
+                [only] => Some((*only).clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn inputs<'f>(&'f self, files: &'f [PathBuf]) -> ModuleGraphInputs<'f> {
         ModuleGraphInputs {
-            workspace_files: &self.files,
+            workspace_files: files,
             sources: self.sources,
             alias_map: self.alias_map,
             workspace_root: Some(self.root),
@@ -125,12 +135,14 @@ impl<'a> Modules<'a> {
         owner: &OwnerModule<'_>,
         ask: impl FnOnce(&Walk<'_>) -> T,
     ) -> T {
-        let inputs = self.inputs();
+        let files = self.files();
+        let inputs = self.inputs(&files);
         ask(&Walk {
             graph: ModuleGraph::new(&inputs),
             modules: self,
             method,
             owner: normalized_module_path(owner.file),
+            read: RefCell::default(),
         })
     }
 
@@ -201,9 +213,33 @@ pub(super) struct Walk<'a> {
     method: &'a str,
     /// The module path of the owner's file.
     owner: String,
+    /// The scans of each module read so far.
+    read: RefCell<HashMap<String, Option<Scans>>>,
 }
 
+/// A module's scan and, when the diff changes it, that of its old text.
+type Scans = Rc<Vec<ModuleScan>>;
+
 impl Walk<'_> {
+    fn scans(&self, module: &str) -> Option<(&Path, Scans)> {
+        let (file, source) = self.graph.module(module)?;
+        if let Some(known) = self.read.borrow().get(module) {
+            return Some((file, known.clone()?));
+        }
+        let read = || {
+            let versions = self.modules.changes.versions(module, source)?;
+            let scans = versions
+                .iter()
+                .map(|version| ModuleScan::read(file, version, self.method));
+            Some(Rc::new(scans.collect::<Option<Vec<_>>>()?))
+        };
+        let scans = read();
+        self.read
+            .borrow_mut()
+            .insert(module.to_string(), scans.clone());
+        Some((file, scans?))
+    }
+
     /// Whether `specifier` in `importer` names a module of this workspace.
     pub(super) fn is_workspace(&self, importer: &Path, specifier: &str) -> bool {
         matches!(self.graph.resolve(importer, specifier), Edge::Module(_))
@@ -298,24 +334,18 @@ impl Walk<'_> {
             if seen.len() > MAX_MODULES {
                 return false;
             }
-            let Some((file, source)) = self.graph.module(&module) else {
-                return false;
-            };
             // The old code ran the old text of a changed module.
-            let Some(versions) = self.modules.changes.versions(&module, source) else {
+            let Some((file, scans)) = self.scans(&module) else {
                 return false;
             };
-            for version in versions {
-                let Some(scan) = ModuleScan::read(file, &version, self.method) else {
-                    return false;
-                };
+            for scan in scans.iter() {
                 if scan.opaque_load || scan.rebuilds_elements {
                     return false;
                 }
                 queue.extend(
                     scan.loads
-                        .into_iter()
-                        .map(|load| (file.to_path_buf(), load)),
+                        .iter()
+                        .map(|load| (file.to_path_buf(), load.clone())),
                 );
             }
         }
@@ -348,12 +378,7 @@ impl Walk<'_> {
             let Edge::Module(module) = self.graph.resolve(&importer, &specifier) else {
                 return None;
             };
-            let (file, source) = self.graph.module(&module)?;
-            let versions = self.modules.changes.versions(&module, source)?;
-            let scans: Vec<ModuleScan> = versions
-                .iter()
-                .map(|version| ModuleScan::read(file, version, self.method))
-                .collect::<Option<_>>()?;
+            let (file, scans) = self.scans(&module)?;
             let declares =
                 |scan: &ModuleScan| scan.classes.iter().any(|(declared, _)| *declared == name);
             if scans.iter().any(declares) {
@@ -366,7 +391,7 @@ impl Walk<'_> {
                         && !scan.opaque
                         && !scan.opaque_load
                 });
-                let loads = scans.into_iter().flat_map(|scan| scan.loads).collect();
+                let loads = scans.iter().flat_map(|scan| scan.loads.clone()).collect();
                 return plain.then(|| (module, file.to_path_buf(), loads));
             }
             // A changed barrel may have passed on another class.

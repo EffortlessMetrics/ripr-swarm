@@ -224,16 +224,12 @@ impl MockCallFacts {
         else {
             return;
         };
-        let mut seen = Vec::new();
-        for file in test_files {
-            if seen.contains(&file) {
-                continue;
-            }
-            seen.push(file);
-            if let Some(source) = read_file(file) {
-                added.admit_file(file, &source, owner);
-            }
-        }
+        let mut seen = std::collections::HashSet::new();
+        let files = test_files
+            .into_iter()
+            .filter(|file| seen.insert(*file))
+            .filter_map(|file| Some((file, read_file(file)?)));
+        added.admit_files(files, owner);
         self.new_default = Some(added);
     }
 
