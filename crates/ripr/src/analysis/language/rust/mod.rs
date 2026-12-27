@@ -2558,13 +2558,9 @@ fn apply_rust_no_static_path_limit(
 ) {
     if needs_proximity_reach_limit(finding) && needs_witness_beyond_owner_named(finding) {
         apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
-        return;
-    }
-    if needs_proximity_reach_limit(finding) {
+    } else if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
-        return;
-    }
-    if needs_mixed_macro_reach_limit(finding) {
+    } else if needs_mixed_macro_reach_limit(finding) {
         // Direct reach is already known. Search only the unresolved macro
         // route; a lexical helper witness must not broaden this boundary.
         if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
@@ -2573,9 +2569,7 @@ fn apply_rust_no_static_path_limit(
             apply_rust_macro_reach_limit(finding, &owner, &witness);
             unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, &owner);
         }
-        return;
-    }
-    if needs_static_unknown_reach_limit(finding) {
+    } else if needs_static_unknown_reach_limit(finding) {
         // #19011: a `static_unknown` change with no related test, such as a
         // changed `const` read by a branch condition, names the test a
         // name-only call chain reaches its owner from. The class stays.
@@ -2586,63 +2580,80 @@ fn apply_rust_no_static_path_limit(
         {
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         }
+    } else if needs_no_static_path_limit(finding)
+        && let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file)
+    {
+        if let Some(witness) = transitive_reach.transitive_witness(&owner_name) {
+            replace_witnessed_no_path_infection_summary(finding);
+            apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
+            replace_witnessed_no_path_infection_summary(finding);
+            apply_rust_macro_reach_limit(finding, &owner_name, &witness);
+        } else if oracles::apply_unresolved_property_macro_limit(
+            finding,
+            &owner_name,
+            &probe.location.file,
+            property_macro_mentions,
+        ) {
+            replace_witnessed_no_path_infection_summary(finding);
+            // #11544: unresolved macro reach is not a ruled-out path.
+            classifier::withhold_property_macro_no_path_as_unknown(finding);
+        } else if let Some(witness) = transitive_reach.deep_transitive_witness(&owner_name) {
+            // Last: a chain past five hops never displaces a shallower or more
+            // specific witness (#8047).
+            replace_witnessed_no_path_infection_summary(finding);
+            apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        } else if let Some(context) = dependency_edges
+            && let Some(owner) = probe
+                .owner
+                .as_ref()
+                .and_then(|id| index.functions().iter().find(|function| function.id == *id))
+            && let Some(witness) = classify::facade_reach_witness(index, context, owner)
+        {
+            // #9982: after every other witness, so a traced path is never
+            // displaced by this broader structural one.
+            replace_witnessed_no_path_infection_summary(finding);
+            apply_rust_facade_reach_limit(finding, &owner_name, &witness);
+        } else if let Some(harness) = proof_harness::harness_calling_owner(index, &owner_name) {
+            // RIPR-SPEC-0367: last, so any traced test path wins. A proof
+            // harness is not a test; the finding stays `no_static_path` and says
+            // a harness exists that ripr does not evaluate.
+            replace_witnessed_no_path_infection_summary(finding);
+            proof_harness::apply_limit(finding, &owner_name, &harness);
+        } else if let Some(ambiguity) = transitive_reach.trait_dispatch_ambiguity(&owner_name) {
+            // #11719: last, so no traced or structural witness is displaced.
+            replace_witnessed_no_path_infection_summary(finding);
+            apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
+        }
+    }
+    maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+}
+
+/// Whether a changed owner may receive `rust_subprocess_binary_reach_unresolved`
+/// when integration tests spawn the package binary (#21526).
+fn subprocess_owner_file(index: &RustIndex, owner_file: &Path) -> bool {
+    is_binary_source_path(owner_file)
+        || index.member_crates.package_has_invocable_binary(owner_file)
+}
+
+fn maybe_apply_subprocess_binary_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    property_macro_mentions: &oracles::PropertyMacroMentionIndex<'_>,
+) {
+    if finding.static_limit_kind.is_some() {
         return;
     }
-    if !needs_no_static_path_limit(finding) {
+    if !subprocess_owner_file(index, &probe.location.file) {
         return;
     }
-
-    let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file) else {
-        return;
-    };
-
-    if let Some(witness) = transitive_reach.transitive_witness(&owner_name) {
-        replace_witnessed_no_path_infection_summary(finding);
-        apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
-    } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
-        replace_witnessed_no_path_infection_summary(finding);
-        apply_rust_macro_reach_limit(finding, &owner_name, &witness);
-    } else if let Some(limit) = find_subprocess_binary_test(
+    if let Some(limit) = find_subprocess_binary_test(
         index,
         &probe.location.file,
         property_macro_mentions.subprocess_package_filter(&probe.location.file),
     ) {
         limit.record(finding);
-    } else if oracles::apply_unresolved_property_macro_limit(
-        finding,
-        &owner_name,
-        &probe.location.file,
-        property_macro_mentions,
-    ) {
-        replace_witnessed_no_path_infection_summary(finding);
-        // #11544: unresolved macro reach is not a ruled-out path.
-        classifier::withhold_property_macro_no_path_as_unknown(finding);
-    } else if let Some(witness) = transitive_reach.deep_transitive_witness(&owner_name) {
-        // Last: a chain past five hops never displaces a shallower or more
-        // specific witness (#8047).
-        replace_witnessed_no_path_infection_summary(finding);
-        apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
-    } else if let Some(context) = dependency_edges
-        && let Some(owner) = probe
-            .owner
-            .as_ref()
-            .and_then(|id| index.functions().iter().find(|function| function.id == *id))
-        && let Some(witness) = classify::facade_reach_witness(index, context, owner)
-    {
-        // #9982: after every other witness, so a traced path is never
-        // displaced by this broader structural one.
-        replace_witnessed_no_path_infection_summary(finding);
-        apply_rust_facade_reach_limit(finding, &owner_name, &witness);
-    } else if let Some(harness) = proof_harness::harness_calling_owner(index, &owner_name) {
-        // RIPR-SPEC-0367: last, so any traced test path wins. A proof
-        // harness is not a test; the finding stays `no_static_path` and says
-        // a harness exists that ripr does not evaluate.
-        replace_witnessed_no_path_infection_summary(finding);
-        proof_harness::apply_limit(finding, &owner_name, &harness);
-    } else if let Some(ambiguity) = transitive_reach.trait_dispatch_ambiguity(&owner_name) {
-        // #11719: last, so no traced or structural witness is displaced.
-        replace_witnessed_no_path_infection_summary(finding);
-        apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
     }
 }
 
@@ -3040,7 +3051,7 @@ fn find_subprocess_binary_test<'a>(
     owner_file: &Path,
     eligible_package: impl Fn(&Path) -> bool,
 ) -> Option<SubprocessBinaryLimitation<'a>> {
-    if !is_binary_source_path(owner_file) {
+    if !subprocess_owner_file(index, owner_file) {
         return None;
     }
     index
@@ -5500,3 +5511,5 @@ mod handwritten_files_tests;
 mod non_utf8_name_tests;
 #[cfg(test)]
 mod proximity_reach_tests;
+#[cfg(test)]
+mod subprocess_built_program_note_tests;

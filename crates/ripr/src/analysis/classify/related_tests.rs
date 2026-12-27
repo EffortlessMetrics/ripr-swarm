@@ -1769,7 +1769,7 @@ fn find_related_tests_with_candidates<'a>(
                     .contains(owner_name)
             }
         };
-        let calls_owner_by_name = !owner_name.is_empty()
+        let spells_owner_name = !owner_name.is_empty()
             && !property_only_owner_call
             && if receiver_calls_cannot_reach_owner {
                 // The body fallback must preserve the same free-call identity
@@ -1779,6 +1779,23 @@ fn find_related_tests_with_candidates<'a>(
                 test.calls.iter().any(|call| call.name == owner_name)
                     || body_contains_owner_call(&test.body, owner_name)
             };
+        let calls_owner_by_name = spells_owner_name
+            && owner_fn.is_none_or(|owner| {
+                owner_call_relation_reason(
+                    test,
+                    Some(owner),
+                    owner_name,
+                    &indexed_same_name_ids,
+                    index
+                        .files()
+                        .get(&test.file)
+                        .map(|facts| facts.data().source.as_ref()),
+                    index,
+                    false,
+                    workspace_complete,
+                )
+                .establishes_reach(is_established_free_function(owner))
+            });
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
@@ -2115,7 +2132,7 @@ fn find_related_tests_with_candidates<'a>(
         // `reconfigure.rs`).
         let file_path_token_matches = test_path_names_probe_stem(&test.file, &file_name);
         let owner_name_in_test = !owner_name_lc.is_empty()
-            && test_name.contains(&owner_name_lc)
+            && test_name_has_word(&test_name, &owner_name_lc)
             && !owner_is_out_of_reach;
         let token_in_test_name = test_name_words
             .iter()
@@ -5289,7 +5306,7 @@ fn test_name_word_token(token: &str, common_words: &BTreeSet<String>) -> Option<
 /// `format!("_{test_name}_").contains(&format!("_{word}_"))` without the two
 /// allocations per (test, token) pair: some occurrence of `word`, overlapping
 /// ones included, is bounded by `_` or the name's ends on both sides.
-fn test_name_has_word(test_name: &str, word: &str) -> bool {
+pub(in crate::analysis) fn test_name_has_word(test_name: &str, word: &str) -> bool {
     let bytes = test_name.as_bytes();
     let mut from = 0;
     while let Some(found) = test_name.get(from..).and_then(|rest| rest.find(word)) {

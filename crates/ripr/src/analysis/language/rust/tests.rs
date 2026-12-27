@@ -5075,6 +5075,7 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
             paths.iter().map(|p| (p, "")),
         ),
     );
+    index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
     let report = |index: &RustIndex, path: &str| {
         let owner = root.join(path);
         let mentions = super::oracles::PropertyMacroMentionIndex::new(index, &root);
@@ -5100,7 +5101,8 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
     assert_eq!(kind, limit);
     assert_eq!(foreign, local[..local.len() - 1]);
     assert!(is_binary_source_path(Path::new("src/main.rs")));
-    assert_eq!(report(&index, "src/lib.rs").0, None);
+    // #21526: library sources in a binary-building package share the subprocess limit.
+    assert_eq!(report(&index, "src/lib.rs").0, limit);
 
     // The sibling's path sorts before tests/cli.rs. A local witness
     // retains its pointer even in the presence of the earlier foreign test.

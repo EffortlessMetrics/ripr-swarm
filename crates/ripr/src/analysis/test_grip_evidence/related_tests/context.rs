@@ -1420,7 +1420,12 @@ impl<'a> CompactGripContext<'a> {
             .name_module_candidates
             .name_candidates(owner_name_lower, self.tests.len())
             .into_iter()
-            .filter(|&index| self.tests[index].name_lower.contains(owner_name_lower))
+            .filter(|&index| {
+                crate::analysis::classify::test_name_has_word(
+                    &self.tests[index].name_lower,
+                    owner_name_lower,
+                )
+            })
             .collect::<Vec<_>>();
         memo(&self.owner_named_cache).insert(owner_name_lower.to_string(), indices.clone());
         indices

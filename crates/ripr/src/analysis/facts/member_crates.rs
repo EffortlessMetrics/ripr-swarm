@@ -943,6 +943,16 @@ impl MemberCrates {
         self.is_explicit_target_root(crate_root, &["bin"], true)
     }
 
+    /// Whether `file` lies in a package that builds a Cargo binary integration
+    /// tests may invoke through `CARGO_BIN_EXE_*` (#21526 extends
+    /// RIPR-SPEC-0166 beyond `src/main.rs` / `src/bin/**` source roots alone).
+    pub(crate) fn package_has_invocable_binary(&self, file: &Path) -> bool {
+        let Some(package_dir) = self.package_directory(file) else {
+            return false;
+        };
+        self.is_binary_target_root(&package_dir.join("src/main.rs"))
+    }
+
     /// Whether the nearest package manifest in the selected source epoch
     /// names `crate_root` as the `path` of a target in one of the `kinds`
     /// arrays (`bin`, `test`, `bench`, `example`), or, with

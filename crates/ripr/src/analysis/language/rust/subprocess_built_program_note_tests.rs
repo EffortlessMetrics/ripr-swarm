@@ -1,0 +1,393 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
+//! #21526: integration tests that spawn the built binary must surface
+//! `rust_subprocess_binary_reach_unresolved` even when unrelated test names
+//! share a method token or the changed owner is not in `src/main.rs`.
+
+use super::{
+    apply_rust_no_static_path_limit, find_subprocess_binary_test,
+    oracles::PropertyMacroMentionIndex,
+};
+use crate::analysis::classify::{self, find_related_tests};
+use crate::analysis::facts::member_crates::MemberCrates;
+use crate::analysis::facts::{RustIndex, SharedFactSlice, TestFact, build_index};
+use crate::domain::{
+    ActivationEvidence, AnalysisScope, Confidence, DeltaKind, ExposureClass, Finding, OracleKind,
+    OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest, RelatedTestRole, RelationReason,
+    RevealEvidence, RiprEvidence, SourceCurrentness, SourceLocation, StageEvidence, StageState,
+    StaticLimitKind, SymbolId,
+};
+use std::path::{Path, PathBuf};
+
+const SUBPROCESS_EVIDENCE: &str = "An integration test invokes a Cargo-built binary, but ripr cannot yet map that binary back to the changed owner; no subprocess reach or receipt claim is made.";
+
+fn write(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(path, contents).map_err(|err| err.to_string())
+}
+
+fn temp_root(label: &str) -> Result<PathBuf, String> {
+    let stamp = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-subprocess-note-{label}-{stamp}"));
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    Ok(root)
+}
+
+fn wire_workspace(index: &mut RustIndex, root: &Path) {
+    index.member_crates = MemberCrates::new(root);
+}
+
+fn push_integration_test(index: &mut RustIndex, name: &str, body: &str) {
+    index.push_test(TestFact {
+        name: name.to_string(),
+        file: PathBuf::from("tests/integration.rs"),
+        start_line: 1,
+        end_line: body.lines().count(),
+        body: body.into(),
+        calls: SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: SharedFactSlice::empty(),
+        attrs: SharedFactSlice::empty(),
+        nested_fn_names: SharedFactSlice::empty(),
+        let_bindings: SharedFactSlice::empty(),
+        generated: None,
+    });
+}
+
+fn empty_finding_shell(class: ExposureClass, probe: Probe) -> Finding {
+    let stage = |state| StageEvidence::new(state, Confidence::Low, "stage");
+    Finding {
+        analysis_scope: AnalysisScope::Diff,
+        confidence_basis: Vec::new(),
+        id: probe.id.0.clone(),
+        canonical_gap: None,
+        probe,
+        class,
+        ripr: RiprEvidence {
+            reach: stage(StageState::Weak),
+            infect: stage(StageState::Unknown),
+            propagate: stage(StageState::Yes),
+            reveal: RevealEvidence {
+                observe: stage(StageState::No),
+                discriminate: stage(StageState::No),
+            },
+        },
+        confidence: 0.48,
+        evidence: Vec::new(),
+        missing: Vec::new(),
+        flow_sinks: Vec::new(),
+        activation: ActivationEvidence::default(),
+        stop_reasons: Vec::new(),
+        related_tests_matched_total: None,
+        related_tests: Vec::new(),
+        recommended_next_step: None,
+        language: None,
+        language_status: None,
+        owner_kind: None,
+        static_limit_kind: None,
+        changed_sink: None,
+        observed_sink: None,
+        oracle_alignment: None,
+        alignment_reason: None,
+        superseded_alignment_reason: None,
+        source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
+    }
+}
+
+fn probe_at(file: &str, line: usize, owner: Option<SymbolId>) -> Probe {
+    Probe {
+        before_condition: None,
+        id: ProbeId(format!("probe:{file}:{line}")),
+        location: SourceLocation::new(file, line, 1),
+        owner,
+        family: ProbeFamily::ReturnValue,
+        delta: DeltaKind::Value,
+        before: None,
+        after: None,
+        expression: "1".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    }
+}
+
+#[test]
+fn unrelated_owner_named_test_on_proximity_finding_still_gets_subprocess_limit()
+-> Result<(), String> {
+    let root = temp_root("name-token")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root.join("src/main.rs"), "fn main() {}\n")?;
+    write(&root.join("src/metrics.rs"), "pub fn record() { 1 }\n")?;
+    write(&root.join("tests/integration.rs"), "")?;
+
+    let paths = ["src/main.rs", "src/metrics.rs", "tests/integration.rs"].map(PathBuf::from);
+    let mut index = RustIndex::default();
+    index.workspace_authority = Some(
+        crate::analysis::facts::WorkspaceRootAuthority::from_sources(
+            &root,
+            paths.iter().map(|path| (path, "")),
+        ),
+    );
+    wire_workspace(&mut index, &root);
+    push_integration_test(
+        &mut index,
+        "a_case_of_a_shapefile_renders_only_its_record",
+        r#"Command::new(env!("CARGO_BIN_EXE_svc")).output().unwrap();"#,
+    );
+
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    let probe = probe_at(
+        "src/metrics.rs",
+        1,
+        Some(SymbolId("src/metrics.rs::record".to_string())),
+    );
+    let mut finding = empty_finding_shell(ExposureClass::ReachableUnrevealed, probe.clone());
+    finding.related_tests.push(RelatedTest {
+        name: "a_case_of_a_shapefile_renders_only_its_record".to_string(),
+        file: PathBuf::from("tests/unrelated.rs"),
+        line: 1,
+        oracle: None,
+        oracle_kind: OracleKind::Unknown,
+        oracle_strength: OracleStrength::None,
+        relation_reason: Some(RelationReason::OwnerNamedTest),
+        relation_confidence: None,
+        miss: None,
+        role: RelatedTestRole::Contributing,
+        miss_support: None,
+    });
+    let reach = classify::TransitiveReachIndex::new(&index);
+    apply_rust_no_static_path_limit(&mut finding, &probe, &index, &mentions, &reach, None);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::RustSubprocessBinaryReachUnresolved)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == SUBPROCESS_EVIDENCE),
+        "{:?}",
+        finding.evidence
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn changed_const_in_library_source_gets_subprocess_limit_when_binary_spawns() -> Result<(), String>
+{
+    let root = temp_root("const-lib")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/main.rs"),
+        "const X: i32 = 0;\nfn main() {}\n",
+    )?;
+    write(
+        &root.join("src/config.rs"),
+        "pub const ROUTE: &str = \"/_/metrics\";\n",
+    )?;
+    write(&root.join("tests/integration.rs"), "")?;
+
+    let paths = ["src/main.rs", "src/config.rs", "tests/integration.rs"].map(PathBuf::from);
+    let mut index = RustIndex::default();
+    index.workspace_authority = Some(
+        crate::analysis::facts::WorkspaceRootAuthority::from_sources(
+            &root,
+            paths.iter().map(|path| (path, "")),
+        ),
+    );
+    wire_workspace(&mut index, &root);
+    push_integration_test(
+        &mut index,
+        "cli_metrics",
+        r#"Command::new(env!("CARGO_BIN_EXE_svc")).output().unwrap();"#,
+    );
+
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    let probe = probe_at("src/config.rs", 1, None);
+    let mut finding = empty_finding_shell(ExposureClass::StaticUnknown, probe.clone());
+    let reach = classify::TransitiveReachIndex::new(&index);
+    apply_rust_no_static_path_limit(&mut finding, &probe, &index, &mentions, &reach, None);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::RustSubprocessBinaryReachUnresolved)
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn inherent_method_call_on_another_type_does_not_count_as_related() -> Result<(), String> {
+    let root = temp_root("wrong-type-record")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct HttpMetrics;
+impl HttpMetrics {
+    pub fn record(&self) {}
+}
+pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+"#,
+    )?;
+    write(
+        &root.join("src/tui/tests.rs"),
+        r#"use crate::Other;
+#[test]
+fn updates_panel() {
+    let o = Other;
+    o.record();
+}
+"#,
+    )?;
+    let index = build_index(
+        &root,
+        &[
+            PathBuf::from("src/lib.rs"),
+            PathBuf::from("src/tui/tests.rs"),
+        ],
+    )?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("HttpMetrics"))
+        .ok_or("fixture did not index HttpMetrics::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related.iter().all(|(test, _)| test.name != "updates_panel"),
+        "Other::record must not relate HttpMetrics::record: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn direct_same_type_test_call_still_relates() -> Result<(), String> {
+    let root = temp_root("direct-record")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct HttpMetrics;
+impl HttpMetrics {
+    pub fn record(&self) { let _ = 1; }
+}
+#[cfg(test)]
+mod tests {
+    use super::HttpMetrics;
+    #[test]
+    fn pins_record() {
+        let m = HttpMetrics;
+        m.record();
+        assert_eq!(2, 2);
+    }
+}"#,
+    )?;
+    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("HttpMetrics"))
+        .ok_or("fixture did not index record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related.iter().any(|(test, reason)| {
+            test.name == "pins_record" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "{related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn find_subprocess_accepts_library_owner_in_binary_package() -> Result<(), String> {
+    let root = temp_root("lib-owner")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"worker\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root.join("src/main.rs"), "fn main() {}\n")?;
+    let paths = ["src/main.rs", "src/lib.rs", "tests/cli.rs"].map(PathBuf::from);
+    let mut index = RustIndex::default();
+    index.workspace_authority = Some(
+        crate::analysis::facts::WorkspaceRootAuthority::from_sources(
+            &root,
+            paths.iter().map(|path| (path, "")),
+        ),
+    );
+    wire_workspace(&mut index, &root);
+    push_integration_test(
+        &mut index,
+        "cli_receipt",
+        r#"Command::new(env!("CARGO_BIN_EXE_worker")).output().unwrap();"#,
+    );
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    let limit = find_subprocess_binary_test(
+        &index,
+        Path::new("src/lib.rs"),
+        mentions.subprocess_package_filter(Path::new("src/lib.rs")),
+    );
+    assert!(limit.is_some());
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn substring_test_names_no_longer_match_short_owner_names() -> Result<(), String> {
+    let root = temp_root("newest")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root.join("src/lib.rs"), "pub fn new() -> i32 { 0 }\n")?;
+    write(
+        &root.join("tests/names.rs"),
+        "#[test]\nfn scrolling_the_log_stops_short_of_the_newest_line() {\n    assert_eq!(2, 2);\n}\n",
+    )?;
+    let index = build_index(
+        &root,
+        &[PathBuf::from("src/lib.rs"), PathBuf::from("tests/names.rs")],
+    )?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "new")
+        .ok_or("fixture did not index new")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related.is_empty(),
+        "newest in the test name must not relate `new`: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
