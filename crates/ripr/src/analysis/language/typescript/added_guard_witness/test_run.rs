@@ -54,23 +54,30 @@ impl Place {
     /// Whether the assertion is a statement of `statements`, with no way out
     /// of the test before it.
     fn runs_in(&self, statements: &[Statement<'_>], source: &str) -> bool {
-        // Of several statements on the line the last one is read, so that
-        // every statement before it is checked.
-        let Some(at) = statements.iter().rposition(|statement| {
+        // Several statements can share the line; the extractor does not say
+        // which one holds the assertion, so each has to qualify.
+        let may_hold = |statement: &Statement<'_>| {
             let span = statement.span();
             (row(source, span.start)..=row(source, span.end)).contains(&self.row)
                 && span.source_text(source).contains(&self.matcher)
-        }) else {
+        };
+        let Some(last) = statements.iter().rposition(may_hold) else {
             return false;
         };
-        let (before, from) = statements.split_at(at);
-        if before.iter().any(may_leave) {
-            return false;
-        }
-        match from.first() {
-            Some(Statement::ExpressionStatement(statement)) => is_plain_assertion(statement),
-            Some(Statement::BlockStatement(block)) => self.runs_in(&block.body, source),
-            Some(Statement::ForOfStatement(rows)) if self.from_table => match &rows.body {
+        let (before, from) = statements.split_at(last);
+        !before.iter().any(may_leave)
+            && before
+                .iter()
+                .chain(from.first())
+                .filter(|statement| may_hold(statement))
+                .all(|statement| self.runs_as(statement, source))
+    }
+
+    fn runs_as(&self, statement: &Statement<'_>, source: &str) -> bool {
+        match statement {
+            Statement::ExpressionStatement(statement) => is_plain_assertion(statement),
+            Statement::BlockStatement(block) => self.runs_in(&block.body, source),
+            Statement::ForOfStatement(rows) if self.from_table => match &rows.body {
                 Statement::BlockStatement(block) => self.runs_in(&block.body, source),
                 body => self.runs_in(std::slice::from_ref(body), source),
             },

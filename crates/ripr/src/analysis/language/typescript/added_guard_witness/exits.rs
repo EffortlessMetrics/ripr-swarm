@@ -39,6 +39,14 @@ impl Known {
         }
     }
 
+    /// `Object.is`: what `toBe` compares, so `-0` is not `0`.
+    pub(super) fn is_same(&self, other: &Known) -> bool {
+        match (self, other) {
+            (Known::Val(Val::Num(a)), Known::Val(Val::Num(b))) => a.to_bits() == b.to_bits(),
+            (a, b) => a == b,
+        }
+    }
+
     fn is_nullish(&self) -> bool {
         matches!(self, Known::Null | Known::Undefined)
     }
@@ -48,7 +56,7 @@ impl Known {
     pub(super) fn may_equal(&self, other: &Known) -> bool {
         match (self, other) {
             (Known::Val(Val::Num(a)), Known::Val(Val::Num(b))) => {
-                (a - b).abs() == 0.0 || (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+                (a - b).abs() == 0.0 || (a.is_nan() && b.is_nan())
             }
             (Known::Val(Val::Arr(_)), _) | (_, Known::Val(Val::Arr(_))) => true,
             (a, b) => a == b,
@@ -117,6 +125,15 @@ fn plain_function<'b, 'a>(program: &'b Program<'a>, name: &str) -> Option<Plain<
         match statement {
             Statement::FunctionDeclaration(declaration) => function(declaration),
             Statement::VariableDeclaration(declaration) => variables.push(declaration),
+            // `export { other as name }`: the callers get another function.
+            Statement::ExportNamedDeclaration(export)
+                if export.specifiers.iter().any(|specifier| {
+                    specifier.exported.name() == name
+                        && (export.source.is_some() || specifier.local.name() != name)
+                }) =>
+            {
+                return None;
+            }
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
                 Some(Declaration::FunctionDeclaration(declaration)) => function(declaration),
                 Some(Declaration::VariableDeclaration(declaration)) => variables.push(declaration),
@@ -223,9 +240,15 @@ impl<'a> Visit<'a> for Names {
     }
 }
 
-/// One `return` the call can reach; `None` is `return;` or the end of the
-/// body, which give `undefined`.
-type Exit<'b, 'a> = Option<&'b Expression<'a>>;
+/// One way out of the function that the call can reach.
+enum Exit<'b, 'a> {
+    /// `return <expression>`.
+    Gives(&'b Expression<'a>),
+    /// `return;`, or the end of the body.
+    GivesUndefined,
+    /// A `throw`, which gives no value.
+    Throws,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Flow {
@@ -401,7 +424,12 @@ impl<'b, 'a> Reader<'b, 'a> {
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
             };
-            if declaration.kind != VariableDeclarationKind::Const {
+            // A constant declared further down has no value yet.
+            if declaration.kind != VariableDeclarationKind::Const
+                || self
+                    .until
+                    .is_some_and(|until| declaration.span.start >= until)
+            {
                 continue;
             }
             for declarator in &declaration.declarations {
@@ -431,7 +459,8 @@ impl<'b, 'a> Reader<'b, 'a> {
     }
 
     /// Whether the call enters the guard: `guard` is a statement of the body,
-    /// nothing before it can return, and its condition holds.
+    /// nothing before it can return or throw a written error, and its
+    /// condition holds.
     pub(super) fn enters(&self, guard: &IfStatement<'a>) -> bool {
         let mut before = Vec::new();
         for statement in self.statements() {
@@ -452,8 +481,8 @@ impl<'b, 'a> Reader<'b, 'a> {
             return None;
         }
         match exits.as_slice() {
-            [Some(value)] => self.value(value),
-            [None] => Some(Known::Undefined),
+            [Exit::Gives(value)] => self.value(value),
+            [Exit::GivesUndefined] => Some(Known::Undefined),
             _ => None,
         }
     }
@@ -466,13 +495,14 @@ impl<'b, 'a> Reader<'b, 'a> {
             let [Statement::ExpressionStatement(only)] = self.statements() else {
                 return false;
             };
-            exits.push(Some(&only.expression));
+            exits.push(Exit::Gives(&only.expression));
         } else if self.follow_all(self.statements(), skip, &mut exits) == Flow::Continues {
-            exits.push(None);
+            exits.push(Exit::GivesUndefined);
         }
         exits.into_iter().all(|exit| match exit {
-            Some(expression) => self.never_gives(expression, value, 0),
-            None => !Known::Undefined.may_equal(value),
+            Exit::Gives(expression) => self.never_gives(expression, value, 0),
+            Exit::Throws => true,
+            Exit::GivesUndefined => !Known::Undefined.may_equal(value),
         })
     }
 
@@ -503,10 +533,17 @@ impl<'b, 'a> Reader<'b, 'a> {
         }
         match statement {
             Statement::ReturnStatement(ret) => {
-                exits.push(ret.argument.as_ref());
+                exits.push(
+                    ret.argument
+                        .as_ref()
+                        .map_or(Exit::GivesUndefined, Exit::Gives),
+                );
                 Flow::Ended
             }
-            Statement::ThrowStatement(_) => Flow::Ended,
+            Statement::ThrowStatement(_) => {
+                exits.push(Exit::Throws);
+                Flow::Ended
+            }
             Statement::BlockStatement(block) => self.follow_all(&block.body, skip, exits),
             Statement::IfStatement(branch) => {
                 let otherwise = |exits: &mut Vec<Exit<'b, 'a>>| {

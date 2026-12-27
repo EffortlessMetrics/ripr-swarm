@@ -29,8 +29,6 @@ use test_run::Place;
 
 mod exits;
 mod test_run;
-#[cfg(test)]
-mod tests;
 
 /// The changed file before and after the diff.
 #[derive(Debug)]
@@ -94,6 +92,8 @@ pub(super) fn ts_added_guard_observer_index(
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
         || replaces_string_methods(&module.new_source)
+        // A new function has no old version to compare with.
+        || !module.old_source.contains(&owner.name)
     {
         return None;
     }
@@ -141,7 +141,7 @@ pub(super) fn ts_added_guard_observer_index(
 /// Whether the source replaces a built-in method (`String.prototype.trim =`),
 /// so that the reader's own reading of it would be wrong.
 fn replaces_string_methods(source: &str) -> bool {
-    source.contains(".prototype") || source.contains("setPrototypeOf")
+    source.contains("String.prototype")
 }
 
 fn holds_only_with_guard(
@@ -179,7 +179,10 @@ fn holds_only_with_guard(
     };
     // `s = s.trim()` after the guard does not change what the guard reads.
     read(new, Some(guard.span.end)).is_some_and(|entry| {
-        entry.enters(guard) && entry.sole_value(&guard.consequent) == Some(expected.clone())
+        entry.enters(guard)
+            && entry
+                .sole_value(&guard.consequent)
+                .is_some_and(|value| value.is_same(&expected))
     }) && before.never_returns(&expected, None)
         && after.never_returns(&expected, Some(guard.span.start))
 }

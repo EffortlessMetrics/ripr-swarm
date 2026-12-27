@@ -75,6 +75,7 @@ Linked issues:
 
 - #17417 (an added input-conditional alternative needs a tested input that
   activates it)
+- #12459 (an exact test of an added string guard stays weak)
 
 Linked PRs:
 
@@ -3301,6 +3302,34 @@ the evaluator folds), or an expression the evaluator cannot read on the
 asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
 versions, stay `weakly_exposed`.
 
+**An exact assertion credits a guard the change adds when nothing else can
+give the asserted value (#12459).** `if (input.startsWith("data:")) { return
+input; }` compares nothing at a boundary, so the RIPR-SPEC-0027 witness cannot
+read it, and the finding stayed weak after a correct test was added. The
+finding is witnessed when, for one strict exact assertion (`toBe`, `toEqual`
+or `toStrictEqual`, not negated) on the whole result of an owner call:
+
+- the added `if` has no `else` and is a statement of the owner's body, nothing
+  before it can return or throw, and its condition holds for the literal
+  arguments;
+- its block returns exactly the asserted literal;
+- no exit of the function before the change can give that literal;
+- no other exit of the changed function can give it either, so the assertion
+  would not hold with the guard deleted;
+- the assertion runs whenever its test runs: not under a condition, after a
+  possible early return, or inside a `try`.
+
+An exit is ruled out by its exact value, by a literal beginning or end that the
+asserted string does not have, or by its type. For `return protocol + input`
+called with `("data:x", "https://")`, every result begins with `https://`, so
+`"data:x"` cannot come from it. With an empty protocol it can, and the finding
+stays `weakly_exposed`. The end of a body that can be reached gives
+`undefined`. One exit that cannot be ruled out grants nothing. The owner must be
+a synchronous, non-generator function or arrow function, declared once and
+exported under its own name. A parameter that is written or shadowed where an
+exit reads it is unknown, and a module that names `String.prototype` is not
+read. A guard with a parsed comparison (`length > 5`) keeps the boundary rules.
+
 **Rule 19. A same-file assertion helper called with literals is its asserts
 (2026-10-22, #9636).** Extends decision 19(b) for literal-argument call-site
 rewrites of helpers that decision 19's pass leaves untouched (multi-statement
@@ -6312,6 +6341,16 @@ keys); do not take the next number.
   concatenated and template loads as withheld, beside unrelated package and
   literal-load controls that stay `exposed`.
 
+- #12459 (added guard):
+  `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 18
+  credited guards and 34 withheld ones, one owner and one test each. The
+  withheld rows are tests that pass on both versions, fail on both, would pass
+  with the guard deleted, or state no exact value;
+  `fixtures/typescript_added_string_guard_pinned` and
+  `fixtures/typescript_added_string_guard_same_old_result` pin the rendered
+  credited and withheld findings, both in the evidence-promotion-honesty
+  corpus.
+
 - #17417 (added input-conditional alternative):
   `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
   pins the reader (appended, leading and middle elements, literal regex,
@@ -6527,6 +6566,11 @@ keys); do not take the next number.
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
+- #12459: `crates/ripr/src/analysis/language/typescript/added_guard_witness.rs`
+  finds the assertion that holds only because of an added guard
+  (`ts_added_guard_observer_index`), over both versions of the changed file;
+  `added_guard_witness/exits.rs` reads what each exit can give and
+  `added_guard_witness/test_run.rs` whether the assertion always runs.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness
   (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
