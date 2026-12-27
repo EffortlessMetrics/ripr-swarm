@@ -715,44 +715,86 @@ pub(crate) fn ts_dropped_disjunct_argument_state_observer_index(
     None
 }
 
-fn owner_param_defaults_false(
+fn owner_signature_source(
     owner: &TypeScriptOwner,
-    param: &str,
     workspace_root: Option<&Path>,
-) -> bool {
-    let source = owner.source_text.clone().or_else(|| {
+) -> Option<String> {
+    owner.source_text.clone().or_else(|| {
         super::classifier::owner_source_lines(owner, workspace_root)?
             .into_iter()
             .next()
-    });
-    let Some(source) = source else {
-        return false;
-    };
-    let masked = ts_mask_literals_and_comments(&source);
-    let Some(open) = masked.find('(') else {
-        return false;
-    };
-    let mut depth = 1usize;
-    let mut close = None;
-    for (at, ch) in masked[open..].char_indices().skip(1) {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
+    })
+}
+
+fn owner_parameter_parts(owner_source: &str, params: &[String]) -> Option<Vec<String>> {
+    let masked = ts_mask_literals_and_comments(owner_source);
+    let open = masked.find('(')?;
+    let mut depth = 0usize;
+    let mut end = None;
+    for (at, c) in masked[open..].char_indices() {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => {
                 depth -= 1;
                 if depth == 0 {
-                    close = Some(open + at);
+                    end = Some(open + at);
                     break;
                 }
             }
             _ => {}
         }
     }
-    let Some(close) = close else {
+    let end = end?;
+    let list = &masked[open + 1..end];
+    let (mut depth, mut start) = (0usize, 0usize);
+    let mut parts = Vec::new();
+    for (at, c) in list.char_indices() {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(list[start..at].trim().to_string());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if !list[start..].trim().is_empty() {
+        parts.push(list[start..].trim().to_string());
+    }
+    (parts.len() == params.len()).then_some(parts)
+}
+
+fn parameter_part_default_is_false(part: &str) -> bool {
+    part.match_indices('=').find(|(at, _)| {
+        let after = &part[*at + 1..];
+        !after.starts_with(['>', '=']) && !part[..*at].ends_with(['=', '!'])
+    })
+    .is_some_and(|(at, _)| part[at + 1..].trim() == "false")
+}
+
+fn owner_param_defaults_false(
+    owner: &TypeScriptOwner,
+    param: &str,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(source) = owner_signature_source(owner, workspace_root) else {
         return false;
     };
-    let list = &source.as_str()[open + 1..close];
-    list.split(',')
-        .any(|part| part.trim().starts_with(param) && part.contains("= false"))
+    let Some(parts) = owner_parameter_parts(&source, &owner.params) else {
+        return false;
+    };
+    let Some(index) = owner.params.iter().position(|name| name == param) else {
+        return false;
+    };
+    let Some(part) = parts.get(index) else {
+        return false;
+    };
+    let ident: String = part
+        .chars()
+        .take_while(|ch| crate::analysis::is_name_letter(*ch) || matches!(ch, '_' | '$'))
+        .collect();
+    ident == param && parameter_part_default_is_false(part)
 }
 
 fn object_is_frozen_member(observed: Option<&str>) -> Option<(&str, &str)> {
@@ -768,6 +810,43 @@ fn object_is_frozen_member(observed: Option<&str>) -> Option<(&str, &str)> {
     (!root.is_empty() && !field.is_empty()).then_some((root, field))
 }
 
+fn owner_bare_call_opens_at(body: &str, at: usize, owner: &str) -> bool {
+    use oxc_syntax::identifier::is_identifier_part;
+    let Some(suffix) = body.get(at..) else {
+        return false;
+    };
+    if !suffix.starts_with(owner) {
+        return false;
+    }
+    if !suffix[owner.len()..].trim_start().starts_with('(') {
+        return false;
+    }
+    let before = body.get(..at).unwrap_or_default();
+    if before
+        .chars()
+        .next_back()
+        .is_some_and(is_identifier_part)
+    {
+        return false;
+    }
+    !before.trim_end().ends_with('.')
+}
+
+fn assertion_root_reaches_call(
+    body: &str,
+    at: usize,
+    arguments: &[String],
+    argument_root: &str,
+) -> bool {
+    if arguments.iter().any(|argument| argument.trim() == argument_root) {
+        return true;
+    }
+    let before = body.get(..at).unwrap_or_default().trim_end();
+    before.ends_with(&format!("const {argument_root} ="))
+        || before.ends_with(&format!("let {argument_root} ="))
+        || before.ends_with(&format!("{argument_root} ="))
+}
+
 fn test_calls_owner_with_param_false(
     body: &str,
     owner: &str,
@@ -776,11 +855,12 @@ fn test_calls_owner_with_param_false(
     argument_root: &str,
 ) -> bool {
     let masked = ts_mask_literals_and_comments(body);
-    for (at, _) in masked.match_indices(&format!("{owner}(")) {
-        let rest = body[at + owner.len()..].trim_start();
-        if !rest.starts_with('(') {
+    let needle = format!("{owner}(");
+    for (at, _) in masked.match_indices(&needle) {
+        if !owner_bare_call_opens_at(body, at, owner) {
             continue;
         }
+        let rest = body[at + owner.len()..].trim_start();
         let Some(arguments) = super::classifier::balanced_call_arguments(&rest[1..]) else {
             continue;
         };
@@ -789,11 +869,9 @@ fn test_calls_owner_with_param_false(
             None => default_false,
             Some(argument) => argument.trim() == "false",
         };
-        let passes_object = arguments.iter().any(|argument| {
-            argument.trim().starts_with('{') || argument.trim() == argument_root
-        }) || body.contains(&format!("const {argument_root}"))
-            || body.contains(&format!("let {argument_root}"));
-        if param_false && passes_object {
+        if param_false
+            && assertion_root_reaches_call(body, at, &arguments, argument_root)
+        {
             return true;
         }
     }

@@ -461,5 +461,18 @@ test('only deep', () => {
             still_weak.class
         ));
     }
+    let mistargeted = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('unrelated root', () => {
+  const x = { a: { b: 1 } };
+  const other = { a: { b: 1 } };
+  freeze(other);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let no_credit = owner_finding("freeze-mistarget", owner, old, "freeze", mistargeted)?;
+    if no_credit.class == "exposed" {
+        return Err("freeze-mistarget: must not credit isFrozen on an argument not passed to freeze".to_string());
+    }
     Ok(())
 }
