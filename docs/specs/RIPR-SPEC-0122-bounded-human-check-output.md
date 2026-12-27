@@ -982,7 +982,8 @@ literal, a file-root constant or each other are tried at the new limit, the
 old limit, up to two steps from each, then next to the function's other integer
 literals, inside the parameter type's range. A length in characters and one in
 bytes are not compared with each other. No argument is copied from an existing
-test. The new limit keeps the text described above. Otherwise:
+test, and the receiver is left open when the comparison is one part of a longer
+condition. The new limit keeps the text described above. Otherwise:
 
 - the `expected` label reads "with the old `C` it returns `N`", or "without
   this condition it returns `N`", instead of naming the neighbor operator;
@@ -1005,7 +1006,7 @@ test. The new limit keeps the text described above. Otherwise:
 
 Without `--was`, a predicate-boundary stub's `warnings` (and human output) say
 that its inputs sit on the new boundary and how to name the old condition. A
-`--was` that leaves the stub unchanged is disclosed the same way. So is one
+`--was` that leaves the inputs unchanged is disclosed the same way. So is one
 compared with a single part of a longer `&&`/`||` condition, and a `true` or
 `false` for a whole one, since another part may be what changed.
 

@@ -735,7 +735,7 @@ old condition and the selected one agree for every value) or `same_old_output` (
 returns the same value either way for every input tried). When the selected
 condition is one part of a longer condition, `warnings` names it, because
 another part may be what changed; so do `true` or `false` given for a whole
-`&&`/`||` condition, and a `--was` that leaves the stub unchanged. Without `--was`, a
+`&&`/`||` condition, and a `--was` that leaves the inputs unchanged. Without `--was`, a
 predicate-boundary document's `warnings` says that its `derived_inputs` sit on
 the new condition's boundary, which may not separate the two versions.
 
