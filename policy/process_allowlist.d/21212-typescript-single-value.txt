@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_single_value_check.rs|Command::new|1|typescript-preview|#21212: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove that checks that accept one value only read as exact and looser checks stay weakly_exposed; no shell, network, or user-repository mutation.

@@ -8259,6 +8259,12 @@ pub(super) fn single_local_initializer(
     declarations.into_iter().next()
 }
 
+/// The text of [`single_local_initializer`]. The caller judges whether the
+/// local is written or handed on afterwards.
+pub(super) fn ts_single_initializer(test: &TypeScriptTest, ident: &str) -> Option<String> {
+    single_local_initializer(test, ident).map(|declaration| declaration.initializer)
+}
+
 /// Crude comment guard for declaration scans: `true` when the byte offset's
 /// line is preceded on the same line by a `//` marker, or the line continues
 /// a block comment (`* ...`), so commented-out declarations never resolve.
@@ -12790,9 +12796,18 @@ fn classify_resolved_owner_once(
             owner,
             related_candidates,
         )
+        .with_unseen_write(old_line_text, line_text, owner)
     } else {
         super::push_argument_guard::PushArgumentFacts::default()
-    };
+    }
+    .with_single_value(
+        &probe_shape.family,
+        line,
+        old_line_text,
+        line_text,
+        owner,
+        workspace_root,
+    );
     let push_raw_eligible =
         ts_push_raw_eligible(related_candidates, &push_facts, &probe_shape.family);
     let (strongest_strength, strongest_kind) = strongest_family_matching_oracle(
@@ -13635,7 +13650,7 @@ fn classify_resolved_owner_once(
                     owner.name
                 )
             } else if push_raw_eligible {
-                "The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element.".to_string()
+                push_facts.wording(related_candidates).missing.to_string()
             } else {
                 weak_oracle_missing_summary(
                     &owner.name,
@@ -14602,8 +14617,7 @@ fn classify_resolved_owner_once(
     };
     let observe_summary = if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank()
     {
-        "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
-            .to_string()
+        push_facts.wording(related_candidates).observed.to_string()
     } else if message_payload_unconfirmed && error_payload_callback_mismatch {
         // #19535 names the callback as the gap. Its payload may well tell
         // the two messages apart, so do not say that it cannot.
@@ -14752,7 +14766,10 @@ fn classify_resolved_owner_once(
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
     } else if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() {
-        "TypeScript preview: this evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element.".to_string()
+        push_facts
+            .wording(related_candidates)
+            .discriminated
+            .to_string()
     } else if let Some(discriminator) = missing_discriminators.first() {
         format!(
             "TypeScript preview adapter found no strong discriminator; missing proof: `{}`.",
@@ -14908,7 +14925,7 @@ fn classify_resolved_owner_once(
             "Check the thrown or rejected message with an assertion that matches only one of the old and new messages.".to_string()
         }
         _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
-            "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.".to_string()
+            push_facts.wording(related_candidates).next_step.to_string()
         }
         // Owner-call evidence with a named missing discriminator takes
         // precedence over the relation note: the oracle classification is
