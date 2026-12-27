@@ -11,10 +11,12 @@ const SPREAD: &str = "const rows = [{ name: \"n\", input: [\"a\"], out: \"in\" }
 const IMPORTED: &str = "test(\"imported\", () => {\n  expect(f(rows.a)).toBe(rows.b);\n});\n";
 const LITERAL: &str = "test(\"literal\", () => {\n  expect(f(\"a\", \"..\")).toBe(\"in\");\n});\n";
 
-fn run(label: &str, signature: &str, tests: &str) -> Result<Finding, String> {
+const COUNTED: &str = "let depth = 0; for (const p of parts) { depth += p === \"..\" ? -1 : 1; }";
+
+fn run(label: &str, signature: &str, body: &str, tests: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     let source = format!(
-        "{signature} {{\n  let depth = 0; for (const p of parts) {{ depth += p === \"..\" ? -1 : 1; }}\n{NEW}\n    return \"in\";\n  }}\n  return \"out\";\n}}\n"
+        "{signature} {{\n  {body}\n{NEW}\n    return \"in\";\n  }}\n  return \"out\";\n}}\n"
     );
     ts_write_file(&root.join("src/f.ts"), &source)?;
     ts_write_file(&root.join("test/f.test.ts"), &format!("{HEAD}{tests}"))?;
@@ -76,7 +78,7 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
         (
             "two-literals",
             format!("{LITERAL}{SPREAD}{LITERAL}"),
-            Some("2 at test/f.test.ts:12"),
+            Some("2 at test/f.test.ts:12, test/f.test.ts:4"),
         ),
         ("spread-only", SPREAD.to_string(), None),
         ("imported-only", IMPORTED.to_string(), None),
@@ -95,7 +97,7 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
             None,
         ),
     ] {
-        let finding = run(&format!("local-check-{label}"), rest, &tests)?;
+        let finding = run(&format!("local-check-{label}"), rest, COUNTED, &tests)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
         assert_eq!(
             checks(&finding),
@@ -122,11 +124,20 @@ fn a_boundary_on_a_parameter_still_names_the_spread_test() -> Result<(), String>
     let finding = run(
         "local-check-parameter",
         "export function f(parts: string[], depth: number): string",
+        "void parts;",
         &format!(
             "{SPREAD}{}",
             LITERAL.replace("f(\"a\", \"..\")", "f([], 7)")
         ),
     )?;
     assert_eq!(checks(&finding), None);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("with spread arguments")),
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }

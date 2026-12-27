@@ -18,9 +18,10 @@ Analyze the change in `diff.patch` with the TypeScript adapter.
 
 ## Then
 
-The finding is `weakly_exposed`. The safe next action names the second test
-(`test/join.test.ts:18`), says that `side` sets `depth` itself, and asks to run
-that test on both versions before adding one. No repair packet is ready.
+The finding is `weakly_exposed`. The safe next action lists the second test
+(`test/join.test.ts:17`), says that `side` sets `depth` itself, and asks to run
+the related tests on both versions before adding one. No repair packet is
+ready.
 
 ## Must Not
 

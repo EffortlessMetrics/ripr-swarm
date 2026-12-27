@@ -134,16 +134,26 @@ fn a_written_out_argument_holds_no_name_and_no_spread() {
 }
 
 #[test]
-fn the_last_readable_check_is_the_one_named() {
-    let sites = [
-        "test/a.test.ts:4".to_string(),
-        "test/a.test.ts:9".to_string(),
-    ];
-    assert_eq!(readable_checks_line(&[]), None);
-    assert_eq!(
-        readable_checks_line(&sites).as_deref(),
-        Some("typescript_boundary_local_checks: 2 at test/a.test.ts:9")
-    );
+fn the_readable_checks_are_counted_and_the_last_three_given() {
+    let sites: Vec<String> = (1..=5)
+        .map(|line| format!("test/a.test.ts:{line}"))
+        .collect();
+    for (count, expected) in [
+        (0, None),
+        (1, Some("1 at test/a.test.ts:1")),
+        (2, Some("2 at test/a.test.ts:2, test/a.test.ts:1")),
+        (
+            5,
+            Some("5 at test/a.test.ts:5, test/a.test.ts:4, test/a.test.ts:3"),
+        ),
+    ] {
+        assert_eq!(
+            readable_checks_line(&sites[..count])
+                .as_deref()
+                .and_then(|line| line.strip_prefix("typescript_boundary_local_checks: ")),
+            expected
+        );
+    }
 }
 
 #[test]

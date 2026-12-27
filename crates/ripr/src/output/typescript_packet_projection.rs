@@ -2080,26 +2080,33 @@ fn has_moved_assertion_selection(finding: &Finding) -> bool {
 }
 
 /// Plain-words account of a boundary on a local the owner computes when an
-/// exact check with a written-out input exists (#22023). That check is what a
-/// reader should look at, so it is named before any test ripr could not read.
+/// exact check with a written-out input exists (#22023). Any related test may
+/// cover the change, so the text speaks of all of them and lists the readable
+/// ones instead of singling out one that ripr could not read.
 pub(crate) fn typescript_local_boundary_blocker(finding: &Finding) -> Option<String> {
     let local = evidence_value(finding, "typescript_boundary_local: ")?;
     let owner = evidence_value(finding, "owner: ")?;
-    let (count, site) =
+    let (count, sites) =
         evidence_value(finding, "typescript_boundary_local_checks: ")?.split_once(" at ")?;
-    let (tests, inputs) = match count.parse::<usize>().ok()?.checked_sub(1)? {
-        0 => (format!("the exact check at `{site}` covers"), "its input"),
-        1 => (
-            format!("the exact check at `{site}`, or one other like it, covers"),
-            "their inputs",
+    let count = count.parse::<usize>().ok()?;
+    let mut named: Vec<String> = sites
+        .split(", ")
+        .map(|site| format!("`{}`", site.trim()))
+        .collect();
+    let more = count.checked_sub(named.len())?;
+    if more > 0 {
+        named.push(format!("{more} more"));
+    }
+    let checks = match named.as_slice() {
+        [only] => format!("the exact check it can read is at {only}"),
+        [first @ .., last] => format!(
+            "the exact checks it can read are at {} and {last}",
+            first.join(", ")
         ),
-        others => (
-            format!("the exact check at `{site}`, or one of {others} others like it, covers"),
-            "their inputs",
-        ),
+        [] => return None,
     };
     Some(format!(
-        "ripr cannot tell whether {tests} this change: `{owner}` sets `{local}` itself, and ripr does not follow {inputs} to that value"
+        "ripr cannot tell whether an existing test covers this change: `{owner}` sets `{local}` itself, and ripr does not follow a test's input to that value; {checks}"
     ))
 }
 

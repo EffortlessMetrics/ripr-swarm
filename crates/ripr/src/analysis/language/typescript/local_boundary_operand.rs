@@ -103,13 +103,26 @@ pub(crate) fn spells_its_value(argument: &str) -> bool {
     true
 }
 
-/// The fact that names the last of the readable checks `sites`, and how many
-/// there are: a follow-up test is usually the last one.
+/// How many readable checks the fact spells out.
+const NAMED_CHECKS: usize = 3;
+
+/// The fact that counts the readable checks `sites` and gives the last few,
+/// newest first: a follow-up test is usually the last one, but any of them may
+/// be the one that notices the change.
 pub(crate) fn readable_checks_line(sites: &[String]) -> Option<String> {
-    let last = sites.last()?;
+    if sites.is_empty() {
+        return None;
+    }
+    let named: Vec<&str> = sites
+        .iter()
+        .rev()
+        .take(NAMED_CHECKS)
+        .map(String::as_str)
+        .collect();
     Some(format!(
-        "typescript_boundary_local_checks: {} at {last}",
-        sites.len()
+        "typescript_boundary_local_checks: {} at {}",
+        sites.len(),
+        named.join(", ")
     ))
 }
 

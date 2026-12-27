@@ -2334,22 +2334,19 @@ fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
     };
     for (checks, expected) in [
         (
-            Some("1 at test/a.test.ts:9"),
-            "the exact check at `test/a.test.ts:9` covers",
+            Some("1 at a.ts:9"),
+            "; the exact check it can read is at `a.ts:9`",
         ),
         (
-            Some("2 at test/a.test.ts:9"),
-            "`test/a.test.ts:9`, or one other like it, covers",
+            Some("2 at a.ts:9, a.ts:4"),
+            "; the exact checks it can read are at `a.ts:9` and `a.ts:4`",
         ),
         (
-            Some("4 at test/a.test.ts:9"),
-            "`test/a.test.ts:9`, or one of 3 others like it, covers",
+            Some("5 at a.ts:9, a.ts:4, a.ts:2"),
+            "; the exact checks it can read are at `a.ts:9`, `a.ts:4`, `a.ts:2` and 2 more",
         ),
         (None, "the test at `test/a.test.ts:4` covers"),
-        (
-            Some("0 at test/a.test.ts:9"),
-            "the test at `test/a.test.ts:4` covers",
-        ),
+        (Some("0 at a.ts:9"), "the test at `test/a.test.ts:4` covers"),
         (Some("unread"), "the test at `test/a.test.ts:4` covers"),
     ] {
         let text = blocker(checks).unwrap_or_default();

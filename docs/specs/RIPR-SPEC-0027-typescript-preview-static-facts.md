@@ -834,15 +834,16 @@ boundary without changing the guards (#4104 E):
   `at > 0`) names the local the same way, without a boundary. A
   `const` that renames a parameter or holds a number, an owner whose
   signature cannot be read and a `typeof` test keep the boundary text. An
-  owner with a rest, default or destructured parameter is read from its
-  signature text (#22023), so its computed local is named too and offers no
-  repair packet.
-  When a related exact assertion spells both the arguments of its owner call
-  and its expected value, the finding lists
-  `typescript_boundary_local_checks: <count> at <file>:<line>` (#22023) with
-  the last such assertion, and the safe next action names that assertion
-  before any test whose input or expected value ripr cannot read (a spread, a
-  variable). It asks to run that test on both versions before adding one. A
+  owner with a rest, optional, default or destructured parameter is read from
+  its signature text (#22023), so its computed local is named too and offers
+  no repair packet.
+  When related exact assertions spell both the arguments of their owner call
+  and their expected value, the finding lists
+  `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
+  with the last three of them, newest first. The safe next action then speaks
+  of the related tests as a whole and lists these, instead of singling out a
+  test whose input or expected value ripr cannot read (a spread, a variable).
+  It asks to run the related tests on both versions before adding one. A
   boundary on a parameter keeps the unreadable test, which may be the one
   that passes the boundary value.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
