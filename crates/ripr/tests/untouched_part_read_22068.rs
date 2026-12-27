@@ -1,9 +1,8 @@
 //! Public-API controls for an assertion that reads a part of the returned value
 //! the change does not feed (RIPR-SPEC-0094, #22068).
 //!
-//! Each row was run with `cargo test` on the old and the new code: a row that
-//! passes on both reads below `exposed`, a row that fails on the old code keeps
-//! it.
+//! A row that reads below `exposed` has a test that passes on the old and the
+//! new code. A row that keeps `exposed` has one that fails on the old code.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -23,9 +22,16 @@ impl TempRepo {
         ));
         let manifest =
             "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
-        for (name, text) in [("Cargo.toml", manifest), ("diff.patch", diff)]
-            .iter()
-            .chain(files)
+        for (name, text) in [
+            ("Cargo.toml", manifest),
+            ("diff.patch", diff),
+            (
+                "README.md",
+                "```\nassert_eq!(demo::Shape::new(5, 2).grown().width, 10);\n```\n",
+            ),
+        ]
+        .iter()
+        .chain(files)
         {
             let path = root.join(name);
             let folder = path.parent().ok_or("premise: a parent folder")?;
@@ -254,6 +260,14 @@ fn a_read_of_the_changed_part_keeps_the_credit() -> Result<(), String> {
                 shape(CONSTRUCTOR),
                 "assert_eq!(Shape::new(5, 2).grown().area(), 20);",
             ),
+            // The closure of the setter binds the name of its parameter again.
+            (
+                shape("Shape::new(self.width, 0).with_height(Some(self.width * 2))").replace(
+                    "height: i64) -> Self {\n        self.height = height;",
+                    "height: Option<i64>) -> Self {\n        self.height = height.map(|height| height + 1).unwrap_or(0);",
+                ),
+                "assert_eq!(Shape::new(5, 2).grown().height, 11);",
+            ),
             // One assertion compares both parts.
             (
                 shape(CONSTRUCTOR),
@@ -412,7 +426,7 @@ fn a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit() -> Result<(),
             ),
             (
                 format!(
-                    "{plain}\n#[allow(dead_code)] #[doc = \"`Shape::grown` doubles\"]\npub struct Guide;\n"
+                    "{plain}\n#[derive(Debug)] #[doc = \"```\\nassert_eq!(demo::Shape::new(5, 2).grown().width, 10);\\n```\"]\npub struct Guide;\n"
                 ),
                 blind,
             ),
@@ -485,6 +499,14 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
             (
                 shape(CONSTRUCTOR),
                 "assert_eq!(Shape::new(i64::MAX / 2, 2).grown().height, 2);",
+            ),
+            // The same through a function the test names.
+            (
+                format!(
+                    "{}\npub fn widest() -> Shape {{\n    Shape::new(0x3000_0000_0000_0000, 2)\n}}\n",
+                    shape(CONSTRUCTOR)
+                ),
+                "assert_eq!(widest().grown().height, 2);",
             ),
             // `3 - 4` of an unsigned type.
             (

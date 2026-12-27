@@ -838,19 +838,21 @@ reason the owner must be a free function or an inherent method that nothing but
 the bodies of the related tests names, plain one-line `use` items aside. A
 mention in other code, in a comment or in a string (a doc example, a serde
 `default = ".."`) could let a test run it unseen, and so could a README taken in
-by `include_str!`, an `include!` or a module whose file is not read. No
-workspace type may implement `Drop`, and the built type must be declared exactly
-once in the workspace. Changed text that may panic or write (an index, a
-division, a shift, a subtraction, an operator or method the workspace defines,
-any call that is not a plain standard method) keeps it too, because a test of
-any part sees that. An addition or a multiplication may overflow, so it keeps
-the reading where the file of the function or of the type works with 8- or
-16-bit integers or with `Duration`, `Instant` or `SystemTime`, and where a related test names a constant or writes a number of
-five digits or more. A constructor with statements, a
-macro and a trait getter also keep the earlier reading. Known limits: a type
-whose own `PartialEq` leaves the changed field out still reads `exposed`; code
-that ripr does not index, such as a Git-ignored test file, is not seen; and an
-overflow that smaller inputs reach is not expected. Proof:
+by `include_str!`, an `include!` or a module whose file is not read. The workspace
+may not mention `Drop` or `Deref`, the built type must be declared exactly once,
+and the changed line must be the only one of the owner that the diff changes.
+The changed text must be known neither to panic nor to write: names, fields,
+literals, sums, products, comparisons, `Some(..)` or another constructor around
+such a value, and a few methods of standard types (`len`, `saturating_add`).
+Anything else keeps the earlier reading, because a test of any part sees a
+panic. A sum or product may overflow, so it also needs a workspace that names no
+8- or 16-bit integer, no time type and no `Add`, `Mul` or bit operator trait,
+and related tests that, with the functions they name, write only numbers of at
+most four digits: no constant, longer or hexadecimal number, shift or power. A
+constructor with statements, a macro and a trait getter also keep the earlier
+reading. Known limits: a type whose own `PartialEq` leaves the changed field out
+still reads `exposed`, and code that ripr does not index, such as a Git-ignored
+test file, is not seen. Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
 `a_result_the_test_carries_elsewhere_keeps_the_credit`,

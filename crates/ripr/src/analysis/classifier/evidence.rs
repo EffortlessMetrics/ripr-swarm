@@ -2314,9 +2314,13 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
-        let returned_parts = context.owner_fn.and_then(|owner| {
-            crate::analysis::classify::ReturnedParts::read(context.probe, owner, context.index)
-        });
+        // Another changed line of the owner may be the one a test notices.
+        let returned_parts = context
+            .owner_fn
+            .filter(|_| context.owner_sole_change.is_some())
+            .and_then(|owner| {
+                crate::analysis::classify::ReturnedParts::read(context.probe, owner, context.index)
+            });
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(

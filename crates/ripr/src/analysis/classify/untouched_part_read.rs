@@ -16,7 +16,8 @@
 //! one that notices the change. Nothing but those tests may name the owner, not
 //! even a comment or a string, and it may not be a trait's method: another
 //! function, impl, table, alias or attribute would let a test run it unseen.
-//! No workspace type may act when dropped. The changed text must be plain
+//! No workspace type may act when dropped or stand for another one
+//! (`Deref`), and the changed line must be the owner's only one. The changed text must be plain
 //! ([`is_plain`]): code that may panic or write shows in more than its own
 //! part. Anything this module cannot read keeps the previous answer.
 //! It narrows credit and never adds any.
@@ -45,35 +46,24 @@ const SAME_VALUE_METHODS: [&str; 7] = [
     "as_deref", "as_mut", "as_ref", "clone", "expect", "to_owned", "unwrap",
 ];
 
-/// Methods of standard types that neither panic nor write. `into` and
-/// `to_string` run a workspace `from` or `fmt` where one exists.
-const PLAIN_METHODS: [&str; 25] = [
-    "abs",
+/// Methods of standard types that neither panic, write nor run code of their
+/// operand's type.
+const PLAIN_METHODS: [&str; 11] = [
     "abs_diff",
-    "as_bytes",
-    "as_deref",
-    "as_ref",
-    "as_slice",
-    "as_str",
-    "clone",
-    "copied",
-    "into",
     "is_empty",
     "is_none",
     "is_some",
     "len",
-    "max",
-    "min",
     "saturating_add",
     "saturating_mul",
     "saturating_sub",
-    "to_owned",
-    "to_string",
-    "unwrap_or",
     "wrapping_add",
     "wrapping_mul",
     "wrapping_sub",
 ];
+
+/// Functions read to see how large the numbers of a test may be.
+const MAX_WALKED_FUNCTIONS: usize = 64;
 
 /// Macros that only format or compare what they are given.
 const PLAIN_MACROS: [&str; 12] = [
@@ -91,6 +81,78 @@ const PLAIN_MACROS: [&str; 12] = [
     "vec",
 ];
 
+/// What this module asks of the whole workspace, read once for each index.
+pub(in crate::analysis) struct PartReadWorkspace {
+    /// Code may run that no indexed line shows, or a value may act on drop or
+    /// stand for another.
+    runs_unseen: bool,
+    /// `+` or `*` may panic on everyday inputs or run a workspace operator.
+    has_small_numbers_or_operators: bool,
+    /// How often a type of this name is declared or imported under it.
+    declared: BTreeMap<String, usize>,
+}
+
+impl PartReadWorkspace {
+    pub(in crate::analysis) fn of(index: &RustIndex) -> &Self {
+        index
+            .call_identity_memos
+            .part_read_workspace
+            .get_or_init(|| Self::read(index))
+    }
+
+    fn read(index: &RustIndex) -> Self {
+        let mut found = Self {
+            runs_unseen: mounts_path_module(index),
+            has_small_numbers_or_operators: false,
+            declared: BTreeMap::new(),
+        };
+        let mut modules = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        for (path, file) in index.files().iter() {
+            let source = file.source.as_ref();
+            let named_file = match path.file_stem() {
+                Some(stem) if stem == "mod" => path.parent().and_then(|folder| folder.file_name()),
+                stem => stem,
+            };
+            files.extend(named_file.map(|name| name.to_string_lossy().into_owned()));
+            let code = mask_comments_and_strings(source);
+            let spelled = words(&code).collect::<Vec<_>>();
+            found.runs_unseen |= code.contains("include!")
+                // A README's examples run as tests.
+                || code.contains("include_str!") && spelled.contains(&"doc")
+                || spelled.iter().any(|word| matches!(*word, "Drop" | "Deref"));
+            found.has_small_numbers_or_operators |= spelled.iter().any(|word| {
+                matches!(
+                    *word,
+                    "u8" | "i8"
+                        | "u16"
+                        | "i16"
+                        | "Duration"
+                        | "Instant"
+                        | "SystemTime"
+                        | "Add"
+                        | "Mul"
+                        | "BitAnd"
+                        | "BitOr"
+                        | "BitXor"
+                )
+            });
+            for pair in spelled.windows(2) {
+                if matches!(pair[0], "struct" | "enum" | "union" | "type" | "as") {
+                    *found.declared.entry(pair[1].to_string()).or_default() += 1;
+                }
+            }
+            modules.extend(code.match_indices("mod ").filter_map(|(at, keyword)| {
+                let (name, _) = code[at + keyword.len()..].split_once(';')?;
+                let name = name.trim();
+                (words(name).next() == Some(name)).then(|| name.to_string())
+            }));
+        }
+        found.runs_unseen |= !modules.is_subset(&files);
+        found
+    }
+}
+
 /// The parts of a value the changed owner returns, and whether the changed
 /// text feeds each one.
 pub(in crate::analysis) struct ReturnedParts<'a> {
@@ -102,6 +164,9 @@ pub(in crate::analysis) struct ReturnedParts<'a> {
     /// For each test seen, the locals that hold the owner's result, or `None`
     /// when the test takes more from it than untouched parts.
     tests: RefCell<HashMap<(PathBuf, usize), Option<Rc<BTreeSet<String>>>>>,
+    /// Whether the changed value may be a sum or product, which overflows on
+    /// large inputs.
+    adds: bool,
     /// Whether the related tests are all that runs the owner, and each takes
     /// only untouched parts.
     related_are_blind: OnceCell<bool>,
@@ -139,19 +204,16 @@ impl<'a> ReturnedParts<'a> {
         let own_type = own_type_of(owner);
         let (type_name, fed_by_change) =
             feed(index, &value, &parts, &changed, own_type.as_deref(), 0)?;
-        // `250 + 20` of a `u8` panics, and a small input is enough.
-        let changed_text = body.get(usize::from(line.start())..usize::from(line.end()))?;
-        if (may_overflow(changed_text) || may_overflow(before))
-            && (names_narrow_number(index, &owner.file)
-                || type_name.as_deref().is_some_and(|name| {
-                    declaring_files(index, name)
-                        .iter()
-                        .any(|file| names_narrow_number(index, file))
-                }))
-        {
-            return None;
-        }
+        let named_by_owner = owner.calls.iter().map(|call| call.name.clone());
+        let adds = may_overflow(before)
+            || may_overflow(body)
+            || reached(index, named_by_owner.collect()).is_none_or(|functions| {
+                functions
+                    .iter()
+                    .any(|function| may_overflow(function.body.as_str()))
+            });
         fed_by_change.values().any(|fed| !fed).then_some(Self {
+            adds,
             index,
             owner,
             type_name,
@@ -184,23 +246,18 @@ impl<'a> ReturnedParts<'a> {
         !matches!(
             self.owner.item.container,
             FunctionContainer::Free | FunctionContainer::Inherent { .. }
-        ) || mounts_path_module(self.index)
+        ) || PartReadWorkspace::of(self.index).runs_unseen
             || tests_may_reach_owner_unread(related.iter().copied(), &self.owner.name, self.index)
-            // A value that acts when dropped shows its changed part there.
-            || named(self.index, "drop").next().is_some()
-            // A second type of this name may be the one built, and a type of
-            // another crate may act when dropped.
-            || self
-                .type_name
-                .as_deref()
-                .is_some_and(|name| declaring_files(self.index, name).len() != 1)
+            || self.type_name.as_deref().is_some_and(|name| {
+                PartReadWorkspace::of(self.index).declared.get(name) != Some(&1)
+            })
             || self
                 .owner
                 .attrs
                 .iter()
                 .any(|attribute| attribute.contains("export_name"))
+            || self.adds && related.iter().any(|test| has_large_input(self.index, test))
             || self.index.files().iter().any(|(path, file)| {
-                let source = file.source.as_ref();
                 let read = related
                     .iter()
                     .filter(|test| test.file == *path)
@@ -211,11 +268,7 @@ impl<'a> ReturnedParts<'a> {
                     .map(|body| word_count(body, &self.owner.name))
                     .sum::<usize>();
                 let header = usize::from(*path == self.owner.file);
-                mentions(source, &self.owner.name) != read + header
-                    || source.contains("include!")
-                    // A README's examples run as tests.
-                    || source.contains("include_str!") && word_count(source, "doc") > 0
-                    || names_unread_module(self.index, source)
+                mentions(file.source.as_ref(), &self.owner.name) != read + header
             })
     }
 
@@ -255,7 +308,6 @@ impl<'a> ReturnedParts<'a> {
             .attrs
             .iter()
             .any(|attribute| contains_as_whole_word(attribute, &self.owner.name))
-            || has_extreme_input(test.body.as_str())
         {
             return None;
         }
@@ -545,132 +597,129 @@ fn mentions(source: &str, name: &str) -> usize {
     word_count(source, name).saturating_sub(imported)
 }
 
-/// Whether `source` declares a module whose file is not indexed, so that its
-/// code is unread.
-fn names_unread_module(index: &RustIndex, source: &str) -> bool {
-    source.match_indices("mod ").any(|(at, keyword)| {
-        let rest = &source[at + keyword.len()..];
-        let Some((name, _)) = rest.split_once(';') else {
-            return false;
-        };
-        let name = name.trim();
-        words(name).next() == Some(name)
-            && !index.files().iter().any(|(path, _)| {
-                path.file_stem().is_some_and(|stem| stem == name)
-                    || path.ends_with(PathBuf::from(name).join("mod.rs"))
-            })
-    })
-}
-
-/// The files that declare a type `name`, one entry for each declaration.
-fn declaring_files(index: &RustIndex, name: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for (path, file) in index.files().iter() {
-        let source = file.source.as_ref();
-        if !source.contains(name) {
-            continue;
-        }
-        let spelled = words(source).collect::<Vec<_>>();
-        let declared = spelled.windows(2).filter(|pair| {
-            matches!(pair[0], "struct" | "enum" | "union" | "type") && pair[1] == name
-        });
-        found.extend(declared.map(|_| path.clone()));
-    }
-    found
-}
-
 fn may_overflow(code: &str) -> bool {
     code.contains(['+', '*'])
 }
 
-/// Whether `file` works with integers so small that everyday inputs overflow
-/// them, or with times, whose own operators panic.
-fn names_narrow_number(index: &RustIndex, file: &std::path::Path) -> bool {
-    index.files().get(file).is_none_or(|facts| {
-        [
-            "u8",
-            "i8",
-            "u16",
-            "i16",
-            "Duration",
-            "Instant",
-            "SystemTime",
-        ]
-        .iter()
-        .any(|narrow| word_count(facts.data().source.as_ref(), narrow) > 0)
-    })
+/// The functions `names` may call, by name alone and at any depth. `None` when
+/// they are too many to read.
+fn reached(index: &RustIndex, mut names: Vec<String>) -> Option<Vec<&FunctionSummary>> {
+    let mut found = Vec::new();
+    let mut visited = BTreeSet::new();
+    while let Some(name) = names.pop() {
+        for function in named(index, &name) {
+            if visited.insert(&function.id) {
+                if visited.len() > MAX_WALKED_FUNCTIONS {
+                    return None;
+                }
+                names.extend(function.calls.iter().map(|call| call.name.clone()));
+                found.push(function);
+            }
+        }
+    }
+    Some(found)
 }
 
-/// Whether a test names a constant or writes a number so large that plain
-/// arithmetic on it may panic.
-fn has_extreme_input(body: &str) -> bool {
-    words(body).any(|word| {
-        let is_constant = word.len() > 1
-            && word
-                .chars()
-                .all(|letter| letter.is_uppercase() || letter.is_ascii_digit() || letter == '_')
-            && word.starts_with(char::is_uppercase);
-        let digits = word.chars().filter(char::is_ascii_digit).count();
-        is_constant || word.starts_with(|first: char| first.is_ascii_digit()) && digits > 4
-    })
+/// Whether the test, or a function it names, may work with a number so large
+/// that plain arithmetic on it panics.
+fn has_large_input(index: &RustIndex, test: &TestSummary) -> bool {
+    let named_by_test = words(test.body.as_str()).map(str::to_string).collect();
+    test.attrs
+        .iter()
+        .any(|attribute| writes_large_number(attribute))
+        || writes_large_number(test.body.as_str())
+        || reached(index, named_by_test).is_none_or(|functions| {
+            functions
+                .iter()
+                .any(|function| writes_large_number(function.body.as_str()))
+        })
+}
+
+/// Whether `code` holds anything but plain numbers of at most four digits: a
+/// longer or hexadecimal one, a constant (`i64::MAX`), a shift or a power.
+fn writes_large_number(code: &str) -> bool {
+    let is_small = |word: &str| {
+        let digits = word
+            .trim_end_matches("size")
+            .trim_end_matches(|letter: char| {
+                // `7_i64`, `7usize`: what follows the kind's letter is its width.
+                letter.is_ascii_digit()
+            });
+        let number = match digits.strip_suffix(['i', 'u', 'f']) {
+            Some(number) if number.starts_with(|first: char| first.is_ascii_digit()) => number,
+            _ => word,
+        };
+        number
+            .chars()
+            .all(|letter| letter.is_ascii_digit() || letter == '_')
+            && number.chars().filter(char::is_ascii_digit).count() <= 4
+    };
+    let is_constant = |word: &str| {
+        word.len() > 1
+            && is_constant_name(word)
+            && !word.contains(|letter: char| letter.is_lowercase())
+    };
+    code.contains("<<")
+        || code
+            .match_indices('!')
+            .any(|(at, _)| code[at + 1..].starts_with(|next: char| next.is_ascii_digit()))
+        || words(code).any(|word| {
+            matches!(word, "max_value" | "min_value" | "pow")
+                || is_constant(word)
+                || word.starts_with(|first: char| first.is_ascii_digit()) && !is_small(word)
+        })
 }
 
 /// Whether `code` neither panics nor writes: names, fields, literals,
-/// arithmetic but division, shifts and subtraction (`1 - 2` of an unsigned
-/// type), and [`PLAIN_METHODS`] no workspace type declares.
+/// sums and products of plain numbers (`1 - 2` of an unsigned type panics),
+/// and [`PLAIN_METHODS`] no workspace type declares.
 fn is_plain(index: &RustIndex, code: &SyntaxNode) -> bool {
     code.descendants().all(|node| match node.kind() {
         SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
             .and_then(|call| call.name_ref())
             .is_some_and(|name| {
-                let runs = match &*name.text() {
-                    "into" => "from",
-                    "to_string" => "fmt",
-                    method => method,
-                }
-                .to_string();
                 PLAIN_METHODS.contains(&&*name.text())
-                    && named(index, &runs).next().is_none()
                     && named(index, &name.text()).next().is_none()
             }),
         SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
             .and_then(|operation| operation.op_kind())
             .is_some_and(|operator| {
-                // An operator of a workspace type runs its own code.
-                let is_own = |methods: &[&str]| {
-                    methods
+                match operator {
+                    ast::BinaryOp::ArithOp(
+                        ast::ArithOp::Add
+                        | ast::ArithOp::Mul
+                        | ast::ArithOp::BitAnd
+                        | ast::ArithOp::BitOr
+                        | ast::ArithOp::BitXor,
+                    ) => !PartReadWorkspace::of(index).has_small_numbers_or_operators,
+                    // A derived comparison only compares.
+                    ast::BinaryOp::CmpOp(_) => ["eq", "partial_cmp", "cmp"]
                         .iter()
-                        .any(|method| named(index, method).next().is_some())
-                };
-                let runs_own_code = match operator {
-                    ast::BinaryOp::ArithOp(_) => {
-                        is_own(&["add", "mul", "bitand", "bitor", "bitxor"])
-                    }
-                    ast::BinaryOp::CmpOp(_) => {
-                        is_own(&["eq", "ne", "partial_cmp", "cmp", "lt", "le", "gt", "ge"])
-                    }
+                        .all(|method| named(index, method).next().is_none()),
+                    ast::BinaryOp::LogicOp(_) => true,
                     _ => false,
-                };
-                !runs_own_code
-                    && !matches!(
-                        operator,
-                        ast::BinaryOp::Assignment { .. }
-                            | ast::BinaryOp::ArithOp(
-                                ast::ArithOp::Div
-                                    | ast::ArithOp::Rem
-                                    | ast::ArithOp::Shl
-                                    | ast::ArithOp::Shr
-                                    | ast::ArithOp::Sub
-                            )
-                    )
+                }
             }),
-        // `Some(x)`, `Pair(x)`, a variant.
+        // `Some(x + 1)`, a variant. `Some(sender)` moves what may act later.
         SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
+            .filter(|call| {
+                call.arg_list().is_some_and(|list| {
+                    list.args()
+                        .all(|argument| !matches!(argument, ast::Expr::PathExpr(_)))
+                })
+            })
             .and_then(|call| last_name(&call_path(&call)?))
             .is_some_and(|name| is_constant_name(&name) && named(index, &name).next().is_none()),
-        SyntaxKind::PREFIX_EXPR => ["neg", "not", "deref"]
-            .iter()
-            .all(|method| named(index, method).next().is_none()),
+        SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node).is_some_and(|prefix| {
+            match prefix.op_kind() {
+                // The least number has no opposite.
+                Some(ast::UnaryOp::Neg) => {
+                    matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+                }
+                Some(ast::UnaryOp::Not) => named(index, "not").next().is_none(),
+                _ => true,
+            }
+        }),
         SyntaxKind::INDEX_EXPR
         | SyntaxKind::MACRO_CALL
         | SyntaxKind::BLOCK_EXPR
@@ -1026,10 +1075,7 @@ fn feed(
             declared.next().filter(|_| declared.next().is_none())?
         }
     };
-    if hops >= MAX_CONSTRUCTOR_HOPS
-        || constructor.source_role.is_evidence_role()
-        || may_overflow(constructor.body.as_str()) && names_narrow_number(index, &constructor.file)
-    {
+    if hops >= MAX_CONSTRUCTOR_HOPS || constructor.source_role.is_evidence_role() {
         return None;
     }
     let function = parsed_function(constructor.body.as_str())?;
@@ -1123,10 +1169,7 @@ fn apply_setter(
     let setter = associated(index, type_name, method)?;
     let function = parsed_function(setter.body.as_str())?;
     let list = function.param_list()?;
-    if list.self_param()?.amp_token().is_some()
-        || has_macro(function.syntax())
-        || may_overflow(setter.body.as_str()) && names_narrow_number(index, &setter.file)
-    {
+    if list.self_param()?.amp_token().is_some() || has_macro(function.syntax()) {
         return None;
     }
     let parameters = simple_parameters(&list)?;
@@ -1154,7 +1197,7 @@ fn apply_setter(
         {
             return None;
         }
-        let names = free_names(value.syntax());
+        let written = value.syntax().text().to_string();
         // `self.label = self.turns` carries one field into another.
         if value
             .syntax()
@@ -1163,9 +1206,10 @@ fn apply_setter(
         {
             return None;
         }
-        let reads_change = parameters.iter().zip(given).any(|(parameter, changed)| {
-            *changed && names.iter().any(|name| name.text() == parameter.as_str())
-        });
+        let reads_change = parameters
+            .iter()
+            .zip(given)
+            .any(|(parameter, changed)| *changed && word_count(&written, parameter) > 0);
         if reads_change && !is_plain(index, value.syntax()) {
             return None;
         }
@@ -1254,30 +1298,4 @@ fn has_macro(node: &SyntaxNode) -> bool {
 
 fn is_constant_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_uppercase())
-}
-
-/// The single names `node` reads as values, without those a closure inside
-/// it binds and those it calls.
-fn free_names(node: &SyntaxNode) -> Vec<ast::NameRef> {
-    let bound = node
-        .descendants()
-        .filter_map(ast::IdentPat::cast)
-        .filter_map(|pattern| Some(pattern.name()?.text().to_string()))
-        .collect::<BTreeSet<_>>();
-    node.descendants()
-        .filter_map(ast::PathExpr::cast)
-        .filter(|path| {
-            path.syntax()
-                .parent()
-                .and_then(ast::CallExpr::cast)
-                .is_none_or(|call| {
-                    call.expr()
-                        .is_none_or(|callee| callee.syntax() != path.syntax())
-                })
-        })
-        .filter_map(|path| path.path())
-        .filter(|path| path.qualifier().is_none())
-        .filter_map(|path| path.segment()?.name_ref())
-        .filter(|name| !bound.contains(&*name.text()))
-        .collect()
 }
