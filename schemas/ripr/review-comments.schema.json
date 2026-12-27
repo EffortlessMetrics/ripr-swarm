@@ -756,6 +756,24 @@
             "minLength": 1
           }
         },
+        "config_excluded_files": {
+          "description": "Changed Rust files that `[languages.rust] generated_file_patterns` in ripr.toml left out, so nothing was judged for them (#21216). Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "config_changed_files": {
+          "description": "The ripr.toml files that apply to the root and that the reviewed range changes, relative to the root, so `../ripr.toml` for one above it (#21216). Present only when at least one such file exists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "absent_changed_files": {
           "description": "Changed source files named by the diff that are not regular files in the working tree (sparse checkout or local delete). Present only when at least one such file was dropped.",
           "type": "array",
@@ -1009,6 +1027,9 @@
         },
         "source": {
           "const": "gap_decision_ledger"
+        },
+        "changed_source": {
+          "description": "The changed source line of a gap-ledger card (`expression`, a string) and its owner (`owner`, a string or null), when its GapRecord carries them. Display only. The shape is described rather than constrained, because this object accepted extra properties before the field existed."
         },
         "gap_id": {
           "type": "string",
@@ -1667,7 +1688,7 @@
               "description": "Whether the withheld seam itself matches an added diff line. Absent in older reports."
             },
             "class": {
-              "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation; the message names it in exposure words (#13892).",
+              "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation (#13892) or switched off by severity settings (`severity_off`, #21216); the message names it in exposure words.",
               "type": "string",
               "minLength": 1
             },
@@ -1708,6 +1729,32 @@
                 "null"
               ],
               "minimum": 1
+            },
+            "gap_state": {
+              "description": "Present only when the record is already observed; such a row is not an open finding (#20330).",
+              "const": "already_observed"
+            },
+            "finding": {
+              "description": "The ledger record's `finding_summary` (#20331).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "classification"
+              ],
+              "properties": {
+                "classification": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "changed": {
+                  "type": "string"
+                },
+                "may_miss": {
+                  "type": "string"
+                }
+              }
             },
             "reason": {
               "type": "string",

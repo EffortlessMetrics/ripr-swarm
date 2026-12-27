@@ -2322,6 +2322,56 @@ fn untied_strong_oracle_finding_renders_at_note_severity() {
     }
 }
 
+/// #20570: when ripr could not follow the related test's own check, the digest
+/// says it could not tell. It keeps "does not observe" for a check it did read,
+/// and a finding whose reach is not established keeps that reason.
+#[test]
+fn weak_hint_says_could_not_tell_only_when_the_check_was_unread() {
+    use crate::output::gap_vocabulary::{
+        EXISTING_CHECK_UNREAD_SENTENCE, MISSING_DISCRIMINATOR_SENTENCE,
+    };
+    let digest = |finding: &Finding| {
+        super::sections::render_finding_digest_with_config(
+            finding,
+            &RiprConfig::default(),
+            Path::new("."),
+        )
+    };
+    let mut read = sample_finding();
+    read.class = ExposureClass::WeaklyExposed;
+    read.ripr.reveal.discriminate.state = StageState::Weak;
+    let rendered = digest(&read);
+    assert!(
+        rendered.contains(MISSING_DISCRIMINATOR_SENTENCE),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE),
+        "{rendered}"
+    );
+
+    for line in [
+        format!(
+            "{}line_shape_unrecognised",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ),
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:19"
+            .to_string(),
+        "typescript_limitation_sample: typescript_match_object_scalar_unresolved at test/a.test.ts:19"
+            .to_string(),
+    ] {
+        let mut unread = read.clone();
+        unread.evidence.push(line);
+        let rendered = digest(&unread);
+        assert!(rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE), "{rendered}");
+        assert!(!rendered.contains(MISSING_DISCRIMINATOR_SENTENCE), "{rendered}");
+
+        unread.ripr.reach.state = StageState::Weak;
+        let rendered = digest(&unread);
+        assert!(!rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE), "{rendered}");
+    }
+}
+
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
@@ -4704,6 +4754,29 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         "{digest}"
     );
 
+    // #15274: the changed-error entry contradicts only the step that says the
+    // changed error itself is already asserted.
+    finding.missing = vec!["No exact error variant discriminator was detected".to_string()];
+    for (step, missing) in [
+        (
+            "The related test `t` already asserts an exact value, `Err(E::V)`, which this line returns, but ripr could not confirm that this line returned it there.",
+            "No assertion was tied to the changed value",
+        ),
+        (
+            "The related test `t` already asserts an exact value; the gap is not the assertion shape.",
+            "No assertion of the exact error variant was detected",
+        ),
+    ] {
+        finding.recommended_next_step = Some(step.to_string());
+        let error = super::sections::render_finding_digest_with_config(
+            &finding,
+            &crate::config::RiprConfig::default(),
+            Path::new("."),
+        );
+        assert!(error.contains(&format!(": {missing}\n")), "{error}");
+    }
+
+    finding.missing = vec!["No strong discriminator was detected".to_string()];
     finding.recommended_next_step = Some("Add a boundary test.".to_string());
     let plain = super::sections::render_finding_digest_with_config(
         &finding,

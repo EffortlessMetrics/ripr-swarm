@@ -21,7 +21,7 @@ pub(super) mod expr;
 mod old_build;
 
 pub(in crate::analysis) use self::admission::{
-    const_items_are_plain, readers_are_unedited, test_calls_the_readers,
+    const_items_are_plain, readers_are_unedited, test_calls_the_readers, test_declares_its_own,
 };
 pub(in crate::analysis) use self::assoc::associated_const_binding;
 use std::collections::BTreeMap;
@@ -100,14 +100,16 @@ impl ChangedConsts {
     }
 
     /// Keep the diff of the project at `root`, for the question where a test's
-    /// names led before it. Only a changed constant asks it.
+    /// names led before it. Only a changed constant asks it. `files` gives
+    /// every file of the diff, not only those the run analyzes, or `None` when
+    /// they are not all known; then no test's names are taken to lead as before.
     pub(in crate::analysis) fn with_old_build(
         mut self,
         root: &std::path::Path,
-        files: &[ChangedFile],
+        files: impl FnOnce() -> Option<Vec<ChangedFile>>,
     ) -> Self {
         if !self.by_line.is_empty() {
-            self.before = old_build::OldBuild::new(root, files.to_vec());
+            self.before = old_build::OldBuild::new(root, files());
         }
         self
     }
@@ -348,6 +350,20 @@ pub(in crate::analysis) struct ConstFlowDetail {
     pub neighbour_breaks: Vec<String>,
 }
 
+/// What [`evaluate_const_flow`] asks its caller about a test.
+pub(in crate::analysis) struct TestRules<'a> {
+    /// Whether each assertion of a test that calls a reader surely runs
+    /// whenever the test does. A test it refuses notices neither value;
+    /// another test may still decide.
+    pub decides: &'a dyn Fn(&TestSummary) -> bool,
+    /// Whether those calls surely reach the readers, in every build. It is
+    /// asked only of a test written for the new value: that test is the one
+    /// that would still pass had it called something else.
+    pub reaches: &'a dyn Fn(&TestSummary) -> bool,
+    /// Whether the constant's name in the test is an item of the test file.
+    pub has_its_own: &'a dyn Fn(&TestSummary) -> bool,
+}
+
 /// Evaluate the flow, or `None` when any part of it is unreadable.
 ///
 /// `functions_named` counts the functions of the constant's file with a
@@ -358,21 +374,14 @@ pub(in crate::analysis) struct ConstFlowDetail {
 /// associated constant (see `associated_const_binding`): its readers are trait
 /// default methods, and every call a test makes to one must name that type.
 ///
-/// `decides` answers whether each assertion of a test that calls a reader
-/// surely runs whenever the test does. A test it refuses notices neither
-/// value; another test may still decide.
-///
-/// `reaches` answers whether those calls surely reach the readers, in every
-/// build. It is asked only of a test written for the new value: that test is
-/// the one that would still pass had it called something else.
+/// `rules` answers what the text of one test cannot.
 pub(in crate::analysis) fn evaluate_const_flow(
     change: &ConstChange,
     readers: &[&FunctionSummary],
     tests: &[&TestSummary],
     functions_named: &dyn Fn(&str) -> usize,
     assoc_type: Option<&str>,
-    decides: &dyn Fn(&TestSummary) -> bool,
-    reaches: &dyn Fn(&TestSummary) -> bool,
+    rules: &TestRules<'_>,
 ) -> Option<ConstFlow> {
     let old = parse_const_decl(&change.old_declaration)?;
     let new = parse_const_decl(&change.new_declaration)?;
@@ -444,7 +453,7 @@ pub(in crate::analysis) fn evaluate_const_flow(
     // Whether some test was left out, so that no answer holds for "every test".
     let mut unread = false;
     'tests: for test in tests {
-        if !decides(test) {
+        if !(rules.decides)(test) {
             unread = true;
             continue;
         }
@@ -455,6 +464,8 @@ pub(in crate::analysis) fn evaluate_const_flow(
         let mut evaluated = 0usize;
         let mut calls_evaluated = 0usize;
         let mut constant_reads = 0usize;
+        // A test that is left out half-way takes its breaks with it.
+        let mut test_broke: Vec<Option<ConstFlowDetail>> = vec![None; afters.len()];
         for oracle in &test.assertions {
             if !reader_names
                 .iter()
@@ -462,7 +473,11 @@ pub(in crate::analysis) fn evaluate_const_flow(
             {
                 // `assert_eq!(LIMIT, 10)` calls no reader but fails the test
                 // with the other value all the same.
-                if !rewrite && let Some(assertion) = parse_assertion(&oracle.text) {
+                let spelled = admission::spellings(&oracle.text, &old.name);
+                if spelled > 0 && (rules.has_its_own)(test) {
+                    // `assert_eq!(LIMIT, 10)` of another `LIMIT`.
+                    constant_reads += spelled;
+                } else if !rewrite && let Some(assertion) = parse_assertion(&oracle.text) {
                     let mut settled = true;
                     let mut with = |value: &Value| {
                         let literal = Expr::Literal(value.clone());
@@ -474,7 +489,7 @@ pub(in crate::analysis) fn evaluate_const_flow(
                     holds_on_old &= with(&old_value);
                     holds_on_new &= with(&new_value);
                     if settled {
-                        constant_reads += admission::spellings(&oracle.text, &old.name);
+                        constant_reads += spelled;
                     }
                 }
                 continue;
@@ -518,7 +533,7 @@ pub(in crate::analysis) fn evaluate_const_flow(
                 ));
             }
             for ((after, value), first_break) in
-                afters.iter().zip(&alternatives).zip(broke.iter_mut())
+                afters.iter().zip(&alternatives).zip(test_broke.iter_mut())
             {
                 let holds = after.holds(&assertion)?;
                 if !rewrite {
@@ -558,8 +573,17 @@ pub(in crate::analysis) fn evaluate_const_flow(
         // the test's result to the constant in a way not evaluated here.
         let reads_elsewhere = admission::spellings_past_imports(&test.body, &old.name)
             != constant_reads
-            || admission::formats_inline(&test.body, &old.name);
+            || admission::formats_inline(&test.body, &old.name)
+                > test
+                    .assertions
+                    .iter()
+                    .filter(|oracle| admission::formats_only_its_message(&oracle.text))
+                    .map(|oracle| admission::formats_inline(&oracle.text, &old.name))
+                    .sum::<usize>();
         if rewrite {
+            for (first, own) in broke.iter_mut().zip(test_broke) {
+                *first = first.take().or(own);
+            }
             continue;
         }
         if holds_on_old == holds_on_new {
@@ -577,7 +601,7 @@ pub(in crate::analysis) fn evaluate_const_flow(
                     .map(|name| admission::spellings_past_imports(&test.body, name))
                     .sum::<usize>()
                     == calls_evaluated
-                && reaches(test));
+                && (rules.reaches)(test));
         match separating.filter(|_| settled) {
             Some(detail) => failing = failing.or(Some(detail)),
             None => unread = true,

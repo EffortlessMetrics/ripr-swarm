@@ -243,6 +243,11 @@ evaluates the test's assertion on each result.
     single declarations and attributes hold there too. The old initializer is
     read through the new reader, which no version had when both change
     (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
+  - no changed file outside the tests loses or alters a macro called `assert`,
+    `assert_eq`, `assert_ne` or `format`, an import that gives an assertion
+    macro's name or ends in `as format`, or a `#[macro_use]` module or crate
+    that may have brought such a macro: the test may have held by it. The
+    same goes for a new file of such a module that was there before;
   - the names the test reaches the reader by led to it before the diff too.
     Otherwise another function may have answered the test before
     (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
@@ -261,7 +266,10 @@ evaluates the test's assertion on each result.
     rule cannot rule out, and when the old spelling of an import is one that the
     rule does not follow. A change in `Cargo.toml`, a `cfg` that a
     `cfg_attr` adds to a `mod`, a deleted file and the old
-    place of a renamed file are not seen;
+    place of a renamed file are not seen. Files that the run leaves out
+    (`--path`, `--exclude`, a `.gitattributes` mark) are read for this question
+    all the same. The answer is no beside a submodule or symlink change, a
+    Rust file shown as binary and a section the parser did not read;
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
     re-export spelled `pub use m::f` or a call through a module path
@@ -276,8 +284,13 @@ evaluates the test's assertion on each result.
   constant in a way not evaluated is left out too.
 - A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
   deciding which initializer the test passes with, but is not evidence itself.
+  A check of another constant of that name says nothing: one that the test's
+  own module declares with a literal, when the test names no path to the
+  changed one and imports nothing itself. A plain string that spells `{LIMIT}`
+  in an assertion does not name the constant.
 - A test whose assertion does arithmetic on a reader's result, which could
-  overflow in the result's type, is left out in the same way.
+  overflow in the result's type, is left out in the same way, with all that its
+  other assertions show.
 - Integer arithmetic stays inside the declared type and `i64`, and arithmetic
   on a `len()` stays at zero or above; an overflow,
   underflow or division by zero makes the flow unevaluable.

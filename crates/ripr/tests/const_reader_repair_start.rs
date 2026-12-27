@@ -188,15 +188,34 @@ fn exactly_checked_reader_is_already_checked_and_does_not_start() -> Result<(), 
     Ok(())
 }
 
+const OTHER_TEST: &str =
+    "use fx::other;\n\n#[test]\nfn other_is_positive() {\n    assert!(other() > 0);\n}\n";
+
 #[test]
-fn reader_no_test_calls_does_not_start() -> Result<(), String> {
-    let repo = Repo::create(
-        &format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n"),
-        &format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n")
-            .replace("\"hello\"", "\"hi\""),
-        "use fx::other;\n\n#[test]\nfn other_is_positive() {\n    assert!(other() > 0);\n}\n",
-    )?;
+fn reader_only_other_code_calls_does_not_start() -> Result<(), String> {
+    // `welcome` calls `greet`, and no test reaches either.
+    let old = format!(
+        "{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n\npub fn welcome() -> String {{\n    greet(\"bob\")\n}}\n"
+    );
+    let repo = Repo::create(&old, &old.replace("\"hello\"", "\"hi\""), OTHER_TEST)?;
     assert_no_start("no test calls greet", &repo).map(|_| ())
+}
+
+#[test]
+fn reader_nothing_calls_starts_on_the_value_it_returns() -> Result<(), String> {
+    // A test of what `greet` returns notices the changed constant (#20755).
+    let old = format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n");
+    let repo = Repo::create(&old, &old.replace("\"hello\"", "\"hi\""), OTHER_TEST)?;
+    let (check, started, repair) = repo.answers()?;
+    let Some(id) = check_start_id(&check) else {
+        return Err(format!("check must offer a repair start:\n{check}"));
+    };
+    if !started || !repair.contains(&format!("seam `{id}`")) {
+        return Err(format!(
+            "bare repair must start on the id check prints ({id}):\n{repair}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -1254,6 +1273,64 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
     Ok(())
 }
 
+/// #21255: a check of some files knows what the diff did to the others. The
+/// operator picks the findings; an import that turned in a file left out still
+/// led the test to another function before.
+#[test]
+fn a_check_of_some_files_knows_the_edits_of_the_others() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let mods = "pub mod rates;\npub mod tw;\n";
+    let before = format!("{mods}pub use self::tw::scale;\n");
+    let after = format!("{mods}pub use self::rates::scale;\n");
+    let beside = format!("{after}pub fn other() -> u32 {{\n    7\n}}\n");
+    let whole: &[&str] = &[];
+    let scopes = [
+        (whole, ""),
+        (&["src/rates.rs"], ""),
+        (&["--path", "src/rates.rs"], ""),
+        (&["--exclude", "src/lib.rs"], ""),
+        (whole, "src/lib.rs linguist-generated\n"),
+        (whole, "src/lib.rs linguist-vendored\n"),
+    ];
+    for (scope, attributes) in scopes {
+        for (old, cleared) in [(&before, false), (&after, true), (&beside, true)] {
+            for committed in [true, false] {
+                let files = [
+                    ("src/rates.rs", rates(3)),
+                    ("src/tw.rs", twin.to_string()),
+                    (".gitattributes", attributes.to_string()),
+                ];
+                let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+                let repo = Repo::create_with_files(old, old, test, &files)?;
+                repo.write("src/lib.rs", &after)?;
+                repo.write("src/rates.rs", &rates(5))?;
+                if committed {
+                    repo.git(&["commit", "-qam", "rate"])?;
+                }
+                let args = [
+                    &["check", "--base", "main", "--format", "human-full"],
+                    scope,
+                ]
+                .concat();
+                let check = text(&repo.ripr(&args)?);
+                assert!(check.contains("FACTOR"), "{scope:?} {attributes}\n{check}");
+                assert_eq!(
+                    check.contains("holds with FACTOR = 5 and fails with 3"),
+                    cleared,
+                    "{scope:?} {attributes} committed {committed}\n{old}\n{check}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// #21255: the tests of today are asked in the project of before, wherever they
 /// stand, and a file is one of tests by how it is mounted, not by its name.
 #[test]
@@ -1721,6 +1798,8 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
     let shadow = "macro_rules! format {\n    ($($t:tt)*) => { String::from(\"v12\") };\n}\n";
     // A macro the reader does not call takes nothing away.
     let other = "macro_rules! String {\n    () => { 3 };\n}\n";
+    // An assertion of the crate's own may have held before.
+    let own = |name: &str| format!("macro_rules! {name} {{\n    ($($t:tt)*) => {{}};\n}}\n");
     for (old, cleared) in [
         (source(10), true),
         (format!("{other}{}", source(10)), true),
@@ -1729,6 +1808,39 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
             format!("{}{}", shadow.replace("format", "r#format"), source(10)),
             false,
         ),
+        (format!("{}{}", own("assert_eq"), source(10)), false),
+        (format!("{}{}", own("assert"), source(10)), false),
+        (
+            format!(
+                "mod m {{\n    {}\n    pub(crate) use check as assert_eq;\n}}\npub(crate) use m::assert_eq;\n{}",
+                own("check"),
+                source(10)
+            ),
+            false,
+        ),
+        // What brought it may be gone, or its name may stand for another file.
+        (format!("#[macro_use]\nmod m {{}}\n{}", source(10)), false),
+        (
+            format!("#[macro_use]\nextern crate alloc;\n{}", source(10)),
+            false,
+        ),
+        // A module or a function of the name is no macro.
+        (
+            format!(
+                "mod w {{\n    pub(crate) mod format {{\n        pub(crate) fn a() {{}}\n    }}\n    use self::format::{{a}};\n    use std::fmt::format;\n}}\n{}",
+                source(10)
+            ),
+            true,
+        ),
+        // The assertions of the old tests decide nothing about today's.
+        (
+            format!(
+                "{}#[cfg(test)]\nmod tests {{\n    {}\n}}\n",
+                source(10),
+                own("assert_eq")
+            ),
+            true,
+        ),
     ] {
         let repo = Repo::create(&old, &source(12), test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
@@ -1736,6 +1848,28 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
             check.contains("holds with LIMIT = 12 and fails with 10"),
             cleared,
             "{old}\n{check}"
+        );
+    }
+    // The `mod` stays and stands for another file, which brings nothing.
+    let source = |limit: u32| format!("#[macro_use]\nmod m;\n{}", source(limit));
+    let files = [("src/m.rs", own("assert_eq"))];
+    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    for (moved, cleared) in [(false, true), (true, false)] {
+        let repo = Repo::create_with_files(&source(10), &source(12), test, &files)?;
+        if moved {
+            repo.git(&["rm", "-q", "src/m.rs"])?;
+            std::fs::create_dir_all(repo.0.join("src/m")).map_err(|e| e.to_string())?;
+            repo.write("src/m/mod.rs", "pub fn q() {}\n")?;
+        }
+        // A new file of another name takes nothing away.
+        repo.write("src/n.rs", "pub fn q() {}\n")?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-qm", "files"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with LIMIT = 12 and fails with 10"),
+            cleared,
+            "moved {moved}\n{check}"
         );
     }
     Ok(())
@@ -1844,6 +1978,103 @@ fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String>
     let repo = Repo::create(&source(4), &source(8), test)?;
     let check = text(&repo.ripr(&["check", "--base", "main"])?);
     assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// A rewrite (`3` to `1 + 2`) takes no credit from a test that is left out
+/// half-way: what follows the pin may fail with the one value there is.
+#[test]
+fn a_test_left_out_half_way_does_not_clear_a_rewrite() -> Result<(), String> {
+    let new = SCALE_OLD.replace("= 3;", "= 1 + 2;");
+    assert_ne!(new, SCALE_OLD);
+    let pin = "assert_eq!(scale(2), 6);";
+    let more = "assert_eq!(scale(2) + 1, 8);";
+    for (tests, cleared) in [
+        (vec![pin.to_string()], true),
+        (vec![format!("{pin}\n    {more}")], false),
+        (vec![format!("{more}\n    {pin}")], false),
+        // Another test still decides.
+        (vec![format!("{pin}\n    {more}"), pin.to_string()], true),
+    ] {
+        let tests: String = tests
+            .iter()
+            .enumerate()
+            .map(|(at, body)| format!("\n#[test]\nfn scales_{at}() {{\n    {body}\n}}\n"))
+            .collect();
+        let repo = Repo::create(SCALE_OLD, &new, &format!("use fx::scale;\n{tests}"))?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(check.contains("1 exposed"), cleared, "{tests}\n{check}");
+    }
+    Ok(())
+}
+
+/// A test file may have a constant of the same name, which its assertions are
+/// about, or the name in a plain string.
+#[test]
+fn a_name_that_is_not_the_changed_constant_decides_nothing() -> Result<(), String> {
+    let source = |limit: u32| {
+        format!(
+            "pub const LIMIT: u32 = {limit};\n\npub fn label() -> String {{\n    format!(\"{{{{LIMIT}}}}{{}}\", LIMIT)\n}}\n"
+        )
+    };
+    let new = "assert_eq!(label(), \"{LIMIT}5\");";
+    let old = "assert_eq!(label(), \"{LIMIT}3\");";
+    for (items, body, credit) in [
+        ("", new.to_string(), "with LIMIT = 5"),
+        (
+            "",
+            format!("let l = label();\n    println!(\"{{LIMIT}}\");\n    {new}"),
+            "",
+        ),
+        (
+            "use fx::LIMIT;",
+            format!("println!(\"{{LIMIT}}\");\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "with LIMIT = 5",
+        ),
+        (
+            "const LIMIT: u32 = 5;",
+            format!("assert_eq!(LIMIT, 5);\n    {old}"),
+            "with LIMIT = 3",
+        ),
+        // These are the changed constant after all, and the test fails twice.
+        (
+            "use fx::LIMIT;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = fx::LIMIT;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("assert_eq!(fx::LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("use fx::*;\n    assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+    ] {
+        let test = format!("use fx::label;\n{items}\n\n#[test]\nfn labels() {{\n    {body}\n}}\n");
+        let repo = Repo::create(&source(3), &source(5), &test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let found = check
+            .contains("holds with LIMIT = 5 and fails with 3")
+            .then_some("with LIMIT = 5")
+            .or(check
+                .contains("holds with LIMIT = 3 and fails with 5")
+                .then_some("with LIMIT = 3"))
+            .unwrap_or_default();
+        assert_eq!(found, credit, "{test}\n{check}");
+    }
     Ok(())
 }
 

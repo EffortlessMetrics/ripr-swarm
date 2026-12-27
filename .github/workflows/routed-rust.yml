@@ -33,6 +33,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Git waits forever on a connection that goes silent. One such fetch ended a
+  # merge group's admission and stopped every group behind it (#17438). Give up
+  # after 30 silent seconds; actions/checkout and our own fetches then retry.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
 
 jobs:
   detect-docs-only:
@@ -328,6 +333,14 @@ jobs:
           resolve=$(cat <<'RESOLVE_QUEUED_PR'
           set -euo pipefail
           pr="$PR_NUMBER" head="$PR_HEAD_SHA" labels="$PR_LABELS" queue_entry="" constituents="[]" tip_docs_only=""
+          download_ref() {
+            local try
+            for try in 1 2 3; do
+              timeout --kill-after=5s 120s git fetch --no-tags "$@" && return 0
+              [ "$try" = 3 ] || { echo "::warning::git fetch $* failed (try $try of 3); trying again" >&2; sleep 2; }
+            done
+            return 1
+          }
           classify_constituent_docs() {
             local files_json="$1" expected="$2" path count
             count="$(jq -r 'length' <<<"$files_json")"
@@ -354,9 +367,9 @@ jobs:
             [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-([0-9a-f]{40})$ ]] || { echo "::error::merge group ref names no queued PR: $GROUP_HEAD_REF"; exit 1; }
             ref_pr="${BASH_REMATCH[1]}" ref_sha="${BASH_REMATCH[2]}"
             [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base or head sha is invalid"; exit 1; }
-            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
-            git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
-            git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
+            { [ "$(git rev-parse --is-shallow-repository)" = false ] || download_ref --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
+            git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || download_ref origin "$GROUP_BASE_SHA"
+            git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || download_ref origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
             [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "::error::queue history remains shallow for PR #${ref_pr}"; exit 1; }
             commits="$(git rev-list --reverse "${GROUP_BASE_SHA}..${GROUP_HEAD_SHA}")"
@@ -379,7 +392,7 @@ jobs:
               if classify_constituent_docs "$c_files" "$(jq -r '.changed_files' <<<"$current")"; then c_docs_only=true; fi
               c_head="$(jq -r '.head.sha' <<<"$current")"
               [[ "$c_head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::PR #${c_pr} head sha is invalid: $c_head"; exit 1; }
-              fetched="$(git fetch --no-tags origin "refs/pull/${c_pr}/head" && git rev-parse FETCH_HEAD)" && [ "$fetched" = "$c_head" ] || { echo "::error::refs/pull/${c_pr}/head (${fetched:-unfetched}) is not the live head $c_head of PR #${c_pr}"; exit 1; }
+              fetched="$(download_ref origin "refs/pull/${c_pr}/head" && git rev-parse FETCH_HEAD)" && [ "$fetched" = "$c_head" ] || { echo "::error::refs/pull/${c_pr}/head (${fetched:-unfetched}) is not the live head $c_head of PR #${c_pr}"; exit 1; }
               merged="$(git merge-tree --write-tree "$expected_parent" "$c_head")" && [ "${merged%%$'\n'*}" = "$(git rev-parse "${c_sha}^{tree}")" ] || { echo "::error::queued commit ${c_sha} is not PR #${c_pr} head $c_head merged onto ${expected_parent}"; exit 1; }
               queue=$(gh api graphql -f query='query($number:Int!){repository(owner:"EffortlessMetrics",name:"ripr-swarm"){pullRequest(number:$number){headRefOid mergeQueueEntry{id}}}}' -F number="$c_pr")
               c_queue_entry=$(jq -er --arg head "$c_head" 'select(.errors == null) | .data.repository.pullRequest | select(.headRefOid == $head) | .mergeQueueEntry.id | select(type == "string" and length > 0)' <<<"$queue")
@@ -990,7 +1003,12 @@ jobs:
   # code. The required Result must stay non-green; a run cancellation can
   # reach it before or after it starts. Check the Result disposition, queue
   # removal and remaining runner time on the next native failure. PR admission
-  # and manual dispatch keep complete diagnostics.
+  # and manual dispatch keep complete diagnostics. `rust-github` is one result
+  # for the Rust gates and PR evidence jobs of rust-gates.yml (#20606): it exists
+  # only once both have ended, so a gate failure waits here for a running
+  # evidence job. Its guard before the producers also reads the groups ahead
+  # (#17438), so evidence does not start behind an entry whose required result
+  # has already failed; evidence that has started runs to its end.
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
@@ -1026,7 +1044,7 @@ jobs:
   # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
   # later composition under new native refs, but the old runs keep their Rust
   # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
-  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # four hosted jobs per superseded run. Each new queue run cancels the other
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
   # fact, read once from a ref collection that must also show this run's own
@@ -1306,6 +1324,30 @@ jobs:
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
           RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: cargo policy qualification-scope capture
+      # The steps below build `ripr` test targets. Since #19436 the scope spans
+      # every queue entry between protected main and this group, so one entry
+      # that edits docs/CI.md makes this job compile the `ripr` library unit
+      # tests for the CI-settings contract. Five merge-group runs lost their
+      # 16 GB runner in that step on 2026-12-25, which ejected docs-only
+      # entries with no source failure: 51765134394, 51790079762, 51807882665
+      # and 51807890697 logged `Compiling ripr`, then "runner has received a
+      # shutdown signal" and exit 143; 51816689799 reported "lost
+      # communication with the server" and kept no log. No log records memory
+      # use, so running out of memory is an inference: this compile was
+      # measured at 13-14 GB in the test shards, which lost runners the same
+      # two ways before they got this swap (#12719). Same headroom and same
+      # path as the test shards; a setup failure is logged and the build still
+      # runs. `free -m` leaves a reading in the log for the next incident.
+      - name: Add swap headroom for the docs test builds
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the build runs without extra headroom (#12719)"
+          fi
+          free -m
       # #14986: a docs-only PR edits markdown that Rust tests pin to exact
       # prose, and this is the only lane such a PR runs. #14992 routes the
       # agent-contract skills and docs/agent-context through the Rust lanes, so
@@ -1763,7 +1805,7 @@ jobs:
                     if $last_success != null and $first_failure != null and $first_failure >= $last_success
                     then $first_failure - $last_success else null end;
                   def proof_lane:
-                    .name == "Ripr Rust Small on GitHub Hosted / Rust gates" or
+                    (.name | test("^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence)$")) or
                     (.name | test("Rust tests shard [12] of 2$"));
                   if (.total_count | type) != "number" or
                     (.jobs | type) != "array" or
