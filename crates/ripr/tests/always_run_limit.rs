@@ -359,15 +359,14 @@ const HELPER_LIB: &str = "pub fn price(count: u32) -> u32 {
 }
 
 fn rate(count: u32) -> u32 {
-    let base = count * 3;
-    base
+    count * 3
 }
 ";
 
 /// The findings on the helper line of `HELPER_LIB` with `test` as
 /// `tests/price.rs`.
 fn behind_a_public_function(test: &str) -> Result<Vec<Finding>, String> {
-    let changed = "    let base = count * 3;";
+    let changed = "    count * 3";
     let repo = TempRepo::create(
         HELPER_LIB,
         &diff(6, &changed.replace("* 3", "* 2"), changed),
