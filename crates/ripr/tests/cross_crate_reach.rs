@@ -42,9 +42,17 @@ const APP_TEST: &str = "use app::checkout;\n\n#[test]\nfn checkout_discounts() {
 
 /// The plain summary fragments the check screen prints.
 const NOTICED: &str = "1 appear noticed by tests";
-const NOT_NOTICED: &str = "0 appear noticed by tests";
 const NO_PATH: &str = "1 no test path";
 const UNCLEAR: &str = "1 unclear";
+
+/// Whether the Summary line counts no behavior as noticed: it names only the
+/// non-zero buckets (#20589), so the noticed bucket is absent.
+fn reads_not_noticed(check: &str) -> bool {
+    check
+        .lines()
+        .find_map(|line| line.strip_prefix("Summary: 1 changed behavior checked: "))
+        .is_some_and(|buckets| !buckets.contains("appear noticed by tests"))
+}
 
 /// The files of one workspace on `main`; `wscore/src/lib.rs` changes on
 /// `feature` from `WSCORE_OLD` to `WSCORE_NEW`.
@@ -306,13 +314,18 @@ fn assert_open_gap_starts(case: &str, base: Case) -> Result<(), String> {
     Ok(())
 }
 
+/// The one changed behavior is reported, with a verdict after the count. The
+/// Summary adds a separate `found` count only when it differs from the number of
+/// changed behaviors checked.
+const ONE_REPORTED: &str = "Summary: 1 changed behavior checked: 1 ";
+
 /// A negative: the same changed line, read as `summary_part`, never as noticed,
 /// and no repair start anywhere.
 fn assert_not_noticed(case: &str, base: Case, summary_part: &str) -> Result<(), String> {
     let repo = Repo::create(&base)?;
     let check = repo.check(&[])?;
     assert_changed_subject_at(case, &check, base.location)?;
-    if !check.contains(NOT_NOTICED) || check.contains(NOTICED) || !check.contains(summary_part) {
+    if !reads_not_noticed(&check) || check.contains(NOTICED) || !check.contains(summary_part) {
         return Err(format!(
             "{case}: must not read as noticed, and must read `{summary_part}`:\n{check}"
         ));
@@ -481,7 +494,7 @@ fn an_argument_the_intermediate_function_changes_is_not_noticed() -> Result<(), 
             "app/src/lib.rs",
             "pub fn checkout(price: u32) -> u32 {\n    wscore::discount(price + 1)\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -499,7 +512,7 @@ fn a_result_the_intermediate_function_changes_is_not_noticed() -> Result<(), Str
                 "app/tests/t.rs",
                 "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(100), 91);\n}\n",
             ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -511,7 +524,7 @@ fn a_loose_check_is_not_an_exact_pin() -> Result<(), String> {
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert!(checkout(100) > 0);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -523,7 +536,7 @@ fn an_input_off_the_boundary_is_not_noticed() -> Result<(), String> {
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(150), 140);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -672,7 +685,7 @@ fn an_imported_bare_call_keeps_the_argument_and_pin_rules() -> Result<(), String
     assert_not_noticed(
         "imported, transformed argument",
         Case::audit().with("app/src/lib.rs", &shifted),
-        "1 found",
+        ONE_REPORTED,
     )?;
     assert_not_noticed(
         "imported, off the boundary",
@@ -680,7 +693,7 @@ fn an_imported_bare_call_keeps_the_argument_and_pin_rules() -> Result<(), String
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(150), 140);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -839,7 +852,7 @@ fn a_call_that_is_not_the_whole_tail_is_not_followed_as_a_forward() -> Result<()
                 "app/tests/t.rs",
                 "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(100), 91);\n}\n",
             ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -1054,7 +1067,7 @@ fn a_public_module_call_keeps_the_argument_and_pin_rules() -> Result<(), String>
         pricing_with_app(
             "pub fn checkout(price: u32) -> u32 {\n    wscore::pricing::discount(price + 1)\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )?;
     assert_not_noticed(
         "module path, off the boundary",
@@ -1062,7 +1075,7 @@ fn a_public_module_call_keeps_the_argument_and_pin_rules() -> Result<(), String>
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(150), 140);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )?;
     assert_not_noticed(
         "module path, bound then shifted",
@@ -1073,7 +1086,7 @@ fn a_public_module_call_keeps_the_argument_and_pin_rules() -> Result<(), String>
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(100), 91);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -1382,33 +1395,30 @@ fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String>
 
 #[test]
 fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
-    for (module, expected) in [
-        ("pub mod sub { pub use super::discount; }", NOTICED),
-        ("pub mod sub { pub use super::*; }", NOTICED),
-        ("pub mod sub;", NOTICED),
+    for (module, noticed) in [
+        ("pub mod sub { pub use super::discount; }", true),
+        ("pub mod sub { pub use super::*; }", true),
+        ("pub mod sub;", true),
         (
             "pub mod sub { pub use super::*; pub use super::other as r#discount; }",
-            NOT_NOTICED,
+            false,
         ),
         (
             "#[cfg(feature = \"owner\")] pub mod sub;\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
-            NOT_NOTICED,
+            false,
         ),
         (
             "pub mod sub { pub use super::*; pub const discount: fn(u32) -> u32 = super::other; }",
-            NOT_NOTICED,
+            false,
         ),
-        (
-            "pub mod sub { pub use super::other as discount; }",
-            NOT_NOTICED,
-        ),
+        ("pub mod sub { pub use super::other as discount; }", false),
         (
             "pub mod sub {\n    #[cfg(feature = \"owner\")] pub use super::discount;\n    #[cfg(not(feature = \"owner\"))] pub use super::other as discount;\n}",
-            NOT_NOTICED,
+            false,
         ),
         (
             "#[cfg(feature = \"owner\")] pub mod sub { pub use super::discount; }\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
-            NOT_NOTICED,
+            false,
         ),
     ] {
         let core =
@@ -1424,7 +1434,8 @@ fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), Stri
         case.changed.1 = core(WSCORE_NEW);
         let check = Repo::create(&case)?.check(&[])?;
         assert_changed_subject_at(module, &check, case.location)?;
-        assert!(check.contains(expected), "{module}: {check}");
+        assert_eq!(check.contains(NOTICED), noticed, "{module}: {check}");
+        assert_eq!(reads_not_noticed(&check), !noticed, "{module}: {check}");
     }
     Ok(())
 }
@@ -1450,24 +1461,19 @@ fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(
 
 #[test]
 fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
-    for (path, export, nested_import, expected) in [
-        ("wscore::sub::discount", "discount", None, NOT_NOTICED),
-        ("wscore::sub::discount", "discount", Some(""), NOTICED),
+    for (path, export, nested_import, noticed) in [
+        ("wscore::sub::discount", "discount", None, false),
+        ("wscore::sub::discount", "discount", Some(""), true),
         (
             "wscore::sub::discount",
             "discount",
             Some("use super::wscore;"),
-            NOT_NOTICED,
+            false,
         ),
-        ("::wscore::sub::discount", "discount", None, NOTICED),
-        ("::{wscore::sub::discount}", "discount", None, NOTICED),
-        ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
-        (
-            "::wscore::sub::discount",
-            "other as discount",
-            None,
-            NOT_NOTICED,
-        ),
+        ("::wscore::sub::discount", "discount", None, true),
+        ("::{wscore::sub::discount}", "discount", None, true),
+        ("wscore::{sub::discount}", "discount", None, false),
+        ("::wscore::sub::discount", "other as discount", None, false),
     ] {
         let core = |owner: &str| {
             format!(
@@ -1491,7 +1497,16 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
         case.changed.1 = core(WSCORE_NEW);
         let check = Repo::create(&case)?.check(&[])?;
         assert_changed_subject_at("consumer shadow", &check, case.location)?;
-        assert!(check.contains(expected), "{path} with {export}: {check}");
+        assert_eq!(
+            check.contains(NOTICED),
+            noticed,
+            "{path} with {export}: {check}"
+        );
+        assert_eq!(
+            reads_not_noticed(&check),
+            !noticed,
+            "{path} with {export}: {check}"
+        );
     }
     Ok(())
 }

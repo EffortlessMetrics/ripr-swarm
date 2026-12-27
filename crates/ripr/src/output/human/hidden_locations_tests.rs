@@ -36,9 +36,21 @@ fn assert_locations(root: PathBuf, currentness: SourceCurrentness) {
         "{rendered}"
     );
     assert!(rendered.contains("\nHidden:\n"), "{rendered}");
-    for index in usize::from(selected)..3 {
+    let removed = currentness == SourceCurrentness::BaseDeleted;
+    // #20589: the `Removed code` block names all three lines, so Hidden does
+    // not list them again.
+    for index in (usize::from(selected)..3).filter(|_| !removed) {
+        // Other gaps on current code name only the place and class (#21212).
+        let detail = if selected {
+            ""
+        } else {
+            "; kind: predicate; reason: missing strong oracle"
+        };
         assert!(
-            rendered.contains(&format!("    - ./src/f{index}.rs:{} (weak); kind: predicate; reason: missing strong oracle\n", 7 + index)),
+            rendered.contains(&format!(
+                "    - ./src/f{index}.rs:{} (weak){detail}\n",
+                7 + index
+            )),
             "{rendered}"
         );
     }
@@ -51,19 +63,21 @@ fn assert_locations(root: PathBuf, currentness: SourceCurrentness) {
     let hidden = hidden_section(&rendered);
     assert_eq!(
         hidden.matches("    - ./src/").count(),
-        3 - usize::from(selected)
-    );
-    assert_eq!(
-        rendered.matches("    - ./src/").count() - hidden.matches("    - ./src/").count(),
-        if currentness == SourceCurrentness::BaseDeleted {
-            3
-        } else {
+        if removed {
             0
+        } else {
+            3 - usize::from(selected)
         },
         "{rendered}"
     );
-    assert!(rendered.contains("  Full evidence: rerun with --format human-full\n"));
-    assert!(rendered.contains("  Machine data: rerun with --format json\n"));
+    assert_eq!(
+        rendered.matches("    - ./src/").count() - hidden.matches("    - ./src/").count(),
+        if removed { 3 } else { 0 },
+        "{rendered}"
+    );
+    assert!(rendered.contains(
+        "\n  More: rerun with --format human-full (full evidence) or --format json (machine data)\n"
+    ));
 }
 
 #[test]
@@ -142,7 +156,7 @@ fn outside_parent_escape_and_unrooted_paths_keep_their_spelling() -> std::io::Re
     for file in files {
         assert!(
             rendered.contains(&format!(
-                "    - {}:7 (weak); kind: predicate; reason: missing strong oracle\n",
+                "    - {} (current line 7) ",
                 crate::output::path::display_path(&file)
             )),
             "{rendered}"
@@ -156,7 +170,7 @@ fn path_encoding_and_terminal_escaping_are_preserved() {
     let root = PathBuf::from("nested/root");
     let mut finding = sample_finding();
     finding.probe.location = SourceLocation::new(root.join("src/percent%name\u{1b}.rs"), 7, 1);
-    finding.source_currentness = SourceCurrentness::BaseDeleted;
+    finding.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = bounded_output_with_findings(vec![finding]);
     output.root = root;
     let rendered = render(&output);
@@ -221,7 +235,9 @@ fn render_with_classes(classes: &[crate::domain::ExposureClass]) -> String {
             finding.class = class.clone();
             finding.probe.location =
                 SourceLocation::new(root.join(format!("src/f{index}.rs")), 7 + index, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            // Unresolved currentness: a short removal-only run lists its
+            // lines above Hidden instead.
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -309,7 +325,7 @@ fn identical_hidden_rows_collapse_with_a_repeat_count() {
         .map(|index| {
             let mut finding = sample_finding();
             finding.id = format!("finding-{index}");
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -335,7 +351,7 @@ fn distinct_or_non_consecutive_hidden_rows_stay_separate() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{file}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -359,7 +375,7 @@ fn hidden_rows_state_a_long_shared_reason_once() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{index}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding.missing = vec![LONG.to_string()];
             finding
         })
@@ -393,7 +409,7 @@ fn hidden_rows_keep_a_short_shared_reason_on_every_row() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{index}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -423,7 +439,7 @@ fn hidden_rows_restate_a_long_reason_after_a_different_reason() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{index}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding.missing = vec![(*reason).to_string()];
             finding
         })

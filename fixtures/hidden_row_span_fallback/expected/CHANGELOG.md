@@ -125,3 +125,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — hidden_row_span_fallback (11)
+
+Reason:
+RIPR-SPEC-0122: the Hidden block names other possible gaps by file and class and counts the rest (#21212)
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/human.txt`
