@@ -147,7 +147,7 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
         format!("class Bunch:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n        vars(self).update(kw)\n\n    def __setitem__(self, key, value):\n        self.__dict__[key] = value\n\n    def __setattr__(self, key, value):\n        super().__setattr__(key, value)\n\n{TEST}"),
         // A helper that hands its parameter on, and a call of no function of
         // this file.
-        format!("def user(name):\n    return install(name)\n\n@pytest.fixture(autouse=True)\ndef ready(session):\n    session.query(Stats).delete()\n\n{TEST}"),
+        format!("def user(name):\n    return install(name)\n\n@pytest.fixture(autouse=True)\ndef ready(session):\n    query = session.query(Stats)\n    query.delete()\n\n{TEST}"),
         // A web request, not a mock.
         in_class("    def change(self, data):\n        return self.client.patch(self.url, data)\n"),
         in_class(

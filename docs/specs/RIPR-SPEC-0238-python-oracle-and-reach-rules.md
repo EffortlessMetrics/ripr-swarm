@@ -1881,8 +1881,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `django`, ...); so does a function a fixture or helper receives as a
    parameter. When a helper of the file hands its own parameter on like this,
    every call that may run a function of the file counts as doing so (a bare
-   name it does not import, or a method or attribute name it defines or
-   assigns). Not read: a helper of the file that another function runs
+   name it does not import, or a method it defines or an attribute it sets
+   with a plain assignment). Not read: a helper of the file that another function runs
    (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`), a method
    the test class inherits from another file (`self.swap(Stats)`), a fixture
    or helper of the file that only another file names (a `conftest.py` fixture

@@ -106,7 +106,8 @@ struct Outside<'a> {
     test_names: BTreeSet<String>,
     /// The modules the imports of the file, at any depth, bind a name from.
     modules: Modules,
-    /// The functions, classes and assigned names of the file, at any depth.
+    /// The functions, classes and assigned attributes of the file, at any
+    /// depth: what `object.name(...)` may run.
     defined: BTreeSet<String>,
     shared: CodeFacts,
     /// Fixtures and helpers that run only where they are named.
@@ -127,16 +128,12 @@ impl Outside<'_> {
             Stmt::ClassDef(class) => {
                 self.defined.insert(class.name.to_string());
             }
-            // `self.prepare = helper` and `prepare = staticmethod(helper)`.
+            // `self.prepare = helper`.
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    match target {
-                        Expr::Name(name) => self.defined.insert(name.id.to_string()),
-                        Expr::Attribute(attribute) => {
-                            self.defined.insert(attribute.attr.to_string())
-                        }
-                        _ => continue,
-                    };
+                    if let Expr::Attribute(attribute) = target {
+                        self.defined.insert(attribute.attr.to_string());
+                    }
                 }
             }
             Stmt::Import(import) => {
@@ -181,6 +178,16 @@ impl Outside<'_> {
             }
         };
         for stmt in suite {
+            // `prepare = staticmethod(helper)` in a class body.
+            if let Stmt::Assign(assign) = stmt
+                && !class.is_empty()
+            {
+                for target in &assign.targets {
+                    if let Expr::Name(name) = target {
+                        self.defined.insert(name.id.to_string());
+                    }
+                }
+            }
             match stmt {
                 Stmt::FunctionDef(function) => self.read_function(
                     stmt,
