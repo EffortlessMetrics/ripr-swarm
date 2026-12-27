@@ -838,7 +838,7 @@ impl PacketRun {
             sarif && !pr,
             |run| {
                 run.mkdir(REPORTS)?;
-                let mut argv = args(&[
+                let argv = args(&[
                     "check",
                     "--root",
                     ".",
@@ -847,7 +847,8 @@ impl PacketRun {
                     "--format",
                     "repo-sarif",
                 ]);
-                run.push_suppression_policy(&mut argv);
+                // Repo SARIF uses the repository inventory projection; `check`
+                // refuses `--suppression-policy` for this format (#15377).
                 run.ripr_to(&argv, "target/ripr/reports/ripr-seams.sarif")
             },
         );
@@ -1604,7 +1605,7 @@ impl PacketRun {
         println!(
             "RIPR changed preview-language files only: rendering the review comments from the pull request's gap ledger."
         );
-        let mut gap_route = args(&[
+        let gap_route = args(&[
             "review-comments",
             "--root",
             ".",
@@ -1617,7 +1618,8 @@ impl PacketRun {
             "--out",
             COMMENTS_JSON,
         ]);
-        self.push_suppression_policy(&mut gap_route);
+        // #21851: ledger records carry suppression state from the policy-aware
+        // `check` above; `--suppression-policy` is refused with `--gap-ledger`.
         let routed = self
             .ripr(&args(&[
                 "reports",

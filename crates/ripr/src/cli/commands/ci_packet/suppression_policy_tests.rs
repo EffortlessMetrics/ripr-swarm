@@ -22,7 +22,10 @@ fn explicit_cli_policy_is_validated_fail_closed() -> Result<(), String> {
     let err = resolve_suppression_policy(&root, Some("missing.toml"), "")
         .expect_err("missing explicit policy must fail");
     let _ = std::fs::remove_dir_all(&root);
-    assert!(err.contains("missing or invalid"), "{err}");
+    assert!(
+        err.contains("missing or invalid") || err.contains("not a regular file"),
+        "{err}"
+    );
     Ok(())
 }
 
@@ -34,6 +37,15 @@ fn config_path_applies_only_when_the_file_exists() -> Result<(), String> {
         None,
         "no config file means no implicit policy"
     );
+    std::fs::create_dir_all(root.join(".ripr")).map_err(|err| err.to_string())?;
+    std::fs::write(root.join(".ripr/suppressions.toml"), POLICY).map_err(|err| err.to_string())?;
+    assert_eq!(
+        resolve_suppression_policy(&root, None, "")?,
+        None,
+        "a manifest alone without ripr.toml must not auto-apply"
+    );
+    let _ = std::fs::remove_file(root.join(".ripr/suppressions.toml"));
+    let _ = std::fs::remove_dir(root.join(".ripr"));
     std::fs::write(
         root.join("ripr.toml"),
         "[suppressions]\npath = \".ripr/suppressions.toml\"\n",

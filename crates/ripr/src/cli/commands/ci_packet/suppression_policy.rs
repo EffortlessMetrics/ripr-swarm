@@ -57,6 +57,11 @@ pub(super) fn resolve_suppression_policy(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Ok(None);
     };
+    // Without a discovered `ripr.toml`, defaults must not imply an implicit
+    // policy just because `.ripr/suppressions.toml` happens to exist (#21851).
+    if config.source_path.is_none() {
+        return Ok(None);
+    }
     let configured = config.suppressions().path();
     let resolved = root.join(configured);
     if !resolved.is_file() {

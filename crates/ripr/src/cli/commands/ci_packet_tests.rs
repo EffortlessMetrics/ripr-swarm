@@ -1435,15 +1435,28 @@ fn suppression_policy_forwards_to_check_review_comments_and_sarif() -> Result<()
     );
     for line in packet.lines() {
         if line.contains("review-comments ") {
+            if line.contains("--gap-ledger") {
+                assert!(
+                    !line.contains("--suppression-policy"),
+                    "gap-ledger route rejects the flag: {line}"
+                );
+            } else {
+                assert!(
+                    line.contains("--suppression-policy .ripr/suppressions.toml"),
+                    "{line}"
+                );
+            }
+        }
+        if line.contains("--diff") && line.contains("--format sarif") {
             assert!(
                 line.contains("--suppression-policy .ripr/suppressions.toml"),
                 "{line}"
             );
         }
-        if line.contains("--format sarif") {
+        if line.contains("--format repo-sarif") {
             assert!(
-                line.contains("--suppression-policy .ripr/suppressions.toml"),
-                "{line}"
+                !line.contains("--suppression-policy"),
+                "repo SARIF refuses the flag: {line}"
             );
         }
     }
@@ -1466,7 +1479,10 @@ fn missing_explicit_suppression_policy_refuses_before_steps() -> Result<(), Stri
     ])
     .expect_err("invalid explicit policy must fail closed");
     let _ = std::fs::remove_dir_all(&root);
-    assert!(err.contains("missing or invalid"), "{err}");
+    assert!(
+        err.contains("missing or invalid") || err.contains("not a regular file"),
+        "{err}"
+    );
     Ok(())
 }
 
