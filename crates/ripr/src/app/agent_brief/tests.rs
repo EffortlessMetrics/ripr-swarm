@@ -2363,6 +2363,8 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
         omitted_by_policy: 0,
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
         withheld_changed_gaps: Vec::new(),
         fully_judged_changed_functions: Vec::new(),
     };

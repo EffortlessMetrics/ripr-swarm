@@ -151,6 +151,25 @@ pub(super) fn module_object_rebind_limit(
         })
 }
 
+/// Whether `decorator` hands the owner back and the tests of the owner can be
+/// seen (#21932). A function that a table also hands out (`run("price", 3)`)
+/// may be tested in a way no related test shows, so its limit stays unless a
+/// related test has a strong oracle for the change.
+fn runs_as_written(
+    decorator: &str,
+    owner: &PythonOwner,
+    focus: &PythonAssertionFocus,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    owner.returned_by_decorators.iter().any(|returning| {
+        returning.name == decorator
+            && (!returning.stores
+                || related_candidates
+                    .iter()
+                    .any(|candidate| selected_assertion_is_strong(candidate.test, focus)))
+    })
+}
+
 /// `focus` is the one the finding's rows are selected with (#5572): only the
 /// assertion a row selects can suppress a test-side limit, so a strong
 /// sibling-field or other-family assertion never hides one.
@@ -229,7 +248,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
-            && !owner.returned_by_decorators.contains(*decorator)
+            && !runs_as_written(decorator, owner, focus, related_candidates)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")

@@ -1,0 +1,23 @@
+{
+  "id": "21929-python-inserted-guard-boundary-input",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_inserted_guard_boundary_input",
+  "vector": "boundary_input_of_an_inserted_strict_guard_does_not_promote",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+# Registers the #21428 reading of Python example files.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::an_example_that_no_test_uses_is_example_code",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::anything_that_may_be_tested_or_shipped_keeps_its_findings",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_test_names_the_folder_only_by_path_module_string_or_command",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::an_import_of_the_module_by_its_own_name_is_a_use",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_file_outside_that_imports_or_adds_the_folder_uses_it",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::settings_above_a_test_file_may_name_the_folder",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_test_function_in_the_folder_keeps_the_findings",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_link_into_the_folder_keeps_the_findings",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::one_reading_answers_for_every_file_of_a_folder",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::an_import_is_read_at_any_place_in_a_line",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_setup_script_names_the_folder_only_where_it_ships_it",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_setting_that_may_run_the_folder_names_it",
+  "crates/ripr/tests/python_example_files.rs::a_changed_example_that_no_test_uses_is_named_as_example_code",
+  "crates/ripr/tests/python_example_files.rs::a_changed_example_that_a_test_uses_keeps_its_finding",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/example_files.rs",
+  "crates/ripr/src/analysis/language/python/example_files/imports.rs",
+  "crates/ripr/src/analysis/language/python/example_files/settings.rs",
+]

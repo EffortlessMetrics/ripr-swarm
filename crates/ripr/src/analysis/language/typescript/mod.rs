@@ -394,6 +394,8 @@ mod types;
 mod vitest_context;
 mod workspace_packages;
 
+mod vitest_reexport;
+
 // Re-export all submodule items unconditionally so that every sibling
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
 // uses `use super::*;` can access all items.
