@@ -222,6 +222,16 @@ impl Letter {
 ];
 
 const REFUSED: &[Row] = &[
+    Row {
+        name: "numeric_equal_fallback_binary",
+        owner: "pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Err(0b110010100)
+}",
+        test: "assert_eq!(check(30), Err(404));",
+    },
     // The old code reaches the second guard and returns the same error.
     Row {
         name: "second_guard",

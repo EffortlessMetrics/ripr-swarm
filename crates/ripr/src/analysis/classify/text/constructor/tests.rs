@@ -138,8 +138,20 @@ fn result_error_payload_numeric_literals_read_assertion_text() -> Result<(), Str
     if !numeric_err_literals_equal("0x194", "404") {
         return Err("hex and decimal must compare equal when values match".to_string());
     }
+    if !numeric_err_literals_equal("0b110010100", "404") {
+        return Err("binary and decimal must compare equal when values match".to_string());
+    }
     if numeric_err_literals_equal("404", "405") {
         return Err("different values must not compare equal".to_string());
+    }
+    if numeric_err_literals_differ("404", "0b110010100") {
+        return Err("equal radix spellings must not count as different".to_string());
+    }
+    if !numeric_err_literals_differ("404", "405") {
+        return Err("provably different values must differ".to_string());
+    }
+    if numeric_err_literals_differ("404", "b'A'") {
+        return Err("unparsed byte literals must fail closed on inequality".to_string());
     }
     Ok(())
 }

@@ -250,8 +250,8 @@ fn differs(other: &ReturnedError, guard: &ReturnedError) -> bool {
         }
         (ReturnedError::Message(other), ReturnedError::Message(message)) => other != message,
         (ReturnedError::Numeric(other), ReturnedError::Numeric(literal)) => {
-            use crate::analysis::classify::numeric_err_literals_equal;
-            !numeric_err_literals_equal(other, literal)
+            use crate::analysis::classify::numeric_err_literals_differ;
+            numeric_err_literals_differ(other, literal)
         }
         (ReturnedError::Numeric(_), other) | (other, ReturnedError::Numeric(_)) => {
             !matches!(other, ReturnedError::Numeric(_))
@@ -412,14 +412,16 @@ fn returned_error(expression: &ast::Expr) -> Option<ReturnedError> {
 /// `String::from("text")`.
 /// A decimal or suffixed integer literal as written (`404`, `9u16`, `-1i32`).
 fn numeric_literal_text(expression: &ast::Expr) -> Option<String> {
-    match expression {
-        ast::Expr::Literal(_) => Some(without_whitespace(&expression.syntax().text().to_string())),
+    use crate::analysis::classify::numeric_err_literal_parseable;
+    let text = match expression {
+        ast::Expr::Literal(_) => without_whitespace(&expression.syntax().text().to_string()),
         ast::Expr::PrefixExpr(prefix) if matches!(prefix.op_kind(), Some(ast::UnaryOp::Neg)) => {
             let inner = numeric_literal_text(&prefix.expr()?)?;
-            Some(format!("-{inner}"))
+            format!("-{inner}")
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    numeric_err_literal_parseable(&text).then_some(text)
 }
 
 /// The numeric payload an assertion such as `assert_eq!(next(7), Err(404))` pins.

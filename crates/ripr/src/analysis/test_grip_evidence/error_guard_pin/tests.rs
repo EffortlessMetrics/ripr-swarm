@@ -61,6 +61,24 @@ fn equivalent_numeric_exits_do_not_fake_other_exit_differ() -> Result<(), String
     Ok(())
 }
 
+#[test]
+fn equal_radix_numeric_exits_do_not_fake_other_exit_differ() -> Result<(), String> {
+    let owner_src = "pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Err(0b110010100)
+}";
+    let owner = owner_fn(owner_src, "check")?;
+    let guards = Guard::read("n >= 30", &owner);
+    assert_eq!(guards.len(), 1);
+    assert!(
+        !guards[0].other_exits_differ(),
+        "404 and 0b110010100 are the same payload; the pin must not credit"
+    );
+    Ok(())
+}
+
 fn owner_fn(source: &str, name: &str) -> Result<FunctionSummary, String> {
     let root = fixture_root("error-guard-pin-owner")?;
     let file = PathBuf::from("src/lib.rs");

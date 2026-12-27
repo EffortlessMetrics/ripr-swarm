@@ -92,6 +92,24 @@ pub(in crate::analysis) fn numeric_err_literals_equal(left: &str, right: &str) -
     }
 }
 
+/// Whether two numeric payloads are provably different values.
+///
+/// Returns `false` when either literal fails to parse or when values match, so
+/// inequality checks cannot credit an unparsed or equal fallback exit.
+pub(in crate::analysis) fn numeric_err_literal_parseable(text: &str) -> bool {
+    parsed_numeric_err_literal(text).is_some()
+}
+
+pub(in crate::analysis) fn numeric_err_literals_differ(left: &str, right: &str) -> bool {
+    match (
+        parsed_numeric_err_literal(left),
+        parsed_numeric_err_literal(right),
+    ) {
+        (Some(left), Some(right)) => left != right,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ParsedNumericErrLiteral {
     negative: bool,
@@ -132,15 +150,13 @@ fn split_numeric_type_suffix(compact: &str) -> Option<(&str, Option<&str>)> {
 
 fn parsed_numeric_err_literal_body(body: &str) -> Option<u128> {
     if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        let mut value = 0u128;
-        for ch in hex.chars() {
-            if ch == '_' {
-                continue;
-            }
-            let digit = ch.to_digit(16)?;
-            value = value.checked_mul(16)?.checked_add(digit as u128)?;
-        }
-        return Some(value);
+        return parse_radix_digits(hex, 16);
+    }
+    if let Some(binary) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+        return parse_radix_digits(binary, 2);
+    }
+    if let Some(octal) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+        return parse_radix_digits(octal, 8);
     }
     let mut value = 0u128;
     let mut digits = false;
@@ -158,6 +174,22 @@ fn parsed_numeric_err_literal_body(body: &str) -> Option<u128> {
         }
     }
     digits.then_some(value)
+}
+
+fn parse_radix_digits(digits: &str, radix: u32) -> Option<u128> {
+    let mut value = 0u128;
+    let mut seen = false;
+    for ch in digits.chars() {
+        if ch == '_' {
+            continue;
+        }
+        let digit = ch.to_digit(radix)?;
+        seen = true;
+        value = value
+            .checked_mul(u128::from(radix))?
+            .checked_add(digit as u128)?;
+    }
+    seen.then_some(value)
 }
 
 pub(in crate::analysis) fn rust_string_literals(text: &str) -> Vec<String> {
