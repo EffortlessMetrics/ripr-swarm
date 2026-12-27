@@ -249,6 +249,18 @@ pub(crate) fn owner_replacement_in_file(
     owner: &TypeScriptOwner,
     graph: &super::ReExportIndex,
 ) -> Option<OwnerReplacement> {
+    owner_replacement_beside(test, owner, &|local| {
+        graph.is_other_default_spy(test, owner, local)
+    })
+}
+
+/// [`owner_replacement_in_file`], where `other_default` names the locals whose
+/// `default` is the export of another module.
+pub(crate) fn owner_replacement_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> Option<OwnerReplacement> {
     let names_owner =
         |member: &str| member == owner.name || (owner.exported_as_default && member == "default");
     let entries = &test.function_replacements_in_file;
@@ -260,7 +272,7 @@ pub(crate) fn owner_replacement_in_file(
             None => names_owner(entry),
             Some((local, member)) => {
                 (member == "*" || names_owner(member))
-                    && !(member == "default" && graph.is_other_default_spy(test, owner, local))
+                    && !(member == "default" && other_default(local))
                     && (test
                         .imports_in_file
                         .iter()

@@ -910,13 +910,21 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     owner: &TypeScriptOwner,
     candidates: &[&TypeScriptTest],
     reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> Vec<TypeScriptNamedLimitation> {
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     // #10028: spy fabrication names the owner in the test body (the
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_fabricates_owner_spy(test, owner, reexport_index) {
+        // #21730: `spyOn(raf, 'default')` replaces the default export of the
+        // module `raf` names, not every default-exported function.
+        let other_default = |local: &str| {
+            reexport_index.is_other_default_spy(test, owner, local)
+                || imports_other_default(test, owner, local, alias_map, workspace_root)
+        };
+        if fabricates_owner_spy_beside(test, owner, &other_default) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -938,7 +946,7 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
             continue;
         }
         if let Some(replacement) =
-            super::function_replacement::owner_replacement_in_file(test, owner, reexport_index)
+            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
         {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",

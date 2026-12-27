@@ -7125,12 +7125,52 @@ pub(crate) fn test_fabricates_owner_spy(
     owner: &TypeScriptOwner,
     graph: &ReExportIndex,
 ) -> bool {
+    fabricates_owner_spy_beside(test, owner, &|receiver| {
+        graph.is_other_default_spy(test, owner, receiver)
+    })
+}
+
+/// [`test_fabricates_owner_spy`], where `other_default` names the receivers
+/// whose `default` is the export of another module.
+pub(crate) fn fabricates_owner_spy_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> bool {
     fabricated_spy(test, &owner.name, |args| {
         owner.exported_as_default
-            && !args.split_once(',').is_some_and(|(receiver, _)| {
-                graph.is_other_default_spy(test, owner, receiver.trim())
-            })
+            && !args
+                .split_once(',')
+                .is_some_and(|(receiver, _)| other_default(receiver.trim()))
     })
+}
+
+/// Whether `local` is only ever the file's static import of a module other
+/// than the owner's, so a spy on its `default` replaces that module's export
+/// (#21730). This answers what a note may say about the test. Credit needs the
+/// closed proof of `is_other_default_spy`.
+pub(crate) fn imports_other_default(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    local: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let mut imports = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.local == local)
+        .peekable();
+    imports.peek().is_some()
+        && imports.all(|import| {
+            import_names_other_workspace_module(
+                import,
+                &test.file,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+        })
 }
 
 fn fabricated_spy(

@@ -1,0 +1,7 @@
+# Registers the default-export spy note (#21730) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_default_spy_note.rs::a_spy_on_another_modules_default_does_not_name_this_owner",
+  "crates/ripr/tests/typescript_default_spy_note.rs::a_spy_that_may_replace_this_owner_is_still_named",
+]
