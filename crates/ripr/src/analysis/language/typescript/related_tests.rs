@@ -4320,7 +4320,7 @@ fn reaching_module_entry_positions(
 /// alias or argument can replace the property first. The test itself must
 /// call `local.property(` with no local or enclosing binding of the name: a
 /// call of another property, or of a shadowing object, runs other code.
-fn object_property_entry_called(
+pub(super) fn object_property_entry_called(
     test: &TypeScriptTest,
     stand_in: &TypeScriptOwner,
     property: &str,

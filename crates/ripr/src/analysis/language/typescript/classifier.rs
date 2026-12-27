@@ -11721,11 +11721,29 @@ fn classify_resolved_owner_once(
         .map(related_tests::project_row)
         .collect();
     let guard = context.added_guard.as_deref().filter(|g| g.contains(line));
+    // An alternate spelling can retain a return observation only if
+    // the existing return classifier credits it. Preserve the proven
+    // row for display, without promoting the predicate or the result.
+    let retained_observer = guard
+        .filter(|g| g.return_only && !g.predicate(line))
+        .and_then(|g| {
+            related_candidates
+                .iter()
+                .enumerate()
+                .find_map(|(index, candidate)| {
+                    Some((index, candidate.test, g.observer(*candidate)?))
+                })
+        });
+    let guard = guard.filter(|_| retained_observer.is_none());
     let predicate_guard = guard.filter(|g| g.predicate(line));
     let mut guard_observer = None;
     if let Some(guard) = guard {
         for (index, (row, projected)) in row_evidence.iter_mut().zip(&mut related).enumerate() {
-            let observer = guard.observer(row.candidate);
+            let observer = if guard.return_only {
+                None
+            } else {
+                guard.observer(row.candidate)
+            };
             if predicate_guard.is_some() {
                 row.activation = if observer.is_some() {
                     TypeScriptPredicateActivation::Witnessed
@@ -14166,15 +14184,20 @@ fn classify_resolved_owner_once(
     }
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
+    let display_observer = guard_observer.or(retained_observer);
     // Both the boundary activation and the exact-return witness pair a live
     // assertion with its input. Their indices follow the same candidate order
     // as the public rows. An assertion-site reference alone cannot do this.
     if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
-        && let Some(index) = predicate_activations
-            .iter()
-            .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+        && let Some(index) = display_observer
+            .map(|(index, _, _)| index)
+            .or_else(|| {
+                predicate_activations
+                    .iter()
+                    .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+            })
             .or(exact_return_observer)
         && let Some(row) = related.get(index)
     {
@@ -14311,7 +14334,7 @@ fn classify_resolved_owner_once(
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
     // repair_packet_ready are unchanged. These lines surface the structured
     // metadata needed for a future repair packet.
-    if let Some((index, test, assertion)) = guard_observer
+    if let Some((index, test, assertion)) = display_observer
         && class == ExposureClass::Exposed
     {
         // The advisory card shows the first strongest row. All row-indexed

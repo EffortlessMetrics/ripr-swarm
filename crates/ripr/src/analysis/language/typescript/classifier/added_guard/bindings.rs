@@ -133,3 +133,70 @@ pub(super) fn single(program: &oxc_ast::ast::Program<'_>, source: &str) -> Optio
         _ => None,
     }
 }
+
+/// A different import path alone cannot exclude re-exports, aliases or
+/// wrappers. Bound this exception to a simple returning declaration from
+/// an unambiguous source already held by the analysis.
+pub(super) fn constant_import(
+    import: &TypeScriptImport,
+    test_file: &Path,
+    sources: &std::collections::HashMap<String, &String>,
+    alias_map: Option<&TsAliasMap>,
+    root: &Path,
+    cache: &mut BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    let (Some(name), Some(module)) = (
+        import.imported.as_ref(),
+        related_tests::normalized_relative_import_module(
+            test_file,
+            &import.source,
+            alias_map,
+            Some(root),
+        ),
+    ) else {
+        return false;
+    };
+    let exports = cache.entry(module.clone()).or_insert_with(|| {
+        let mut candidates = setup_file_mocks::module_file_candidates(&module)
+            .into_iter()
+            .filter_map(|path| sources.get(&path).map(|source| (path, *source)));
+        let Some((path, source)) = candidates.next() else {
+            return BTreeSet::new();
+        };
+        if candidates.next().is_some() {
+            return BTreeSet::new();
+        }
+        parse_on_worker(Path::new(&path), source, |file, text, arena| {
+            let tree = Parser::new(arena, text, source_type_for(file)).parse();
+            if tree.panicked || !tree.errors.is_empty() {
+                return BTreeSet::new();
+            }
+            let mut load = module_siblings::LoadOrder::new(&tree.program);
+            let mut names = BTreeSet::new();
+            for statement in &tree.program.body {
+                if !load.admit(statement, text, &[]) {
+                    return BTreeSet::new();
+                }
+                if let Statement::ExportNamedDeclaration(export) = statement
+                    && let Some(Declaration::FunctionDeclaration(f)) = &export.declaration
+                    && let Some(id) = &f.id
+                    && !f.generator
+                    && !f.r#async
+                    && f.params.rest.is_none()
+                    && f.params.items.iter().all(|p| {
+                        p.initializer.is_none()
+                            && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+                    })
+                    && let Some(body) = &f.body
+                    && let [Statement::ReturnStatement(ret)] = body.statements.as_slice()
+                    && ret.argument.as_ref().and_then(scalar).is_some()
+                {
+                    names.insert(id.name.to_string());
+                }
+            }
+            names
+        })
+        .unwrap_or_default()
+    });
+    exports.contains(name)
+}

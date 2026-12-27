@@ -24,7 +24,8 @@ pub(super) fn trusted(candidate: TypeScriptRelatedCandidate<'_>) -> bool {
 #[derive(Default)]
 pub(super) struct Setup {
     // One parse per related file, shared across the changed module's owners.
-    by_file: BTreeMap<PathBuf, Option<Vec<RangeInclusive<usize>>>>,
+    by_file: BTreeMap<PathBuf, Option<TestModule>>,
+    constants: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Setup {
@@ -41,15 +42,19 @@ impl Setup {
         if !trusted(candidate) || test.assertions.is_empty() {
             return None;
         }
-        let blocked = self
+        let module = self
             .by_file
             .entry(test.file.clone())
             .or_insert_with(|| {
                 let src = sources.get(&normalized_path(&test.file))?;
-                setup_ranges(test, src)
+                test_module(test, src)
             })
             .as_ref()?;
-        if blocked.iter().any(|range| range.contains(&test.line)) {
+        if module
+            .blocked
+            .iter()
+            .any(|range| range.contains(&test.line))
+        {
             return None;
         }
         let names = match target {
@@ -62,23 +67,33 @@ impl Setup {
                     .map(|name| format!("new {name}().{}", owner.name))
                     .collect()
             }
-            Some(Target::Property(property)) => test
-                .imports_in_file
-                .iter()
-                .filter(|import| {
-                    !import.namespace
-                        && import.imported.as_deref() == Some(&owner.name)
-                        && !related_tests::enclosing_scope_shadows(test, &import.local)
-                        && related_tests::import_source_matches_owner(
-                            import,
-                            &test.file,
-                            owner,
-                            alias_map,
-                            Some(root),
-                        )
-                })
-                .map(|import| format!("{}.{}", import.local, property))
-                .collect(),
+            Some(Target::Property(property)) => {
+                if !related_tests::object_property_entry_called(
+                    test,
+                    owner,
+                    property,
+                    alias_map,
+                    Some(root),
+                ) {
+                    return None;
+                }
+                test.imports_in_file
+                    .iter()
+                    .filter(|import| {
+                        !import.namespace
+                            && import.imported.as_deref() == Some(&owner.name)
+                            && !related_tests::enclosing_scope_shadows(test, &import.local)
+                            && related_tests::import_source_matches_owner(
+                                import,
+                                &test.file,
+                                owner,
+                                alias_map,
+                                Some(root),
+                            )
+                    })
+                    .map(|import| format!("{}.{}", import.local, property))
+                    .collect()
+            }
             _ => {
                 let locals = if owner.exported_as_default {
                     related_tests::default_import_locals(test, owner, alias_map, Some(root), true)
@@ -94,16 +109,50 @@ impl Setup {
         if names.is_empty() {
             return None;
         }
-        direct_checks(test, names)
+        let mut checks = direct_checks(test, names)?;
+        // A helper can forward to the changed declaration from a
+        // different module. Only allow a second imported function
+        // when its implementation independently rules that out.
+        if checks.direct && target.is_none() {
+            let mut independent = BTreeSet::new();
+            for import in &test.imports_in_file {
+                if checks.owners.contains(&import.local)
+                    || matches!(
+                        import.source.as_str(),
+                        "vitest" | "@jest/globals" | "bun:test" | "node:test"
+                    )
+                    || !module.usage.used(&import.local)
+                {
+                    continue;
+                }
+                if import.namespace
+                    || related_tests::enclosing_scope_shadows(test, &import.local)
+                    || !bindings::constant_import(
+                        import,
+                        &test.file,
+                        sources,
+                        alias_map,
+                        root,
+                        &mut self.constants,
+                    )
+                {
+                    checks.direct = false;
+                    break;
+                }
+                independent.insert(&import.local);
+            }
+            checks.direct &= checks
+                .calls
+                .iter()
+                .all(|call| call.owner || independent.contains(&call.local));
+        }
+        Some(checks)
     }
 }
 
 // A setup hook in this suite or an enclosing suite may skip the test or
 // fail first. Registration order is irrelevant. Leave sibling suites alone.
-fn setup_ranges(test: &TypeScriptTest, source: &str) -> Option<Vec<RangeInclusive<usize>>> {
-    if !source.contains("before") && !source.contains("\\u") {
-        return Some(Vec::new());
-    }
+fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
     let mut names = vec![
         "beforeEach".to_owned(),
         "beforeAll".to_owned(),
@@ -130,11 +179,59 @@ fn setup_ranges(test: &TypeScriptTest, source: &str) -> Option<Vec<RangeInclusiv
             source: SourceText::new(text),
             ranges: Vec::new(),
         };
-        scan.visit_program(&tree.program);
-        Some(scan.ranges)
+        scan.suite(&tree.program.body);
+        let mut usage = Usage::default();
+        usage.visit_program(&tree.program);
+        Some(TestModule {
+            blocked: scan.ranges,
+            usage,
+        })
     })
     .ok()
     .flatten()
+}
+
+struct TestModule {
+    blocked: Vec<RangeInclusive<usize>>,
+    usage: Usage,
+}
+
+/// A bare call with a known number can exclude a duplicate. Reading
+/// the function as a value can feed an alias in a different test,
+/// even when that test never appeared among the related rows.
+#[derive(Default)]
+struct Usage {
+    escaped: BTreeSet<String>,
+    inputs: BTreeMap<String, BTreeSet<u64>>,
+}
+
+impl Usage {
+    fn used(&self, name: &str) -> bool {
+        self.escaped.contains(name) || self.inputs.contains_key(name)
+    }
+}
+
+impl<'a> Visit<'a> for Usage {
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.escaped.insert(id.name.to_string());
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        if let Expression::Identifier(id) = call.callee.get_inner_expression()
+            && !call.optional
+            && let [arg] = call.arguments.as_slice()
+            && let Some(input) = arg.as_expression().and_then(scalar)
+        {
+            // For withholding advice only, -0 repeats 0.
+            let bits = if input == 0.0 { 0 } else { input.to_bits() };
+            self.inputs
+                .entry(id.name.to_string())
+                .or_default()
+                .insert(bits);
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
 }
 
 struct Hooks<'s> {
@@ -144,40 +241,91 @@ struct Hooks<'s> {
 }
 
 impl Hooks<'_> {
-    fn setup(&self, stmt: &Statement<'_>) -> bool {
-        let Statement::ExpressionStatement(stmt) = stmt else {
-            return false;
-        };
-        let Expression::CallExpression(call) = stmt.expression.get_inner_expression() else {
-            return false;
-        };
-        let name = match call.callee.get_inner_expression() {
-            Expression::Identifier(id) => id.name.as_str(),
-            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
-            _ => return false,
-        };
-        self.names.iter().any(|hook| hook == name)
-            && !matches!(call.arguments.as_slice(),
-            [oxc_ast::ast::Argument::ArrowFunctionExpression(arrow)]
-                if arrow.params.items.is_empty() && arrow.body.statements.is_empty())
-    }
-}
-
-impl<'a> Visit<'a> for Hooks<'_> {
-    fn visit_statements(&mut self, stmts: &oxc_allocator::Vec<'a, Statement<'a>>) {
-        if let (Some(first), Some(last)) = (stmts.first(), stmts.last())
-            && stmts.iter().any(|stmt| self.setup(stmt))
-        {
+    fn suite<'a>(&mut self, statements: &'a [Statement<'a>]) {
+        let mut blocked = false;
+        for statement in statements {
+            if let Some((_, children)) =
+                tests_extract::describe_body_from_statement(statement, &self.source, None)
+            {
+                self.suite(children);
+            } else if !matches!(statement, Statement::ImportDeclaration(_)) {
+                let mut usage = HookUse {
+                    names: &self.names,
+                    found: false,
+                };
+                usage.visit_statement(statement);
+                blocked |= usage.found;
+            }
+        }
+        if blocked && let (Some(first), Some(last)) = (statements.first(), statements.last()) {
             let start = self.source.line_for_offset(first.span().start as usize);
             let end = self.source.line_for_offset(last.span().end as usize);
             self.ranges.push(start..=end);
-        } else {
-            walk::walk_statements(self, stmts);
         }
     }
 }
 
+/// A hook can be captured as a value or registered in a conditional, a
+/// helper or an initializer. Only an empty callback proves a no-op.
+struct HookUse<'s> {
+    names: &'s [String],
+    found: bool,
+}
+
+impl HookUse<'_> {
+    fn hook(&self, name: &str) -> bool {
+        self.names.iter().any(|hook| hook == name)
+    }
+}
+
+impl<'a> Visit<'a> for HookUse<'_> {
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.found |= self.hook(id.name.as_str());
+    }
+
+    fn visit_static_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::StaticMemberExpression<'a>,
+    ) {
+        self.found |= self.hook(member.property.name.as_str());
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        if let Expression::StringLiteral(key) = member.expression.get_inner_expression() {
+            self.found |= self.hook(key.value.as_str());
+        }
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        use oxc_ast::ast::Argument;
+        if let Expression::Identifier(id) = call.callee.get_inner_expression()
+            && self.hook(id.name.as_str())
+            && match call.arguments.as_slice() {
+                [Argument::ArrowFunctionExpression(f)] => {
+                    f.params.items.is_empty() && f.body.statements.is_empty()
+                }
+                [Argument::FunctionExpression(f)] => {
+                    f.params.items.is_empty()
+                        && f.body
+                            .as_ref()
+                            .is_some_and(|body| body.statements.is_empty())
+                }
+                _ => false,
+            }
+        {
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
 struct Check {
+    local: String,
     owner: bool,
     input: Vec<u64>,
     awaited: bool,
@@ -185,6 +333,7 @@ struct Check {
 }
 
 pub(super) struct Checks {
+    owners: Vec<String>,
     direct: bool,
     calls: Vec<Check>,
 }
@@ -197,12 +346,20 @@ impl Checks {
             .map(|call| call.input.clone())
     }
 
-    pub(super) fn misses(&self, example: i64) -> bool {
+    pub(super) fn misses(&self, example: i64, setup: &Setup, test: &TypeScriptTest) -> bool {
+        let Some(Some(module)) = setup.by_file.get(&test.file) else {
+            return false;
+        };
         self.direct
             && self.calls.first().is_some_and(|call| call.owner)
-            && self
-                .inputs()
-                .all(|input| input.as_slice() != [(example as f64).to_bits()])
+            && self.owners.iter().all(|name| {
+                !module.usage.escaped.contains(name)
+                    && !module
+                        .usage
+                        .inputs
+                        .get(name)
+                        .is_some_and(|inputs| inputs.contains(&(example as f64).to_bits()))
+            })
     }
 
     pub(super) fn observer(
@@ -395,6 +552,7 @@ fn direct_checks(test: &TypeScriptTest, owners: Vec<String>) -> Option<Checks> {
             let (local, input) = locals.observed(actual)?;
             calls.push(Check {
                 owner: owners.contains(&local),
+                local,
                 input,
                 awaited,
                 expected: scalar(value)?,
@@ -404,6 +562,7 @@ fn direct_checks(test: &TypeScriptTest, owners: Vec<String>) -> Option<Checks> {
             return None;
         }
         Some(Checks {
+            owners,
             direct: bindings.is_empty()
                 && calls
                     .iter()

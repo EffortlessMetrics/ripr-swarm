@@ -27,6 +27,9 @@ tests = [
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_array_length_guard_keeps_its_own_witness",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::setup_can_prevent_an_otherwise_direct_observation",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::preserving_an_existing_return_observation_still_requires_a_split",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_hook_in_another_suite_does_not_block_this_check",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_unresolved_second_callee_could_be_an_alias_for_the_same_function",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_suggestion_must_be_new_across_the_whole_test_file",
 ]
 fixtures = [
   "fixtures/typescript_added_guard_same_result",

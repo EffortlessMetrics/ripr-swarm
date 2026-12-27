@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(in super::super) struct Guard {
     sites: BTreeMap<usize, Site>,
+    pub(super) return_only: bool,
     pub(super) example: Option<(String, i64)>,
     observations: BTreeMap<assertions::TestKey, usize>,
 }
@@ -233,17 +234,7 @@ impl<'a> Visit<'a> for Comparison<'_> {
             matches!(operand.get_inner_expression(), Expression::Identifier(id)
                 if self.parameters.iter().any(|name| name == id.name.as_str()))
         };
-        if expr.operator.is_compare()
-            && (parameter(&expr.left) || parameter(&expr.right))
-            && !matches!(
-                expr.left.get_inner_expression(),
-                Expression::StringLiteral(_)
-            )
-            && !matches!(
-                expr.right.get_inner_expression(),
-                Expression::StringLiteral(_)
-            )
-        {
+        if expr.operator.is_compare() && (parameter(&expr.left) || parameter(&expr.right)) {
             self.found = true;
         } else {
             walk::walk_binary_expression(self, expr);
@@ -280,6 +271,19 @@ impl Sites<'_> {
                 .items
                 .iter()
                 .filter_map(|param| {
+                    use oxc_ast::ast::TSType;
+                    if param.type_annotation.as_ref().is_some_and(|annotation| {
+                        matches!(
+                            &annotation.type_annotation,
+                            TSType::TSStringKeyword(_)
+                                | TSType::TSArrayType(_)
+                                | TSType::TSBooleanKeyword(_)
+                                | TSType::TSBigIntKeyword(_)
+                                | TSType::TSTypeLiteral(_)
+                        )
+                    }) {
+                        return None;
+                    }
                     let BindingPattern::BindingIdentifier(id) = &param.pattern else {
                         return None;
                     };
@@ -699,28 +703,22 @@ impl Guard {
         };
         if let Some((example, pairs, primary, sync)) = proof {
             guard.example = example;
+            guard.return_only = !primary;
             for (candidate, row) in candidates.iter().zip(tests) {
                 // A visible indirect check or an unresolved argument may
                 // already cover this call. A packet must be able to edit
                 // the actual input, not just repeat expect(result).
                 if let Some((_, example)) = guard.example
-                    && !row.as_ref().is_some_and(|r| r.misses(example))
+                    && !row
+                        .as_ref()
+                        .is_some_and(|r| r.misses(example, &changes.setup, candidate.test))
                 {
                     guard.example = None;
                 }
                 if let Some(index) = row.and_then(|r| r.observer(&pairs, sync)) {
-                    if primary {
-                        guard
-                            .observations
-                            .insert(assertions::key(candidate.test), index);
-                    } else {
-                        // A verified split outside the direct unary shape
-                        // lets the existing return classifier stand. It
-                        // cannot promote the predicate or supply a packet.
-                        guard
-                            .sites
-                            .retain(|_, site| matches!(site, Site::Predicate));
-                    }
+                    guard
+                        .observations
+                        .insert(assertions::key(candidate.test), index);
                 }
             }
         }

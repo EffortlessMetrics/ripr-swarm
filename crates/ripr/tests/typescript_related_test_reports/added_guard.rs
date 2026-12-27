@@ -240,6 +240,8 @@ fn an_unproved_split_supplies_no_missing_value_or_ready_packet() -> Result<(), S
         ("v < 1e999", "v * 2", "1"),
         ("v < NaN", "v * 2", "0"),
         ("v < 10n", "v * 2", "0"),
+        ("v < '0'", "v * 2", "0"),
+        ("'0' > v", "v * 2", "0"),
         ("v > 9007199254740991", "v", "9007199254740991"),
         ("v < -9007199254740991", "v", "-9007199254740992"),
         ("v > 9007199254740992", "v", "9007199254740993"),
@@ -716,6 +718,10 @@ fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
         "beforeEach(({skip}) => skip());",
         "beforeEach(async ctx => { ctx.skip(); });",
         "beforeAll(() => { throw Error('stop'); });",
+        "if (true) beforeEach(ctx => ctx.skip());",
+        "const register = beforeEach; register(({skip: omit}) => omit());",
+        "const clear = beforeEach(ctx => ctx.skip());",
+        "import * as runner from 'vitest'; runner['beforeEach'](ctx => ctx.skip());",
     ] {
         let test = format!("{setup}\nit('check', () => {{ expect(f(-1)).toBe(0); }});");
         for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
@@ -792,6 +798,54 @@ fn preserving_an_existing_return_observation_still_requires_a_split() -> Result<
             context(head),
             context(tail)
         );
+        let imports = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ {import} }} from './f';\n"
+        );
+        let row = |name: &str, input: &str| {
+            let value = call.replace('X', input);
+            format!("test('{name}', {callback} => {{ expect({value}).toBe(0); }});\n")
+        };
+        let hit = row("hit", "-1");
+        let miss = row("miss", "0");
+        for (body, line) in [(format!("{hit}{miss}"), 3), (format!("{miss}{hit}"), 4)] {
+            let findings = run_check(
+                source.clone(),
+                format!("{imports}{body}"),
+                diff.clone(),
+                head.lines().count() + 1,
+            )?;
+            assert_ne!(findings[0]["classification"], "exposed");
+            assert_eq!(findings[1]["classification"], "exposed", "{head} {body}");
+            let evidence = findings[1]["evidence"].as_array().ok_or("no evidence")?;
+            let actual = call.replace('X', "-1");
+            assert!(
+                evidence
+                    .iter()
+                    .any(|v| v == &format!("typescript_oracle_observed: {actual}")),
+                "{head} {evidence:?}"
+            );
+            assert!(
+                evidence
+                    .iter()
+                    .any(|v| v == &format!("typescript_oracle_evidence_ref: f.test.ts:{line}"))
+            );
+            assert_eq!(findings[1]["related_tests"][0]["name"], "hit");
+        }
+        if import == "obj" {
+            for edit in [
+                "obj.f = () => 0;",
+                "Object.assign(obj, {f: () => 0});",
+                "Reflect.set(obj, 'f', () => 0);",
+            ] {
+                let findings = run_check(
+                    source.clone(),
+                    format!("{imports}{edit}\n{hit}"),
+                    diff.clone(),
+                    head.lines().count() + 1,
+                )?;
+                assert_ne!(findings[1]["classification"], "exposed", "{edit}");
+            }
+        }
         for (input, expected, split) in [
             ("-1", 0, true),
             ("0", 0, false),
@@ -812,6 +866,74 @@ fn preserving_an_existing_return_observation_still_requires_a_split() -> Result<
             assert_ne!(findings[0]["classification"], "exposed", "{head}, {actual}");
             assert!(findings[0]["typescript_repair_packet"].is_null());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hook_in_another_suite_does_not_block_this_check() -> Result<(), String> {
+    for setup in [
+        "beforeEach(() => {});",
+        "describe('other', () => {\n  beforeEach(ctx => ctx.skip());\n});",
+    ] {
+        let test = format!(
+            "import {{describe}} from 'vitest';\n{setup}\nit('check', () => {{ expect(f(-1)).toBe(0); }});"
+        );
+        for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
+            assert_eq!(finding["classification"], "exposed", "{setup}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unresolved_second_callee_could_be_an_alias_for_the_same_function() -> Result<(), String> {
+    for (binding, call) in [
+        ("import * as api from './f';", "api.f"),
+        ("const g = f;", "g"),
+        ("const g = f as (v: number) => number;", "g"),
+        ("const api = { g: f };", "api.g"),
+    ] {
+        let test = format!(
+            "{binding}\nit('check', () => {{ expect(f(0)).toBe(0); expect({call}(-1)).toBe(0); }});"
+        );
+        for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
+            assert!(finding["typescript_repair_packet"].is_null(), "{binding}");
+            assert_eq!(
+                finding["missing_discriminators"],
+                serde_json::json!([]),
+                "{binding}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_suggestion_must_be_new_across_the_whole_test_file() -> Result<(), String> {
+    for (binding, expr) in [
+        ("const g = f;", "g(-1)"),
+        ("const r = f(-1);", "r"),
+        ("const api = { f };", "api.f(-1)"),
+        ("import * as api from './f';", "api.f(-1)"),
+        ("import { g } from './other';", "g(-1)"),
+    ] {
+        let test = format!(
+            "{binding}\nit('miss', () => {{ expect(f(0)).toBe(0); }});\nit('hit', () => {{ expect({expr}).toBe(0); }});"
+        );
+        for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
+            assert!(finding["typescript_repair_packet"].is_null(), "{binding}");
+            assert_eq!(
+                finding["missing_discriminators"],
+                serde_json::json!([]),
+                "{binding}"
+            );
+        }
+    }
+    for finding in added("v <= 0", "0", "v + 1", "expect(f(-0)).toBe(999);")? {
+        assert_ne!(finding["classification"], "exposed");
+        assert!(finding["typescript_repair_packet"].is_null());
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
     }
     Ok(())
 }
