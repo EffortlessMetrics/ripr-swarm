@@ -8675,7 +8675,7 @@ fn aliased_direct_imported_support_helper_reaches_pipeline() {
             "helper {helper} must retain its direct aliased call to {argument}"
         );
     }
-    let aliases_by_file = direct_function_import_aliases_by_file(&index);
+    let aliases_by_file = direct_function_import_aliases_by_file(&index, false);
     let owner_names_by_module_path = production_owner_names_by_module_path(&index);
     let owner_names = owner_names_by_module_path
         .values()
@@ -18161,7 +18161,7 @@ fn nested_alias_ancestry_reaches_every_indexed_owner() {
         (tests.clone(), tests_src),
     ])?;
 
-    let aliases_by_file = direct_function_import_aliases_by_file(&index);
+    let aliases_by_file = direct_function_import_aliases_by_file(&index, false);
     let owner_names_by_module_path = production_owner_names_by_module_path(&index);
     let owner_names = owner_names_by_module_path
         .values()
@@ -18361,7 +18361,7 @@ pub fn exercise_tail() -> String {
         (gamma, gamma_src),
         (support.clone(), support_src),
     ])?;
-    let aliases_by_file = direct_function_import_aliases_by_file(&index);
+    let aliases_by_file = direct_function_import_aliases_by_file(&index, false);
     let owner_names_by_module_path = production_owner_names_by_module_path(&index);
     let owner_names = owner_names_by_module_path
         .values()
@@ -23379,8 +23379,8 @@ fn inherent_helper_declarations_are_not_executable_self_edges() -> Result<(), St
     for (source, expected) in [(declaration.as_str(), false), (wrapper, true)] {
         let path = PathBuf::from("src/lib.rs");
         let index = index_from_files(&[(path.clone(), source)])?;
-        let shared = SharedIndexTables::build(&index);
-        let pairs = helper_owner_calls_by_file_with_fanout(&index, &shared, false);
+        let shared = SharedIndexTables::build(&index, false);
+        let pairs = helper_owner_calls_by_file_with_fanout(&index, &shared, false, false);
         let self_edge = pairs
             .any_spelling
             .get(&path)

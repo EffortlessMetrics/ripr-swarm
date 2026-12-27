@@ -1336,10 +1336,7 @@ pub(super) fn literal_owner_instance_fixture(
     let Some((class, _)) = owner.qualified_name.rsplit_once('.') else {
         return false;
     };
-    if class.contains('.')
-        || test_body_binds_local(test, fixture)
-        || !injected_parameter(test, fixture)
-    {
+    if class.contains('.') || test_body_binds_local(test, fixture) {
         return false;
     }
     let Some(def) = test.fixture_defs.iter().find(|def| def.name == fixture) else {
@@ -1369,6 +1366,9 @@ pub(super) fn literal_owner_instance_fixture(
             .scope_imports
             .iter()
             .all(|(file, import)| import_source_module_matches_owner(import, owner, file))
+        // Last, because it parses the test: most fixtures build no instance
+        // of the owner's class and are settled above (#11613).
+        && injected_parameter(test, fixture)
 }
 
 /// Test-support classes whose construction with literal arguments only
@@ -1441,12 +1441,21 @@ pub(super) fn inert_tool_fixture(test: &PythonTest, fixture: &str) -> bool {
             .all(|decorator| decorator.starts_with("pytest.mark."))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test bodies [`injected_parameter`] parsed on this thread.
+    pub(super) static TEST_SIGNATURE_PARSES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Whether the test's signature takes `fixture` as a parameter pytest
 /// injects: a required positional-or-keyword or keyword-only parameter. The
 /// fixture argument reader skips positional-only parameters for a test as it
 /// does for a fixture, and it leaves `account=FakeAccount(100)` alone, so the
 /// default is what runs.
 pub(super) fn injected_parameter(test: &PythonTest, fixture: &str) -> bool {
+    #[cfg(test)]
+    TEST_SIGNATURE_PARSES.with(|count| count.set(count.get() + 1));
     let Ok(Mod::Module(module)) = parse(&test.body_text, Mode::Module, "<python-test-signature>")
     else {
         return false;
