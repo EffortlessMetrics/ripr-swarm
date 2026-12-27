@@ -302,6 +302,18 @@ pub(super) fn compare(left: &str, operator: &str, right: &str) -> Option<bool> {
     {
         return None;
     }
+    // Python orders strings by code point, as Rust does (#20411).
+    if let (Some(left), Some(right)) = (plain_string(left), plain_string(right)) {
+        return Some(match operator {
+            "==" => left == right,
+            "!=" => left != right,
+            "<" => left < right,
+            "<=" => left <= right,
+            ">" => left > right,
+            ">=" => left >= right,
+            _ => return None,
+        });
+    }
     if let (Some(left), Some(right)) = (integer(left), integer(right)) {
         return Some(match operator {
             "==" => left == right,

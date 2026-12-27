@@ -782,15 +782,17 @@ fn gap_bound_verify_refuses_valid_repo_exposure_snapshots() -> Result<(), String
     result
 }
 
-/// #7289: each artifact command in a brief must prepare its own redirect,
-/// even when pasted before the before-snapshot command from a foreign cwd.
+/// #20656: each artifact command in a brief is one plain command that can be
+/// pasted first in a fresh checkout, because the brief itself created the
+/// directory the redirect writes into. It writes into the selected root even
+/// when pasted from a foreign cwd.
 #[test]
-fn brief_artifact_command_inspect_packet_prepares_its_directory() -> Result<(), String> {
+fn brief_artifact_command_inspect_packet_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey("/next/inspect_packet", "agent-seam-packets.json", "packets")
 }
 
 #[test]
-fn brief_artifact_command_after_snapshot_prepares_its_directory() -> Result<(), String> {
+fn brief_artifact_command_after_snapshot_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey(
         "/next/after_snapshot_command",
         "after.repo-exposure.json",
@@ -799,12 +801,146 @@ fn brief_artifact_command_after_snapshot_prepares_its_directory() -> Result<(), 
 }
 
 #[test]
-fn brief_artifact_command_before_snapshot_prepares_its_directory() -> Result<(), String> {
+fn brief_artifact_command_before_snapshot_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey(
         "/next/before_snapshot_command",
         "before.repo-exposure.json",
         "seams",
     )
+}
+
+/// A workflow directory the brief cannot create is a warning on a successful
+/// brief, not a refusal (#20656).
+#[test]
+fn brief_warns_when_it_cannot_create_the_workflow_directory() -> Result<(), String> {
+    let base = unique_temp_workspace("brief-blocked-workflow");
+    let result = (|| -> Result<(), String> {
+        let root = base.join("repo");
+        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+        init_producer_fixture_repo(&root)?;
+        std::fs::create_dir_all(root.join("target/ripr"))
+            .map_err(|error| format!("create target: {error}"))?;
+        // A regular file where the directory belongs.
+        std::fs::write(root.join("target/ripr/workflow"), "occupied")
+            .map_err(|error| format!("occupy workflow path: {error}"))?;
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/diff.patch"),
+            root.join("diff.patch"),
+        )
+        .map_err(|error| format!("copy brief diff: {error}"))?;
+        let output = run_ripr(
+            &base,
+            &[
+                "agent",
+                "brief",
+                "--root",
+                "repo",
+                "--diff",
+                "diff.patch",
+                "--json",
+            ],
+        )?;
+        assert_success(&output, "ripr agent brief with a blocked workflow path")?;
+        let brief: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse brief JSON: {error}"))?;
+        if brief
+            .pointer("/next/before_snapshot_command")
+            .is_none_or(Value::is_null)
+        {
+            return Err(format!("brief selected no seam: {brief}"));
+        }
+        let warned = brief["warnings"].as_array().is_some_and(|warnings| {
+            warnings
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|warning| warning.starts_with("could not create target/ripr/workflow"))
+        });
+        if !warned {
+            return Err(format!("brief did not warn about the directory: {brief}"));
+        }
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
+/// A `target` that links outside the analyzed root, with the cache placed
+/// elsewhere by `RIPR_CACHE_DIR`: the brief creates nothing through the link
+/// and says so, and stays quiet once the directory exists there.
+#[cfg(unix)]
+#[test]
+fn brief_creates_no_workflow_directory_through_a_link_out_of_the_root() -> Result<(), String> {
+    let base = unique_temp_workspace("brief-linked-target");
+    let result = (|| -> Result<(), String> {
+        let root = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+        std::fs::create_dir_all(&outside).map_err(|error| format!("create outside: {error}"))?;
+        init_producer_fixture_repo(&root)?;
+        std::os::unix::fs::symlink(&outside, root.join("target"))
+            .map_err(|error| format!("link target: {error}"))?;
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/diff.patch"),
+            root.join("diff.patch"),
+        )
+        .map_err(|error| format!("copy brief diff: {error}"))?;
+        let args = [
+            "agent",
+            "brief",
+            "--root",
+            "repo",
+            "--diff",
+            "diff.patch",
+            "--json",
+        ];
+        // Without a chosen cache location the brief refuses a linked
+        // `target` outright; with one it runs, and the workflow directory is
+        // the only thing left that would go through the link.
+        let cache = base.join("cache").display().to_string();
+        let warned = |brief: &Value| {
+            brief["warnings"].as_array().is_some_and(|warnings| {
+                warnings
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|warning| warning.starts_with("could not create target/ripr/workflow"))
+            })
+        };
+
+        let output = run_ripr_with_env(&base, &args, "RIPR_CACHE_DIR", &cache)?;
+        assert_success(&output, "ripr agent brief with a linked target")?;
+        let brief: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse brief JSON: {error}"))?;
+        if brief
+            .pointer("/next/before_snapshot_command")
+            .is_none_or(Value::is_null)
+        {
+            return Err(format!("brief selected no seam: {brief}"));
+        }
+        if !warned(&brief) {
+            return Err(format!(
+                "brief did not warn about the linked target: {brief}"
+            ));
+        }
+        if outside.join("ripr/workflow").exists() {
+            return Err("the brief created the workflow directory outside the root".to_string());
+        }
+
+        std::fs::create_dir_all(outside.join("ripr/workflow"))
+            .map_err(|error| format!("create linked workflow dir: {error}"))?;
+        let output = run_ripr_with_env(&base, &args, "RIPR_CACHE_DIR", &cache)?;
+        assert_success(
+            &output,
+            "ripr agent brief with an existing linked directory",
+        )?;
+        let brief: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse second brief JSON: {error}"))?;
+        if warned(&brief) {
+            return Err(format!("brief warned about an existing directory: {brief}"));
+        }
+        Ok(())
+    })();
+    cleanup(&base);
+    result
 }
 
 fn brief_artifact_command_journey(
@@ -827,6 +963,10 @@ fn brief_artifact_command_journey(
             &diff,
         )
         .map_err(|error| format!("copy brief diff: {error}"))?;
+        let workflow = root.join("target/ripr/workflow");
+        if workflow.exists() {
+            return Err("fixture unexpectedly has a workflow directory".to_string());
+        }
         let output = run_ripr(
             &base,
             &[
@@ -852,9 +992,10 @@ fn brief_artifact_command_journey(
             .and_then(Value::as_str)
             .filter(|command| !command.is_empty())
             .ok_or_else(|| format!("brief has no {pointer}: {brief}"))?;
-        let workflow = root.join("target/ripr/workflow");
-        if workflow.exists() {
-            return Err("brief setup unexpectedly prepared the workflow directory".to_string());
+        let mut prepared = std::fs::read_dir(&workflow)
+            .map_err(|error| format!("brief did not create {}: {error}", workflow.display()))?;
+        if prepared.next().is_some() {
+            return Err("brief wrote into the workflow directory".to_string());
         }
         let journey = Journey {
             root_arg: root_arg_of(&root),
@@ -864,7 +1005,10 @@ fn brief_artifact_command_journey(
             seam_id: seam_id.to_string(),
             root,
         };
-        // First execution has no output directory; the second must also
+        if command.contains("mkdir") || command.contains("&&") {
+            return Err(format!("{pointer} is not one plain command: {command}"));
+        }
+        // The first run is pasted straight after the brief; a rerun must also
         // succeed and remain bound to the selected root.
         for _ in 0..2 {
             let output = run_in_shell(&journey, command)?;
@@ -886,19 +1030,16 @@ fn brief_artifact_command_journey(
                 return Err("printed brief command wrote outside the selected root".to_string());
             }
         }
-        // Removal control: keep the producer and redirect byte-identical,
-        // remove only preparation, and observe the intended shell failure.
+        // Removal control: the redirect creates no directory, so the same
+        // command fails once the directory the brief made is gone.
         std::fs::remove_dir_all(&workflow).map_err(|error| format!("remove workflow: {error}"))?;
-        let (_, bare_command) = command
-            .split_once(" && ")
-            .ok_or_else(|| format!("{pointer} has no preparation to remove: {command}"))?;
-        let output = run_in_shell(&journey, bare_command)?;
+        let output = run_in_shell(&journey, command)?;
         if output.status.success()
             || !String::from_utf8_lossy(&output.stderr).contains(artifact)
             || workflow_artifact(&journey.root, artifact).exists()
         {
             return Err(format!(
-                "removing {pointer} preparation did not reject its redirect: {output:?}"
+                "{pointer} did not fail at its redirect without the directory: {output:?}"
             ));
         }
         Ok(())
@@ -2151,4 +2292,198 @@ fn before_phase_emits_persist_trace_when_enabled(base: &Path, bash: &Path) -> Re
         ));
     }
     Ok(())
+}
+
+/// #20524/#20525: the commands the editor offers for a seam run as pasted when
+/// `target/ripr/agent/` does not exist, and the after snapshot compares with
+/// the before snapshot `ripr pilot` wrote. The unit test
+/// `editor_agent_commands_write_through_out_and_compare_with_the_pilot_snapshot`
+/// pins the same strings.
+#[test]
+fn editor_commands_run_without_an_agent_directory() -> Result<(), String> {
+    let base = unique_temp_workspace("editor-commands");
+    let root = base.join("workspace");
+    let result = (|| -> Result<(), String> {
+        init_producer_fixture_repo(&root)?;
+        let launch = foreign_launch_dir(&base)?;
+        let root_arg = root_arg_of(&root);
+        let run = |label: &str, args: &[&str]| -> Result<Output, String> {
+            let output = run_ripr(&launch, args)?;
+            assert_success(&output, label)?;
+            Ok(output)
+        };
+        run("pilot", &["pilot", "--root", &root_arg, "--mode", "draft"])?;
+        let before = "target/ripr/pilot/repo-exposure.json";
+        let after = "target/ripr/pilot/after.repo-exposure.json";
+        let seam_id = first_snapshot_seam_id(&root.join(before))?;
+        let agent_dir = root.join("target/ripr/agent");
+        if agent_dir.exists() {
+            return Err("pilot created target/ripr/agent; this test needs it missing".to_string());
+        }
+
+        for document in ["packet", "brief"] {
+            let out = format!("target/ripr/agent/agent-{document}.json");
+            let args = [
+                "agent",
+                document,
+                "--root",
+                &root_arg,
+                "--seam-id",
+                &seam_id,
+                "--json",
+                "--out",
+                &out,
+            ];
+            let output = run(document, &args)?;
+            if !output.stdout.is_empty() {
+                return Err(format!("agent {document} --out also printed the document"));
+            }
+            // The file carries exactly what stdout carries without `--out`.
+            let printed = run(document, &args[..args.len() - 2])?;
+            let file = std::fs::read(root.join(&out)).map_err(|error| error.to_string())?;
+            if file != printed.stdout {
+                return Err(format!("agent {document} --out differs from its stdout"));
+            }
+            std::fs::remove_dir_all(&agent_dir).map_err(|error| error.to_string())?;
+        }
+
+        advance_fixture_head(&root, "move past the pilot snapshot")?;
+        let snapshot = run(
+            "after snapshot",
+            &[
+                "check",
+                "--root",
+                &root_arg,
+                "--mode",
+                "draft",
+                "--format",
+                "repo-exposure-json",
+            ],
+        )?;
+        std::fs::write(root.join(after), &snapshot.stdout).map_err(|error| error.to_string())?;
+
+        let verify_out = "target/ripr/agent/agent-verify.json";
+        let verify = |out: &str| {
+            run_ripr(
+                &launch,
+                &[
+                    "agent", "verify", "--root", &root_arg, "--before", before, "--after", after,
+                    "--json", "--out", out,
+                ],
+            )
+        };
+        // Neither compared snapshot can be the output file.
+        for (flag, input) in [("--before", before), ("--after", after)] {
+            let bytes = std::fs::read(root.join(input)).map_err(|error| error.to_string())?;
+            let refused = verify(input)?;
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            if refused.status.success()
+                || !stderr.contains(&format!("names the same file as {flag}"))
+                || std::fs::read(root.join(input)).map_err(|error| error.to_string())? != bytes
+            {
+                return Err(format!(
+                    "verify --out over {flag} was not refused: {stderr}"
+                ));
+            }
+        }
+        assert_success(&verify(verify_out)?, "verify")?;
+        read_json(&root.join(verify_out))?;
+        run(
+            "receipt",
+            &[
+                "agent",
+                "receipt",
+                "--root",
+                &root_arg,
+                "--verify-json",
+                verify_out,
+                "--seam-id",
+                &seam_id,
+                "--json",
+                "--out",
+                "target/ripr/agent/agent-receipt.json",
+            ],
+        )?;
+        let receipt = read_json(&root.join("target/ripr/agent/agent-receipt.json"))?;
+        if !receipt.to_string().contains(&seam_id) {
+            return Err(format!("receipt does not name the seam {seam_id}"));
+        }
+        // Nothing resolved against the directory the commands were pasted in.
+        if launch.join("target").exists() {
+            return Err("an editor command wrote under the launch directory".to_string());
+        }
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
+/// `--out` on `agent brief` and `agent packet` refuses to replace the file the
+/// document is made from, and leaves its bytes alone. Another path still works.
+#[test]
+fn agent_documents_refuse_to_replace_their_own_input() -> Result<(), String> {
+    let base = unique_temp_workspace("agent-out-input");
+    let root = base.join("workspace");
+    let result = (|| -> Result<(), String> {
+        init_producer_fixture_repo(&root)?;
+        let root_arg = root_arg_of(&root);
+        let source = std::fs::read_dir(root.join("src"))
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .map(|entry| format!("src/{}", entry.file_name().to_string_lossy()))
+            .min()
+            .ok_or("fixture has no source file")?;
+        std::fs::write(
+            root.join("change.patch"),
+            format!("--- a/{source}\n+++ b/{source}\n@@ -1,0 +1,1 @@\n+// a comment\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("ledger.json"), "{}\n").map_err(|error| error.to_string())?;
+
+        for (document, flag, input, extra) in [
+            ("brief", "--diff", "change.patch", None),
+            ("brief", "--files", source.as_str(), None),
+            ("packet", "--gap-ledger", "ledger.json", Some("gap:any")),
+        ] {
+            let path = root.join(input);
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let absolute = path.to_string_lossy().into_owned();
+            for out in [input, absolute.as_str()] {
+                let mut args = vec!["agent", document, "--root", &root_arg, flag, input];
+                if let Some(gap_id) = extra {
+                    args.extend(["--gap-id", gap_id]);
+                }
+                args.extend(["--json", "--out", out]);
+                let refused = run_ripr(&root, &args)?;
+                let stderr = String::from_utf8_lossy(&refused.stderr);
+                if refused.status.success()
+                    || !stderr.contains(&format!("names the same file as {flag}"))
+                {
+                    return Err(format!("{document} --out over {flag} ran: {stderr}"));
+                }
+                if std::fs::read(&path).map_err(|error| error.to_string())? != bytes {
+                    return Err(format!("{document} --out replaced its {flag} input"));
+                }
+            }
+        }
+        let other = run_ripr(
+            &root,
+            &[
+                "agent",
+                "brief",
+                "--root",
+                &root_arg,
+                "--diff",
+                "change.patch",
+                "--json",
+                "--out",
+                "brief.json",
+            ],
+        )?;
+        assert_success(&other, "brief to another path")?;
+        read_json(&root.join("brief.json"))?;
+        Ok(())
+    })();
+    cleanup(&base);
+    result
 }

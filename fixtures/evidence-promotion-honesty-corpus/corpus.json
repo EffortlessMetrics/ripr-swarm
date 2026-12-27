@@ -1126,6 +1126,53 @@
       ]
     },
     {
+      "id": "python_earlier_loop_return_takes_the_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_earlier_loop_return_takes_the_input",
+      "vector": "loop_return_above_the_changed_line_takes_every_observed_input",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/lib.py::pairs"
+        }
+      ]
+    },
+    {
+      "id": "python_earlier_loop_return_empty_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_earlier_loop_return_empty_input",
+      "vector": "empty_input_passes_the_loop_return_and_stays_exposed",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "python_forwarded_param_dropped",
       "language": "python",
       "tier": "pure",
@@ -1273,6 +1320,35 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "weakly_exposed"},
         {"type": "expected_finding_owner", "owner": "python:truthy/convert.py::to_bool"}
+      ]
+    },
+    {
+      "id": "typescript_effect_method_result_local",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_effect_method_result_local",
+      "vector": "method_result_local_is_not_effect_side_channel",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
       ]
     },
     {
@@ -3015,7 +3091,7 @@
         },
         {
           "type": "expected_class",
-          "class": "reachable_unrevealed"
+          "class": "static_unknown"
         }
       ]
     },
@@ -10255,6 +10331,20 @@
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "reachable_unrevealed"}
+      ]
+    },
+    {
+      "id": "rust_error_type_argument_is_not_a_variant_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/error_type_argument_not_a_variant",
+      "vector": "turbofish_or_discarded_element_names_the_error_type_without_comparing_a_variant",
+      "probe_family": "error_path",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
       ]
     },
     {
@@ -25364,6 +25454,54 @@
       ]
     },
     {
+      "id": "rust_wrapper_fixed_argument",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_wrapper_fixed_argument",
+      "vector": "a_wrapper_that_always_hands_the_helper_an_agreeing_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_wrapper_fixed_argument_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_wrapper_fixed_argument_control",
+      "vector": "a_wrapper_that_always_hands_the_helper_a_separating_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_constant_tail_cfg_twin",
       "language": "rust",
       "tier": "pure",
@@ -25996,6 +26134,42 @@
         {
           "type": "expected_finding_owner",
           "owner": "typescript:src/m.ts::tier"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
+      ]
+    },
+    {
+      "id": "ts_string_prefix_guard_unentered",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_string_prefix_guard_unentered",
+      "vector": "string_prefix_guard_no_test_input_enters_reached_but_unrevealed_never_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "typescript:src/index.ts::withProtocol"
         },
         {
           "type": "expected_oracle",

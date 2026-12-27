@@ -573,7 +573,7 @@ fn tokens(text: &str) -> Vec<Token> {
     let mut index = 0;
     let mut pending_call: Option<(String, bool)> = None;
     let is_start = |ch: char| ch.is_alphabetic() || ch == '_';
-    let is_part = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_part = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     while index < chars.len() {
         let ch = chars[index];
         if ch == '#' {
@@ -1310,7 +1310,7 @@ impl<'a> TestScope<'a> {
                             && target.split('.').all(|part| {
                                 let mut chars = part.chars();
                                 chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
-                                    && chars.all(|c| c.is_alphanumeric() || c == '_')
+                                    && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
                             })
                         {
                             next.push((

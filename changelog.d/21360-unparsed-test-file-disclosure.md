@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python, TypeScript and JavaScript: an unchanged test file with a syntax error that calls a changed function now makes the run read "analysis incomplete" and names the file and the parse error. Before, its tests were dropped silently and the function could read "no test path" in a run that said "analysis complete". Unrelated broken test files still do not make the run partial (#21360).

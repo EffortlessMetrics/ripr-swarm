@@ -20,7 +20,7 @@ use crate::cli::commands_agent_support::{
 use crate::cli::commands_numeric::parse_positive_u64;
 use crate::cli::commands_options::ReviewCommentsOptions;
 use crate::cli::help;
-use crate::cli::parse::{expect_value, reconcile_root};
+use crate::cli::parse::{expect_value, reconcile_root, reconcile_value};
 use crate::cli::suggest::unknown_argument;
 use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
 use crate::domain::LanguageId;
@@ -34,7 +34,7 @@ use super::review_guidance_index_handoff::{
     ReviewGuidancePreparedWorkspace, resolve_review_guidance_prepared_workspace,
     should_record_index_recompute_compatibility, took_index_recompute_compatibility_route,
 };
-use super::write_text_file;
+use super::{set_single_path_value, write_text_file};
 
 /// Default cooperative budget: `ripr check`'s 600 s analysis default (#12940).
 /// At 120 s a 87-file diff on ripr-swarm (2,646 indexed files) timed out in
@@ -923,6 +923,13 @@ fn review_comments_with_admission(
         (row, files)
     })
     .collect();
+    let config_scope = crate::app::review_config_scope::review_config_scope(
+        &input.root,
+        &config,
+        &parsed,
+        &options.base,
+        &options.head,
+    );
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
@@ -1195,6 +1202,7 @@ fn review_comments_with_admission(
         );
     analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
     analysis_scope.excluded_languages = excluded_languages;
+    analysis_scope.config_scope = config_scope;
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,
@@ -1351,6 +1359,8 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                 root = reconciled;
                 root_explicit = true;
             }
+            // #21654: the range, the inputs and the output are named once; a
+            // repeat with a different value is refused, not last-wins.
             "--base" => {
                 i += 1;
                 let value = expect_value(args, i, "--base")?;
@@ -1360,6 +1370,7 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --base requires a non-empty revision",
                     ));
                 }
+                reconcile_value(base.as_deref(), "--base", value, "review-comments")?;
                 base = Some(value.to_string());
             }
             "--head" => {
@@ -1371,6 +1382,7 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --head requires a non-empty revision",
                     ));
                 }
+                reconcile_value(head.as_deref(), "--head", value, "review-comments")?;
                 head = Some(value.to_string());
             }
             "--gap-ledger" => {
@@ -1382,7 +1394,12 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --gap-ledger requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                gap_ledger = Some(PathBuf::from(value));
+                set_single_path_value(
+                    &mut gap_ledger,
+                    PathBuf::from(value),
+                    "--gap-ledger",
+                    "review-comments",
+                )?;
             }
             "--check-output" => {
                 i += 1;
@@ -1393,7 +1410,12 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --check-output requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                check_output = Some(PathBuf::from(value));
+                set_single_path_value(
+                    &mut check_output,
+                    PathBuf::from(value),
+                    "--check-output",
+                    "review-comments",
+                )?;
             }
             "--suppression-policy" => {
                 i += 1;
@@ -1404,7 +1426,12 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --suppression-policy requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                suppression_policy = Some(PathBuf::from(value));
+                set_single_path_value(
+                    &mut suppression_policy,
+                    PathBuf::from(value),
+                    "--suppression-policy",
+                    "review-comments",
+                )?;
             }
             "--out" => {
                 i += 1;
@@ -1415,7 +1442,7 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --out requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                out = Some(PathBuf::from(value));
+                set_single_path_value(&mut out, PathBuf::from(value), "--out", "review-comments")?;
             }
             "--timeout-ms" => {
                 i += 1;
