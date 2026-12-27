@@ -324,6 +324,10 @@ fn a_call_that_never_brings_the_input_to_the_line_earns_nothing() -> Result<(), 
             "expect(isBlank(undefined)).toBe(2);",
         ),
         (
+            "{ if (e) return 4; }",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
             "const seen = [d].length;",
             "expect(isBlank(undefined)).toBe(2);",
         ),
@@ -349,6 +353,14 @@ fn a_joined_condition_must_let_the_input_decide() -> Result<(), String> {
         "d?: unknown",
         "d == null || d === 1",
         "d === null || d === 1",
+        &["expect(isBlank()).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    // The default of the other parameter is its value.
+    let reading = read(
+        "d?: unknown, on = 1",
+        "on === 1 && d == null",
+        "on === 1 && d === null",
         &["expect(isBlank()).toBe(2);"],
     )?;
     assert!(reading.exposed, "{reading:?}");

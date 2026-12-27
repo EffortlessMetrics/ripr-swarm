@@ -156,7 +156,7 @@ impl StrictnessEdit {
             match defaults.get(index).and_then(Option::as_deref) {
                 Some("undefined" | "void 0") | None => argument,
                 Some(_) if argument != "undefined" => argument,
-                Some("null") => "null",
+                Some(text) if is_boundary_literal(text) => text,
                 Some(_) => UNKNOWN,
             }
             .to_string()
@@ -425,8 +425,15 @@ impl PathReader<'_> {
         if !self.may_exit(statement) {
             return Some(());
         }
-        let Statement::IfStatement(branch) = statement else {
-            return None;
+        let branch = match statement {
+            Statement::IfStatement(branch) => branch,
+            Statement::BlockStatement(block) => {
+                return block
+                    .body
+                    .iter()
+                    .try_for_each(|statement| self.pass(statement, needed));
+            }
+            _ => return None,
         };
         let test = self.text(branch.test.span());
         let otherwise = branch.alternate.as_ref();
