@@ -2553,6 +2553,30 @@ fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
     Ok(())
 }
 
+/// A missing check on the result is met by a stricter check of the local,
+/// whatever input the call has (`typescript_switch_return_weak_oracle`).
+#[test]
+fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
+    for (family, ready) in [
+        (ProbeFamily::ReturnValue, true),
+        (ProbeFamily::Predicate, false),
+    ] {
+        let mut finding = boundary_finding("r", "9", "return value == 7");
+        finding.probe.family = family;
+        finding
+            .evidence
+            .push("typescript_oracle_local_call: login('b', 3)".to_string());
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert_eq!(validate_agent_gap_record_packet(&record).is_ok(), ready);
+        let route = record.repair_route.as_ref().ok_or("no route")?;
+        assert_eq!(
+            route.assertion_shape.as_deref() == Some("expect(r).toBe(expected)"),
+            ready
+        );
+    }
+    Ok(())
+}
+
 /// #22152: nothing runs after a returned assertion, and one more assertion
 /// breaks a test that counts them.
 #[test]

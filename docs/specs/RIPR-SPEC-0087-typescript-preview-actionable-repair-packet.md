@@ -295,7 +295,8 @@ that ineligibility and remains the sole packet-readiness authority.
   boundary fact that names the argument the comparison reads, and a literal
   there. Any other input (a text, a fraction, a member, a spread, a name, or a
   literal that may belong to another parameter) may miss it, and `expect(r)` would then repeat the test's own
-  assertion, so the packet fails closed. A boundary
+  assertion, so the packet fails closed. A missing check on the result
+  (`return value == 7`) is about no input and keeps `expect(r)`. A boundary
   call is derived from it (`expect(area(10, 3))`) only where
   `typescript_repair_file_binding` says the packet's test file binds the name
   to the owner once and, for another test of the file, the call holds only
@@ -319,8 +320,9 @@ that ineligibility and remains the sole packet-readiness authority.
   `beforeEach` around it or in a function of the file that either calls by plain name, or `t.plan(1)` where the assertion is one of `t`'s
   own), fails the packet closed: a line added after the first never
   runs, and in the second it turns the test red. The analysis side states this in
-  `typescript_oracle_second_check`. `expect.hasAssertions()`, and a block inside
-  the returned value, leave room. A table row, or a check that a shared function
+  `typescript_oracle_second_check`. `expect.hasAssertions()`, a block inside
+  the returned value, and a test that is one expression (`() => expect(...)`,
+  which takes braces for a second line) leave room. A table row, or a check that a shared function
   makes, is not placed in the file, so there any such `beforeEach` of the file
   fails the packet closed.
 

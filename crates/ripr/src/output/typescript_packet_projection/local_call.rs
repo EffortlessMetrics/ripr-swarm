@@ -70,7 +70,9 @@ pub(super) fn judge_local_call(
     );
     let judged = refuse_keyword_miss(facts, judged, call, Some(callee));
     match judged {
-        TargetAssertionShape::Observed { .. } if !meets_missing_check(facts, call) => {
+        TargetAssertionShape::Observed { .. }
+            if names_an_input(facts) && !meets_missing_check(facts, call) =>
+        {
             TargetAssertionShape::UnboundOperand {
                 shape: placeholder(callee),
                 observed_call: stated.to_string(),
@@ -116,6 +118,16 @@ pub(super) fn judge_local_call(
         }
         refused => refused,
     }
+}
+
+/// Whether the missing check is about an input of the owner (`w == 10`). One
+/// about its result (`return value == 7`, `total == 7`) asks for a stricter
+/// check of the value the local already holds.
+fn names_an_input(facts: &BoundaryFacts<'_>) -> bool {
+    facts.finding.probe.family == crate::domain::ProbeFamily::Predicate
+        || facts.input.is_some()
+        || facts.parameters.is_some()
+        || typescript_boundary_keyword_fact(facts.finding).is_some()
 }
 
 /// Whether the literal inputs of `call` meet the missing check. Only a fact of

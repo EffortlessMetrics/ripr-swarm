@@ -179,7 +179,10 @@ pub(super) fn second_checks(
     for (path, indexes) in by_file {
         let source = sources.and_then(|files| files.get(path));
         // The count may stand in a hook or in a helper outside of the test.
-        let counted_in_file = source.is_some_and(|source| source.contains("assertions"));
+        let counted_in_file = source.is_some_and(|source| {
+            // `plan` in the test itself is asked for below.
+            source.contains("assertions") || source.contains(".plan(")
+        });
         let mut placed = Vec::new();
         let mut unplaced = Vec::new();
         for index in indexes {
@@ -234,9 +237,10 @@ pub(super) fn second_checks(
                 } else {
                     // `it.each(rows)('a', (w) => { setup(); ... })`: the text of
                     // the test is all there is to find the helper by.
+                    let names: Vec<_> = counts.counting_names().collect();
                     read.extend(unplaced.into_iter().filter_map(|index| {
-                        counts
-                            .counting_names()
+                        names
+                            .iter()
                             .any(|name| calls_name(&bodies[&index], name))
                             .then_some((index, "counted"))
                     }));
@@ -292,12 +296,15 @@ struct Counts<'a> {
     functions: Vec<(Span, bool)>,
     /// The functions that have a name, or that a test runner is handed.
     own: HashSet<Span>,
+    /// The ones of `own` that a test runner is handed.
+    registered: HashSet<Span>,
     /// The functions that call `expect.assertions(...)`, also through a
     /// callback (`rows.forEach(() => { expect.assertions(1); })`).
-    expected: Vec<Span>,
+    expected: HashSet<Span>,
     /// The function that calls `t.plan(...)`, with `t`.
     planned: Vec<(Span, &'a str)>,
-    /// What a `beforeEach` runs, with the function around the hook.
+    /// What a `beforeEach` runs, with the suite around the hook. Without one it
+    /// may run for any test of the file.
     hooks: Vec<(Option<Span>, Hook<'a>)>,
     named: Vec<(&'a str, Span)>,
     /// The function that calls a function by its plain name, with that name.
@@ -323,14 +330,12 @@ impl<'a> Counts<'a> {
         for (caller, name) in &self.helpers {
             callers.entry(name).or_default().push(*caller);
         }
-        let mut counting: HashSet<Span> = self.expected.iter().copied().collect();
-        let mut open = std::mem::take(&mut self.expected);
+        let mut open: Vec<Span> = self.expected.iter().copied().collect();
         while let Some(span) = open.pop() {
-            self.expected.push(span);
             // Each name is followed once.
             for name in names.remove(&span).unwrap_or_default() {
                 for caller in callers.remove(name).unwrap_or_default() {
-                    if counting.insert(caller) {
+                    if self.expected.insert(caller) {
                         open.push(caller);
                     }
                 }
@@ -354,6 +359,14 @@ impl<'a> Counts<'a> {
             }
         }
         running
+    }
+
+    /// The function that stands on its own around the current node, when a test
+    /// runner is handed it. A hook in a helper runs where the helper is called.
+    fn registered(&self) -> Option<Span> {
+        self.running()
+            .pop()
+            .filter(|span| self.registered.contains(span))
     }
 
     fn counting_names(&self) -> impl Iterator<Item = &'a str> + '_ {
@@ -438,12 +451,15 @@ impl<'a> Visit<'a> for Counts<'a> {
             .extend(first.map(|argument| (call.span.start, argument.span().start)));
         let callee = call.callee.get_inner_expression();
         if registers_a_test(callee) {
-            self.own.extend(
-                call.arguments
-                    .iter()
-                    .filter_map(|argument| argument.as_expression())
-                    .map(|argument| argument.get_inner_expression().span()),
-            );
+            for argument in call
+                .arguments
+                .iter()
+                .filter_map(|argument| argument.as_expression())
+            {
+                let span = argument.get_inner_expression().span();
+                self.own.insert(span);
+                self.registered.insert(span);
+            }
         }
         if last_name(callee) == Some("beforeEach") {
             let hook =
@@ -454,14 +470,12 @@ impl<'a> Visit<'a> for Counts<'a> {
                     },
                 );
             self.hooks
-                .extend(hook.map(|hook| (self.functions.last().map(|(span, _)| *span), hook)));
+                .extend(hook.map(|hook| (self.registered(), hook)));
         } else if let Expression::Identifier(id) = callee {
             let running = self.running();
             self.helpers
                 .extend(running.into_iter().map(|span| (span, id.name.as_str())));
-        } else if let Expression::StaticMemberExpression(access) = callee
-            && let Some((function, _)) = self.functions.last()
-        {
+        } else if let Expression::StaticMemberExpression(access) = callee {
             match access.property.name.as_str() {
                 "assertions" if last_name(&access.object) == Some("expect") => {
                     let running = self.running();
@@ -469,7 +483,17 @@ impl<'a> Visit<'a> for Counts<'a> {
                 }
                 "plan" => {
                     if let Expression::Identifier(id) = access.object.get_inner_expression() {
-                        self.planned.push((*function, id.name.as_str()));
+                        let running = self.running();
+                        let named = running.last().is_some_and(|span| {
+                            self.own.contains(span) && !self.registered.contains(span)
+                        });
+                        if named {
+                            // `const plan = (t) => t.plan(1);` has its own `t`.
+                            self.expected.extend(running);
+                        } else {
+                            self.planned
+                                .extend(running.into_iter().map(|span| (span, id.name.as_str())));
+                        }
                     }
                 }
                 _ => {}
@@ -482,7 +506,14 @@ impl<'a> Visit<'a> for Counts<'a> {
 /// Whether `callee` hands its functions to the test runner: `it`, `t.test`,
 /// `describe.only`, `it.each(rows)`.
 fn registers_a_test(callee: &Expression<'_>) -> bool {
-    const RUNNERS: [&str; 13] = [
+    const RUNNERS: [&str; 20] = [
+        "xit",
+        "fit",
+        "xtest",
+        "ftest",
+        "xdescribe",
+        "fdescribe",
+        "xcontext",
         "it",
         "test",
         "describe",
