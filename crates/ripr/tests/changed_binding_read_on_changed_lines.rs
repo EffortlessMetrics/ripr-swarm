@@ -168,8 +168,6 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
         ("v: &mut Vec<u32>", "std::mem::take(v).len() as u32", true),
         ("v: &mut Option<u32>", "v.take().unwrap_or(1)", true),
         ("v: &[u32]", "v.iter().take(2).sum::<u32>()", false),
-        ("v: &mut Option<u32>", "v.replace(3).unwrap_or(1)", true),
-        ("v: &str", "v.replace(\"a\", \"b\").len() as u32", false),
         ("v: &mut u32", "step(v)", true),
         ("v: u32", "step(&mut v.clone())", true),
         ("v: u32", "same(v)", false),
@@ -197,10 +195,9 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
         );
         let found = findings_with_patch(&new, &diff)?;
         assert_eq!(
-            // `v.replace(3)` has a side-effect finding, on main too.
-            found
-                .iter()
-                .any(|(_, _, expression)| expression.starts_with("let got")),
+            found.iter().any(|(_, family, expression)| {
+                *family == ProbeFamily::StaticUnknown && expression.starts_with("let got")
+            }),
             kept,
             "{parameters}: {initializer}\n{found:?}"
         );

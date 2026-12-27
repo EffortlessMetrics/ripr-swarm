@@ -141,10 +141,8 @@ fn changes_other_state(initializer: &ast::Expr) -> bool {
             let count = arguments(call.arg_list()).len();
             return call_name_changes_state(&name)
                 || name.starts_with("fetch_")
-                // `Option::take()` and `Option::replace(x)`, not
-                // `Iterator::take(n)` or `str::replace(a, b)`.
+                // `Option::take()`, not `Iterator::take(n)`.
                 || (name == "take" && count == 0)
-                || (name == "replace" && count == 1)
                 // `rest.next()` advances an iterator that lives on;
                 // `text.chars().next()` drops its own.
                 || (matches!(name.as_str(), "next" | "next_back" | "nth" | "nth_back")
