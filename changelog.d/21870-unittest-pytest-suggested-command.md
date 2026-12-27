@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python `unittest.TestCase` repair routes in pytest-configured projects now suggest `python -m pytest` with a `::` node id so import-path settings such as `pythonpath` apply (#21870).

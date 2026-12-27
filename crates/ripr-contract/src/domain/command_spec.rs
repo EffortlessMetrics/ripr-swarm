@@ -58,6 +58,19 @@ pub fn python_unittest_verify_display(
     Some(format!("python -m unittest {selector}"))
 }
 
+/// The pytest verify display for a test file and a `python -m unittest`
+/// dotted label that names a test inside it (#21870).
+pub fn python_pytest_verify_display_for_unittest_label(
+    path: &str,
+    unittest_label: &str,
+    windows: bool,
+) -> Option<String> {
+    let module = unittest_module_for_path(path)?;
+    let qualified = unittest_label.strip_prefix(&format!("{module}."))?;
+    let node = qualified.replace('.', "::");
+    python_pytest_verify_display(path, &node, windows)
+}
+
 fn unittest_module_for_path(path: &str) -> Option<String> {
     let module_path = path.strip_suffix(".py").unwrap_or(path);
     // unittest splits every dot as a module separator. A literal path dot

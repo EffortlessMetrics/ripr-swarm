@@ -565,6 +565,19 @@ fn unittest_display_quotes_the_module_for_the_named_host_only() {
 }
 
 #[test]
+fn unittest_label_maps_to_pytest_display() {
+    assert_eq!(
+        super::python_pytest_verify_display_for_unittest_label(
+            "tests/test_mod.py",
+            "tests.test_mod.ClampTest.test_clamp",
+            false,
+        )
+        .as_deref(),
+        Some("python -m pytest tests/test_mod.py::ClampTest::test_clamp")
+    );
+}
+
+#[test]
 fn command_tokens_drop_empty_words_and_keep_quoted_whitespace() {
     assert_eq!(
         command_tokens("a  'b c'\t\"d e\"  f"),
