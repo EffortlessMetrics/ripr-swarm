@@ -1525,3 +1525,55 @@ fn test_case_rows_beside_rstest_rows_or_a_rebinding_bind_nothing() {
     let test = test_case_crate_test(body, &["#[my_test_case(10, 90)]"]);
     assert!(test_case_bound_literals(&test, "q").is_empty());
 }
+
+#[test]
+fn a_test_without_case_rows_is_not_parsed_for_its_arguments() {
+    // A long plain test asks about every argument it passes; parsing its body
+    // for each made the analysis time grow with the square of its length.
+    let lets: String = (0..200)
+        .map(|at| format!("    let v{at} = price({at});\n"))
+        .collect();
+    let test = facts_test("long", "src/lib.rs", &format!("fn long() {{\n{lets}}}"));
+    let before = crate::analysis::syntax::nesting_parse_calls();
+    for at in 0..200 {
+        assert!(test_case_bound_literals(&test, &format!("v{at}")).is_empty());
+    }
+    assert_eq!(crate::analysis::syntax::nesting_parse_calls(), before);
+
+    // A test with rows still reads its own parameter.
+    let rows = test_case_crate_test(
+        "fn prices(q: u32) { assert_eq!(price(q), 1); }",
+        &["#[test_case(3)]"],
+    );
+    assert_eq!(test_case_bound_literals(&rows, "q"), vec!["3"]);
+}
+
+#[test]
+fn one_scan_reports_every_rebinding_of_every_name() {
+    let body = "fn t() {\n    let (a, b) = pair;\n    for b in rows {}\n    if let Some(c) = a {}\n    each(|c, d| c);\n    match d { a => 1 };\n    let e = 1;\n}";
+    let shadowing = ShadowingPositions::scan(body, 10);
+    let lines = |positions: &[SourcePosition]| {
+        positions
+            .iter()
+            .map(|position| position.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(shadowing.non_simple_lets("a")), [11]);
+    assert_eq!(lines(shadowing.non_simple_lets("b")), [11]);
+    assert_eq!(lines(shadowing.non_lets("b")), [12]);
+    assert_eq!(lines(shadowing.non_lets("c")), [13, 14]);
+    assert!(shadowing.rebinds("d"));
+    assert!(!shadowing.rebinds("e"), "a plain `let` is not a rebinding");
+    assert!(!shadowing.rebinds("rows"), "a loop's source is only read");
+}
+
+#[test]
+fn offset_positions_answer_any_order_of_offsets() {
+    let text = "a\n  bc\nd";
+    let mut positions = OffsetPositions::new(text, 5);
+    let place = |position: SourcePosition| (position.line, position.column);
+    assert_eq!(place(positions.at(7)), (7, 0));
+    assert_eq!(place(positions.at(5)), (6, 1));
+    assert_eq!(place(positions.at(0)), (5, 0));
+    assert_eq!(place(positions.at(99)), (7, 1));
+}

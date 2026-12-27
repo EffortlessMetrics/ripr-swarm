@@ -20,6 +20,10 @@ pub(in crate::analysis) use constant_tail_change::{
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
+#[cfg(feature = "lang-rust")]
+mod arm_value_flow;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use arm_value_flow::{ArmValueFlow, evaluate_arm_value_flow};
 mod compile_time_guard;
 mod const_readers;
 mod context;
@@ -31,6 +35,7 @@ mod discarded_owner_value;
 mod display_text_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
+pub(in crate::analysis) use disjunction_boundary::seam_boundary_no_call_decides;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
@@ -98,6 +103,7 @@ mod targeted_calls;
 mod text;
 mod transitive_reach;
 mod unary_tail;
+mod uncalled_chain;
 mod unpolled_future;
 mod value_transfer;
 mod variant_field_pattern;
@@ -328,6 +334,7 @@ pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
+pub(in crate::analysis) use uncalled_chain::UncalledChain;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
@@ -349,8 +356,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{
     assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
-    file_use_statements, only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
-    use_statement_binds_name,
+    file_use_statements, only_proximity_oracles, reveal_outcome, use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
@@ -375,6 +381,9 @@ pub(in crate::analysis) use transitive_reach::{
     transitive_reach_limit_kind, transitive_reach_limitation_detail_lines,
     transitive_reach_witness_pointer,
 };
+
+pub(in crate::analysis) use arm_selection::test_shadows_owner;
+pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
 

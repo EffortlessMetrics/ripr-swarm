@@ -1264,7 +1264,7 @@ fn range_bound_reaches_returned_local(probe: &Probe, sink: &FlowSinkFact) -> boo
     !sink_text.is_empty()
         && sink_text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn accumulates_into_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
@@ -1498,7 +1498,7 @@ fn call_free_tuple_variant(inner: &str) -> bool {
     !path.is_empty()
         && path
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
         && !arguments.trim().is_empty()
         && !arguments.contains(['(', ')', '{', '}', '[', ']', '!', '|', '?', ';', '"', '\''])
 }
@@ -1533,7 +1533,7 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
     if path.is_empty()
         || !path
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
     {
         return None;
     }
@@ -1596,8 +1596,8 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
 /// `0x` excluded), so a sign right after it is part of that literal.
 fn float_exponent_ends(left: &str) -> bool {
     let token_start = left
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
-        .map_or(0, |at| at + 1);
+        .trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
+        .len();
     let token = &left[token_start..];
     token.starts_with(|ch: char| ch.is_ascii_digit())
         && !token.starts_with("0x")
@@ -1739,11 +1739,11 @@ fn is_bare_ident(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         && text
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
 }
 
 pub(in crate::analysis) fn is_direct_collection_state_write(
@@ -1868,7 +1868,7 @@ fn is_identifier_free_literal(text: &str) -> bool {
             let start = at;
             let mut end = at + ch.len_utf8();
             while let Some(&(next_at, next)) = chars.peek() {
-                if next.is_alphanumeric() || next == '_' {
+                if crate::analysis::is_name_letter(next) || next == '_' {
                     end = next_at + next.len_utf8();
                     chars.next();
                 } else {
@@ -1890,7 +1890,7 @@ fn is_identifier_free_literal(text: &str) -> bool {
                         .clone()
                         .nth(1)
                         .is_some_and(|(_, after)| after.is_ascii_digit());
-                if next.is_alphanumeric() || next == '_' || decimal_point {
+                if crate::analysis::is_name_letter(next) || next == '_' || decimal_point {
                     chars.next();
                 } else {
                     break;
@@ -1916,7 +1916,7 @@ fn is_identifier_free_literal(text: &str) -> bool {
 /// else is not proof.
 fn receiver_starts_empty_in_body(body: &str, receiver: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let bound_at = |at: usize| {
         masked[..at]
             .chars()
@@ -2333,7 +2333,7 @@ pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
 /// strings.
 fn names_ident(text: &str, ident: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices(ident).any(|(at, name)| {
         !masked[..at].chars().next_back().is_some_and(is_ident)
             && !masked[at + name.len()..]
@@ -2437,7 +2437,7 @@ pub(in crate::analysis) fn pushed_literal_site(
             let argument = &masked[paren + 1..];
             let literal_path = argument.trim_start();
             let path_len = literal_path
-                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
                 .unwrap_or(literal_path.len());
             let brace = paren + 1 + (argument.len() - literal_path.len()) + path_len;
             let brace = brace + masked[brace..].len() - masked[brace..].trim_start().len();
@@ -2472,7 +2472,7 @@ pub(in crate::analysis) fn pushed_literal_site(
 pub(in crate::analysis) fn field_assignment_target(expression: &str) -> Option<&str> {
     let rest = expression.trim().strip_prefix("self.")?;
     let path_len = rest
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
         .unwrap_or(rest.len());
     let (path, after) = rest.split_at(path_len);
     let after = after.trim_start();
@@ -2568,7 +2568,7 @@ fn rhs_may_branch(expression: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(&expression[at + 1..]);
     let rhs = masked.as_str();
     let words = rhs
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| {
             matches!(
                 word,
@@ -2587,7 +2587,7 @@ fn rhs_may_branch(expression: &str) -> bool {
 /// call. A test can then exercise the early exit and still read the field.
 fn may_exit_early(before: &str) -> bool {
     let words = before
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| matches!(word, "return" | "else" | "break" | "continue"));
     // Any macro call may expand to an early exit (`guard!`, `bail!`,
     // `ensure!`).
@@ -2595,7 +2595,7 @@ fn may_exit_early(before: &str) -> bool {
         before[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
             && before[at + 1..].trim_start().starts_with(['(', '[', '{'])
     });
     words
@@ -2751,7 +2751,7 @@ fn seeded_collection_state(
     field_path: Option<&str>,
 ) -> Option<(String, usize)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     for (at, _) in masked.match_indices(binding) {
         let bound = masked[..at]
             .chars()
@@ -2842,7 +2842,7 @@ fn collection_written_between(body: &str, start: usize, end: usize, receiver: &s
         "swap_remove",
         "fill",
     ];
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     for (at, _) in masked.match_indices(receiver) {
         // The receiver must match as a whole path, not inside a longer
         // identifier (`other_items.clear()`, `pp.log.clear()`).
@@ -2861,7 +2861,7 @@ fn collection_written_between(body: &str, start: usize, end: usize, receiver: &s
         if let Some(call) = after.strip_prefix('.') {
             let method: String = call
                 .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();
             if WRITE_METHODS.contains(&method.as_str())
                 && call[method.len()..].trim_start().starts_with('(')
@@ -2986,7 +2986,7 @@ fn may_write_field(
     method_body: &dyn Fn(&str) -> Option<String>,
     visited: &mut Vec<String>,
 ) -> bool {
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let field = format!(".{path}");
     code.match_indices("self").any(|(at, word)| {
         let rest = &code[at + word.len()..];
@@ -3127,7 +3127,7 @@ pub(in crate::analysis) fn assertion_compares_hand_built_field(
 /// `binding.` use is a field path, optionally ending in `push`, `extend` or
 /// `insert` calls.
 fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut declared = false;
     for (at, _) in masked_body.match_indices(binding) {
         if masked_body[..at].chars().next_back().is_some_and(is_ident)
@@ -3288,7 +3288,7 @@ fn collection_read_method(rest: &str) -> Option<&str> {
     let rest = rest.strip_prefix('.')?;
     let end = rest
         .char_indices()
-        .find(|(_, character)| !character.is_ascii_alphanumeric() && *character != '_')
+        .find(|(_, character)| !crate::analysis::is_name_letter(character) && *character != '_')
         .map(|(index, _)| index)
         .unwrap_or(rest.len());
     rest.get(..end).filter(|name| !name.is_empty())
@@ -3472,7 +3472,7 @@ fn opaque_path_text(text: &str) -> bool {
 /// refused their error-variant witnesses (#6673).
 fn names_ffi_boundary(lower: &str) -> bool {
     lower
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|identifier| identifier.split('_').any(|word| word == "ffi"))
 }
 
@@ -3531,14 +3531,15 @@ fn follows_operand(masked: &str, original: &str, at: usize) -> bool {
             && hidden.ends_with(['"', '\'', '#']);
     }
     let last_word = code
-        .rsplit(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .rsplit(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .next()
         .unwrap_or_default();
     let labelled = code
         .get(..code.len() - last_word.len())
         .is_some_and(|head| !last_word.is_empty() && head.ends_with('\''));
     code.chars().next_back().is_some_and(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '_' | ')' | ']' | '}' | '?')
+        crate::analysis::is_name_letter(character)
+            || matches!(character, '_' | ')' | ']' | '}' | '?')
     }) && !labelled
         && !matches!(
             last_word,
@@ -3663,7 +3664,7 @@ fn is_variant_wrapper(text: &str, qualified_path: &str) -> bool {
 fn receiver_identity(text: &str) -> Option<String> {
     let dot = text.find('.')?;
     let receiver = text[..dot]
-        .rsplit(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .rsplit(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .next()?
         .trim();
     (!receiver.is_empty()).then(|| receiver.to_string())
@@ -3676,26 +3677,24 @@ fn semantic_tokens(text: &str) -> Vec<String> {
     while index < characters.len() {
         if characters[index] == 'r'
             && characters.get(index + 1) == Some(&'#')
-            && characters
-                .get(index + 2)
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
+            && characters.get(index + 2).is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || *character == '_'
+            })
         {
             let start = index;
             index += 2;
-            while characters
-                .get(index)
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
-            {
+            while characters.get(index).is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || *character == '_'
+            }) {
                 index += 1;
             }
             push_semantic_token(&mut tokens, &characters[start..index]);
-        } else if characters[index].is_ascii_alphanumeric() || characters[index] == '_' {
+        } else if crate::analysis::is_name_letter(characters[index]) || characters[index] == '_' {
             let start = index;
             index += 1;
-            while characters
-                .get(index)
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
-            {
+            while characters.get(index).is_some_and(|character| {
+                crate::analysis::is_name_letter(character) || *character == '_'
+            }) {
                 index += 1;
             }
             push_semantic_token(&mut tokens, &characters[start..index]);
@@ -3709,9 +3708,9 @@ fn semantic_tokens(text: &str) -> Vec<String> {
 fn push_semantic_token(tokens: &mut Vec<String>, characters: &[char]) {
     let token = characters.iter().collect::<String>();
     if !is_keyword_or_noise(&token)
-        && token.chars().any(|character| {
-            character.is_ascii_alphabetic() || character == '_' || character == '#'
-        })
+        && token
+            .chars()
+            .any(|character| character.is_alphabetic() || character == '_' || character == '#')
     {
         tokens.push(token);
     }

@@ -712,3 +712,17 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/sarif.json`
+
+## Pending — ts_cross_package_test (42)
+
+Reason:
+RIPR-SPEC-0027: this fixture has no tests, so the report asks for a first one (#20297)
+
+Command:
+`cargo xtask goldens bless ts_cross_package_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

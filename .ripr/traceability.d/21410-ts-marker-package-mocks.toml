@@ -1,0 +1,7 @@
+# Registers the marker-package mock proofs (#21410) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_of_a_package_that_exports_nothing_keeps_the_findings_own_reason",
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_marker_name_mapped_to_a_workspace_file_keeps_the_limit",
+]

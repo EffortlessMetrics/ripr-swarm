@@ -1676,6 +1676,14 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// Whether `name` is bound exactly once in this function's own scope
+/// (parameters included), or false when the scope binds names the walk
+/// cannot enumerate (#17967).
+pub(super) fn function_binds_name_once(args: &ast::Arguments, body: &[Stmt], name: &str) -> bool {
+    function_scope_names(args, body)
+        .is_some_and(|names| names.iter().filter(|bound| bound.as_str() == name).count() == 1)
+}
+
 /// Whether a function or class body at any depth may bind `name` itself, so
 /// the name read there need not be the module's binding. A body whose
 /// bindings cannot be enumerated counts as binding it.
@@ -2010,6 +2018,8 @@ pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
 /// Every word the source spells inside a string literal, and every name it
 /// spells as a keyword argument or assignment target: the names a dynamic
 /// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
+/// A string that is a whole statement, such as a docstring, is data to no
+/// call: a docstring naming the class says nothing about a write (#21329).
 fn names_spelled_as_data(source: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for result in lex(source, Mode::Module) {
@@ -2024,9 +2034,25 @@ fn names_spelled_as_data(source: &str) -> Vec<String> {
             }
         }
     }
+    // The lexer drops comments and the line breaks inside brackets, so a
+    // `Newline` always ends a statement.
+    let starts = |before: Option<&Tok>| {
+        matches!(
+            before,
+            None | Some(Tok::Newline | Tok::Indent | Tok::Dedent)
+        )
+    };
+    let whole_statement = |index: usize| {
+        starts(index.checked_sub(1).and_then(|before| tokens.get(before)))
+            && matches!(
+                tokens.get(index + 1),
+                None | Some(Tok::Newline | Tok::EndOfFile)
+            )
+    };
     let mut names = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
+            Tok::String { .. } if whole_statement(index) => {}
             Tok::String { value, .. } => names.extend(
                 value
                     .split(|c: char| !(c.is_alphanumeric() || c == '_'))

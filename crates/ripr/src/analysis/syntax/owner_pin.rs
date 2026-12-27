@@ -19,6 +19,7 @@ use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
     literal_json_tokens, literal_json_tree, literal_json_uses,
 };
+mod macro_exit;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
@@ -84,6 +85,9 @@ struct FunctionAssertions {
     /// Assertions of test-local check helpers this test calls on an eager
     /// path (#6482).
     helper_assertions: BTreeMap<AssertionKey, BorrowedAssertion>,
+    /// The assertions such a helper keeps on a path ripr does not follow: the
+    /// helper's name and the construct (#20463).
+    helper_refusals: HelperRefusals,
     /// #14558: the function as the fact pass writes it when every renaming
     /// import it calls settles. `None` when the function calls no alias.
     aliased: Option<AliasedForm>,
@@ -213,6 +217,10 @@ pub(crate) enum AssertionContextRefusal {
     /// The body invokes a macro whose expansion ripr cannot see, so a hidden
     /// `return` or `?` could skip the assertion.
     OpaqueMacro(String),
+    /// Like [`Self::OpaqueMacro`], but neither the call's operands nor a
+    /// definition in this file spells an exit, so the refusal is a limit of
+    /// ripr's reading (#20465).
+    UnreadMacro(String),
     /// An argument of this trusted macro holds a `return`, `?` or nested
     /// macro, which may leave the test before the comparison runs.
     MacroOperandExit(String),
@@ -234,6 +242,13 @@ pub(crate) enum AssertionContextRefusal {
     /// this is a limit of ripr's reading, not a shape that can keep the
     /// assertion from running (#11543).
     ModelCheckClosure,
+    /// The invocation sits in a same-file check helper the test runs, inside
+    /// the named construct there. ripr does not follow the helper's own path,
+    /// so this is a limit of its reading (#20463).
+    HelperPath {
+        helper: String,
+        construct: &'static str,
+    },
     /// The test body's only `return` is the whole body of a root
     /// `if <condition> { return; }` before the invocation: whether the
     /// invocation runs depends on the condition, held here as written.
@@ -419,7 +434,10 @@ impl OwnerPinAssertions {
                     .intersection(ambiguous_macros)
                     .next()
                     .map(|name| AssertionContextRefusal::MacroBinding(name.clone())),
-                None => Some(AssertionContextRefusal::UnidentifiedTest),
+                None => Some(facts.helper_refusals.get(&key).cloned().map_or(
+                    AssertionContextRefusal::UnidentifiedTest,
+                    |(helper, construct)| AssertionContextRefusal::HelperPath { helper, construct },
+                )),
             },
         }
     }
@@ -1294,7 +1312,7 @@ fn renames_standard_crate(node: &SyntaxNode) -> bool {
 // [`macro_binding_candidates`] is a stored over-approximation of this scan:
 // a new site kind, or a wider existing one, must widen it too and bump
 // `FILE_FACT_CACHE_SCHEMA_VERSION`, or cached candidates hide the new sites.
-fn macro_binding_scan_needed(source: &str, trusted: &[&str]) -> bool {
+pub(crate) fn macro_binding_scan_needed(source: &str, trusted: &[&str]) -> bool {
     trusted.contains(&"json") && source.contains("serde_json")
         || trusted.contains(&"anyhow") && source.contains("anyhow")
         || trusted
@@ -3627,6 +3645,13 @@ pub(crate) fn source_imported_claims_macros(
     source: &str,
     test_lines: (usize, usize),
 ) -> Vec<&'static str> {
+    // An import spells the macro's name, and most files spell none.
+    if !CLAIMS_MACROS
+        .iter()
+        .any(|entry| source.contains(entry.name))
+    {
+        return Vec::new();
+    }
     let Some(parse) = parse_clean_source_file(source) else {
         return Vec::new();
     };
@@ -5051,13 +5076,32 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
 }
 
+/// An attribute that changes nothing in a test build: a `cfg_attr` whose
+/// condition no test build meets, so its attributes are not there, or a `cfg`
+/// that every test build meets, such as `#[cfg(not(miri))]` (#17332).
+fn is_inert_cfg_in_a_test_build(attr: &ast::Attr) -> bool {
+    is_inactive_cfg_attr(attr) || is_met_cfg(attr)
+}
+
+/// A `cfg` whose condition every test build meets, so the item stays.
+fn is_met_cfg(attr: &ast::Attr) -> bool {
+    matches!(attr.meta(), Some(ast::Meta::CfgMeta(_)))
+        && attribute_test_build_availability(&attr.syntax().text().to_string()) == Some(true)
+}
+
+/// A `cfg_attr` whose condition no test build meets, so its attributes are not
+/// there.
+fn is_inactive_cfg_attr(attr: &ast::Attr) -> bool {
+    matches!(attr.meta(), Some(ast::Meta::CfgAttrMeta(meta))
+    if meta.metas().next().is_some()
+        && meta.cfg_predicate().is_some_and(|condition| {
+            attribute_test_build_availability(&format!("#[cfg({})]", condition.syntax().text()))
+                == Some(false)
+        }))
+}
+
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
-    if let Some(ast::Meta::CfgAttrMeta(meta)) = attr.meta()
-        && meta.metas().next().is_some()
-        && let Some(condition) = meta.cfg_predicate()
-        && attribute_test_build_availability(&format!("#[cfg({})]", condition.syntax().text()))
-            == Some(false)
-    {
+    if is_inert_cfg_in_a_test_build(attr) {
         return true;
     }
     if attr.simple_name().as_deref() != Some("should_panic") {
@@ -5132,6 +5176,7 @@ fn owner_pin_assertions_with_matches(
     result.file_binds_test = file_binds_test_name(parse.tree().syntax());
     let lines = LineIndex::new(source);
     let empty_macros = local_empty_macros(parse.tree().syntax());
+    let exiting_macros = std::cell::OnceCell::new();
     let json_uses = literal_json_uses(&parse.tree());
     // A guard twin's discrimination assumes its `return Err(..)` is the
     // prelude variant: only then does a changed owner fail the test. A file
@@ -5252,7 +5297,22 @@ fn owner_pin_assertions_with_matches(
                 },
                 operand_try,
             ) {
-                if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
+                // #20465: a macro this file defines with an exit in its text.
+                let refusal = match refusal {
+                    AssertionContextRefusal::UnreadMacro(path)
+                        if exiting_macros
+                            .get_or_init(|| {
+                                macro_exit::macros_defined_with_an_exit(parse.tree().syntax())
+                            })
+                            .contains(macro_exit::last_segment(&path)) =>
+                    {
+                        AssertionContextRefusal::OpaqueMacro(path)
+                    }
+                    refusal => refusal,
+                };
+                if let AssertionContextRefusal::OpaqueMacro(ref path)
+                | AssertionContextRefusal::UnreadMacro(ref path) = refusal
+                {
                     if super::bolero::bolero_macro_escape_allowed(&function, source, path) {
                         None
                     } else {
@@ -5501,7 +5561,7 @@ fn owner_pin_assertions_with_matches(
                     .or_insert(Ok(()));
             }
         }
-        let helper_assertions = if is_test_function(&function) {
+        let (helper_assertions, helper_refusals) = if is_test_function(&function) {
             local_helper_assertions(
                 &function,
                 first_return,
@@ -5512,7 +5572,7 @@ fn owner_pin_assertions_with_matches(
                 &json_uses,
             )
         } else {
-            BTreeMap::new()
+            Default::default()
         };
         let aliased_body = super::renamed_import::rewrite_alias_calls(&body_source, &aliases);
         let aliased = (aliased_body != body_source)
@@ -5550,6 +5610,7 @@ fn owner_pin_assertions_with_matches(
                 assertions,
                 macros,
                 helper_assertions,
+                helper_refusals,
                 aliased,
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
                     .map(|start| lines.line(start)),
@@ -8297,6 +8358,9 @@ fn admitted_assertions(
         .collect()
 }
 
+/// The refused assertions of each helper: the helper and the reason.
+type HelperRefusals = BTreeMap<AssertionKey, (String, &'static str)>;
+
 /// Assertions a test borrows from test-local check helpers (#6482):
 ///
 /// ```text
@@ -8335,10 +8399,11 @@ fn local_helper_assertions(
     trusted: &[&str],
     empty_macros: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
-) -> BTreeMap<AssertionKey, BorrowedAssertion> {
+) -> (BTreeMap<AssertionKey, BorrowedAssertion>, HelperRefusals) {
     let mut borrowed = BTreeMap::new();
+    let mut refused = BTreeMap::new();
     let Some(module) = test.syntax().parent() else {
-        return borrowed;
+        return (borrowed, refused);
     };
     // A `use` anywhere in the test may import a same-named function over
     // the module's helper.
@@ -8347,7 +8412,7 @@ fn local_helper_assertions(
         .descendants()
         .any(|node| ast::Use::can_cast(node.kind()))
     {
-        return borrowed;
+        return (borrowed, refused);
     }
     let bound: BTreeSet<String> = test
         .syntax()
@@ -8479,18 +8544,24 @@ fn local_helper_assertions(
             eager_call_lines: eager_called.get(&name).cloned().unwrap_or_default(),
         };
         for (key, admitted) in admitted_assertions(candidates, helper, None) {
-            if admitted.is_ok() {
-                borrowed.insert(
-                    key,
-                    BorrowedAssertion {
-                        macros: macros.clone(),
-                        loan: loan.clone(),
-                    },
-                );
+            match admitted {
+                Ok(()) => {
+                    borrowed.insert(
+                        key,
+                        BorrowedAssertion {
+                            macros: macros.clone(),
+                            loan: loan.clone(),
+                        },
+                    );
+                }
+                Err(AssertionContextRefusal::ConditionalPath(construct)) => {
+                    refused.insert(key, (name.clone(), construct));
+                }
+                Err(_) => {}
             }
         }
     }
-    borrowed
+    (borrowed, refused)
 }
 
 /// `helper`'s parameter names in order, or none when any parameter is not
@@ -9111,6 +9182,9 @@ fn runs_body_unchanged(attr: &ast::Attr, test: &SyntaxNode) -> bool {
         return test
             .parent()
             .is_some_and(|module| builtin_test_attribute_holds(&module));
+    }
+    if is_inert_cfg_in_a_test_build(attr) {
+        return true;
     }
     let Some(path) = attr.path() else {
         return false;
@@ -10587,7 +10661,11 @@ fn has_escape_among(
                             .token_tree()
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
-                return Some(AssertionContextRefusal::OpaqueMacro(path));
+                return Some(if macro_exit::call_shows_an_exit(&call) {
+                    AssertionContextRefusal::OpaqueMacro(path)
+                } else {
+                    AssertionContextRefusal::UnreadMacro(path)
+                });
             }
             // Macro operands are opaque to AST descendant walks. Refuse
             // hidden exits and nested expansion, but not boolean negation.
@@ -12317,6 +12395,11 @@ fn table_column_with(
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
     if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
+        return None;
+    }
+    // Asked for every argument name of a test: settle an unbound or rebound
+    // name from the shared reading before walking the test again.
+    if super::fn_name_binding_count(fn_text, name) != Some(1) {
         return None;
     }
     let parse = parse_clean_source_file(fn_text)?;

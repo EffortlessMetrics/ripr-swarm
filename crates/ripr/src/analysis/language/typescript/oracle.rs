@@ -1039,7 +1039,7 @@ fn collect_nested_callback_assertions(
             // refused too; an argument named `then` is a refused miss.
             if receiver.contains(['\n', '\r'])
                 || receiver
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
                     .any(|word| matches!(word, "then" | "catch" | "finally"))
                 || receiver_chain_has_computed_member(member.object())
             {
@@ -1304,7 +1304,7 @@ fn statements_text<'s>(statements: &[Statement<'_>], source: &'s SourceText<'_>)
 /// Whole-word occurrences of `name` in `text`, counting any in strings and
 /// comments too (over-counting only refuses credit).
 fn identifier_occurrences(text: &str, name: &str) -> usize {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     text.match_indices(name)
         .filter(|(at, _)| {
             !text[..*at].chars().next_back().is_some_and(is_word)
@@ -1316,7 +1316,7 @@ fn identifier_occurrences(text: &str, name: &str) -> usize {
 /// Mentions of `name` written as `name.method(`, the only way an AVA matcher
 /// is called.
 fn receiver_method_call_occurrences(text: &str, name: &str) -> usize {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     text.match_indices(name)
         .filter(|(at, _)| {
             let before = text[..*at].chars().next_back();
@@ -1368,7 +1368,7 @@ fn callback_is_expression_arrow(callback: &oxc_ast::ast::Argument<'_>) -> bool {
 }
 
 /// `true` for a generator (or async generator) function callback.
-fn callback_is_generator(callback: &oxc_ast::ast::Argument<'_>) -> bool {
+pub(super) fn callback_is_generator(callback: &oxc_ast::ast::Argument<'_>) -> bool {
     matches!(
         callback,
         oxc_ast::ast::Argument::FunctionExpression(function) if function.generator
@@ -1401,7 +1401,7 @@ fn callback_body_text<'s>(callback: &oxc_ast::ast::Argument<'_>, text: &'s str) 
 /// of them at a substitution or direct-reference site refuses the substitution.
 fn receiver_identifiers(receiver: &str) -> impl Iterator<Item = &str> {
     receiver
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .filter(|word| word.chars().next().is_some_and(|c| !c.is_ascii_digit()))
 }
 
@@ -2074,86 +2074,6 @@ fn deno_assert_method(export: &str) -> Option<&'static str> {
     }
 }
 
-/// Direct uvu tests are collected until `test.run()` snapshots the list.
-/// Only accept the flat file form with a final run and no other registration
-/// path. In particular, `test.only` can prevent ordinary tests from running.
-fn runs_uvu_tests(statements: &[Statement<'_>]) -> bool {
-    let [before @ .., Statement::ExpressionStatement(last)] = statements else {
-        return false;
-    };
-    let Expression::CallExpression(run) = &last.expression else {
-        return false;
-    };
-    let Expression::StaticMemberExpression(member) = &run.callee else {
-        return false;
-    };
-    if run.optional
-        || !run.arguments.is_empty()
-        || member.optional
-        || member.property.name != "run"
-        || !matches!(&member.object, Expression::Identifier(id) if id.name == "test")
-    {
-        return false;
-    }
-
-    let mut imported = false;
-    for statement in before {
-        match statement {
-            Statement::ImportDeclaration(import) => {
-                if import.source.value == "uvu"
-                    && import.import_kind != ImportOrExportKind::Type
-                    && let Some(specifiers) = &import.specifiers
-                {
-                    imported |= specifiers.iter().any(|specifier| {
-                        matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named)
-                            if named.import_kind != ImportOrExportKind::Type
-                                && named.local.name == "test"
-                                && super::owners::module_export_name_text(&named.imported).as_deref() == Some("test"))
-                    });
-                }
-            }
-            Statement::EmptyStatement(_) => {}
-            // clsx binds the implementation with `const fn = mod.default`.
-            Statement::VariableDeclaration(decl) => {
-                if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
-                    return false;
-                }
-                for binding in &decl.declarations {
-                    let Some(Expression::StaticMemberExpression(access)) = &binding.init else {
-                        return false;
-                    };
-                    if !matches!(binding.id, BindingPattern::BindingIdentifier(_))
-                        || !matches!(&access.object, Expression::Identifier(_))
-                    {
-                        return false;
-                    }
-                }
-            }
-            Statement::ExpressionStatement(expression) => {
-                let Expression::CallExpression(call) = &expression.expression else {
-                    return false;
-                };
-                let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
-                    return false;
-                };
-                if call.optional
-                    || !matches!(&call.callee, Expression::Identifier(id) if id.name == "test")
-                    || !matches!(
-                        callback,
-                        Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-                    )
-                    // uvu awaits the handler result, but never iterates it.
-                    || callback_is_generator(callback)
-                {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    imported
-}
-
 /// The chai module specifier.
 const CHAI_MODULE: &str = "chai";
 
@@ -2327,7 +2247,7 @@ impl TypeScriptAssertionBindings {
                 if import.source.value == "uvu/assert"
                     && import.import_kind != ImportOrExportKind::Type
                     && let Some(specifiers) = &import.specifiers
-                    && runs_uvu_tests(statements)
+                    && super::uvu_suites::run_suites(statements).is_some()
                 {
                     for specifier in specifiers {
                         match specifier {
@@ -3930,7 +3850,7 @@ fn is_mock_call_count_expression(text: &str) -> bool {
             !part.is_empty()
                 && part
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
         })
 }
 
@@ -4496,7 +4416,7 @@ pub(crate) fn is_safe_javascript_identifier(text: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first == '_' || first == '$' || first.is_ascii_alphabetic())
+    (first == '_' || first == '$' || first.is_alphabetic())
         && chars.all(is_javascript_identifier_char)
 }
 

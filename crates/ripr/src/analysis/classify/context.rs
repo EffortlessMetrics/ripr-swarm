@@ -120,6 +120,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #21357: the test that notices a changed match arm's value.
+    #[cfg(feature = "lang-rust")]
+    pub arm_value_flow: Option<super::ArmValueFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
     /// owner's only changed line (one replaced line, nothing else added or
     /// removed inside the owner). `None` when the diff is not at hand or
@@ -220,6 +223,8 @@ impl<'a> ProbeContext<'a> {
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            #[cfg(feature = "lang-rust")]
+            arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
@@ -285,9 +290,21 @@ impl<'a> ProbeContext<'a> {
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
         match self.unseen_reach_names {
-            Some(names) => names.may_reach_unseen(owner),
+            Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
         }
+    }
+
+    /// The callers that alone lead to `owner` when no test can run any of
+    /// them, and the owner is not one no source names.
+    pub(in crate::analysis) fn uncalled_callers(
+        &self,
+        owner: &FunctionSummary,
+    ) -> Option<super::UncalledChain> {
+        let names = self.unseen_reach_names?;
+        names
+            .may_reach_unseen(owner)
+            .then(|| names.uncalled_chain(owner, self.index))?
     }
 
     pub(in crate::analysis) fn owner_runs_through_language_dispatch(

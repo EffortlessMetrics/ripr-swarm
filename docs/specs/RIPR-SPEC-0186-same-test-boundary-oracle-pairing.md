@@ -320,6 +320,11 @@ boundary, that observed equality credits the boundary first. A non-predicate
 finding reached only through a helper chain whose entry call passes the
 budget reads infection unknown for the same reason.
 
+A plain `extern crate demo;` in the test file binds the crate `demo` names
+anyway, so `demo::f(8)` pairs as it does without the item (#20440). A rename
+(`extern crate other as demo;`) or an attribute such as `#[macro_use]` keeps
+it a binding that ripr does not read through. Proof: `crates/ripr/tests/extern_crate_own_library.rs`.
+
 An equality-boundary input credits a changed comparison only when the edit
 changes the comparison's result at equality. `left == right` edited to
 `left <= right` (or `<` to `!=`, `>=` to `==`, any two operators that both hold

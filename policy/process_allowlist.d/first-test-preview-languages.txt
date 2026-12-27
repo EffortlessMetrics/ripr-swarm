@@ -1,0 +1,2 @@
+crates/ripr/tests/first_test_preview_languages.rs|Command::new|1|first-test-preview-languages|#20297: runs the built ripr binary's `check` over a temp Python or TypeScript repository to read its report; no network or credential operation.
+crates/ripr/tests/first_test_preview_languages.rs|use std::process::Command|1|first-test-preview-languages|#20297: imports Command only for the bounded binary invocation described above.
