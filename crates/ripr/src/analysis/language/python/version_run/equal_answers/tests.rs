@@ -318,6 +318,26 @@ fn a_call_in_another_test_or_row_keeps_the_credit() -> Result<(), String> {
             ExposureClass::WeaklyExposed,
         ),
         (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [((4,), 4), ((-1,), 0)])\ndef test_rows(a, b):\n    assert f(*a) == b\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [((4,), 4), ((7,), 7)])\ndef test_rows(a, b):\n    assert f(*a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [([4], 4)])\ndef test_rows(a, b):\n    assert f(*a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [({\"n\": 4}, 4)])\ndef test_rows(a, b):\n    assert f(**a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [({\"n\": -1}, 0)])\ndef test_rows(a, b):\n    assert f(**a) == b\n",
+            ExposureClass::Exposed,
+        ),
+        (
             "\n\ndef test_loop():\n    for value in (4, -1):\n        assert f(value) == max(value, 0)\n",
             ExposureClass::Exposed,
         ),

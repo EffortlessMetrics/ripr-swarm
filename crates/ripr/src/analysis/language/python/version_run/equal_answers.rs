@@ -370,21 +370,35 @@ impl Reader<'_, '_> {
         if !old.is_called(call, row) {
             return None;
         }
-        let positional = call
-            .args
-            .iter()
-            .map(|argument| self.value(argument, row))
-            .collect::<Option<Vec<_>>>()?;
-        let keywords = call
-            .keywords
-            .iter()
-            .map(|keyword| {
-                Some((
-                    keyword.arg.as_ref()?.to_string(),
-                    self.value(&keyword.value, row)?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let mut positional = Vec::new();
+        for argument in &call.args {
+            // `f(*args)` with a table's row passes the values of the row.
+            let Expr::Starred(spread) = argument else {
+                positional.push(self.value(argument, row)?);
+                continue;
+            };
+            let (Value::List(items) | Value::Tuple(items)) = self.value(&spread.value, row)? else {
+                return None;
+            };
+            positional.extend(items);
+        }
+        let mut keywords = Vec::new();
+        for keyword in &call.keywords {
+            let value = self.value(&keyword.value, row)?;
+            if let Some(name) = &keyword.arg {
+                keywords.push((name.to_string(), value));
+                continue;
+            }
+            let Value::Dict(entries) = value else {
+                return None;
+            };
+            for (name, value) in entries {
+                let Value::Str(name) = name else {
+                    return None;
+                };
+                keywords.push((name, value));
+            }
+        }
         let mut answer = |subject: Subject<'_, '_>| {
             let (value, read) = subject.answer(positional.clone(), keywords.clone())?;
             self.read.extend(read);
