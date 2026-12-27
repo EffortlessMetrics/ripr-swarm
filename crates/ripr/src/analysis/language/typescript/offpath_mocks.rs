@@ -34,6 +34,8 @@
 //! (`require.context`) has edges the text cannot name, so a walk that reads
 //! one answers unknown and the mock is kept.
 
+use super::classifier::ts_references_identifier;
+use super::discovery::is_test_file;
 use super::paths::{is_relative_specifier, normalized_path};
 use super::related_tests::{
     normalized_module_path, normalized_relative_import_module, specifier_mocks_module,
@@ -185,25 +187,32 @@ pub(crate) fn add_inherited_owner_mocks(
     }
 }
 
-/// Whether a test file other than `read_files` loads `owner_module`: through a
-/// helper, a component, or a mount of its own (#21299). Its assertions may see
-/// an edit the files in `read_files` do not.
+/// Whether a test file other than `read_files` loads the owner's module, or
+/// code that names the owner: through a helper, a component, or a mount of its
+/// own (#21299). Its assertions may see an edit the files in `read_files` do
+/// not.
 ///
-/// An import that cannot be resolved counts when its last segment is the
-/// owner module's name. A single-file component (`.vue`, `.svelte`) is not
-/// read, so a test that loads one counts too, and so does a test that loads a
-/// module by a computed path.
+/// An alias no tsconfig maps (`@/help`) is followed to every module whose path
+/// ends that way, and counts when there is none. Another unresolved import
+/// counts when its last segment is the owner module's name. A single-file
+/// component (`.vue`, `.svelte`) is not read, so a test that loads one counts,
+/// and so does a test that loads a module by a computed path.
 pub(crate) fn module_loaded_by_other_tests(
-    owner_module: &str,
+    (owner_module, owner_name): (&str, &str),
     all_tests: &[TypeScriptTest],
     read_files: &HashSet<&Path>,
     inputs: &ModuleGraphInputs<'_>,
 ) -> bool {
     let graph = ModuleGraph::new(inputs);
-    let mut seen: HashSet<String> = all_tests
+    // A test file ripr lists no test of (`test.skipIf(..)` alone) runs too.
+    let mut seen: HashSet<String> = inputs
+        .workspace_files
         .iter()
-        .filter(|test| !read_files.contains(test.file.as_path()))
-        .map(|test| normalized_module_path(&test.file))
+        .map(PathBuf::as_path)
+        .filter(|file| is_test_file(file))
+        .chain(all_tests.iter().map(|test| test.file.as_path()))
+        .filter(|file| !read_files.contains(file))
+        .map(normalized_module_path)
         .collect();
     let mut queue: Vec<String> = seen.iter().cloned().collect();
     while let Some(module) = queue.pop() {
@@ -213,7 +222,7 @@ pub(crate) fn module_loaded_by_other_tests(
         let Some(source) = graph.sources.get(&normalized_path(file)) else {
             continue;
         };
-        if has_computed_module_load(source) {
+        if has_computed_module_load(source) || ts_references_identifier(source, owner_name) {
             return true;
         }
         for specifier in import_specifiers(source) {
@@ -230,6 +239,17 @@ pub(crate) fn module_loaded_by_other_tests(
                 }
                 Edge::Opaque(text) if unresolved_specifier_tail_matches(&text, owner_module) => {
                     return true;
+                }
+                Edge::Opaque(text) if alias_like(&text) => {
+                    let named = graph.modules_ending(&text);
+                    if named.is_empty() || named.contains(&owner_module) {
+                        return true;
+                    }
+                    for next in named {
+                        if seen.insert(next.to_string()) {
+                            queue.push(next.to_string());
+                        }
+                    }
                 }
                 Edge::Outside | Edge::Opaque(_) => {}
             }
@@ -372,6 +392,28 @@ impl<'a> ModuleGraph<'a> {
             // its text is kept for the tail match in [`ModuleGraph::reaches`].
             None => Edge::Opaque(specifier.to_string()),
         }
+    }
+
+    /// The workspace modules an unmapped alias (`@/help`, `~/lib`) may name:
+    /// those whose path ends with what follows the alias.
+    fn modules_ending(&self, specifier: &str) -> Vec<&str> {
+        let Some((_, rest)) = specifier
+            .split_once('/')
+            .filter(|(_, rest)| !rest.is_empty())
+        else {
+            return Vec::new();
+        };
+        let rest = normalized_module_path(Path::new(rest));
+        self.files
+            .keys()
+            .map(String::as_str)
+            .filter(|module| {
+                let module = module.strip_suffix("/index").unwrap_or(module);
+                module
+                    .strip_suffix(rest.as_str())
+                    .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+            })
+            .collect()
     }
 
     /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that

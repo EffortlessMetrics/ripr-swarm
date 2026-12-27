@@ -169,7 +169,7 @@ impl EffectScope {
                     format!(", which a test can see through `{key}`")
                 };
                 format!(
-                    "The changed line in `{owner}` only writes `{name}`{seen}. No related test calls `{runner}` and then reads `{key}`, so their assertions pass on both versions. Assert `{key}` after the call to `{runner}`."
+                    "The changed line in `{owner}` only writes `{name}`{seen}. No related test calls `{runner}` and then reads `{key}`, so their assertions pass on both versions. Assert `{key}` after the call to `{runner}`, from a state that the write changes."
                 )
             }
             Self::Teardown { hook } => format!(

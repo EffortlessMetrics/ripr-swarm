@@ -1132,18 +1132,28 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
     }
 }
 
-/// Whether a test file names the owner outside its imports and its test
-/// callbacks. A helper or a hook that does could run the write, or read the
-/// ref, where no test body shows it.
-pub(crate) fn names_owner_outside_tests(file: &Path, source: &str, owner_names: &[&str]) -> bool {
+/// Whether a test file names the owner outside its imports and the tests that
+/// start on `test_lines`. A helper, a hook or a test ripr did not list
+/// (`test.skipIf(..)`) could run the write, or read the ref, where no listed
+/// test body shows it.
+pub(crate) fn names_owner_outside_tests(
+    file: &Path,
+    source: &str,
+    owner_names: &[&str],
+    test_lines: Vec<usize>,
+) -> bool {
     let owners: Vec<String> = owner_names.iter().map(|name| (*name).to_string()).collect();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return true;
         }
+        let mut starts = vec![0];
+        starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
         let mut finder = OutsideUse {
             owners: &owners,
+            test_lines: &test_lines,
+            line_starts: &starts,
             found: false,
         };
         finder.visit_program(&parsed.program);
@@ -1154,6 +1164,9 @@ pub(crate) fn names_owner_outside_tests(file: &Path, source: &str, owner_names: 
 
 struct OutsideUse<'o> {
     owners: &'o [String],
+    test_lines: &'o [usize],
+    /// Where each line of the file starts.
+    line_starts: &'o [usize],
     found: bool,
 }
 
@@ -1167,6 +1180,19 @@ fn callee_root<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
     }
 }
 
+impl OutsideUse<'_> {
+    /// The 1-based line `at` is on.
+    fn line(&self, at: u32) -> usize {
+        self.line_starts
+            .partition_point(|start| *start <= at as usize)
+    }
+
+    fn is_listed(&self, span: Span) -> bool {
+        let lines = self.line(span.start)..=self.line(span.end);
+        self.test_lines.iter().any(|line| lines.contains(line))
+    }
+}
+
 impl<'a> Visit<'a> for OutsideUse<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let titled = call.arguments.first().is_some_and(|title| {
@@ -1175,7 +1201,10 @@ impl<'a> Visit<'a> for OutsideUse<'_> {
                 Argument::StringLiteral(_) | Argument::TemplateLiteral(_)
             )
         });
-        if titled && matches!(callee_root(&call.callee), Some("it" | "test")) {
+        if titled
+            && matches!(callee_root(&call.callee), Some("it" | "test"))
+            && self.is_listed(call.span)
+        {
             return;
         }
         walk::walk_call_expression(self, call);

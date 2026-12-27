@@ -15911,35 +15911,46 @@ fn ts_unread_ref_write(
         .filter(|candidate| candidate.relation.uses_oracle())
         .map(|candidate| candidate.test.file.as_path())
         .collect();
-    let unread_in = |file: &Path| {
-        let Some(source) =
-            super::read_source_text(&root.join(file)).map(super::bounded_read::normalize_crlf)
-        else {
-            return false;
-        };
-        !super::offpath_mocks::loads_modules_dynamically(&source)
-            && context
+    // A test the owner's own file holds is in no related file.
+    if place.source.contains("import.meta.vitest") {
+        return None;
+    }
+    let unread_in =
+        |file: &Path| {
+            let Some(source) =
+                super::read_source_text(&root.join(file)).map(super::bounded_read::normalize_crlf)
+            else {
+                return false;
+            };
+            let tests: Vec<&TypeScriptTest> = context
                 .all_tests
                 .iter()
                 .filter(|test| test.file == file)
-                .all(|test| {
-                    let names = ts_owner_names(context, test);
+                .collect();
+            // Every test of a file holds the file's imports and mocks.
+            let Some(first) = tests.first() else {
+                return false;
+            };
+            let names = ts_owner_names(context, first);
+            let lines: Vec<usize> = tests.iter().map(|test| test.line).collect();
+            first.imports_in_file.iter().all(|import| {
+                is_test_library(&import.source) || names.contains(&import.local.as_str())
+            }) && !first
+                .mocks_in_file
+                .iter()
+                .any(|mock| mock.specifier.contains("vue"))
+                && !super::offpath_mocks::loads_modules_dynamically(&source)
+                && !names_owner_outside_tests(file, &source, &names, lines)
+                && tests.iter().all(|test| {
                     let body = ts_mask_literals_and_comments(&test.body_text);
-                    test.imports_in_file.iter().all(|import| {
-                        is_test_library(&import.source) || names.contains(&import.local.as_str())
-                    }) && !test
-                        .mocks_in_file
+                    !names
                         .iter()
-                        .any(|mock| mock.specifier.contains("vue"))
-                        && !names_owner_outside_tests(file, &source, &names)
-                        && (!names
-                            .iter()
-                            .any(|name| ts_references_identifier(&body, name))
-                            || tested_members(file, &test.body_text, &names)
-                                .and_then(|members| scope.read_by(&members))
-                                == Some(false))
+                        .any(|name| ts_references_identifier(&body, name))
+                        || tested_members(file, &test.body_text, &names)
+                            .and_then(|members| scope.read_by(&members))
+                            == Some(false)
                 })
-    };
+        };
     (files.into_iter().all(unread_in) && !(facts.loaded_by_other_tests)()).then_some(found)
 }
 

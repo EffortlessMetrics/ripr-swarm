@@ -608,6 +608,7 @@ fn ref_write_facts<'a>(
         .map(|candidate| candidate.test.file.as_path())
         .collect();
     let owner_module = normalized_module_path(&owner.file);
+    let owner_name = owner.name.clone();
     let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
         old_source: comment_whitespace_only::reconstruct_old_source(
@@ -621,7 +622,7 @@ fn ref_write_facts<'a>(
         loaded_by_other_tests: std::rc::Rc::new(move || {
             *answer.get_or_init(|| {
                 offpath_mocks::module_loaded_by_other_tests(
-                    &owner_module,
+                    (&owner_module, &owner_name),
                     all_tests,
                     &read_files,
                     module_graph,

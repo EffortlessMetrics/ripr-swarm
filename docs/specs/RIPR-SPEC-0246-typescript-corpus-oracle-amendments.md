@@ -747,13 +747,14 @@ not a member of anything else, which may throw) and all of this holds:
   body, and after the first call that runs the write uses no member that shows
   the ref. Before that call it uses no member that may read the ref later: an
   async function, or one that names the ref in a nested function;
-- those files name the owner only in their imports and test callbacks, import
-  nothing else from the project, load no module while they run, and mock no Vue
-  module;
-- no other test file loads the owner's module, through any chain
-  of imports, or loads a `.vue` or `.svelte` file or a computed path. An import
-  that does not resolve counts only when its last segment is the owner's module
-  name, so a component a bundler alias or an auto-import provides is not seen.
+- those files name the owner only in their imports and in tests ripr lists
+  (`test.skipIf(..)(..)` is not one), import nothing else from the project, load
+  no module while they run, and mock no Vue module;
+- no other test file loads the owner's module or code that names the owner,
+  through any chain of imports, or loads a `.vue` or `.svelte` file or a computed
+  path. An alias no tsconfig maps (`@/help`) is followed to every module whose
+  path ends that way, and keeps the ladder result when there is none;
+- the owner's file holds no in-source tests (`import.meta.vitest`).
 
 A returned function shows the ref unless all it does with it is `=` to
 `name.value`: a second call of `toggle` counts as a later read, because it may
@@ -763,7 +764,9 @@ A `computed` shows the ref only when its getter reads it.
 The advice names the ref when it is returned, else a `computed`, else a
 function that returns a value read from the ref and writes none of them; with none of these the ladder
 result stands. The call it names is the function that holds the write when that
-one is returned. The rule fails open: a watcher, an alias, a
+one is returned. The advice asks for a state that the write changes, since a
+write of the value the ref already holds shows nothing. An assertion a runner
+setup file makes is not seen. The rule fails open: a watcher, an alias, a
 `ref(argument)`, a write whose value calls something, a member used inside a
 callback, and a helper all keep the ladder result.
 

@@ -425,7 +425,7 @@ fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String
             toggle_test(TOGGLES_ONLY),
             [
                 "only writes `sidebar`",
-                "Assert `sidebar` after the call to `toggle`.",
+                "Assert `sidebar` after the call to `toggle`,",
             ],
         ),
         // `close` sorts first, and shows nothing.
@@ -435,7 +435,7 @@ fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String
             dialog_test("  open()\n"),
             [
                 "only writes `isOpen`. No",
-                "Assert `isOpen` after the call to `open`.",
+                "Assert `isOpen` after the call to `open`,",
             ],
         ),
     ] {
@@ -587,6 +587,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         }
     };
     let helper = "import { useCount } from '../src/m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
+    let helper_in_src = "import { useCount } from './m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
     let other = |import: &str, body: &str| {
         format!(
             "import {{ expect, test }} from 'vitest'\n{import}\n\ntest('other', () => {{\n  {body}\n}})\n"
@@ -600,12 +601,27 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         "import Panel from '../src/Panel.vue'",
         "expect(Panel).toBeDefined()",
     );
+    let aliased = other(
+        "import { bumped } from '@/help'",
+        "expect(bumped()).toBe(2)",
+    );
+    let skipped = "import { expect, test } from 'vitest'\nimport { useCount } from '../src/m'\n\ntest.skipIf(process.platform === 'win32')('later', () => {\n  const { bump, count } = useCount([])\n  bump()\n  expect(count.value).toBe(2)\n})\n";
     let unrelated = other("import { one } from '../src/one'", "expect(one).toBe(1)");
     for (name, more, expected) in [
         ("no other test", vec![], "\"weakly_exposed\""),
         (
             "a helper",
             vec![("test/help.ts", helper), ("test/n.test.ts", &through)],
+            "\"exposed\"",
+        ),
+        (
+            "a helper behind an alias no tsconfig maps",
+            vec![("src/help.ts", helper_in_src), ("test/n.test.ts", &aliased)],
+            "\"exposed\"",
+        ),
+        (
+            "a file whose only test ripr does not list",
+            vec![("test/s.test.ts", skipped)],
             "\"exposed\"",
         ),
         (
@@ -652,7 +668,7 @@ fn the_advice_names_no_member_that_answers_nothing() -> Result<(), String> {
         ),
         "apply, close, dismiss, open, state",
     ))?;
-    if !named.contains("Assert `state` after the call to `open`.") {
+    if !named.contains("Assert `state` after the call to `open`,") {
         return Err(named);
     }
     let silent = missing(&owner(
@@ -690,6 +706,14 @@ fn any_later_use_of_the_ref_keeps_the_credit() -> Result<(), String> {
             later(
                 "a throw",
                 "if (count.value !== 2) throw new Error('not two')",
+            ),
+            row(
+                "a test ripr does not list",
+                COUNT,
+                COUNT_WRITE,
+                COUNT_EDIT,
+                count_test("  const { bump } = useCount(log)\n  bump()\n")
+                    + "\ntest.skipIf(process.platform === 'win32')('later', () => {\n  const { bump, count } = useCount([])\n  bump()\n  expect(count.value).toBe(2)\n})\n",
             ),
             later(
                 "a helper loaded while the test runs",
@@ -770,7 +794,7 @@ fn the_advice_names_a_member_that_holds_the_written_value() -> Result<(), String
         ("    model.value = true\n", "    model.value = false\n"),
     ] {
         let missing = finding(owner, from, to, test)?["missing"].to_string();
-        if !missing.contains("Assert `shown` after the call to `toggle`.") {
+        if !missing.contains("Assert `shown` after the call to `toggle`,") {
             return Err(missing);
         }
     }
