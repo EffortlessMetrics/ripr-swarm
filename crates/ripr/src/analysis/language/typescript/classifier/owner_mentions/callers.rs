@@ -743,6 +743,12 @@ impl LocalPackages<'_> {
     }
 }
 
+fn is_source_name(part: &str) -> bool {
+    part.rsplit_once('.').is_some_and(|(_, ending)| {
+        ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].contains(&ending)
+    })
+}
+
 /// The string that opens at `quote` is what an import or a mock names.
 fn is_loaded_at(line: &str, quote: usize) -> bool {
     let before = line.get(..quote).unwrap_or_default().trim_end();
@@ -754,7 +760,7 @@ fn is_loaded_at(line: &str, quote: usize) -> bool {
 
 /// The last part of every path that `text` quotes, with and without what
 /// follows each dot. A bare word is a
-/// path only where one is loaded: `import { g } from "g"`. A type import runs nothing.
+/// path only where one is loaded: `import { g } from "g"`; `g.ts` always is. A type import runs nothing.
 fn loaded_stems(text: &str) -> BTreeSet<String> {
     let mut stems = BTreeSet::new();
     for line in text.lines() {
@@ -771,7 +777,10 @@ fn loaded_stems(text: &str) -> BTreeSet<String> {
             if let Some(part) = start.and_then(|start| line.get(start..at))
                 && found.starts_with(QUOTES)
                 && !part.is_empty()
-                && (in_path || part.starts_with('.') || is_loaded_at(line, at - part.len() - 1))
+                && (in_path
+                    || part.starts_with('.')
+                    || is_loaded_at(line, at - part.len() - 1)
+                    || is_source_name(part))
             {
                 stems.insert(part.to_string());
                 stems.extend(
