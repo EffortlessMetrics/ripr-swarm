@@ -163,11 +163,9 @@ linked worktrees and nested repositories, and it lists a deleted regular file.
 source or a directory that could hold a target was added or removed, or a
 `members` glob matches a directory `HEAD` lacks, it runs in a temporary copy of
 the committed Cargo files, with an empty file for each Rust source. The copy is
-removed when the run ends. Cargo obeys configuration in any parent directory,
-so the copy goes to the temporary directory only when no other user can write
-to a directory above it and no Cargo or toolchain file is there, and otherwise
-to `~/.cache` on the same terms. A `members` glob with `**` always uses the
-copy, on a clean tree too.
+removed when the run ends. It goes to the temporary directory, or to `~/.cache`,
+where no other user can write to a directory above it and none holds a Cargo or
+toolchain file. A `members` glob with `**` uses it on a clean tree too.
 
 Limits. In these cases a finding can differ from a clean checkout's, in either
 direction, and can credit a test the commit does not run:
