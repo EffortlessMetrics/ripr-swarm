@@ -28,7 +28,12 @@ impl CausalDeltaAuthority {
         root: &Path,
         subject: Option<&CausalDeltaSubject>,
     ) -> Result<CanonicalDeltaLoad<Self>, String> {
-        let path = root.join(DEFAULT_CANONICAL_DELTA);
+        let path = super::input::contained_input_path(root, Path::new(DEFAULT_CANONICAL_DELTA))
+            .map_err(|reason| {
+                format!(
+                    "read canonical delta failed: it {reason}. Check the link, then rerun. {DELTA_ALTERNATIVES}"
+                )
+            })?;
         let text = match crate::bounded_input::read_repository_artifact(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

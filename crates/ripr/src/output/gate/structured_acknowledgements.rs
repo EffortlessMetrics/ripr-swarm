@@ -128,6 +128,7 @@ pub(crate) fn load_structured_acknowledgements_from_text(
     display: &str,
 ) -> Result<StructuredAcknowledgementLedger, String> {
     let raw: RawLedger = toml::de::from_str(text).map_err(|err| {
+        let err = super::input::toml_error_without_excerpt(text, &err);
         format!(
             "structured acknowledgements `{display}` is not valid TOML: {err}; fix the ledger or omit --acknowledgements when using label-only compatibility"
         )
