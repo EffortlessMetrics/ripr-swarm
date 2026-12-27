@@ -3,6 +3,17 @@ use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
 
+#[cfg(unix)]
+fn unix_sh_command<I, S>(args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = Command::new("sh");
+    command.args(args);
+    command
+}
+
 #[test]
 fn git_commands_disable_terminal_and_gcm_credential_prompts() {
     let command = git_command(Path::new("."), &["status"]);
@@ -1094,9 +1105,8 @@ fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> 
         if best < bound {
             break;
         }
-        let mut command = Command::new("sh");
+        let mut command = unix_sh_command(["-c", "sleep 0.01"]);
         command
-            .args(["-c", "sleep 0.01"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1588,10 +1598,8 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     }
     let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
     let marker = dir.path().join("descendant-ended");
-    let mut command = Command::new("sh");
-    command
-        .args(["-c", "(sleep 3; : > \"$1\") & wait", "sh"])
-        .arg(&marker);
+    let mut command = unix_sh_command(["-c", "(sleep 3; : > \"$1\") & wait", "sh"]);
+    command.arg(&marker);
     let result = collect_output_with_optional_deadline_and_limit(
         command,
         // One second, not a few tens of milliseconds: it gives `sh` room to
@@ -1635,10 +1643,8 @@ fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Re
         return Ok(());
     }
     let started = Instant::now();
-    let mut command = Command::new("sh");
-    command.args(["-c", "sleep 60 & exit 0"]);
     let result = collect_output_with_optional_deadline_and_limit(
-        command,
+        unix_sh_command(["-c", "sleep 60 & exit 0"]),
         Some(Duration::from_millis(200)),
         64 * 1024,
         "stdout-pipe-holding-after-exit",
@@ -1657,9 +1663,10 @@ fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Re
             );
         }
     };
-    let message = err.to_string();
-    if !message.contains("stdout pipe did not drain") {
-        return Err(format!("expected stdout drain refusal, got: {message}"));
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
     }
     Ok(())
 }
@@ -1672,10 +1679,8 @@ fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Re
         return Ok(());
     }
     let started = Instant::now();
-    let mut command = Command::new("sh");
-    command.args(["-c", "sleep 60 1>&2 & exit 0"]);
     let result = collect_output_with_deadline(
-        command,
+        unix_sh_command(["-c", "sleep 60 1>&2 & exit 0"]),
         Some(Duration::from_millis(200)),
         "stderr-pipe-holding-after-exit",
     );
@@ -1694,9 +1699,10 @@ fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Re
             );
         }
     };
-    let message = err.to_string();
-    if !message.contains("stderr pipe did not drain") {
-        return Err(format!("expected stderr drain refusal, got: {message}"));
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
     }
     Ok(())
 }
@@ -1709,10 +1715,8 @@ fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
         return Ok(());
     }
     let started = Instant::now();
-    let mut command = Command::new("sh");
-    command.args(["-c", "printf ok"]);
     let output = collect_output_with_optional_deadline_and_limit(
-        command,
+        unix_sh_command(["-c", "printf ok"]),
         Some(Duration::from_millis(300)),
         64 * 1024,
         "fast-clean-exit",

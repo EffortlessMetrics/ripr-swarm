@@ -52,6 +52,22 @@ fn pipe_drain_deadline(timed_out: bool, call_deadline: Option<Instant>) -> Optio
     }
 }
 
+/// A clean child exit whose pipes never drain within the remaining call budget
+/// is still a Git deadline failure for callers that branch on
+/// [`CoreError::GitInvocationTimeout`], not a missing-ref style error string.
+fn map_post_exit_drain_error(
+    child_timed_out: bool,
+    timeout: Option<Duration>,
+    describe: &str,
+    err: String,
+) -> CoreError {
+    if !child_timed_out && err.contains("pipe did not drain") {
+        let timeout_ms = timeout.map_or(0, |limit| limit.as_millis());
+        return CoreError::git_invocation_timeout(describe, timeout_ms, true);
+    }
+    CoreError::message(err)
+}
+
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
     crate::core_error::GIT_INVOCATION_TIMEOUT_KIND;
@@ -1812,8 +1828,10 @@ fn collect_output_with_optional_deadline_and_limit(
         drain_bounded_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
         drain_bounded_pipe_reader(stderr_reader, timed_out, drain_deadline, "stderr", describe);
-    let stdout = stdout_result?;
-    let stderr = stderr_result?;
+    let stdout = stdout_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
+    let stderr = stderr_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
 
     match wait? {
         ChildWait::Exited(_) if stdout.exceeded => Err(CoreError::message(format!(
@@ -2194,6 +2212,9 @@ impl CatFileBatch {
         );
         match wait {
             ChildWait::Exited(status) if status.success() => {
+                stderr.map_err(|err| {
+                    map_post_exit_drain_error(timed_out, Some(self.budget), &self.describe, err)
+                })?;
                 // A child that exited before the deadline but was reaped
                 // after it has still overrun the budget: accept no success
                 // past the overall deadline. Field accesses only — stdin is
@@ -2444,8 +2465,10 @@ fn collect_output_with_deadline(
         drain_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
         drain_pipe_reader(stderr_reader, timed_out, drain_deadline, "stderr", describe);
-    let stdout = stdout_result?;
-    let stderr = stderr_result?;
+    let stdout = stdout_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
+    let stderr = stderr_result
+        .map_err(|err| map_post_exit_drain_error(timed_out, timeout, describe, err))?;
 
     match wait {
         ChildWait::Exited(status) => Ok(Output {
