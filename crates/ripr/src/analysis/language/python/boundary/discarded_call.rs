@@ -50,6 +50,68 @@ pub(super) fn result_is_discarded(
         })
 }
 
+/// Whether a strong assertion is known to read the result of the call in
+/// `row`: it is that assertion's only owner call, the call's result is bound to
+/// a name the assertion mentions, or the test makes no other owner call. This
+/// is stricter than `!result_is_discarded`, which keeps every unclear call.
+pub(super) fn strong_assertion_reads(
+    row: &CallRow,
+    owner_name: &str,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    if result_is_discarded(row, related_candidates) {
+        return false;
+    }
+    let calls = |text: &str| {
+        text.match_indices(owner_name)
+            .filter(|(at, _)| {
+                let before = text[..*at].chars().next_back();
+                !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && text[at + owner_name.len()..].trim_start().starts_with('(')
+            })
+            .count()
+    };
+    let statement = row
+        .text
+        .split(PARAMETRIZE_ROW_MARKER)
+        .next()
+        .unwrap_or(row.text.as_str());
+    let first_line = |text: &str| code_of(text.lines().next().unwrap_or(text)).to_string();
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
+        .is_some_and(|test| {
+            let body = test.body_text.split_once(':').map_or("", |(_, body)| body);
+            let bound = statement
+                .split_once('=')
+                .map(|(target, _)| target.trim())
+                .filter(|target| {
+                    crate::analysis::language::python::static_limits::is_simple_python_identifier(
+                        target,
+                    )
+                });
+            calls(body) <= 1
+                || test
+                    .assertions
+                    .iter()
+                    .filter(|assertion| is_strong(assertion))
+                    .any(|assertion| {
+                        if assertion.line == row.line {
+                            calls(&assertion.text) == 1
+                                && first_line(&assertion.text) == first_line(statement)
+                        } else {
+                            calls(statement) == 1
+                                && calls(&assertion.text) == 0
+                                && bound.is_some_and(|name| mentions_word(&assertion.text, name))
+                        }
+                    })
+        })
+}
+
 /// Whether the line sits deeper than the test body's own statements: inside
 /// a `with pytest.raises(...)`, a loop, a `try` or any other block, whose
 /// observer the statement text alone does not show.

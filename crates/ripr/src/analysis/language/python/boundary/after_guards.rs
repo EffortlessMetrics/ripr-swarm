@@ -41,8 +41,8 @@ pub(super) struct Reach {
     /// witnesses, and one of them may already sit on the boundary.
     pub(super) unknown: Vec<CallRow>,
     /// The reaching calls that give the old and the new comparison different
-    /// results with unequal sides (`n < 5` -> `n >= 5`). Each one is a witness
-    /// of the edit away from the boundary, for its own assertion only.
+    /// results with unequal sides (`n < 5` -> `n >= 5`): each notices the edit
+    /// away from the boundary when a strong assertion reads it.
     pub(super) off_boundary: Vec<CallRow>,
     /// One of the calls would get to the comparison with its sides equal, so
     /// that input can be named as the missing one. A guard may send exactly
@@ -64,8 +64,8 @@ pub(super) fn split(
 ) -> Option<Reach> {
     let old = conjuncts(old_line_text?)?;
     let new = conjuncts(line_text)?;
-    let (edited, old_op) = edited_comparison(&old, &new)?;
-    let same_sides = old_op.is_some();
+    let (edited, old_comparison, new_comparison) = edited_comparison(&old, &new)?;
+    let same_sides = old_comparison.0 == new_comparison.0;
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
         return None;
     };
@@ -92,8 +92,7 @@ pub(super) fn split(
     };
     for row in rows {
         let reaches = reads.gets_to(&place, edited, row);
-        if reaches == Some(true)
-            && old_op.is_some_and(|old_op| reads.differs_off_equality(&place, edited, old_op, row))
+        if reaches == Some(true) && reads.differs_off_equality(old_comparison, new_comparison, row)
         {
             reach.off_boundary.push(row.clone());
         }
@@ -124,8 +123,11 @@ pub(super) fn split(
 /// and its operator.
 struct Conjunct {
     text: String,
-    comparison: Option<([String; 2], &'static str)>,
+    comparison: Option<Comparison>,
 }
+
+/// The two sides of a comparison as written, and its operator.
+type Comparison = ([String; 2], &'static str);
 
 /// The equality and order operators this reading follows.
 fn operator(op: &CmpOp) -> Option<&'static str> {
@@ -194,8 +196,11 @@ fn and_operands(condition: &Expr) -> Vec<&Expr> {
 /// The place, among the operands, of the one comparison the edit changed. An
 /// edit that keeps the operands has to change the result where they are equal:
 /// `n == 5` -> `n >= 5` does not, so an input there says nothing about it.
-/// Also the old operator when the edit keeps the operands.
-fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<(usize, Option<&'static str>)> {
+/// Also the old and the new comparison.
+fn edited_comparison<'a>(
+    old: &'a [Conjunct],
+    new: &'a [Conjunct],
+) -> Option<(usize, &'a Comparison, &'a Comparison)> {
     if old.len() != new.len() {
         return None;
     }
@@ -205,16 +210,14 @@ fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<(usize, Optio
         .enumerate()
         .filter(|(_, (old, new))| old.text != new.text);
     let (index, (old, new)) = changed.next()?;
-    let ((old_sides, old_op), (new_sides, new_op)) =
-        (old.comparison.as_ref()?, new.comparison.as_ref()?);
+    let (old, new) = (old.comparison.as_ref()?, new.comparison.as_ref()?);
     let holds_at_equality = |op: &str| matches!(op, "==" | "<=" | ">=");
-    let same_sides = old_sides == new_sides;
     if changed.next().is_some()
-        || (same_sides && holds_at_equality(old_op) == holds_at_equality(new_op))
+        || (old.0 == new.0 && holds_at_equality(old.1) == holds_at_equality(new.1))
     {
         return None;
     }
-    Some((index.checked_sub(1)?, same_sides.then_some(*old_op)))
+    Some((index.checked_sub(1)?, old, new))
 }
 
 /// The changed condition in the parsed owner.
@@ -310,6 +313,14 @@ impl<'a> Place<'a> {
     }
 }
 
+/// The literal when it is one this reading compares.
+fn readable(literal: String) -> Option<String> {
+    let known = matches!(literal.as_str(), "None" | "True" | "False")
+        || canonical_decimal(&literal).is_some()
+        || literal.starts_with(['"', '\'']);
+    known.then_some(literal)
+}
+
 /// Reads a condition for one call. Every answer is one Python reaches without
 /// raising.
 struct Reads<'a> {
@@ -337,31 +348,30 @@ impl Reads<'_> {
         Some(true)
     }
 
-    /// Whether the call gives the old and the new edited comparison different
-    /// results with unequal sides.
-    fn differs_off_equality(
-        &self,
-        place: &Place<'_>,
-        edited: usize,
-        old_op: &str,
-        row: &CallRow,
-    ) -> bool {
-        let Some(Expr::Compare(new)) = and_operands(place.condition).get(edited).copied() else {
-            return false;
+    /// Whether the call gives the old and the new comparison different results
+    /// with the new sides unequal.
+    fn differs_off_equality(&self, old: &Comparison, new: &Comparison, row: &CallRow) -> bool {
+        let result = |(sides, op): &([String; 2], &str)| {
+            let [left, right] = sides.each_ref().map(|side| self.written_value(side, row));
+            compare_literal_values(&left?, op, &right?)
         };
-        let ([op], [right]) = (new.ops.as_slice(), new.comparators.as_slice()) else {
-            return false;
-        };
-        let (Some(new_op), Some(left), Some(right)) = (
-            operator(op),
-            self.value(&new.left, row),
-            self.value(right, row),
-        ) else {
-            return false;
-        };
-        let result = |op: &str| compare_literal_values(&left, op, &right);
-        result("==") == Some(false)
-            && matches!((result(old_op), result(new_op)), (Some(old), Some(new)) if old != new)
+        result(&(new.0.clone(), "==")) == Some(false)
+            && matches!((result(old), result(new)), (Some(old), Some(new)) if old != new)
+    }
+
+    /// The literal a side of a comparison, as written, stands for.
+    fn written_value(&self, side: &str, row: &CallRow) -> Option<String> {
+        match parse_expression(side)? {
+            name @ Expr::Name(_) => self.value(&name, row),
+            Expr::Constant(_) => readable(side.to_string()),
+            Expr::UnaryOp(found)
+                if found.op == UnaryOp::USub
+                    && matches!(found.operand.as_ref(), Expr::Constant(_)) =>
+            {
+                readable(side.to_string())
+            }
+            _ => None,
+        }
     }
 
     fn holds(&self, condition: &Expr, row: &CallRow) -> Option<bool> {
@@ -452,10 +462,7 @@ impl Reads<'_> {
             }
             _ => return None,
         };
-        let readable = matches!(literal.as_str(), "None" | "True" | "False")
-            || canonical_decimal(&literal).is_some()
-            || literal.starts_with(['"', '\'']);
-        readable.then_some(literal)
+        readable(literal)
     }
 
     fn written(&self, expr: &Expr) -> Option<String> {

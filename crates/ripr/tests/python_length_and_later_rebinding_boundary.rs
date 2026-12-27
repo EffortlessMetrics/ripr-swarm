@@ -702,6 +702,10 @@ fn a_boundary_input_that_passes_the_guards_above_is_credited() -> Result<(), Str
     }
     let found = ceil_edit(&(asserts(&[("5, ceil=5", ">5")]) + UNREAD))?;
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // The assertion on the line reads a call the reader cannot see.
+    let beside = "def test_pick():\n    args = (None,)\n    assert pick(2, floor=2) and pick(*args) is None\n\n";
+    let found = floor_edit(GUARDS, beside)?;
+    assert_eq!(class(&found), "weakly_exposed");
     // An input the reader cannot follow does not hide it either, but beside
     // rows off the boundary no missing input is named.
     let unread = "([float(\"nan\")], \"nan\")";
@@ -887,7 +891,8 @@ fn an_operator_call_keeps_its_verdict_below_a_guard() -> Result<(), String> {
 fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<(), String> {
     for (before, after) in [
         ("if flag and value < 5", "if flag and value >= 5"),
-        ("if value < 5", "if value >= 5"),
+        ("if flag and value < 5", "if flag and 5 <= value"),
+        ("if flag and value == 5", "if flag and value > 6"),
         ("if flag and value == 5", "if flag and value > 5"),
         ("if flag and value <= 5", "if flag and value > 5"),
     ] {
@@ -913,10 +918,18 @@ fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<
             };
             let found = finding(&source, &before, &after, &asserts(&[("9", "big")]))?;
             assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
-            // Nothing checks what that call returns.
-            for call in ["pick(9)", "assert pick(9)"] {
-                let tests =
-                    format!("def test_pick():\n    {call}\n    assert pick(None) is None\n\n");
+            let bound = "def test_pick():\n    got = pick(9)\n    assert got == \"big\"\n    assert pick(None) is None\n\n";
+            let found = finding(&source, &before, &after, bound)?;
+            assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+            // Nothing exact checks what `pick(9)` returns.
+            for call in [
+                "pick(9)\n    assert pick(None) is None",
+                "assert pick(9)\n    assert pick(None) is None",
+                "got = pick(9)\n    assert got\n    assert pick(None) is None",
+                "args = (None,)\n    assert pick(9) and pick(*args) is None",
+                "args = (None,)\n    pick(9); assert pick(*args) is None",
+            ] {
+                let tests = format!("def test_pick():\n    {call}\n\n");
                 let found = finding(&source, &before, &after, &tests)?;
                 assert_eq!(class(&found), "weakly_exposed", "{after}: {call}");
             }

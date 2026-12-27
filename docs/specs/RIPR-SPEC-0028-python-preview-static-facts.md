@@ -2222,8 +2222,13 @@ comparison with them equal, because a guard may send exactly that input away.
 When no call is known to get there and one may, or when the edit's two comparisons agree
 where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
 A call that gets there and gives the two comparisons different results with
-unequal numbers (`n < 5` to `n >= 5`) is a witness too, for its own assertion
-only.
+unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)
+is a witness too when a strong assertion reads it: the call is the only owner
+call of that assertion or of the test, or its result is bound to a name the
+assertion mentions. A header that is one comparison and keeps its operands
+keeps the limitation for such a call.
+Beside a call the reader cannot see, a call on the boundary counts only when a
+strong assertion reads it in that sense.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes

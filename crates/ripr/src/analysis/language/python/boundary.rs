@@ -564,6 +564,7 @@ fn boundary_evidence_from_test_calls(
     // Calls that see the edit away from the boundary (#20517).
     let mut off_boundary: Vec<CallRow> = Vec::new();
     let mut boundary_is_reachable = true;
+    let mut below_guards = false;
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
@@ -596,15 +597,16 @@ fn boundary_evidence_from_test_calls(
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
                         && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
-                if let Some(reach) = after_guards::split(
-                    (line_text, old_line_text),
-                    (operand, other),
-                    owner,
-                    source,
-                    &rows,
-                    &constants,
-                    related_candidates,
-                )
+                if !split_off_boundary
+                    && let Some(reach) = after_guards::split(
+                        (line_text, old_line_text),
+                        (operand, other),
+                        owner,
+                        source,
+                        &rows,
+                        &constants,
+                        related_candidates,
+                    )
                     // A call no row reads may still get there.
                     && !(gaps && reach.reaching.is_empty())
                 {
@@ -621,6 +623,7 @@ fn boundary_evidence_from_test_calls(
                             ),
                         });
                     }
+                    below_guards = true;
                     rows = reach.reaching;
                     off_boundary = reach.off_boundary;
                     gaps |= !reach.unknown.is_empty();
@@ -1025,8 +1028,13 @@ fn boundary_evidence_from_test_calls(
     let mut same_result = false;
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
-        // test does not observe (#18243).
-        if discarded_call::result_is_discarded(row, related_candidates) {
+        // test does not observe (#18243). Beside a call the reader cannot
+        // see, the strong assertion may read that one instead (#20517).
+        if discarded_call::result_is_discarded(row, related_candidates)
+            || (below_guards
+                && gaps
+                && !discarded_call::strong_assertion_reads(row, &owner.name, related_candidates))
+        {
             continue;
         }
         let left_candidates = candidates(&left, row);
@@ -1198,11 +1206,10 @@ fn boundary_evidence_from_test_calls(
     }
     let mut observed_off_boundary = false;
     for row in &off_boundary {
-        if discarded_call::result_is_discarded(row, related_candidates) {
-            continue;
+        if discarded_call::strong_assertion_reads(row, &owner.name, related_candidates) {
+            observed_off_boundary = true;
+            record_observed(row);
         }
-        observed_off_boundary = true;
-        record_observed(row);
     }
     let observed = observed_new || observed_old || observed_off_boundary;
     // Preserve distinct source files while collapsing exact duplicate facts
@@ -1234,7 +1241,7 @@ fn boundary_evidence_from_test_calls(
         format!("A strong related test call places {old_left} equal to {old_right}")
     } else if observed_off_boundary {
         format!(
-            "A strong related test call gives the old and the new comparison different results with {left} not equal to {right}"
+            "A strong related test call gives the old and the new comparison different results away from {left} equal to {right}"
         )
     } else if let Some(channel) = &setup_side {
         format!(
