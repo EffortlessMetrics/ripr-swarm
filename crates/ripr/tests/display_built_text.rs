@@ -173,6 +173,10 @@ fn the_text_of_a_built_value_is_pinned() -> Result<(), String> {
                 "let shape = Shape::Empty;\n    assert_eq!(shape.to_string(), \"no shape\");",
             ),
             body(
+                "bound with its type",
+                "let shape: Shape = Shape::Empty;\n    assert_eq!(shape.to_string(), \"no shape\");",
+            ),
+            body(
                 "borrowed",
                 "let shape = &Shape::Empty;\n    assert_eq!(\"no shape\", shape.to_string());",
             ),
@@ -292,6 +296,13 @@ fn another_type_that_prints_the_text_says_nothing() -> Result<(), String> {
                 shape: "use std::fmt;\npub struct Shape(pub u8);\nimpl std::ops::Deref for Shape {\n    type Target = str;\n    fn deref(&self) -> &str { \"no shape\" }\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"OLD\")\n    }\n}\nstatic ONE: Shape = Shape(1);\npub fn one() -> &'static Shape { &ONE }\n",
                 imports: "use demo::one;",
                 body: "let text: &str = one();\n    assert_eq!(text.to_string(), \"no shape\");",
+                ..ROW
+            },
+            Row {
+                name: "an alias of a reference that dereferences to text",
+                shape: "use std::fmt;\npub struct Shape(pub u8);\nimpl std::ops::Deref for Shape {\n    type Target = str;\n    fn deref(&self) -> &str { \"no shape\" }\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"OLD\")\n    }\n}\npub type Text = &'static str;\n",
+                imports: "use demo::{Shape, Text};",
+                body: "let text: Text = &Shape(1);\n    assert_eq!(text.to_string(), \"no shape\");",
                 ..ROW
             },
             Row {

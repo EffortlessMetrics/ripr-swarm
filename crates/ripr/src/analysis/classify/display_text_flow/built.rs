@@ -6,7 +6,7 @@
 //! [`super::names`]. What the value holds is not read, only the variant it spells.
 
 use super::Variant;
-use super::names::{Builds, Declared, Namespace, Target, plain, segments};
+use super::names::{Builds, Declared, Namespace, Target, plain, segments, type_path};
 use super::raised::{DISPLAY, asking_module, called_function, implementing_type, plain_type};
 use crate::analysis::facts::TestSummary;
 use crate::analysis::rust_index::RustIndex;
@@ -19,6 +19,8 @@ use std::path::Path;
 pub(super) struct Built {
     path: Vec<String>,
     form: Form,
+    /// The type of the binding that holds the value, when the test spells one.
+    annotation: Option<Vec<String>>,
     /// The value is still the one built when it is formatted.
     settled: bool,
 }
@@ -41,13 +43,22 @@ pub(super) struct Formatted {
 }
 
 impl Built {
+    /// `annotation` is the declared type of the binding that `expr` initializes.
     /// `settled`: nothing can have replaced the value since `expr` built it.
-    pub(super) fn read(expr: &ast::Expr, settled: bool) -> Option<Self> {
+    pub(super) fn read(
+        expr: &ast::Expr,
+        annotation: Option<&ast::Type>,
+        settled: bool,
+    ) -> Option<Self> {
         let (path, form) = match expr {
-            ast::Expr::ParenExpr(inner) => return Self::read(&inner.expr()?, settled),
+            ast::Expr::ParenExpr(inner) => return Self::read(&inner.expr()?, annotation, settled),
             // `*shape = ..` may replace the value behind a `&mut`.
             ast::Expr::RefExpr(inner) => {
-                return Self::read(&inner.expr()?, settled && inner.mut_token().is_none());
+                return Self::read(
+                    &inner.expr()?,
+                    annotation,
+                    settled && inner.mut_token().is_none(),
+                );
             }
             ast::Expr::PathExpr(value) => (value.path()?, Form::Path),
             ast::Expr::CallExpr(call) => {
@@ -62,6 +73,10 @@ impl Built {
         Some(Self {
             path: segments(&path)?,
             form,
+            annotation: match annotation {
+                Some(ty) => Some(type_path(ty)?),
+                None => None,
+            },
             settled,
         })
     }
@@ -85,6 +100,13 @@ impl Built {
         let changed = plain_type(implementing_type(display, file, DISPLAY, &names)?)?;
         let here = asking_module(test, self.path.first()?, &names)?;
         let is_changed = |declared: &Declared| *declared == changed;
+        // Any other declared type may convert the value, as `&str` does by `Deref`.
+        if let Some(annotation) = &self.annotation {
+            let here = asking_module(test, annotation.first()?, &names)?;
+            if !is_changed(&names.type_named(&here, annotation)?) {
+                return None;
+            }
+        }
 
         // `T { .. }`, `T(..)` and a unit `T`.
         let own = match self.form {

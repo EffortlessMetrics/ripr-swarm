@@ -177,8 +177,9 @@ changed message read "No reachable tests were found". The pin is credited, as
   value cannot be replaced before it is formatted, a `match self` arm whose pattern
   names only other variants (`Self::Other(..)` or `T::Other(..)`) cannot run, so
   what it may write does not matter. Neither can an arm below an unguarded one that
-  takes every value of the variant. No other part of the value is read. A binding
-  declared as a reference (`let text: &str = &T(..)`), which may convert the value,
+  takes every value of the variant. A name in such a pattern binds, unless the
+  workspace or the diff's removed lines declare a `const` of that name. No other part of the value is read. A binding
+  declared as any type but `T` (`let text: &str = &T(..)`), which may convert the value,
   a value behind `&mut` as a spelled variant, and a `T` with parameters are not read.
 - Producer. Or the value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a

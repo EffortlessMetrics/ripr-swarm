@@ -113,9 +113,8 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
     let (type_name, display) = impl_of_owner(&file, owner, &facts.source)?;
-    let constants = declared_names(&file);
-    let new = writers(&base.new_text, base.new_first_line, &type_name, &constants)?;
-    let old = writers(&base.old_text, base.old_first_line, &type_name, &constants)?;
+    let new = writers(&base.new_text, base.new_first_line, &type_name)?;
+    let old = writers(&base.old_text, base.old_first_line, &type_name)?;
     let mut on_line = new.iter().filter(|writer| {
         writer
             .lines
@@ -219,7 +218,13 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                 continue;
             };
             if !*workspace_admits.get_or_init(|| {
-                !workspace_defines_write(index) && to_string_is_display(&type_name, index)
+                !workspace_defines_write(index)
+                    && !patterns_may_name_constants(
+                        &[&base.new_text, &base.old_text],
+                        changed,
+                        index,
+                    )
+                    && to_string_is_display(&type_name, index)
             }) {
                 return None;
             }
@@ -417,12 +422,7 @@ struct Variant {
 
 /// Every writer the `fmt` item can end in, or `None` when its body holds
 /// anything but `match`, `if` and one writer in each branch.
-fn writers(
-    item: &str,
-    first_line: usize,
-    type_name: &str,
-    constants: &BTreeSet<String>,
-) -> Option<Vec<Writer>> {
+fn writers(item: &str, first_line: usize, type_name: &str) -> Option<Vec<Writer>> {
     // A method's `self` parameter needs an `impl` around it to parse cleanly.
     let wrapped = format!("impl T {{ {item}\n}}");
     let shift = "impl T { ".len();
@@ -467,7 +467,6 @@ fn writers(
         shift,
         first_line,
         type_name,
-        constants,
     };
     let mut found = Vec::new();
     reader.expression(&ast::Expr::BlockExpr(body), &Branch::default(), &mut found)?;
@@ -480,8 +479,6 @@ struct WriterReader<'a> {
     shift: usize,
     first_line: usize,
     type_name: &'a str,
-    /// See [`declared_names`].
-    constants: &'a BTreeSet<String>,
 }
 
 /// What selects one end of the body.
@@ -601,7 +598,7 @@ impl WriterReader<'_> {
                     if on_self {
                         on.takes = variants_taken(&pattern, self.type_name);
                         on.taken_before = taken_before.clone();
-                        if arm.guard().is_none() && takes_any_payload(&pattern, self.constants) {
+                        if arm.guard().is_none() && takes_any_payload(&pattern) {
                             taken_before.extend(on.takes.iter().flatten().cloned());
                         }
                     }
@@ -793,46 +790,61 @@ fn variants_taken(pattern: &ast::Pat, type_name: &str) -> Option<Vec<String>> {
         .then(|| Some(vec![names::plain(path.segment()?.name_ref()?.text())]))?
 }
 
-/// The names that `file` gives to constants and imports. A pattern of such a name
-/// may compare with it.
-fn declared_names(file: &ast::SourceFile) -> BTreeSet<String> {
-    file.syntax()
-        .descendants()
-        .filter(|node| ast::Const::can_cast(node.kind()) || ast::Use::can_cast(node.kind()))
-        .flat_map(|item| {
-            item.descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                .map(|token| names::plain(token.text()))
+/// Whether a name that a pattern of the function `items` binds may be a constant
+/// that the pattern compares with: a file of the workspace declares one of that
+/// name, or this diff removes one.
+fn patterns_may_name_constants(items: &[&str], changed: &ChangedFile, index: &RustIndex) -> bool {
+    let bound: BTreeSet<String> = items
+        .iter()
+        .filter_map(|item| parse_clean_source_file(&format!("impl T {{ {item}\n}}")))
+        .flat_map(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .filter_map(|pattern| Some(names::plain(pattern.name()?.text())))
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect();
+    let declares = |source: &str| {
+        whole_word_offsets(source, "const").into_iter().any(|at| {
+            // `*const name` is a type.
+            let name = source[at + "const".len()..].trim_start();
+            let name = name.strip_prefix("r#").unwrap_or(name);
+            let end = name
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(name.len());
+            !source[..at].ends_with('*') && bound.contains(&name[..end])
+        })
+    };
+    !bound.is_empty()
+        && (index.files().values().any(|facts| declares(&facts.source))
+            || changed
+                .removed_lines
+                .iter()
+                .any(|line| declares(&line.text)))
 }
 
 /// Whether `pattern` takes every value of the variants it names. A lowercase
-/// name binds, unless it is one of `constants`; any other may be a constant.
-fn takes_any_payload(pattern: &ast::Pat, constants: &BTreeSet<String>) -> bool {
+/// name binds (see [`patterns_may_name_constants`]); any other may be a constant.
+fn takes_any_payload(pattern: &ast::Pat) -> bool {
     let binds = |field: ast::Pat| match field {
         ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => true,
         ast::Pat::IdentPat(name) => {
             name.at_token().is_none()
                 && name.name().is_some_and(|name| {
-                    let name = names::plain(name.text());
-                    name.starts_with(char::is_lowercase) && !constants.contains(&name)
+                    names::plain(name.text())
+                        .trim_start_matches('_')
+                        .starts_with(char::is_lowercase)
                 })
         }
         _ => false,
     };
     match pattern {
-        ast::Pat::ParenPat(inner) => inner
-            .pat()
-            .is_some_and(|inner| takes_any_payload(&inner, constants)),
-        ast::Pat::RefPat(inner) => inner
-            .pat()
-            .is_some_and(|inner| takes_any_payload(&inner, constants)),
-        ast::Pat::OrPat(alternatives) => alternatives
-            .pats()
-            .all(|inner| takes_any_payload(&inner, constants)),
+        ast::Pat::ParenPat(inner) => inner.pat().is_some_and(|inner| takes_any_payload(&inner)),
+        ast::Pat::RefPat(inner) => inner.pat().is_some_and(|inner| takes_any_payload(&inner)),
+        ast::Pat::OrPat(alternatives) => alternatives.pats().all(|inner| takes_any_payload(&inner)),
         ast::Pat::PathPat(_) => true,
         ast::Pat::TupleStructPat(tuple) => tuple.fields().all(binds),
         ast::Pat::RecordPat(record) => record
@@ -1202,14 +1214,15 @@ impl TestBody {
         let value = formatted_value(&formatted)?;
         // Any other value put in a `mut` binding has the same type.
         let bound = bare_name(&value).and_then(|name| {
-            let fixed = self.sole_binding(&name, false);
+            let fixed = self.sole_let(&name, false);
             let settled = fixed.is_some();
-            Some((fixed.or_else(|| self.sole_binding(&name, true))?, settled))
+            let binding = fixed.or_else(|| self.sole_let(&name, true))?;
+            Some((binding.initializer()?, binding.ty(), settled))
         });
-        let (value, settled) = bound.unwrap_or((value, true));
+        let (value, annotation, settled) = bound.unwrap_or((value, None, true));
         let value = match error_call(&value) {
             Some(call) => Value::Raised(Raised::read(&call)?),
-            None => Value::Built(Built::read(&value, settled)?),
+            None => Value::Built(Built::read(&value, annotation.as_ref(), settled)?),
         };
         Some(PinnedText {
             value,
@@ -1253,6 +1266,10 @@ impl TestBody {
     /// `let`. Its type cannot change afterwards, whatever the test does with
     /// it; its value can only when it is `mut`.
     fn sole_binding(&self, name: &str, allow_mut: bool) -> Option<ast::Expr> {
+        self.sole_let(name, allow_mut)?.initializer()
+    }
+
+    fn sole_let(&self, name: &str, allow_mut: bool) -> Option<ast::LetStmt> {
         let mut bindings = self
             .function
             .syntax()
@@ -1293,11 +1310,13 @@ impl TestBody {
                 .is_some_and(|body| *body.syntax() == list)
         });
         // `let text: &str = &Name(..);` reads the value through a `Deref`.
-        let coerced = matches!(binding.ty(), Some(ast::Type::RefType(_)));
+        let coerced = binding
+            .ty()
+            .is_some_and(|ty| !matches!(ty, ast::Type::PathType(_)));
         if rebound || !top_level || coerced || binding.let_else().is_some() {
             return None;
         }
-        binding.initializer()
+        Some(binding)
     }
 }
 
