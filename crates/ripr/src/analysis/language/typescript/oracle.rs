@@ -4908,18 +4908,16 @@ fn repair_callable_evidence(
     };
     // Beside a check that names no thrown error, the repair calls the owner as
     // if it returned its value. A test that waits for a promise says it may
-    // not, so an index import does not complete that repair. Nor does it after
-    // a returned check, where nothing runs.
+    // not, so an index import does not complete that repair. Nor does it in a
+    // test with a `return`, after which nothing runs.
     let waits_or_returns = || {
         let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
         ["await", ".resolves", ".rejects", ".then("]
             .iter()
             .any(|wait| body.contains(wait))
-            || body.split("return").skip(1).any(|value| {
-                ["expect", "assert", "t."]
-                    .iter()
-                    .any(|check| value.trim_start().starts_with(check))
-            })
+            || body
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .any(|word| word == "return")
     };
     let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test
