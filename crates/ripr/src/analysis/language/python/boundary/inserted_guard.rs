@@ -348,7 +348,7 @@ fn find_arm<'a>(
                 } else {
                     let inner = find_arm(&tried.orelse, line, text, after);
                     if inner.is_some() {
-                        after.push(flow::After::Block(&tried.finalbody));
+                        after.push(flow::After::Finally(&tried.finalbody));
                     }
                     inner
                 }

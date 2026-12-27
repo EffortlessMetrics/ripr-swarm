@@ -168,6 +168,11 @@ impl Edit<'_> {
     }
 }
 
+/// `PLAIN` with another guard.
+fn plain(guard: &str) -> Edit<'_> {
+    Edit { guard, ..PLAIN }
+}
+
 const EXPOSED: (&str, &str) = ("exposed", "");
 
 fn weak(asked: &str) -> (&str, &str) {
@@ -194,10 +199,7 @@ fn the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for() -> 
         ),
     ] {
         let text = format!("{guard}\n    return 7");
-        let edit = Edit {
-            guard: &text,
-            ..PLAIN
-        };
+        let edit = plain(&text);
         for input in blind {
             edit.reads(
                 guard,
@@ -214,21 +216,11 @@ fn the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for() -> 
 
 #[test]
 fn an_inclusive_or_moved_or_wrapping_guard_keeps_the_boundary() -> Result<(), String> {
-    let inclusive = Edit {
-        guard: "if count <= 0:\n    return 7",
-        ..PLAIN
-    };
-    inclusive.reads(
-        "inclusive, away",
-        "assert pick(50) == 100",
-        weak("count == 0"),
-    )?;
-    inclusive.reads("inclusive, at", "assert pick(0) == 7", EXPOSED)?;
+    let inclusive = plain("if count <= 0:\n    return 7");
+    inclusive.reads("away", "assert pick(50) == 100", weak("count == 0"))?;
+    inclusive.reads("at", "assert pick(0) == 7", EXPOSED)?;
     // `not (count < 0)` holds at the boundary.
-    let negated = Edit {
-        guard: "if not (count < 0):\n    return 7",
-        ..PLAIN
-    };
+    let negated = plain("if not (count < 0):\n    return 7");
     negated.reads("negated", "assert pick(0) == 7", EXPOSED)?;
     // The old code ran for every input; at the boundary the new one skips it.
     let old = "def pick(count):\n    out = [count]\n    out.append(9)\n    return out\n";
@@ -277,11 +269,7 @@ fn a_call_an_earlier_branch_takes_is_no_witness() -> Result<(), String> {
         guard: "if count < 10:\n    return 7",
         ..PLAIN
     };
-    edit.reads(
-        "nearest taken",
-        "assert pick(50) == 100",
-        weak("count == 8"),
-    )
+    edit.reads("taken", "assert pick(50) == 100", weak("count == 8"))
 }
 
 #[test]
@@ -292,11 +280,11 @@ fn the_rest_of_the_condition_must_hold_too() -> Result<(), String> {
         ..PLAIN
     };
     edit.reads(
-        "flag off",
+        "off",
         "assert pick(-1, False) == -2",
         weak("count < 0 and flag"),
     )?;
-    edit.reads("flag on", "assert pick(-1, True) == 0", EXPOSED)?;
+    edit.reads("on", "assert pick(-1, True) == 0", EXPOSED)?;
     edit.reads("away", "assert pick(3, True) == 6", weak("count == -1"))
 }
 
@@ -315,14 +303,11 @@ fn two_compared_parameters_are_asked_for_by_the_condition() -> Result<(), String
 #[test]
 fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), String> {
     for (name, guard) in [
-        (
-            "a log line",
-            "if count < 0:\n    logger.warning(\"negative\")",
-        ),
+        ("log", "if count < 0:\n    logger.warning(\"negative\")"),
         ("an unread local", "if count < 0:\n    seen = True"),
         ("a module table", "if count < 0:\n    TABLE[\"n\"] = 7"),
     ] {
-        let edit = Edit { guard, ..PLAIN };
+        let edit = plain(guard);
         edit.reads(name, "assert pick(-1) == -2", weak(""))?;
     }
     let nested = Edit {
@@ -332,10 +317,7 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     };
     nested.reads("a nested raise", "assert pick(-1, False) == -2", weak(""))?;
     // A changed parameter, a grown local and an exception all show.
-    let clamp = Edit {
-        guard: "if count < 0:\n    count = 7",
-        ..PLAIN
-    };
+    let clamp = plain("if count < 0:\n    count = 7");
     clamp.reads("a changed parameter", "assert pick(-1) == 14", EXPOSED)?;
     let grown = Edit {
         setup: "out = [count]",
@@ -344,10 +326,7 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
         ..PLAIN
     };
     grown.reads("a grown local", "assert pick(-1) == [-1, 9]", EXPOSED)?;
-    let raises = Edit {
-        guard: "if count < 0:\n    raise ValueError(\"negative\")",
-        ..PLAIN
-    };
+    let raises = plain("if count < 0:\n    raise ValueError(\"negative\")");
     raises.reads(
         "an exception",
         "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)",
@@ -358,23 +337,13 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
 #[test]
 fn an_input_both_versions_answer_alike_is_neither_asked_for_nor_credited() -> Result<(), String> {
     // `pick(0)` is 0 with and without the guard.
-    let edit = Edit {
-        guard: "if count < 1:\n    return 0",
-        ..PLAIN
-    };
+    let edit = plain("if count < 1:\n    return 0");
     edit.reads("away", "assert pick(5) == 10", weak("count == -1"))?;
     edit.reads("alike", "assert pick(0) == 0", weak("count == -1"))?;
     edit.reads("different", "assert pick(-1) == 0", EXPOSED)?;
     // Clamping to -1 changes nothing for -1.
-    let clamp = Edit {
-        guard: "if count < 0:\n    count = -1",
-        ..PLAIN
-    };
-    clamp.reads(
-        "clamped alike",
-        "assert pick(-1) == -2",
-        weak("count == -2"),
-    )?;
+    let clamp = plain("if count < 0:\n    count = -1");
+    clamp.reads("alike", "assert pick(-1) == -2", weak("count == -2"))?;
     clamp.reads("clamped", "assert pick(-5) == -2", EXPOSED)
 }
 
@@ -537,15 +506,9 @@ fn a_check_that_only_raises_is_passed_by_a_call_that_returns() -> Result<(), Str
 
 #[test]
 fn the_asked_value_satisfies_the_whole_condition() -> Result<(), String> {
-    let excluded = Edit {
-        guard: "if count < 0 and count != -1:\n    return 0",
-        ..PLAIN
-    };
+    let excluded = plain("if count < 0 and count != -1:\n    return 0");
     excluded.reads("not -1", "assert pick(3) == 6", weak("count == -2"))?;
-    let unread = Edit {
-        guard: "if count > 10 and count % 2 == 0:\n    return 0",
-        ..PLAIN
-    };
+    let unread = plain("if count > 10 and count % 2 == 0:\n    return 0");
     unread.reads(
         "a part not read",
         "assert pick(3) == 6",
@@ -553,10 +516,7 @@ fn the_asked_value_satisfies_the_whole_condition() -> Result<(), String> {
     )?;
     // Without a strong assertion the ask comes from the guard alone, and
     // `pick(0)` is 0 with and without it.
-    let alike = Edit {
-        guard: "if count < 1:\n    return 0",
-        ..PLAIN
-    };
+    let alike = plain("if count < 1:\n    return 0");
     alike.reads("no strong assertion", "assert pick(3)", weak("count == -1"))
 }
 
@@ -708,6 +668,7 @@ fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
         "    size = int(text)\nexcept ValueError:\n    print('bad')\nreturn size",
         "    return int(text)\nexcept ValueError:\n    return size",
         "    got = int(text)\nexcept ValueError:\n    return size\nelse:\n    return got",
+        "    out = [size]\n    size = int(text)\n    out = [size]\nexcept ValueError:\n    return out[0]\nreturn 1",
     ] {
         let edit = Edit {
             parameters: "text, count",
@@ -717,13 +678,31 @@ fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
         };
         edit.reads(rest, "assert pick('x', -5) == 0", EXPOSED)?;
     }
-    let bound = Edit {
-        setup: "size = 0",
-        guard: "if count < 0:\n    size = 1",
-        rest: "try:\n    size = -2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
-        ..PLAIN
+    for (setup, rest) in [
+        (
+            "try:",
+            "    size: int = -2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
+        ),
+        (
+            "try:\n    pass\nexcept KeyError:\n    pass\nelse:",
+            "    size = -2\nreturn size",
+        ),
+    ] {
+        let edit = Edit {
+            setup,
+            guard: "    if count < 0:\n        size = 1",
+            rest,
+            ..PLAIN
+        };
+        edit.reads(rest, "assert pick(-1) == -2", weak(""))?;
+    }
+    let after_else = Edit {
+        parameters: "text, count",
+        setup: "size = count\ntry:\n    got = int(text)\nexcept ValueError:\n    return 1\nelse:",
+        guard: "    if count < 0:\n        size = 0",
+        rest: "    return got\nfinally:\n    return size",
     };
-    bound.reads("bound first", "assert pick(-1) == -2", weak(""))
+    after_else.reads("finally", "assert pick('4', -5) == 0", EXPOSED)
 }
 
 /// `rest` for each group: the setup, the one-statement body of
