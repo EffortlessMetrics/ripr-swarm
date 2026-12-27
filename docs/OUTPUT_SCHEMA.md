@@ -20790,8 +20790,8 @@ Field contract:
   `cross_language_test_target_unresolved`, `class_not_headline_eligible`,
   `named_static_limitation`, `check_finds_no_test_path` (the flip holds, but
   `ripr check` finds no test path to this changed code and other code calls the
-  function, so the start refuses it, #22136; also when a run configured with
-  `mode = "instant"` reads too few files for check to tell), `configured_off` (the flip holds, but the
+  function, so the start refuses it, #22136; also when the
+  configuration, such as `mode = "instant"`, has check read too few files to tell), `configured_off` (the flip holds, but the
   configuration turns the gap's class or file off for agent results, so the
   start refuses it), or `no_editable_test_target` (the flip holds, but
   the recommended test is neither a test surface nor the gap's governed inline

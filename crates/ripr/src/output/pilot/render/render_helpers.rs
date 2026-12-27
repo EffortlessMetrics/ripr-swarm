@@ -93,7 +93,7 @@ pub(super) fn no_test_path_gap(entry: &ClassifiedSeam, gate: RepairStartVeto<'_>
 }
 
 /// Plain words for [`no_test_path_gap`].
-pub(super) const NO_TEST_PATH_START_NOTE: &str = "not available (`ripr check` confirms no test that reaches this changed code, so `ripr agent repair` will not start here); write a new test for it by hand";
+pub(super) const NO_TEST_PATH_START_NOTE: &str = "not available (`ripr check` does not confirm any test that reaches this changed code, so `ripr agent repair` will not start here); write a new test for it by hand";
 
 /// Plain words for a gap whose repair start configuration turns off. The
 /// reader can change the setting, so its key is named. The cause can be the
