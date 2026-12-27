@@ -151,7 +151,7 @@ impl<'a> Text<'a> {
             // A type import runs nothing, by whatever path.
             let is_type =
                 |text: &str| text.starts_with("import type ") || text.starts_with("export type ");
-            if head.is_some_and(is_type) {
+            if is_type(start) || start.starts_with("} from") && open.is_some_and(is_type) {
                 continue;
             }
             let (mut stems, relative) = loaded_by_path(path, line);

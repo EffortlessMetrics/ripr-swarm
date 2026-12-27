@@ -21,6 +21,9 @@ pub(in super::super) use callers::CallerText;
 /// Calls that take the owner as a title and run nothing with it.
 const TITLE_CALLS: [&str; 3] = ["describe", "suite", "context"];
 
+/// The packages whose `it.skip(..)` runs nothing.
+const RUNNERS: &str = "vitest @jest/globals mocha node:test bun:test ava @playwright/test";
+
 /// Calls that run a function and drop what it returns.
 const RUNNER_CALLS: [&str; 8] = [
     "it",
@@ -81,11 +84,13 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
                 || call == runner && !after.starts_with('(')
         }) || imports.iter().any(|&(start, end)| {
             // `import { it } from "./helpers"`
-            let import = source.get(start..end).unwrap_or_default();
-            ["\"./", "'./", "\"../", "'../"]
-                .iter()
-                .any(|path| import.contains(path))
-                && !identifier_offsets(import, runner).is_empty()
+            let takes = |text: &str| !identifier_offsets(text, runner).is_empty();
+            code.get(start..end).is_some_and(takes)
+                && !source.get(start..end).is_some_and(|import| {
+                    import
+                        .split(['"', '\''])
+                        .any(|from| RUNNERS.split(' ').any(|name| name == from))
+                })
         });
         if is_its_own {
             continue;
@@ -250,12 +255,11 @@ pub(super) fn another_test_may_run_owner(
 /// gives it to a name that is read nowhere, or asks for it in an `if`.
 pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
     let code = ts_mask_keeping_byte_offsets(body);
-    // A tagged template is a call, and so is `new Check`.
-    if body.contains('`') || !identifier_offsets(&code, "new").is_empty() {
-        return false;
-    }
-    // `if (f(3) !== 6) bad++;`
-    if code.contains("++") || code.contains("--") {
+    // A tagged template is a call, and so is `new Check`. `last++` hands on.
+    if body.contains('`')
+        || ["++", "--"].iter().any(|text| code.contains(text))
+        || !identifier_offsets(&code, "new").is_empty()
+    {
         return false;
     }
     let assigns_outside = code.split([';', '\n', '{', '}']).any(|statement| {
@@ -265,14 +269,14 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
                 .any(|keyword| statement.trim_start().starts_with(keyword))
     });
     let is_dropped = |at: usize| {
-        let (Some(before), Some(after)) = (code.get(..at), code.get(at + owner.len()..)) else {
+        let after = code.get(at + owner.len()..);
+        let (Some(before), Some(after)) =
+            (code.get(..at), after.filter(|after| after.starts_with('(')))
+        else {
             return false;
         };
         let before = before.trim_end();
         let before = before.strip_suffix("await").unwrap_or(before).trim_end();
-        if !after.starts_with('(') {
-            return false;
-        }
         if let Some(condition) = before.strip_suffix('(') {
             // `if (f(3) !== 6) {`
             return callers::last_word(condition.trim_end()) == "if"
