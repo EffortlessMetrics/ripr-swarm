@@ -2735,8 +2735,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     that body, before any `yield`, calls `pytest.skip(...)`,
     `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
     not always present. The finding is `static_unknown` with
-    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
-    the setup code calls, a hook inherited from a base class, and a fixture
+    `test_activation_unresolved`. The call may be a statement or the value of an
+    assignment, an annotated assignment, a `:=` or a `return`. It may also sit
+    in a `with` whose managers all come from a closed list that lets an
+    exception out (`contextlib.nullcontext`, `open`,
+    `tempfile.TemporaryDirectory`, ...), or in a `try` whose `finally` does not
+    return and whose handlers name only builtin exceptions a skip is not
+    (`except ValueError`); with a handler, the skip must be the first statement
+    of the `try`, and neither the file nor the setup body may bind `open` or
+    that exception's name (#21610). In an annotated assignment, a `:=`, a `with` or
+    a `try`, `importorskip` counts for nothing, since the module may be installed,
+    and `pytest`, `unittest` or the manager's module must be imported once at the
+    top of the file. A skip under an `if`, under `contextlib.suppress`,
+    `pytest.raises` or another manager, before a handler that may catch it, in a
+    `finally`, or in a helper the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing. A test inherited from a mixin
     in another module is read under the module that collects it: the setup
     code of the module that writes the body does not run for it.
