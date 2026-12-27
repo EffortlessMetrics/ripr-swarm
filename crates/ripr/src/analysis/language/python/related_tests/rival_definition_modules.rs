@@ -36,15 +36,6 @@ impl RivalDefinitionModules {
     }
 
     #[cfg(test)]
-    pub(in crate::analysis::language::python) fn from_legacy(modules: Vec<String>) -> Self {
-        Self {
-            owner_file: PathBuf::new(),
-            shared: None,
-            legacy: modules,
-        }
-    }
-
-    #[cfg(test)]
     pub(in crate::analysis::language::python) fn shared(
         &self,
     ) -> Option<&Arc<RivalDefinitionsForName>> {

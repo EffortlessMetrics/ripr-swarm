@@ -17,10 +17,10 @@ use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(super) mod rival_definition_modules;
-pub(super) use rival_definition_modules::RivalDefinitionModules;
+pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
 #[cfg(test)]
 mod bound_receiver_tests;
@@ -2803,11 +2803,22 @@ pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
 type RivalDefinitionFilePaths = (PathBuf, Arc<[String]>);
+type RivalDefinitionsByName = BTreeMap<String, Arc<RivalDefinitionsForName>>;
 
-#[derive(Default)]
 pub(super) struct RivalDefinitionIndex {
     modules_by_name: BTreeMap<String, Vec<RivalDefinitionFilePaths>>,
     paths_by_file: BTreeMap<PathBuf, Arc<[String]>>,
+    frozen_by_name: Mutex<Option<Arc<RivalDefinitionsByName>>>,
+}
+
+impl Default for RivalDefinitionIndex {
+    fn default() -> Self {
+        Self {
+            modules_by_name: BTreeMap::new(),
+            paths_by_file: BTreeMap::new(),
+            frozen_by_name: Mutex::new(None),
+        }
+    }
 }
 
 impl RivalDefinitionIndex {
@@ -2848,26 +2859,45 @@ impl RivalDefinitionIndex {
                 defs.push((owner.file.clone(), paths));
             }
         }
+        *self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    fn frozen_by_name(&self) -> Arc<RivalDefinitionsByName> {
+        let mut guard = self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get_or_insert_with(|| {
+                Arc::new(
+                    self.modules_by_name
+                        .iter()
+                        .map(|(name, defs)| {
+                            let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
+                                .iter()
+                                .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
+                                .collect::<Vec<_>>()
+                                .into();
+                            (
+                                name.clone(),
+                                Arc::new(rival_definition_modules::RivalDefinitionsForName {
+                                    entries,
+                                }),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
     }
 
     /// Records on each free-function owner the module paths of the other
     /// indexed files defining a free function of its name.
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
-        let shared_by_name = self
-            .modules_by_name
-            .iter()
-            .map(|(name, defs)| {
-                let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
-                    .iter()
-                    .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
-                    .collect::<Vec<_>>()
-                    .into();
-                (
-                    name.clone(),
-                    Arc::new(rival_definition_modules::RivalDefinitionsForName { entries }),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
+        let shared_by_name = self.frozen_by_name();
         for owner in owners.iter_mut() {
             if !is_free_function(owner) {
                 owner.rival_definition_modules.clear();

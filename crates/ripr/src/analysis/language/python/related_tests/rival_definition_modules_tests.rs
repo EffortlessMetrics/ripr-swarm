@@ -104,6 +104,35 @@ fn rival_index_shares_module_path_allocations_per_file() -> Result<(), String> {
 }
 
 #[test]
+fn repeated_apply_shares_frozen_arc_across_owner_slices() -> Result<(), String> {
+    let source = "def shared():\n    pass\n";
+    let owners: Vec<PythonOwner> = (0..3)
+        .map(|index| {
+            extract_owners(Path::new(&format!("pkg/mod_{index}.py")), source)
+                .into_iter()
+                .find(|owner| owner.name == "shared")
+                .ok_or_else(|| "expected one owner".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut index = RivalDefinitionIndex::default();
+    index.extend(owners.iter());
+    let mut first = vec![owners[0].clone()];
+    let mut second = vec![owners[1].clone()];
+    index.apply(&mut first);
+    index.apply(&mut second);
+    let first_shared = first[0]
+        .rival_definition_modules
+        .shared()
+        .ok_or_else(|| "expected shared table on first apply".to_string())?;
+    let second_shared = second[0]
+        .rival_definition_modules
+        .shared()
+        .ok_or_else(|| "expected shared table on second apply".to_string())?;
+    assert!(Arc::ptr_eq(first_shared, second_shared));
+    Ok(())
+}
+
+#[test]
 fn index_apply_matches_legacy_filtering_for_duplicate_module_paths() -> Result<(), String> {
     let source = "def dup():\n    return 0\n";
     let mut owners = extract_owners(Path::new("services/dup.py"), source);
