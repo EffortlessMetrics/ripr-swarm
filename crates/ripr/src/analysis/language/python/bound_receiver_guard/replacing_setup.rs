@@ -5,7 +5,8 @@
 //! sign of it. Which hooks, fixtures, helpers and context managers run before
 //! a test is not traced: following them left a hole for every way one can
 //! reach another. A write anywhere outside the tests counts for each test of
-//! the file, except in a fixture or a helper that only other tests name.
+//! the file, except in a fixture or a helper that nothing in the file names, or
+//! only other tests do.
 //!
 //! Writes are read by the rules the test body is read by. A function of
 //! another test file is not read, but it may replace the class it is handed,
@@ -80,12 +81,13 @@ pub(in super::super) fn attach_setup_replacements(
         fixture_aliases: fixture_aliases(imports),
         test_names,
         modules: BTreeMap::new(),
+        defined: BTreeSet::new(),
         shared: CodeFacts::default(),
         on_request: Vec::new(),
         own: BTreeMap::new(),
     };
     super::super::module_constants::visit_statements(module, &mut |stmt| {
-        outside.read_import(stmt);
+        outside.read_name(stmt);
     });
     outside.read_suite(module, "");
     outside.attach(tests);
@@ -104,6 +106,8 @@ struct Outside<'a> {
     test_names: BTreeSet<String>,
     /// The modules the imports of the file, at any depth, bind a name from.
     modules: Modules,
+    /// The functions and classes the file defines, at any depth.
+    defined: BTreeSet<String>,
     shared: CodeFacts,
     /// Fixtures and helpers that run only where they are named.
     on_request: Vec<OnRequest>,
@@ -112,8 +116,17 @@ struct Outside<'a> {
 }
 
 impl Outside<'_> {
-    fn read_import(&mut self, stmt: &Stmt) {
+    fn read_name(&mut self, stmt: &Stmt) {
         match stmt {
+            Stmt::FunctionDef(function) => {
+                self.defined.insert(function.name.to_string());
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                self.defined.insert(function.name.to_string());
+            }
+            Stmt::ClassDef(class) => {
+                self.defined.insert(class.name.to_string());
+            }
             Stmt::Import(import) => {
                 for name in &import.names {
                     let module = name.name.to_string();
@@ -226,7 +239,8 @@ impl Outside<'_> {
         let mut facts = CodeFacts::default();
         facts.read_parameters(args);
         facts.read(stmt, receiver);
-        // The runner calls a hook, and a decorator may call what it wraps.
+        // The runner calls a hook, and a decorator may call what it wraps. A
+        // `teardown_module` runs after the tests.
         let is_helper = !is_member
             && decorators.is_empty()
             && !name.starts_with("pytest_")
@@ -318,7 +332,7 @@ impl Outside<'_> {
         for facts in code {
             answer.replaced.merge(&facts.replaced);
             for call in &facts.calls {
-                if (hands_on && call.may_run_this_file(&self.modules))
+                if (hands_on && call.may_run_this_file(&self.modules, &self.defined))
                     || facts.may_write(call, &self.modules)
                 {
                     answer.handed.extend(call.handed.iter().cloned());

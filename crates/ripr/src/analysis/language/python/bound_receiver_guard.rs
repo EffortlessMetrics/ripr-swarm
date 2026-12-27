@@ -1228,7 +1228,7 @@ impl Replaced {
         let Expr::Call(call) = expr else {
             return;
         };
-        self.read_instance_dict_call(call);
+        self.read_instance_dict_call(call, receiver);
         let Some(callee) = callee_text(&call.func).filter(|callee| names_patch_api(callee)) else {
             return;
         };
@@ -1236,6 +1236,8 @@ impl Replaced {
             .args
             .first()
             .is_some_and(|first| is_receiver(first, receiver))
+            // `super().__setattr__(name, value)` in a method.
+            || (receiver.is_some() && callee == "super.__setattr__")
         {
             return;
         }
@@ -1280,7 +1282,10 @@ impl Replaced {
             Expr::Attribute(attribute) => {
                 self.names.insert(attribute.attr.to_string());
             }
-            Expr::Subscript(subscript) if is_instance_dict(&subscript.value) => {
+            Expr::Subscript(subscript)
+                if is_instance_dict(&subscript.value)
+                    && !is_dict_of_receiver(&subscript.value, receiver) =>
+            {
                 self.read_key(&subscript.slice);
             }
             Expr::Tuple(tuple) => tuple
@@ -1301,11 +1306,11 @@ impl Replaced {
     /// `c.__dict__.setdefault("add", f)`. A `**` keyword, a positional
     /// argument that is not a dict literal, or a key ripr cannot read may name
     /// any method.
-    fn read_instance_dict_call(&mut self, call: &ast::ExprCall) {
+    fn read_instance_dict_call(&mut self, call: &ast::ExprCall, receiver: Option<&str>) {
         let Expr::Attribute(attribute) = call.func.as_ref() else {
             return;
         };
-        if !is_instance_dict(&attribute.value) {
+        if !is_instance_dict(&attribute.value) || is_dict_of_receiver(&attribute.value, receiver) {
             return;
         }
         match attribute.attr.as_str() {
@@ -1573,6 +1578,18 @@ fn is_instance_dict(expr: &Expr) -> bool {
             matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "vars")
                 && call.args.len() == 1
         }
+        _ => false,
+    }
+}
+
+/// Whether `dict`, an instance dict, is that of `receiver`.
+fn is_dict_of_receiver(dict: &Expr, receiver: Option<&str>) -> bool {
+    match dict {
+        Expr::Attribute(attribute) => is_receiver(&attribute.value, receiver),
+        Expr::Call(call) => call
+            .args
+            .first()
+            .is_some_and(|object| is_receiver(object, receiver)),
         _ => false,
     }
 }

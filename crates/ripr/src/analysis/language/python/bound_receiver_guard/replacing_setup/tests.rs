@@ -116,6 +116,9 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         format!("import src.testing\n\nsrc.testing.stub(Stats)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        self.target = Stats\n        install(self.target)\n"),
         format!("mock.patch.object(Stats, NAME, fake).start()\n\n{TEST}"),
+        // An instance dict that is not the method's own object's.
+        in_class("    def setup_method(self):\n        vars(self.stats).update(self.fakes)\n"),
+        format!("class Kit:\n    def put(self, each):\n        install(each)\n\nKit().put(Stats)\n\n{TEST}"),
         format!("for Stats.record in [fake]:\n    pass\n\n{TEST}"),
     ] {
         assert!(replaced(&rest)?, "{rest}");
@@ -137,6 +140,11 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
         // So does the package that defines it.
         format!("from src.registry import register\n\nregister(Stats)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        self.record = 3\n"),
+        // A method's writes on its own object, under names it is handed.
+        format!("class Bunch:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n        vars(self).update(kw)\n\n    def __setitem__(self, key, value):\n        self.__dict__[key] = value\n\n    def __setattr__(self, key, value):\n        super().__setattr__(key, value)\n\n{TEST}"),
+        // A helper that hands its parameter on, and a call of no function of
+        // this file.
+        format!("def user(name):\n    return install(name)\n\n@pytest.fixture(autouse=True)\ndef ready(session):\n    session.query(Stats).delete()\n\n{TEST}"),
         // A web request, not a mock.
         in_class("    def change(self, data):\n        return self.client.patch(self.url, data)\n"),
         in_class(

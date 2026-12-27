@@ -1862,11 +1862,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    method (#22176). Whether a given hook, helper or context manager runs before
    the test is not decided: a write anywhere outside the tests (module level,
    class bodies, hooks, helpers, autouse fixtures) counts for every test of the
-   file. Two things do not count: a write in a method on its own first
-   parameter (`self.record = 3`), unless the method binds that name again, and
-   a fixture that runs on request or a module-level helper, when neither the
-   test nor code outside the tests spells its name. A function of another test file is not read; handing it
-   the owner's class withholds: bare, under an alias, in a literal container,
+   file. Three things do not count: a write in a method on its own first
+   parameter (`self.record = 3`, `self.__dict__.update(kw)`), unless the method
+   binds that name again; a fixture that runs on request or a module-level
+   helper (`teardown_module` and `teardown_function` included), when neither
+   the test nor code outside the tests spells its name; and a function that is
+   named like a test (`test...`) and is no fixture. A function of another test
+   file is not read; handing it the owner's class withholds: bare, under an alias, in a literal container,
    through a parameter of a helper in the file or, in a call that is a whole
    statement, `with` item or decorator, named in a string
    (`install(Stats, record=fake)`, `with swapped(Stats):`). A call whose name
@@ -1878,8 +1880,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    top-level `util...`) and it is not a known library (`unittest`, `pytest`,
    `django`, ...); so does a function a fixture or helper receives as a
    parameter. When a helper of the file hands its own parameter on like this,
-   every call that may run a function of the file counts as doing so. Not read: a function of another file that
-   is not handed the class (`install("src.stats", record=fake)` names only the
+   every call that may run a function of the file counts as doing so (a bare
+   name it does not import, or a method name it defines). Not read: a fixture
+   or helper of the file that only another file names (a `conftest.py` fixture
+   that asks for the fixture this file overrides, `usefixtures` in
+   `pytest.ini`), a helper called under a computed name (`globals()[name]()`),
+   what a helper called by the test body itself hands to another file, a
+   function of another file that is not handed the class (`install("src.stats", record=fake)` names only the
    module), a test support module without such a name, an object of another
    file kept in a variable (`kit = Kit(); kit.install(Stats)`), a class that
    reaches the call through a helper object or an expression

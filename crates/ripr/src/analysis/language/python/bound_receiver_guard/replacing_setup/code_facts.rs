@@ -38,8 +38,9 @@ impl Call {
     }
 
     /// Whether the call may run a function of this file: not one it imports,
-    /// and not a builtin that only reads.
-    pub(super) fn may_run_this_file(&self, modules: &Modules) -> bool {
+    /// not a method no class of the file has (`session.query(Stats)`), and not
+    /// a builtin that only reads. `defined` holds the names the file defines.
+    pub(super) fn may_run_this_file(&self, modules: &Modules, defined: &BTreeSet<String>) -> bool {
         const READING_BUILTINS: [&str; 16] = [
             "callable",
             "dict",
@@ -58,7 +59,12 @@ impl Call {
             "type",
             "vars",
         ];
-        !modules.contains_key(self.root()) && !READING_BUILTINS.contains(&self.callee.as_str())
+        !modules.contains_key(self.root())
+            && !READING_BUILTINS.contains(&self.callee.as_str())
+            && self
+                .callee
+                .rsplit_once('.')
+                .is_none_or(|(_, method)| defined.contains(method))
     }
 }
 
