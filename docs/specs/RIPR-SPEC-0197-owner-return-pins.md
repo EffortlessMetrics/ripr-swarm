@@ -3260,8 +3260,7 @@ so its infection stage is unknown on its own. It reads `yes` when all hold:
 1. The `error_path` probe of the inserted return, classified in full, is
    `exposed`.
 2. That return has an owner-return pin, so no other exit of the owner returns
-   the same error. The class alone does not say so for a variant without a
-   payload (#20273).
+   the same error.
 3. That pin matched an assertion on the owner's own call. An assertion on
    another function that returns the same error does not count.
 
@@ -5293,6 +5292,8 @@ assertions. This repair shares the existing callback without that larger migrati
 
 ## Test Mapping
 
+- Returned struct or array literals (#20262):
+  `crates/ripr/tests/literal_tail_fold.rs`.
 - Row arguments one step from the column (#20229):
   `crates/ripr/tests/array_row_argument_step.rs` (the rows that agree, the
   rows that separate the versions, and the steps the reading does not
@@ -6068,6 +6069,59 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### A returned struct or array literal (#20262)
+
+The same reading also covers an owner whose tail is a struct or array literal
+(a tuple holding one, or a shared `Some`/`Ok`/`Err` around one), for a
+`return_value` probe and for a `field_construction` probe on a changed field.
+Each leaf expression of the literal is folded as its own function, and an
+equality assertion is compared only on the leaves its field and index
+projection reads: `Row { total: a + b }` from `a - b` with
+`assert_eq!(f(11, 0).total, 11)`, and `assert_eq!(v[0].total, 0)` when only
+element 1 changed, both read weak. A bare `assert!(v.big)` is read the same
+way. All of these keep the previous reading:
+
+- the two versions differ anywhere in the literal outside its leaf
+  expressions, compared token by token: a struct or variant path, a wrapper,
+  field names or their order, the element count. `E::Debit { total: a - b }`
+  changed to `E::Credit { total: a + b }` differs at every input. Items
+  declared in the body (a `use` can rebind a path) must match too;
+- the tail holds more than 32 leaf expressions (each leaf is folded as its own
+  copy of the owner, so the cost grows with the square of the count), or an
+  attribute;
+- the parameters do not share one declared integer width, which is what bounds
+  the leaf arithmetic;
+- a functional update (`..rest`), a repeat array, or versions whose literals
+  differ in shape;
+- a leaf the assertion reads, or a leaf spelled differently between the
+  versions, does not fold on both (all leaves, when the change sits ahead of
+  the literal);
+- a binding read in part is named anywhere but its `let` and the asserted
+  operands, including an inline format capture (`{v}`, `{v:?}`) in any string
+  of the test;
+- a field or index is read off a call that wraps the owner call
+  (`rev(f(11, 22))[0].total`): the wrapper may move the parts, so the part
+  read is not known to be that part of the owner's literal. An unprojected
+  wrapped call keeps the wrapper reading, since equal whole values stay equal
+  through it;
+- a field or index is read off an owner whose own tail wraps the literal in a
+  call (`rev([Row { total: 0 }, Row { total: a + b }])`), for the same
+  reason;
+- a leaf holds arithmetic that is not built only of parameters, integer
+  literals, parentheses, negation, `+ - * / %` and comparisons, or that names
+  no parameter. Such a leaf's arithmetic may run at the field's own type,
+  which the owner text does not name: `((if a == 0 { 255 } else { 1 }) + 1)
+  * 0` in a `u8` field overflows whatever width `a` has;
+- the assertion reads a part that agrees while another part differs, and the
+  owner's signature or the changed text may name a type with a `Drop` impl
+  that is not plain (the same reading as the repair-start rule): the
+  destructor still sees the part the assertion does not read. A type name
+  that starts outside ASCII counts as a type name, and a workspace that
+  has a non-plain `Drop` on a type whose name starts with a lowercase letter
+  or an underscore, or a source that does not parse, keeps the earlier
+  reading, since that walk reads capitalised names only. A
+  workspace that cannot be read keeps the earlier reading too.
+
 #### A two-factor product pinned only at a zero factor (#19699)
 
 Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as
@@ -6827,6 +6881,20 @@ named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
 `map_or`, and `u8::try_from(..).is_ok()`.
 
 The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
+
+#### One part of a list or text (#21523)
+
+`vec![7]` and `vec![7, 1]` share their first element, so
+`assert_eq!(list(5).get(0), Some(&7))` passes on both versions and the finding
+reads `weakly_exposed`. `list(5).get(1)` differs and keeps `exposed`, and so
+does a test that also compares the whole list or its length.
+
+The reads are `get` and `nth` with a position, `next`, `min`, `max`, a range
+index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
+index or a range past the end has no value, because it may panic on one version
+only. `get(&key)` looks up a key and is not read as a position.
+
+The tests are `crates/ripr/tests/part_read_21523.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 

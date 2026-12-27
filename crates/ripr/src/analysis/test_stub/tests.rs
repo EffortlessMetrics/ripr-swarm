@@ -2701,25 +2701,43 @@ pub fn f(n: &str, d: &str, cfg: &Cfg, limit: &str, bound: &str, k: &str) -> usiz
     Ok(())
 }
 
+/// #21565: with a parameter `x`, `C { x: base }` names the field and
+/// `"depth"` a word; a raw parameter is read without its prefix.
 #[test]
-fn names_input_needs_a_whole_identifier_that_is_not_a_field() {
-    assert!(names_input("k <= bound", "k"));
-    assert!(names_input("k <= bound", "bound"));
-    assert!(names_input("self.tokens == n", "n"));
-    assert!(names_input("x.len() > 3", "x"));
-    assert!(names_input("(a+b)>c", "b"));
-    assert!(!names_input("k <= bound", "n"));
-    assert!(!names_input("k <= bound", "d"));
-    assert!(!names_input("k <= bound", "boun"));
-    assert!(!names_input("cfg.limit > 3", "limit"));
-    assert!(!names_input("limit_max > 3", "limit"));
-    assert!(!names_input("k <= bound", ""));
-    assert!(names_input("cfg.limit > limit", "limit"));
-    assert!(names_input("(0..n).contains(&k)", "n"));
-    assert!(names_input("(0..=n).contains(&k)", "n"));
-    assert!(!names_input("a.n > 3", "n"));
-    assert!(names_input("größe > 3", "größe"));
-    assert!(!names_input("größe > 3", "gr"));
+fn boundary_condition_follows_the_parsed_expression() -> Result<(), String> {
+    const SOURCE: &str = "#[derive(PartialEq, PartialOrd)]
+pub struct C {
+    pub x: usize,
+}
+
+pub fn f(x: &str, depth: &str, r#val: &str, base: &str) -> usize {
+    if (C { x: base.len() }) > (C { x: val.len() + \"depth\".len() }) { x.len() + depth.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "(C { x: base.len() }) > (C { x: val.len() + \"depth\".len() })";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for (input, read) in [
+        ("base", true),
+        ("r#val", true),
+        ("x", false),
+        ("depth", false),
+    ] {
+        let plain = format!("ripr: choose `{input}`");
+        let fill_in = stub
+            .fill_ins
+            .iter()
+            .find(|fill_in| fill_in.starts_with(&plain))
+            .ok_or_else(|| format!("no `{input}` in {:?}", stub.fill_ins))?;
+        assert_eq!(fill_in != &plain, read, "{fill_in}");
+    }
+    Ok(())
 }
 
 #[test]
