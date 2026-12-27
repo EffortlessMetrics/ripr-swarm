@@ -2089,10 +2089,25 @@ pub(crate) fn typescript_local_boundary_blocker(finding: &Finding) -> Option<Str
     let (count, sites) =
         evidence_value(finding, "typescript_boundary_local_checks: ")?.split_once(" at ")?;
     let count = count.parse::<usize>().ok()?;
-    let mut named: Vec<String> = sites
-        .split(", ")
-        .map(|site| format!("`{}`", site.trim()))
-        .collect();
+    // A path may itself hold `, `, so only a piece that ends in a line number
+    // ends a site.
+    let mut named: Vec<String> = Vec::new();
+    let mut site = String::new();
+    for piece in sites.split(", ") {
+        site.push_str(piece);
+        let ends = piece.rsplit_once(':').is_some_and(|(_, line)| {
+            !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if ends {
+            named.push(format!("`{site}`"));
+            site.clear();
+        } else {
+            site.push_str(", ");
+        }
+    }
+    if !site.is_empty() {
+        return None;
+    }
     let more = count.checked_sub(named.len())?;
     if more > 0 {
         named.push(format!("{more} more"));

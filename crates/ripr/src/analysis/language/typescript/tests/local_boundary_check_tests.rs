@@ -113,6 +113,12 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
             "{label}: {:?}",
             finding.missing
         );
+        // The summary gives the same reason as `missing`, not the spread.
+        assert!(
+            !finding.ripr.reveal.discriminate.summary.contains("spread"),
+            "{label}: {}",
+            finding.ripr.reveal.discriminate.summary
+        );
     }
     Ok(())
 }

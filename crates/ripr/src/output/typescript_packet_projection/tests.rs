@@ -2345,6 +2345,10 @@ fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
             Some("5 at a.ts:9, a.ts:4, a.ts:2"),
             "; the exact checks it can read are at `a.ts:9`, `a.ts:4`, `a.ts:2` and 2 more",
         ),
+        (
+            Some("2 at a, b/c.ts:9, a, b/c.ts:4"),
+            "; the exact checks it can read are at `a, b/c.ts:9` and `a, b/c.ts:4`",
+        ),
         (None, "the test at `test/a.test.ts:4` covers"),
         (Some("0 at a.ts:9"), "the test at `test/a.test.ts:4` covers"),
         (Some("unread"), "the test at `test/a.test.ts:4` covers"),

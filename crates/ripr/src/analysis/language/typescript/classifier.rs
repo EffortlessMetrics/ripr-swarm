@@ -13866,7 +13866,12 @@ fn classify_resolved_owner_once(
         // changed predicate boundary. An unrecognised line shape has no
         // predicate to witness, so it must not claim one (#8672).
         match missing_discriminators.first() {
-            _ if let Some(limitation) = &spread_limitation => limitation.clone(),
+            // A computed local is the nearer reason, as in `missing` (#22023).
+            _ if boundary_on_local.is_none()
+                && let Some(limitation) = &spread_limitation =>
+            {
+                limitation.clone()
+            }
             _ if !probe_shape.specific => {
                 untied_strong_oracle = Some("line_shape_unrecognised");
                 "TypeScript preview adapter: strong oracle found but the preview adapter does not recognise the shape of the changed line; discriminate unknown.".to_string()

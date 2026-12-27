@@ -106,9 +106,9 @@ pub(crate) fn spells_its_value(argument: &str) -> bool {
 /// How many readable checks the fact spells out.
 const NAMED_CHECKS: usize = 3;
 
-/// The fact that counts the readable checks `sites` and gives the last few,
-/// newest first: a follow-up test is usually the last one, but any of them may
-/// be the one that notices the change.
+/// The fact that counts the lines `sites` holding readable checks and gives the
+/// last few, from the last back: a follow-up test is usually the last one in
+/// its file, but any of them may be the one that notices the change.
 pub(crate) fn readable_checks_line(sites: &[String]) -> Option<String> {
     if sites.is_empty() {
         return None;
