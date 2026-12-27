@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::workspace"))]
 use super::*;
+use crate::analysis::committed_source::{CommittedSourceOverlay, probe};
 
 /// One member package: a manifest plus the `src/lib.rs` target file
 /// cargo requires of every workspace package.
@@ -1190,9 +1191,8 @@ fn overlay_before(dir: &Path, path: &str) -> Result<CommittedSourceOverlay, Stri
         assert!(status.is_ok_and(|status| status.success()), "git {args}");
     }
     write_file(dir, path, "")?;
-    crate::analysis::committed_source::probe(dir, None)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "the uncommitted files must install an overlay".to_string())
+    let overlay = probe(dir, None).map_err(|error| error.to_string())?;
+    overlay.ok_or("no overlay was installed".to_string())
 }
 
 /// #16054: a worktree-only alternate layout makes `cargo metadata` drop a

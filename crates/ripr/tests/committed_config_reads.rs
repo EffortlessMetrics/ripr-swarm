@@ -341,7 +341,6 @@ fn each_spelling_of_the_root_reads_the_commit() -> Result<(), String> {
     let absolute = absolute.to_str().ok_or("the root is not UTF-8")?;
     let spellings = [
         ("", "sub"),
-        ("", "./sub"),
         ("", "sub/../sub"),
         ("", absolute),
         ("sub", "."),

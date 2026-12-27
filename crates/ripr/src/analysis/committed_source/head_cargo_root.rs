@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// More files than this leaves the committed layout unknown.
 const MAX_FILES: usize = 20_000;
 
-/// The same for committed links, each of which costs one read of its target.
+/// The same for committed links (mode 120000): each costs one more read.
 const MAX_LINKS: usize = 64;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -197,7 +197,6 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
             // Neither Cargo nor this copy knows what such a link resolves to.
             return None;
         } else if mode == "120000" {
-            // A symbolic link.
             if links.len() == MAX_LINKS {
                 return None;
             }
