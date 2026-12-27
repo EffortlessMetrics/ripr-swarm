@@ -950,6 +950,24 @@ wrong credits.
      An inline receiver `T::f(..).name(..)` is typed exactly as
      `let recv = T::f(..);` would be, so `Stack::new(1).depth()` pins
      `Stack::depth` under the same constructor-signature rules.
+     A bare call of a function that declares the type it returns types its
+     receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
+     `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");
+     v.is_prerelease()` read as `let v: Version = version("1.0.0");` does.
+     Only the type is read; the value the function builds stays unknown. The
+     bare name must reach one indexed function: a function of the test's file
+     by the same-file helper identity, any other by the bare-call rules of
+     this spec, or a visible top-level function of a sibling file module of
+     the integration-test crate (`mod util;`) that the test file's lone glob
+     (`use util::*;`) or its one import of the name (`use util::version;`)
+     binds, with no binding of the name in the test's body. The function is
+     free, has a body, no generic parameters, is not `async`, and carries only
+     attributes the compiler resolves to nothing (`track_caller`, `inline`,
+     `allow`, ..). Its declared return type is one plain name, read in the
+     function's own file and module under the same import, rename, alias and
+     shadow refusals, and declared once in the workspace. A `Result` or
+     `Option` return, a reference, a qualified or generic return type, and a
+     helper called by path (`util::version(..)`) keep the earlier reading.
      A name bound by any other pattern (a closure parameter, a `for` or
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A

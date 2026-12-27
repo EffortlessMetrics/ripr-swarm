@@ -75,20 +75,26 @@ pub(in crate::analysis) fn hosting_helper_for_call(
     let test_calls_helper = test.calls.iter().any(|candidate| {
         candidate.name == helper.name && (test.start_line..=test.end_line).contains(&candidate.line)
     });
-    (defined_once && test_calls_helper).then(|| TestFact {
-        name: helper.name.clone(),
-        file: helper.file.clone(),
-        start_line: helper.start_line,
-        end_line: helper.end_line,
-        body: helper.body.clone(),
-        calls: helper.calls.clone(),
+    (defined_once && test_calls_helper).then(|| function_as_test_fact(helper))
+}
+
+/// `function` read as a test-shaped fact, so that a reader of a test's names
+/// reads the function's own body and scope.
+pub(in crate::analysis) fn function_as_test_fact(function: &FunctionSummary) -> TestFact {
+    TestFact {
+        name: function.name.clone(),
+        file: function.file.clone(),
+        start_line: function.start_line,
+        end_line: function.end_line,
+        body: function.body.clone(),
+        calls: function.calls.clone(),
         assertions: Vec::new(),
-        literals: helper.literals.clone(),
-        attrs: helper.attrs.clone(),
-        nested_fn_names: helper.nested_fn_names.clone(),
-        let_bindings: helper.let_bindings.clone(),
+        literals: function.literals.clone(),
+        attrs: function.attrs.clone(),
+        nested_fn_names: function.nested_fn_names.clone(),
+        let_bindings: function.let_bindings.clone(),
         generated: None,
-    })
+    }
 }
 
 /// Whether the function declares generic parameters (`fn check<T: ..>(..)`):

@@ -38,7 +38,8 @@ mod helper_borne;
 #[cfg(test)]
 mod helper_borne_tests;
 pub(in crate::analysis) use helper_borne::{
-    helper_typed_parameters, hosting_helper_for_call, receivers_are_entry_type_for_call,
+    function_as_test_fact, helper_typed_parameters, hosting_helper_for_call,
+    receivers_are_entry_type_for_call,
 };
 mod assoc_hop;
 pub(in crate::analysis::classify) use assoc_hop::call_spells_type_path;

@@ -104,6 +104,8 @@ mod explain_assertions_not_observing;
 mod explain_location_miss_cause;
 #[path = "extracted_helper_header_17366.rs"]
 mod extracted_helper_header_17366;
+#[path = "factory_receiver_method_pin.rs"]
+mod factory_receiver_method_pin;
 #[path = "fallible_owner_return.rs"]
 mod fallible_owner_return;
 #[path = "ffi_attribute_literals.rs"]

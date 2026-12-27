@@ -17,8 +17,8 @@
 //!   `tests/<m>/mod.rs` the root mounts;
 //! - the root declares `mod <m>;` exactly once, out of line and without
 //!   attributes, holds exactly one glob import in the whole file, that glob is
-//!   `crate::<m>::*` (or `self::<m>::*`) at the file's top level beside the
-//!   test, and no item or import of the file is named like the helper;
+//!   `<m>::*` (or `crate::<m>::*`, `self::<m>::*`) at the file's top level
+//!   beside the test, and no item or import of the file is named like the helper;
 //! - the root splices no items and the helper's module file splices none, and
 //!   neither file holds an `extern crate` item;
 //! - the test calls the helper's name as a bare direct call that no local
@@ -35,7 +35,51 @@ pub(super) fn test_calls_module_helper(
     helper: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    use crate::analysis::classify::{call_identity, helper_transfer};
+    use crate::analysis::classify::helper_transfer;
+    if !module_function_is_bound(test, helper, index, &|source, module| {
+        the_glob_binds(source, module, &test.name, &helper.name)
+    }) {
+        return false;
+    }
+    test.calls.iter().any(|call| {
+        call.name == helper.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && helper_transfer::is_direct_call_site(
+                &crate::analysis::language::mask_rust_comments_and_strings(&call.text),
+                &helper.name,
+            )
+            && !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
+    })
+}
+
+/// Whether the test file's top level binds `function`'s name to `function`,
+/// a function of a sibling module file of the same integration-test crate
+/// (#20447): by the file's lone glob import, as above, or by the file's one
+/// import of the name, `use <m>::name;` after an optional `crate::` or
+/// `self::`. The caller rules out a binding of the name in the test's body.
+///
+/// An explicit import beats a glob beside it, so other globs may stand at the
+/// file's top level; one in a nested scope could bind the name there first.
+pub(in crate::analysis::classify) fn test_root_binds_module_function(
+    test: &TestSummary,
+    function: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    module_function_is_bound(test, function, index, &|source, module| {
+        the_glob_binds(source, module, &test.name, &function.name)
+            || lone_import_is_the_module_item(source, module, &test.name, &function.name)
+    })
+}
+
+/// The conditions both readings share; `binds` settles the import form from
+/// the test file's source and the module's name.
+fn module_function_is_bound(
+    test: &TestSummary,
+    helper: &FunctionSummary,
+    index: &RustIndex,
+    binds: &dyn Fn(&str, &str) -> bool,
+) -> bool {
+    use crate::analysis::classify::call_identity;
     if !call_identity::is_plain_integration_test(index, test)
         || !call_identity::is_plain_integration_test_file(index, &helper.file)
         || helper.item.container != crate::analysis::facts::FunctionContainer::Free
@@ -53,30 +97,16 @@ pub(super) fn test_calls_module_helper(
         return false;
     };
     let source = &facts.source;
-    if !call_identity::file_attributes_preserve_items(index, &test.file)
-        || !call_identity::file_attributes_preserve_items(index, &helper.file)
-        || call_identity::source_may_splice_items(source, true)
-        || call_identity::source_may_splice_items(&helper_facts.source, true)
-        || declares_extern_crate(source)
-        || declares_extern_crate(&helper_facts.source)
-        || super::test_file_declares_item_named(source, &helper.name)
-        || !super::glob_and_test_share_the_file_scope(source, &test.name)
-        || !root_mounts_module_once(source, &module)
-        || !only_glob_is_the_module(source, &module)
-        || file_imports_name(source, &helper.name)
-        || !helper_is_the_visible_top_level_fn(index, helper)
-    {
-        return false;
-    }
-    test.calls.iter().any(|call| {
-        call.name == helper.name
-            && (test.start_line..=test.end_line).contains(&call.line)
-            && helper_transfer::is_direct_call_site(
-                &crate::analysis::language::mask_rust_comments_and_strings(&call.text),
-                &helper.name,
-            )
-            && !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
-    })
+    call_identity::file_attributes_preserve_items(index, &test.file)
+        && call_identity::file_attributes_preserve_items(index, &helper.file)
+        && !call_identity::source_may_splice_items(source, true)
+        && !call_identity::source_may_splice_items(&helper_facts.source, true)
+        && !declares_extern_crate(source)
+        && !declares_extern_crate(&helper_facts.source)
+        && !super::test_file_declares_item_named(source, &helper.name)
+        && root_mounts_module_once(source, &module)
+        && binds(source, &module)
+        && helper_is_the_visible_top_level_fn(index, helper)
 }
 
 /// Whether the file holds an `extern crate` item at any depth, or cannot be
@@ -146,8 +176,10 @@ fn root_mounts_module_once(source: &str, module: &str) -> bool {
     only.item_list().is_none() && only.attrs().next().is_none()
 }
 
-/// The whole file holds exactly one glob import and it is `crate::<module>::*`
-/// or `self::<module>::*`, unaliased, with no attribute on its `use` item.
+/// The whole file holds exactly one glob import and it is `<module>::*` after
+/// an optional `crate::` or `self::`, unaliased, with no attribute on its `use`
+/// item. The file mounts the module, so its bare name is that module: a crate
+/// of the same name beside it is an ambiguity error.
 fn only_glob_is_the_module(source: &str, module: &str) -> bool {
     let globs: Vec<_> = super::super::reveal::flattened_use_paths(source)
         .into_iter()
@@ -158,7 +190,8 @@ fn only_glob_is_the_module(source: &str, module: &str) -> bool {
     };
     let spelled_crate = format!("crate::{module}::*");
     let spelled_self = format!("self::{module}::*");
-    if only.alias.is_some() || (only.path != spelled_crate && only.path != spelled_self) {
+    let spelled_bare = format!("{module}::*");
+    if only.alias.is_some() || ![spelled_crate, spelled_self, spelled_bare].contains(&only.path) {
         return false;
     }
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
@@ -173,6 +206,53 @@ fn only_glob_is_the_module(source: &str, module: &str) -> bool {
         })
         .filter(|item| item.syntax().text().to_string().contains('*'))
         .all(|item| item.attrs().next().is_none())
+}
+
+/// Whether the file's lone glob is the module's, stands beside the top-level
+/// test, and no import names `name`.
+fn the_glob_binds(source: &str, module: &str, test_name: &str, name: &str) -> bool {
+    super::glob_and_test_share_the_file_scope(source, test_name)
+        && only_glob_is_the_module(source, module)
+        && !file_imports_name(source, name)
+}
+
+/// Whether exactly one import of the whole file binds `name`, it is
+/// `<module>::<name>` after an optional `crate::` or `self::`, unaliased, in a
+/// top-level `use` without attributes beside the top-level test, and every glob
+/// import of the file is a top-level one.
+fn lone_import_is_the_module_item(source: &str, module: &str, test_name: &str, name: &str) -> bool {
+    use super::super::reveal::flattened_use_paths;
+    let imports = flattened_use_paths(source);
+    let binds = |import: &super::super::reveal::UsePath| {
+        import.alias.as_deref() == Some(name)
+            || (!import.path.ends_with('*') && import.path.rsplit("::").next() == Some(name))
+    };
+    let mut naming = imports.iter().filter(|import| binds(import));
+    let (Some(only), None) = (naming.next(), naming.next()) else {
+        return false;
+    };
+    let path = only
+        .path
+        .strip_prefix("crate::")
+        .or_else(|| only.path.strip_prefix("self::"))
+        .unwrap_or(&only.path);
+    if only.alias.is_some() || path != format!("{module}::{name}") {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let top_level_import = parse.tree().items().any(|item| {
+        matches!(item, ast::Item::Use(item) if item.attrs().next().is_none()
+            && flattened_use_paths(&item.syntax().text().to_string())
+                .iter()
+                .any(binds))
+    });
+    let globs = imports
+        .iter()
+        .filter(|import| import.path.ends_with('*'))
+        .count();
+    top_level_import && super::top_level_globs_beside_test(source, test_name) == Some(globs)
 }
 
 /// Whether some import of `source` binds `name` (by its last segment or an
