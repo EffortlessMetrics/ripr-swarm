@@ -477,5 +477,39 @@ test('unrelated root', () => {
                 .to_string(),
         );
     }
+    let pre_frozen = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('pre frozen', () => {
+  const x = Object.freeze({ a: { b: 1 } });
+  freeze(x);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let frozen = owner_finding("freeze-pre-frozen-root", owner, old, "freeze", pre_frozen)?;
+    if frozen.class == "exposed" {
+        return Err("freeze-pre-frozen-root: already-frozen root must not credit".to_string());
+    }
+    let shadow_import = r#"import { expect, test } from 'vitest';
+import { freeze as real } from '../src/lib';
+import { freeze } from '../src/other';
+test('shadow import', () => {
+  const x = { a: { b: 1 } };
+  real(x, true);
+  freeze(x);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let import_shadow = owner_finding(
+        "freeze-unrelated-import",
+        owner,
+        old,
+        "freeze",
+        shadow_import,
+    )?;
+    if import_shadow.class == "exposed" {
+        return Err(
+            "freeze-unrelated-import: unrelated bare freeze import must not credit".to_string(),
+        );
+    }
     Ok(())
 }

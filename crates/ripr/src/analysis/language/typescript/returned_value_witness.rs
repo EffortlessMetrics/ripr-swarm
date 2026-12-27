@@ -272,7 +272,8 @@ pub(crate) fn ts_changed_return_observer_index(
         alias_map,
         workspace_root,
     )
-    .1.or_else(|| {
+    .1
+    .or_else(|| {
         old_line_text.and_then(|old| {
             ts_dropped_disjunct_argument_state_observer_index(
                 line,
@@ -281,6 +282,7 @@ pub(crate) fn ts_changed_return_observer_index(
                 single_line_replacement,
                 owner,
                 candidates,
+                alias_map,
                 workspace_root,
             )
         })
@@ -660,6 +662,7 @@ pub(crate) fn ts_dropped_disjunct_argument_state_observer_index(
     single_line_replacement: bool,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<usize> {
     let dropped = ts_dropped_boolean_operand(old_line_text, line_text)?;
@@ -685,12 +688,14 @@ pub(crate) fn ts_dropped_disjunct_argument_state_observer_index(
     let param_index = owner.params.iter().position(|name| name == param)?;
     let default_false = owner_param_defaults_false(owner, param, workspace_root);
     for (index, candidate) in candidates.iter().enumerate() {
+        let test = candidate.test;
         if !candidate.relation.uses_oracle()
-            || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
+            || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+            || !test_imports_unrenamed_owner(test, owner, alias_map, workspace_root)
         {
             continue;
         }
-        if candidate.test.assertions.iter().any(|assertion| {
+        if test.assertions.iter().any(|assertion| {
             assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 && matches!(assertion.oracle_kind, OracleKind::ExactValue)
                 && strict_primitive_equality(assertion)
@@ -698,21 +703,49 @@ pub(crate) fn ts_dropped_disjunct_argument_state_observer_index(
                     .expected_value_or_variant
                     .as_deref()
                     .is_some_and(|expected| expected.trim() == "false")
-                && object_is_frozen_member(assertion.observed_expression.as_deref())
-                    .is_some_and(|(root, _)| {
-                        test_calls_owner_with_param_false(
-                            &candidate.test.body_text,
-                            &owner.name,
-                            param_index,
-                            default_false,
-                            root,
-                        )
-                    })
+                && object_is_frozen_member(assertion.observed_expression.as_deref()).is_some_and(
+                    |(root, _)| {
+                        !root_bound_with_object_freeze_initializer(&test.body_text, root)
+                            && test_calls_owner_with_param_false(
+                                &test.body_text,
+                                &owner.name,
+                                param_index,
+                                default_false,
+                                root,
+                                assertion.line,
+                                assertion.observed_start,
+                            )
+                    },
+                )
         }) {
             return Some(index);
         }
     }
     None
+}
+
+fn test_imports_unrenamed_owner(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    test.imports_in_file.iter().any(|import| {
+        !import.namespace
+            && import.local == owner.name
+            && import.imported.as_deref() == Some(owner.name.as_str())
+            && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    })
+}
+
+fn root_bound_with_object_freeze_initializer(body: &str, root: &str) -> bool {
+    if !body.contains(root) {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments(body);
+    let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
+    compact.contains(&format!("const{root}=Object.freeze("))
+        || compact.contains(&format!("let{root}=Object.freeze("))
 }
 
 fn owner_signature_source(
@@ -766,11 +799,12 @@ fn owner_parameter_parts(owner_source: &str, params: &[String]) -> Option<Vec<St
 }
 
 fn parameter_part_default_is_false(part: &str) -> bool {
-    part.match_indices('=').find(|(at, _)| {
-        let after = &part[*at + 1..];
-        !after.starts_with(['>', '=']) && !part[..*at].ends_with(['=', '!'])
-    })
-    .is_some_and(|(at, _)| part[at + 1..].trim() == "false")
+    part.match_indices('=')
+        .find(|(at, _)| {
+            let after = &part[*at + 1..];
+            !after.starts_with(['>', '=']) && !part[..*at].ends_with(['=', '!'])
+        })
+        .is_some_and(|(at, _)| part[at + 1..].trim() == "false")
 }
 
 fn owner_param_defaults_false(
@@ -822,11 +856,7 @@ fn owner_bare_call_opens_at(body: &str, at: usize, owner: &str) -> bool {
         return false;
     }
     let before = body.get(..at).unwrap_or_default();
-    if before
-        .chars()
-        .next_back()
-        .is_some_and(is_identifier_part)
-    {
+    if before.chars().next_back().is_some_and(is_identifier_part) {
         return false;
     }
     !before.trim_end().ends_with('.')
@@ -838,7 +868,10 @@ fn assertion_root_reaches_call(
     arguments: &[String],
     argument_root: &str,
 ) -> bool {
-    if arguments.iter().any(|argument| argument.trim() == argument_root) {
+    if arguments
+        .iter()
+        .any(|argument| argument.trim() == argument_root)
+    {
         return true;
     }
     let before = body.get(..at).unwrap_or_default().trim_end();
@@ -847,16 +880,37 @@ fn assertion_root_reaches_call(
         || before.ends_with(&format!("{argument_root} ="))
 }
 
+fn source_line_at(body: &str, byte_offset: usize) -> usize {
+    body.get(..byte_offset)
+        .map(|prefix| prefix.bytes().filter(|byte| *byte == b'\n').count() + 1)
+        .unwrap_or(1)
+}
+
 fn test_calls_owner_with_param_false(
     body: &str,
     owner: &str,
     param_index: usize,
     default_false: bool,
     argument_root: &str,
+    assertion_line: usize,
+    assertion_observed_start: Option<u32>,
 ) -> bool {
-    let masked = ts_mask_literals_and_comments(body);
+    let callback = super::classifier::test_callback_block(body).unwrap_or(body);
+    let callback_start = body
+        .find(callback)
+        .filter(|start| callback_start_matches(body, *start, callback))
+        .unwrap_or(0);
+    let masked = ts_mask_literals_and_comments(callback);
     let needle = format!("{owner}(");
     for (at, _) in masked.match_indices(&needle) {
+        let at = callback_start + at;
+        if assertion_observed_start.is_some_and(|start| at >= start as usize) {
+            continue;
+        }
+        let call_line = source_line_at(body, at);
+        if assertion_observed_start.is_none() && call_line >= assertion_line {
+            continue;
+        }
         if !owner_bare_call_opens_at(body, at, owner) {
             continue;
         }
@@ -869,11 +923,13 @@ fn test_calls_owner_with_param_false(
             None => default_false,
             Some(argument) => argument.trim() == "false",
         };
-        if param_false
-            && assertion_root_reaches_call(body, at, &arguments, argument_root)
-        {
+        if param_false && assertion_root_reaches_call(body, at, &arguments, argument_root) {
             return true;
         }
     }
     false
+}
+
+fn callback_start_matches(body: &str, start: usize, callback: &str) -> bool {
+    body.get(start..start + callback.len()) == Some(callback)
 }

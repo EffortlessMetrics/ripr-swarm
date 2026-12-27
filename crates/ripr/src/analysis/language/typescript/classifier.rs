@@ -18251,6 +18251,7 @@ fn ts_return_change_witnessed(
         context.single_line_replacement,
         context.owner,
         context.candidates,
+        context.alias_map,
         context.workspace_root,
     )
     .is_some()
