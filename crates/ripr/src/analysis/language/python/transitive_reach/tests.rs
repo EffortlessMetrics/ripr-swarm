@@ -1243,6 +1243,14 @@ fn cross_module_table_unread_by_reached_function_stays_silent() -> Result<(), St
 }
 
 #[test]
+fn cross_module_dispatch_table_beside_a_star_import_stays_silent() -> Result<(), String> {
+    // The star import may bind `tz_format` or `STRF_MAP` again (#21238).
+    let finding = isodate_style_finding(&format!("from os import *\n{STRF_SOURCE}"), STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
 fn cross_module_dispatch_table_only_in_unreached_function_stays_silent() -> Result<(), String> {
     let strf = STRF_SOURCE.replace(
         "def strftime(offset, directive):\n    return STRF_MAP[directive](offset)",
