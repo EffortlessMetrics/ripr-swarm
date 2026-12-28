@@ -107,6 +107,123 @@ fn other_edits_are_not_a_constant_change() {
     );
 }
 
+fn beside(old: &str, new: &str) -> Option<TsChangedConstant> {
+    let family = ProbeFamily::Predicate;
+    let new_text = typescript_changed_boundary_text(Path::new("src/a.ts"), &family, Some(old), new);
+    typescript_changed_operator(&family, Some(old), new, &new_text)
+}
+
+fn beside_text(old: &str, new: &str) -> Option<String> {
+    beside(old, new).map(|change| change.boundary_text().to_string())
+}
+
+/// #22276: a side is named exactly where the two operators differ beside the
+/// value and agree at it, checked against the operators themselves.
+#[test]
+fn an_operator_change_that_agrees_at_the_value_names_a_side() {
+    type Answer = fn(i64) -> bool;
+    let operators: [(&str, Answer); 6] = [
+        ("===", |x| x == 10),
+        ("!==", |x| x != 10),
+        ("<", |x| x < 10),
+        ("<=", |x| x <= 10),
+        (">", |x| x > 10),
+        (">=", |x| x >= 10),
+    ];
+    let mut agreeing = 0;
+    for (old, was) in operators {
+        for (new, is) in operators {
+            if old == new {
+                continue;
+            }
+            let read = beside(
+                &format!("  if (x {old} 10) {{"),
+                &format!("  if (x {new} 10) {{"),
+            );
+            if was(10) != is(10) {
+                assert_eq!(read, None, "{old} {new}");
+                continue;
+            }
+            agreeing += 1;
+            let mut inputs = Vec::new();
+            let mut sides = Vec::new();
+            for (input, side) in [(11, "> 10"), (9, "< 10")] {
+                if was(input) != is(input) {
+                    inputs.push(input);
+                    sides.push(side.to_string());
+                }
+            }
+            let witness_literals = inputs.iter().map(i64::to_string).chain(sides).collect();
+            assert_eq!(
+                read,
+                inputs
+                    .first()
+                    .map(|first| TsChangedConstant::Discriminated {
+                        boundary_text: format!("x == {first}"),
+                        witness_literals,
+                        fact_value: Some(*first),
+                    }),
+                "{old} {new}"
+            );
+        }
+    }
+    assert_eq!(agreeing, 12);
+}
+
+#[test]
+fn an_operator_change_names_only_what_a_call_can_carry() {
+    // A constant on the left reads mirrored.
+    for (old, new, named) in [
+        ("  if (10 === x) {", "  if (10 >= x) {", "x == 9"),
+        (
+            "  if (xs.length === 0) {",
+            "  if (xs.length >= 0) {",
+            "xs.length == 1",
+        ),
+    ] {
+        assert_eq!(beside_text(old, new).as_deref(), Some(named), "{new}");
+    }
+    for (old, new) in [
+        ("  if (xs.length === 0) {", "  if (xs.length <= 0) {"),
+        ("  if (x === limit) {", "  if (x >= limit) {"),
+        ("  if (s === 'a') {", "  if (s >= 'a') {"),
+        ("  if (x === 1.5) {", "  if (x >= 1.5) {"),
+    ] {
+        assert_eq!(
+            beside(old, new),
+            Some(TsChangedConstant::Underived),
+            "{new}"
+        );
+    }
+    for (old, new) in [
+        ("  if (x == 10) {", "  if (x === 10) {"),
+        ("  if (x === 10) return 1;", "  if (x >= 10) return 2;"),
+        ("  if (x === 10) {", "  if (x >= 11) {"),
+    ] {
+        assert_eq!(beside(old, new), None, "{new}");
+    }
+    // Another clause can decide the answer, so no call input is credited.
+    assert_eq!(
+        beside("  if (x === 10 && on) {", "  if (x >= 10 && on) {"),
+        Some(TsChangedConstant::Discriminated {
+            boundary_text: "x == 11".to_string(),
+            witness_literals: Vec::new(),
+            fact_value: None,
+        })
+    );
+}
+
+#[test]
+fn a_named_side_reads_plain_integer_arguments() {
+    let witness = ["11", "> 10"].map(str::to_string);
+    let call = ["15", "10", "x", "1.5", " 20 "].map(str::to_string);
+    assert_eq!(
+        witness_literals_in_call(&witness, &call, true),
+        ["11", "15", "20"]
+    );
+    assert_eq!(witness_literals_in_call(&witness, &call, false), ["11"]);
+}
+
 #[test]
 fn unordered_ordering_constant_withholds_the_boundary() {
     assert_eq!(

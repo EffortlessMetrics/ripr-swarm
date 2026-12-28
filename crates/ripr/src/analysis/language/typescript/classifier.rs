@@ -5973,8 +5973,12 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &owner.params,
                 )
             } else {
-                let sided =
-                    witness_literals.map(|witness| witness_literals_in_call(witness, &arguments));
+                let reads_parameter = owner
+                    .params
+                    .iter()
+                    .any(|name| *name == effective_left || *name == effective_right);
+                let sided = witness_literals
+                    .map(|witness| witness_literals_in_call(witness, &arguments, reads_parameter));
                 sided.as_ref().unwrap_or(&literals).iter().any(|literal| {
                     boundary_literal_reaches_read_argument(
                         &arguments,
