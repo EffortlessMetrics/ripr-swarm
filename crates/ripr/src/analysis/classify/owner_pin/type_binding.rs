@@ -788,6 +788,8 @@ impl NameWalk<'_> {
         context: ScopeContext<'_>,
     ) -> Option<(PathBuf, Vec<String>)> {
         let walk = FreeOwnerBinding {
+            follow: false,
+            route: Default::default(),
             body_binds_head: false,
             doctest: false,
             name: &self.declaration.name,

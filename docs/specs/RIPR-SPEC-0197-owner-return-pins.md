@@ -1018,7 +1018,98 @@ wrong credits.
      the owner (`twin!(name)` may emit a `fn name`
      under a cfg that drops the owner; the assertion macros listed as
      non-returning are exempt) refuse the path. A path to any other module,
-     including one that re-exports the owner, does not pin.
+     including one that re-exports the owner, does not pin under this rule.
+   - Followed names (#21350). When the rules above give no answer, a second
+     reading follows what the files write:
+     - a re-export in a crate root that starts at a child module without
+       `self::` (`mod rates; pub use rates::scale;`). A path that starts
+       with `::` is not read this way, since from the 2018 edition on it
+       names a dependency;
+     - a glob re-export (`pub use rates::*;`) that names the owner's own
+       module, when it is the only glob import of its module, no import
+       there binds the name, and the module holds no macro call, `include!`
+       or macro definition and no item with an attribute or derive that may
+       be a macro. A written item takes a name from a glob, and a
+       second glob may supply the name when the first cannot hand over a
+       private owner;
+     - a path call that walks module by module to a module that hands over
+       the owner, for an owner outside the crate root file:
+       `krate::rates::scale(2)`, `crate::rates::scale(2)`, `krate::scale(2)`
+       through a root re-export, and `rates::scale(2)` after one plain
+       `use krate::rates;` in the test's own module. For the last form the
+       test body may spell the module's name only as the start of a path
+       and may hold no glob import, the import carries no alias and no
+       `cfg`, and the test's crate may not bind the crate's name.
+     Every out-of-line `mod name;` on the way must be declared in the module
+     the path has reached, not in a function body and not at another depth
+     of the same file. In the 2015 edition, or in a package that sets an
+     edition for one target, a re-export below the crate
+     root that starts with a bare name is not followed, since it starts at
+     the root there. An import in an inner block of the test body gives no
+     answer. The reading is not taken at all for a doc example, or
+     when any module of the test's file holds a macro call or an `include!`
+     among its items (it may write an import or a module that takes the
+     name), when any file of the test's crate renames something to the
+     crate's name, declares or imports that name, or holds a glob import
+     that does not start at it (`extern crate helper as fx;` in the test
+     target's root file reaches every module of the target), when the
+     owner's crate root declares or renames that name, or
+     when the test's file, the owner's file or a file above either starts
+     with `#!` other than `#![`. A build may drop what a `cfg` guards, and
+     then a glob or a macro beside it may supply the name, so this reading
+     also follows no re-export that carries `cfg` or `cfg_attr`, enters no
+     module that carries one, that a file under one mounts or that shares
+     its name with another inline module, and is not taken when an import
+     in the test's file or anything in the test body names `cfg`, when the
+     test's file, the owner's file or a file above the owner spells
+     `r#cfg`, or when a `mod` on the way to the owner has a `path`
+     attribute written in any way but `#[path = ".."]` or
+     `#[path = r".."]`. A path call is not read when the test body holds a
+     `use`, a `mod` or an `extern`, and `use twin::rates::{self};` counts as
+     an import of `rates`. An attribute macro or a custom derive may write
+     an item or replace the one it sits on, so the reading is not taken when
+     any item of the test's file carries one, or when one sits on a `use` or
+     `mod` of a module the path enters. These are not counted: the
+     common compiler built-ins listed in `free_module_path.rs` and
+     `inert_attribute.rs` (`cfg_attr` is not one); `#[test]`; a known test harness
+     attribute written by its full path or imported by it; `#[case]` beside
+     `#[rstest]`; and a derive of bare standard names. `test`, the harness
+     names and the derive names are counted after all when the file, its
+     crate root, the owner's file or the owner's crate root imports the name
+     from elsewhere or holds a `#[macro_use] extern crate`, or when any file
+     binds the harness crate's name to something else. A dependency that
+     `Cargo.toml` renames to a harness crate's name is not detected. Every
+     other attribute or derive is counted, `#[derive(Serialize)]`
+     included. A test the rules above already credit keeps its
+     credit whatever this reading says.
+     The reading finds the function in the new files, and a test tells the
+     two versions apart only when it called the same function in the old
+     ones. So for a diff, the old text of each edited file on the way is
+     read too: the modules the names were looked up in, the owner's module
+     and every module around them must have been there, and the imports,
+     modules and other items in them that give the owner's name or a
+     module's name on the way must be the same, attributes
+     included, comments, layout and visibility apart. Every glob import,
+     `extern crate` and `extern` block there counts, and beside a glob also
+     every item-level macro call and every attribute or derive that may be
+     a macro. The modules of an integration test and the `#[cfg(test)]`
+     modules of a unit test are read as the new files have them, since the
+     new test is what runs against either version. A `#[test]` in a module
+     that product code shares counts that module as on the way. A file on
+     the way that the diff moved there gives no answer, unless it moved
+     between `rates.rs` and `rates/mod.rs` and spells no `path`. When part of the diff was
+     not read (`--path`, `--exclude` or a `linguist-generated` mark left an
+     edited file out, for example), or when it sets or drops a `path`, `package`, `name` or
+     `edition` key, removes a table header or edits a `[lib]` header in an
+     existing `Cargo.toml`, the reading is not taken; a dependency added on
+     one line (`h = { path = "h" }`) is no such edit, unless it has a
+     `package` key or the name of a crate or module on the way. A deleted file does
+     not count as an unread part, since a file on the way still exists, and
+     neither does a binary file with an extension other than `.rs` or
+     `.toml`. An import written without a space after `use`
+     (`use{tw::scale};`) in the test's file or in a file on the way is not
+     read by the rules above, so there the reading is not taken either.
+     Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`
      receiver in an `impl` or `trait` block. `recv` must be a plain local
      binding, and every `let` that binds it must be a simple
