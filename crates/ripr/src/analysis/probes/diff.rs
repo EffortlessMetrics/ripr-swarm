@@ -28,7 +28,6 @@ use crate::analysis::diagnostic_origin::ParserByteSpan;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_leading_attribute};
 use crate::analysis::language::changed_let_binding;
-use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{Probe, ProbeFamily, SourceLocation};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -94,8 +93,12 @@ pub(crate) fn probes_for_file_with_relations(
     // Rebuilt once per file and shared by every reader of the old file (#7637).
     let old_source = super::classify::old_source(index, changed);
     let old_source = old_source.as_deref();
+    // Reading the old file costs as much as reading the new one, so every
+    // reader below shares this one index.
+    let reconstructed_old_index =
+        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
     let entirely_removed_function_old_lines =
-        entirely_removed_function_old_lines(root, registrations, old_source, changed);
+        entirely_removed_function_old_lines(reconstructed_old_index.as_ref(), changed);
     let build_context = ProbeBuildContext {
         root,
         changed,
@@ -286,6 +289,25 @@ pub(crate) fn probes_for_file_with_relations(
             skip_removed[removed_index] = true;
         }
     }
+    // #21212: a line that only gains or loses the comma after an element runs
+    // as before. A project's own macro can read its commas.
+    if let Some(facts) = find_file_facts(index, &changed.path) {
+        let separators = crate::analysis::diff::separator_only_lines(
+            changed,
+            &facts.source,
+            crate::domain::LanguageId::Rust,
+        );
+        for (new_side_line, old_line) in &separators {
+            if let (Some(&added_index), Some(&removed_index)) =
+                (added_at.get(new_side_line), removed_at.get(old_line))
+                && !added_custom_macros.contains(new_side_line)
+                && !removed_custom_macros.contains(old_line)
+            {
+                skip_added[added_index] = true;
+                skip_removed[removed_index] = true;
+            }
+        }
+    }
     // #14760: a line that only applies an identifier rename this file's diff
     // proves at the declaration (`HEADER_NAME_MAP[b]` -> `TOKEN_MAP[b]`)
     // reads the same item, and the declaration line only renames it.
@@ -462,12 +484,9 @@ pub(crate) fn probes_for_file_with_relations(
         .map(|facts| use_continuation_lines(&facts.source))
         .unwrap_or_default();
     let removed_use_lines = old_source.map(use_continuation_lines).unwrap_or_default();
-    let reconstructed_old_index =
-        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
-    let removed_bounds = removed_type_bounds(root, registrations, old_source, changed);
+    let removed_bounds = removed_type_bounds(reconstructed_old_index.as_ref(), old_source, changed);
     let old_test_module_ranges = removed_bounds
         .old_index
-        .as_ref()
         .map(|old| test_module_ranges_for(old, &changed.path))
         .unwrap_or_default();
     let added_bounds = if changed.removed_lines.is_empty() {
@@ -535,6 +554,24 @@ pub(crate) fn probes_for_file_with_relations(
             )
         })
         .unwrap_or_default();
+    // #21212: trait method declarations, empty traits and marker impls in
+    // the new source, which declare but do no work of their own.
+    let declaration_only_lines = {
+        let facts =
+            find_file_facts(index, &changed.path).filter(|facts| !facts.used_lexical_fallback);
+        super::declaration_only::DeclarationOnlyLines::of(
+            facts.as_ref().map(|facts| facts.source.as_ref()),
+        )
+    };
+    // #21375 review: another file that spells a function's name may see a
+    // different item once that function's visibility changes (a glob import
+    // shadows the prelude only with the items it can see).
+    let spelled_elsewhere = |name: &str| {
+        index.files().iter().any(|(path, facts)| {
+            path.as_path() != changed.path.as_path()
+                && super::function_header::spells_word(&facts.source, name)
+        })
+    };
     let function_headers_for = |line: usize| {
         let function = find_owner_function(index, &changed.path, line)?;
         let open_line = signature_open_line(index, &changed.path, function, line, &signature_cx)?;
@@ -613,6 +650,17 @@ pub(crate) fn probes_for_file_with_relations(
         // #17366: a header git re-aligned but whose tokens match base (its
         // `where` clause included) is not a changed declaration.
         if headers.is_some_and(|headers| headers.is_unchanged_header_line(added.new_side_line)) {
+            continue;
+        }
+        // #21212: a header that changed only in visibility or lifetimes, or a
+        // line of a declaration-only item, gives a test nothing to observe.
+        if headers.is_some_and(|headers| {
+            headers.is_signature_only_header_line(added.new_side_line)
+                || headers
+                    .visibility_only_header_name(added.new_side_line)
+                    .is_some_and(|name| !spelled_elsewhere(name))
+        }) || declaration_only_lines.contains(added.new_side_line)
+        {
             continue;
         }
         if opens_new_function_with_added_body(index, changed, added_index, &signature_cx, headers) {
@@ -1278,7 +1326,7 @@ pub(crate) fn probes_for_file_with_relations(
             || removed_bounds.field_declarations[removed_index]
         {
             file_is_composed_test_evidence(index, &changed.path)
-                || removed_bounds.old_index.as_ref().is_some_and(|old| {
+                || removed_bounds.old_index.is_some_and(|old| {
                     changed_line_is_test_evidence(
                         old,
                         &changed.path,
@@ -1313,6 +1361,9 @@ pub(crate) fn probes_for_file_with_relations(
                 .iter()
                 .any(|added| added.text.trim() == text.trim()),
         ) {
+            continue;
+        }
+        if file_function_headers.removed_line_is_signature_only_header(text, spelled_elsewhere) {
             continue;
         }
         if removed_line_is_preserved_function_closer(
@@ -1466,6 +1517,28 @@ pub(crate) fn probes_for_file_with_relations(
                 None,
             )));
         }
+    }
+
+    // #21334: a line the diff only re-indented into or out of a block that
+    // carries its own probe is not an edit of its own.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let guards = super::reindented_lines::Guards {
+            new: &[&added_position, &added_token_macros, &added_custom_macros],
+            old: &[
+                &removed_position,
+                &removed_token_macros,
+                &removed_custom_macros,
+            ],
+            new_strings: &added_string_continuations,
+            old_strings: &removed_string_continuations,
+        };
+        super::reindented_lines::drop_reindented_line_probes(
+            changed,
+            &facts.source,
+            old_source,
+            &guards,
+            &mut probes,
+        );
     }
 
     // Post-hoc collision de-dup: if two probes got the same id, append .2, .3, …
@@ -2600,7 +2673,8 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
         }
         found
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut judged = std::collections::BTreeSet::<&str>::new();
     let bytes = masked.as_bytes();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -2622,22 +2696,24 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 Some(b'(' | b'[' | b'{')
             )
             && !KEYWORDS_BEFORE_NOT.contains(&name)
+            // The answer is the same for every invocation of one name, and
+            // asking about a familiar macro reads the whole file, so a test
+            // file with thousands of `vec!` calls asks once (#11613).
+            && judged.insert(name)
             && (!TOKEN_MACROS.contains(&name)
                 && !POSITION_MACROS.contains(&name)
                 && !SPACING_NEUTRAL_MACROS.contains(&name)
                 || defined.iter().any(|local| local == name)
                 || (SPACING_NEUTRAL_MACROS.contains(&name)
                     && may_rebind_standard_macro(&masked, name)))
-            && !names.iter().any(|seen| seen == name)
         {
-            names.push(name.to_string());
+            names.push(name);
         }
     }
     if names.is_empty() {
         return std::collections::BTreeSet::new();
     }
-    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    macro_invocation_lines(source, &name_refs)
+    macro_invocation_lines(source, &names)
 }
 
 /// 1-based lines of `source` inside a position-observing macro invocation
@@ -2700,6 +2776,12 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
     "await",
 ];
 
+// Whole-file reads `may_rebind_standard_macro` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static REBIND_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether `name` (a spacing-neutral standard macro name) may be bound to a
 /// different macro in this file, which fails closed to a custom macro:
 /// a qualified invocation whose root is not `std`/`core`/`alloc`
@@ -2708,6 +2790,8 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
 /// A name read as a variable or function also fails closed, which only keeps
 /// probes (#16960 review).
 fn may_rebind_standard_macro(masked: &str, name: &str) -> bool {
+    #[cfg(test)]
+    REBIND_SCANS.with(|scans| scans.set(scans.get() + 1));
     let bytes = masked.as_bytes();
     for (at, _) in masked.match_indices(name) {
         let before_ok = masked[..at]
@@ -3675,37 +3759,15 @@ struct ProbeBuildContext<'a> {
 /// removed. A removed-only probe on such a line must not borrow a neighbour
 /// through the projected new-side coordinate (#9168).
 fn entirely_removed_function_old_lines(
-    root: &Path,
-    registrations: &[crate::config::TestHarnessRegistration],
-    old_source: Option<&str>,
+    old_index: Option<&RustIndex>,
     changed: &ChangedFile,
 ) -> BTreeSet<usize> {
     let mut ownerless = BTreeSet::new();
-    let Some(source) = old_source else {
+    let Some(file_facts) = old_index.and_then(|old| find_file_facts(old, &changed.path)) else {
         return ownerless;
     };
-    if changed.removed_lines.is_empty() {
-        return ownerless;
-    }
     let removed_old_lines: BTreeSet<usize> =
         changed.removed_lines.iter().map(|line| line.line).collect();
-    let Ok(facts) = RaRustSyntaxAdapter.summarize_file(&changed.path, source) else {
-        return ownerless;
-    };
-    let mut old_index = RustIndex::default();
-    old_index.insert_file(changed.path.clone(), facts, true);
-    if crate::analysis::facts::normalize_reconstructed_source_roles(
-        &mut old_index,
-        root,
-        registrations,
-    )
-    .is_err()
-    {
-        return ownerless;
-    }
-    let Some(file_facts) = find_file_facts(&old_index, &changed.path) else {
-        return ownerless;
-    };
     for function in &file_facts.functions {
         let span = function.start_line..=function.end_line;
         if span.clone().all(|line| removed_old_lines.contains(&line)) {

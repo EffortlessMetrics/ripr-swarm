@@ -61,6 +61,21 @@ moves existing code between branches, so it keeps its probe and the change
 never reads as "no behavioral candidates" (#4216 row 5). The one exception is
 a braces-only added line outside every indexed function span (#10090, below).
 
+A changed Rust, TypeScript or Python line that only gains or loses the comma
+after a list element has no behavior of its own and creates no probe (#21212).
+The removed and added texts must be equal except for that one comma, and the
+reader must find the bracket that holds the element within 200 lines. On the
+side without the comma the next code must be a closing bracket: before another
+element a comma splits a value, as between two adjacent Python strings. A line
+keeps its probe when the comma could make a tuple (a parenthesis that is no
+call or parameter list, or a Python subscript), when the bracket belongs to a
+macro call, a line of a project's own macro or a TypeScript block (where a
+comma joins two statements), when `>` follows, and when a line in between
+cannot be read on its own: a string or block comment over several lines, a
+template or raw string, or a `/` in TypeScript. So does a line inside a string or
+comment that spans lines, where the comma is text. The file is read from its top
+to know this, and once the reader loses its way every later line keeps its probe.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs
@@ -947,7 +962,11 @@ branches, short-circuit operands, message arguments, bound or computed inputs,
 early returns and any extra owner reference leave the input set unresolved. The
 literal's length is its element count, the call's source and line are the
 witness, and the table gates above (unique free owner, eager path, admitted
-assertion context) still apply.
+assertion context) still apply. In this direct-call form the argument
+may also be exactly `&Vec::new()` or `&vec![]`, length zero (#6501). No indexed
+file may then declare a name `Vec`, or a macro named `vec`, respectively.
+Capacity, repeat or non-empty constructors, qualified or generic paths, `&mut`
+borrows and bound values are not read as empty.
 
 One bounded cardinality family reads a direct immutable slice parameter's
 `.len()` compared with a plain decimal integer. Every reach-bearing related
@@ -1101,6 +1120,38 @@ operand of `x > 1 || y` may be masked by `y`. The sink establishes
 propagation only. A test that passes only an original arm's literal still
 leaves infection short of `yes`.
 
+Entered inserted guard with a constant bound (#20535): a pure insertion
+whose line is `if <parameter> <op> <CONSTANT>` (in a diff, and every such
+line of a whole-tree check) can take the inserted-guard reading (#12414),
+which needs the constant's integer value from the owner's file to say
+whether a test input enters the guard. When that reading finds a related
+test input that enters the guard, it names no missing input, and the
+constant bound had no reading of its own. Infection is then `weak` ("Related
+tests pass `<parameter>` the values [...], and none is the changed boundary
+<CONSTANT> [<value>]") only when all of these hold for every related test:
+
+- the test calls nothing but the owner (a name followed by `(` or a
+  turbofish, other than the test's own declaration) and uses no macro but
+  `assert!`, `assert_eq!` and `assert_ne!`;
+- every mention of the owner in it is a direct call that passes the guarded
+  parameter an integer literal of its type, or a name the test binds once to
+  one and uses nowhere else;
+- none of those values is the constant's value.
+
+Otherwise this rule does not apply and the earlier reading stands, which is
+`unknown` when no other rule speaks: a constant with no single readable
+value (another file, two declarations), or a related test that calls a
+helper, a wrapper macro or a constructor, or passes a test constant, a
+fixture or a computed argument. Only the guarded parameter's argument is
+compared, so the constant's value passed as another parameter does not count
+as a boundary input. Two limits are shared with the literal spelling and are
+not changed here: a test that is not a related test of the owner (one that
+reaches it only through a helper, a wrapper macro, a function value or a
+property-test macro) is not read at all, and when the inserted-guard reading
+meets a related test it cannot read before one that enters the guard, it
+leaves the guard to the boundary reading above, which may name the equality
+input as missing.
+
 Guarded boundary rule (#13037): a changed comparison joined by top-level
 `&&` to guards that are each a bare owner parameter or its negation
 (`order_cents >= FREE_OVER_CENTS && !express`) compares the parameter with
@@ -1162,25 +1213,52 @@ below. Then:
   plain decimal number; the edit moved only the operator between the strict
   and the inclusive form of one direction; and every mention of the owner's
   name in the workspace is its one definition, a plain `use`, or a call that
-  spells each guard as `true` or `false` and the compared argument as a
+  gives each guard as `true` or `false` and the compared argument as a
   plain decimal number, with nothing in the argument list but names,
   numbers and commas, and the compared literal fitting the parameter's
-  integer type. The rule runs only on a complete workspace index, and an
+  integer type. A call gives a value by spelling it, or by a plain name that
+  one immutable `let` in the function holding the call binds to that literal
+  (directly or through plain `let` copies). Apart from those copies the
+  function may use the name only as arguments of that one call. Neither its
+  body nor the owner's may spell `fn`, `mod`, `impl`, `trait`, `const`,
+  `static` or `use`, because an item or an import there may shadow the name.
+  Outside comments and strings neither body may hold a non-ASCII character,
+  because Rust can read two spellings of such a name as one.
+  For the same reason the owner's code before the condition must be ASCII
+  whichever way a call gives its values.
+  The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
   mention of the owner also stops it, because a call may sit where the
   index does not reach. Any other shape, a single call it cannot read, or a
   call that does hold every guard on the boundary leaves the reading as it
   was, so the rule never adds credit and never touches a call it has not
-  read. Like every reading, it sees only indexed files: a test target in a
+  read. The whole-repo seam reading that `ripr repair` and the repo
+  views use applies the same rule to the comparison's own seam (#20231): a
+  seam has no old operator, so either direction of the boundary is read,
+  and a boundary row that another operand decides no longer counts as a
+  test that notices the boundary there either. It acts only when a related
+  test call passes the boundary value; a suite with no such call keeps its
+  missing boundary value. Like every reading, it sees only indexed files: a test target in a
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
-  file that rewrites the arguments of a call spelled inside its invocation,
-  and a second hunk that changes the same function is judged by its own
-  finding;
-- other compound shapes, such as `&&` mixed with `||` and two comparisons,
-  retain their existing reading.
+  file that rewrites the arguments of a call spelled inside its invocation
+  or declares an item shadowing a `let` or a parameter, and a second hunk that
+  changes the same function is judged by its own finding;
+- an edit that changes a guard beside the comparison (`!flag && price > 100`
+  to `flag && price >= 100`, #20206) is read by the same rule for operands
+  all joined by `||` or all joined by `&&`. The whole old and the whole new
+  condition are evaluated for every call. When the related tests carry the
+  boundary value and both conditions give every call the same result, the
+  boundary is unresolved (`infection unknown`) with both conditions named.
+  The joiner and the compared operands must be the same on both versions, and
+  the line must be the owner's only change, because another edit may have
+  moved what the guard means. The owner's body may spell none of the item
+  or import keywords listed above, nor a non-ASCII character. A call that gets a different result, or
+  that the rule cannot read, leaves the reading as it was;
+- other compound shapes, such as `&&` mixed with `||`, two comparisons, and
+  an edit that swaps `&&` for `||`, retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing
@@ -1226,6 +1304,12 @@ Output determinism (#14230):
 - `crates/ripr/tests/output_determinism.rs::typescript_check_output_is_byte_identical_across_runs_workers_and_write_order`
 
 Fixture coverage:
+
+- `crates/ripr/tests/whole_tree_constant_boundary.rs` (entered inserted
+  guard with a constant bound: weak and baselined like the literal; an input
+  on the value is not weak; an unreadable constant and a boundary input in a
+  form ripr does not read stay unknown; only the guarded parameter is
+  compared; the diff route names the same gap)
 
 - `crates/ripr/tests/guarded_boundary_13037.rs` (guarded boundary rule: a
   guard-holding boundary pin is exposed; guard-missing rows, no boundary

@@ -186,30 +186,32 @@ pub(crate) fn render_agent_seam_packets_json(
     render_agent_seam_packets_json_with_causal(classified, limit_info, None, None)
 }
 
-pub(crate) fn render_agent_seam_packets_json_with_causal(
+pub(crate) fn render_agent_seam_packets_json_with_causal<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     render_agent_seam_packets_json_with_causal_and_outcome(
         classified,
         limit_info,
         causal_projection,
         None,
         false,
-        repair_start_config,
+        repair_start_gate,
     )
 }
 
-pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
+pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
     analysis_outcome: Option<&AnalysisOutcome>,
     analysis_outcome_required: bool,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     render_agent_seam_packets_json_with_root(
         classified,
         limit_info,
@@ -220,7 +222,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
         &[],
         None,
         &[],
-        repair_start_config,
+        repair_start_gate,
     )
 }
 
@@ -247,7 +249,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root(
         declined,
         bound,
         &[],
-        None,
+        None.into(),
     )
 }
 
@@ -306,7 +308,7 @@ fn render_agent_seam_packets_json_with_root(
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) -> String {
     let canonical_gaps = canonical_gap_identities(classified);
     let mut out = String::new();
@@ -462,7 +464,7 @@ fn render_agent_seam_packets_json_with_root(
             embedded_verify
                 .as_ref()
                 .map(|(command, root)| (command.as_str(), Path::new(*root))),
-            repair_start_config,
+            repair_start_gate,
         );
         if idx + 1 != rendered.len() {
             out.push_str(",\n");
@@ -642,7 +644,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
         &[],
         None,
         &[],
-        None,
+        None.into(),
     )
 }
 
@@ -2646,7 +2648,7 @@ fn push_packet_json(
     canonical_gap: Option<&CanonicalGapIdentity>,
     causal_projection: Option<&CausalDeltaArtifact>,
     verify: Option<(&str, &Path)>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) {
     let seam = &entry.seam;
     let evidence = &entry.evidence;
@@ -2806,7 +2808,11 @@ fn push_packet_json(
     let nearest_strong = nearest_strong_test_to_imitate(seam.kind(), evidence);
     out.push_str("      \"nearest_strong_test_to_imitate\": ");
     if let Some(test) = nearest_strong {
-        push_related_test_reference(out, test, "nearest strong related test by ranked evidence");
+        let reason = imitation_reason(
+            "nearest strong related test by ranked evidence",
+            test.relation_reason.as_str(),
+        );
+        push_related_test_reference(out, test, &reason);
     } else {
         out.push_str("null");
     }
@@ -3071,7 +3077,7 @@ fn push_packet_json(
                 |(_, root)| root,
             ),
         )
-        .with_repair_start_config(entry, repair_start_config),
+        .with_repair_start_gate(entry, repair_start_gate),
     );
     out.push_str("      \"evidence_record\": ");
     out.push_str(&evidence_record.to_string());
@@ -3630,6 +3636,34 @@ pub(crate) fn nearest_strong_test_to_imitate(
     first_strong_test_to_imitate(seam_kind, evidence.related_tests.iter().map(AsRef::as_ref))
 }
 
+/// Whether the test named to imitate was only matched by a shared name, file
+/// or assertion word, not seen calling the changed function (#21103). Such a
+/// test shows how the project writes an assertion; it says nothing about the
+/// changed code. A test that reaches the function through a wrapper, a trait
+/// object or a renamed re-export reads the same here, so the surfaces that
+/// name it ask the reader to check rather than call it unrelated.
+pub(crate) fn imitate_form_only(relation_reason: &str) -> bool {
+    use crate::analysis::test_grip_evidence::RelationReason;
+    ![
+        RelationReason::DirectOwnerCall,
+        RelationReason::HelperOwnerCall,
+        RelationReason::ReExportChainFollowed,
+    ]
+    .iter()
+    .any(|called| called.as_str() == relation_reason)
+}
+
+/// The words every surface uses beside a test that [`imitate_form_only`] picks.
+pub(crate) const IMITATE_FORM_ONLY_NOTE: &str = "ripr did not see it call the changed function; check that it does before copying more than the form of its assertion";
+
+fn imitation_reason(base: &str, relation_reason: &str) -> String {
+    if imitate_form_only(relation_reason) {
+        format!("{base}; {IMITATE_FORM_ONLY_NOTE}")
+    } else {
+        base.to_string()
+    }
+}
+
 pub(super) fn first_strong_test_to_imitate<'a>(
     seam_kind: SeamKind,
     mut tests: impl Iterator<Item = &'a crate::analysis::test_grip_evidence::RelatedTestGrip>,
@@ -3925,11 +3959,14 @@ fn patterns_to_imitate_for(evidence: &TestGripEvidence) -> Vec<ImitationPattern<
         .take(3)
         .map(|test| ImitationPattern {
             test,
-            reason: format!(
-                "{} {} oracle with {} relation",
-                test.oracle_strength.as_str(),
-                test.oracle_kind.as_str(),
-                test.relation_confidence.as_str()
+            reason: imitation_reason(
+                &format!(
+                    "{} {} oracle with {} relation",
+                    test.oracle_strength.as_str(),
+                    test.oracle_kind.as_str(),
+                    test.relation_confidence.as_str()
+                ),
+                test.relation_reason.as_str(),
             ),
         })
         .collect()

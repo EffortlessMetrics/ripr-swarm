@@ -1,9 +1,17 @@
 //! Changed predicate identity comes from parser-owned comparison spans (#10399).
 
 use super::*;
+use oxc_ast::ast::{
+    CallExpression, IdentifierReference, NewExpression, PropertyKind, StaticMemberExpression,
+    Super, TaggedTemplateExpression, ThisExpression,
+};
 use oxc_parser::config::TokensParserConfig;
 use oxc_span::Span;
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 const OWNER_WRAPPERS: [(&str, &str); 3] =
     [("", ""), ("class __ripr_owner__ { ", " }"), ("(", ");")];
@@ -303,6 +311,47 @@ fn parse_line(file: &Path, line: &str, allocator: &Allocator) -> Option<Boundary
     None
 }
 
+/// Lines [`read_line`] keeps on each thread: the two sides of one changed line,
+/// with room for the caller's own pair in between.
+const READ_LINES_KEPT: usize = 4;
+
+/// A file, a line of it, and what [`parse_line`] read there.
+type ReadLine = (PathBuf, String, Option<Rc<BoundaryLine>>);
+
+thread_local! {
+    /// The last lines read on this thread, oldest first. One gap asks for its
+    /// old and new line three times each; the answer depends on the file name
+    /// and the line alone, so a kept one is what a new parse would give.
+    static READ_LINES: RefCell<VecDeque<ReadLine>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// [`parse_line`] on a parse worker, for the first statement of `line`. A parse
+/// that did not finish is not kept.
+fn read_line(file: &Path, line: &str) -> Option<Rc<BoundaryLine>> {
+    let line = one_line_function_first_statement(line);
+    let kept = READ_LINES.with_borrow(|lines| {
+        lines
+            .iter()
+            .find(|(kept_file, kept_line, _)| kept_line == line && kept_file == file)
+            .map(|(_, _, read)| read.clone())
+    });
+    if let Some(read) = kept {
+        return read;
+    }
+    let read = parse_on_worker(file, line, |file, line, allocator| {
+        parse_line(file, line, allocator)
+    })
+    .ok()?
+    .map(Rc::new);
+    READ_LINES.with_borrow_mut(|lines| {
+        if lines.len() == READ_LINES_KEPT {
+            lines.pop_front();
+        }
+        lines.push_back((file.to_path_buf(), line.to_string(), read.clone()));
+    });
+    read
+}
+
 fn mirrored_operator(operator: &str) -> Option<&'static str> {
     Some(match operator {
         ">" => "<",
@@ -551,14 +600,7 @@ pub(crate) fn typescript_changed_boundary_is_equality_negation(
     if !self_contained_condition_line(old_line) || !self_contained_condition_line(new_line) {
         return false;
     }
-    let parse = |line: &str| {
-        let line = one_line_function_first_statement(line);
-        parse_on_worker(file, line, |file, line, allocator| {
-            parse_line(file, line, allocator)
-        })
-        .ok()
-        .flatten()
-    };
+    let parse = |line: &str| read_line(file, line);
     let (Some(new), Some(old)) = (parse(new_line), parse(old_line)) else {
         return false;
     };
@@ -608,14 +650,7 @@ pub(super) fn changed_boundary<'a>(
     if *family != ProbeFamily::Predicate {
         return (Cow::Borrowed(new_line), None);
     }
-    let parse = |line: &str| {
-        let line = one_line_function_first_statement(line);
-        parse_on_worker(file, line, |file, line, allocator| {
-            parse_line(file, line, allocator)
-        })
-        .ok()
-        .flatten()
-    };
+    let parse = |line: &str| read_line(file, line);
     let Some(parsed_new) = parse(new_line) else {
         return (Cow::Borrowed(""), None);
     };
@@ -626,7 +661,7 @@ pub(super) fn changed_boundary<'a>(
         },
         None => None,
     };
-    let Some(selected) = selected_site(&parsed_new, parsed_old.as_ref()) else {
+    let Some(selected) = selected_site(&parsed_new, parsed_old.as_deref()) else {
         return (Cow::Borrowed(""), None);
     };
     // Preserve whole-line source provenance for the existing module-bound
@@ -668,6 +703,245 @@ pub(super) fn names_itself(body: &str, name: &str) -> bool {
                 && body[..at].trim_end().ends_with(['{', ',']);
             !key
         })
+}
+
+/// The property names under which a function owner only stores itself (#20486):
+/// `return { reference: minLength, ... }`. `Some` means every value use of
+/// `name` is such a value and the owner body has no way to read it back, so no
+/// call of it starts inside the owner. The returned literal is never bound to a
+/// name, so only `this` reaches it; `this` must stay the object of a member
+/// that is neither one of these keys, `name`, nor the callee of a call. Any
+/// other shape is `None` and keeps the recursive reading.
+pub(super) fn stored_self_reference_keys(
+    owner: &TypeScriptOwner,
+    name: &str,
+) -> Option<Vec<String>> {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) {
+        return None;
+    }
+    let source = owner.source_text.as_deref()?;
+    OWNER_WRAPPERS.iter().find_map(|(prefix, suffix)| {
+        let wrapped = format!("{prefix}{source}{suffix}");
+        let name = name.to_string();
+        parse_on_worker(&owner.file, &wrapped, move |file, text, allocator| {
+            let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut returned = ReturnedSelfValues {
+                name: &name,
+                seen_owner: false,
+                values: Vec::new(),
+            };
+            oxc_ast_visit::Visit::visit_program(&mut returned, &parsed.program);
+            let mut uses = SelfReadBack {
+                name: &name,
+                values: &returned.values,
+                stored: 0,
+                refused: false,
+            };
+            oxc_ast_visit::Visit::visit_program(&mut uses, &parsed.program);
+            (!uses.refused && uses.stored > 0 && uses.stored == returned.values.len())
+                .then(|| returned.values.into_iter().map(|(_, key)| key).collect())
+        })
+        .ok()
+        .flatten()
+    })
+}
+
+/// Finds `key: name` values of object literals the owner itself returns.
+struct ReturnedSelfValues<'n> {
+    name: &'n str,
+    seen_owner: bool,
+    /// Start offset of the stored identifier and its property name.
+    values: Vec<(u32, String)>,
+}
+
+impl ReturnedSelfValues<'_> {
+    fn returned(&mut self, expr: &Expression<'_>) {
+        let Expression::ObjectExpression(object) = expr.get_inner_expression() else {
+            return;
+        };
+        for property in &object.properties {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                continue;
+            };
+            if property.kind != PropertyKind::Init || property.method || property.computed {
+                continue;
+            }
+            let key = match &property.key {
+                PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+                PropertyKey::StringLiteral(key) => key.value.as_str(),
+                _ => continue,
+            };
+            // `then` is called by `await`, `__proto__` sets the prototype.
+            if key == "then" || key == "__proto__" {
+                continue;
+            }
+            if let Expression::Identifier(value) = &property.value
+                && value.name == self.name
+            {
+                self.values.push((value.span.start, key.to_string()));
+            }
+        }
+    }
+
+    /// Returns of the owner body, not of functions nested in it.
+    fn statement(&mut self, statement: &Statement<'_>) {
+        match statement {
+            Statement::ReturnStatement(ret) => {
+                if let Some(argument) = &ret.argument {
+                    self.returned(argument);
+                }
+            }
+            Statement::BlockStatement(block) => {
+                for statement in &block.body {
+                    self.statement(statement);
+                }
+            }
+            Statement::IfStatement(branch) => {
+                self.statement(&branch.consequent);
+                if let Some(alternate) = &branch.alternate {
+                    self.statement(alternate);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for ReturnedSelfValues<'_> {
+    fn visit_function(&mut self, function: &Function<'a>, _flags: oxc_syntax::scope::ScopeFlags) {
+        if std::mem::replace(&mut self.seen_owner, true) || function.r#async || function.generator {
+            return;
+        }
+        for statement in function.body.iter().flat_map(|body| &body.statements) {
+            self.statement(statement);
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if std::mem::replace(&mut self.seen_owner, true) || arrow.r#async {
+            return;
+        }
+        if let Some(expression) = arrow.get_expression() {
+            self.returned(expression);
+        } else {
+            for statement in &arrow.body.statements {
+                self.statement(statement);
+            }
+        }
+    }
+}
+
+/// Refuses any use of the name or of `this` that could read a stored self
+/// reference back.
+struct SelfReadBack<'n> {
+    name: &'n str,
+    values: &'n [(u32, String)],
+    stored: usize,
+    refused: bool,
+}
+
+impl SelfReadBack<'_> {
+    fn refuse_this_callee(&mut self, callee: &Expression<'_>) {
+        if let Some(member) = callee.get_inner_expression().as_member_expression()
+            && matches!(
+                member.object().get_inner_expression(),
+                Expression::ThisExpression(_)
+            )
+        {
+            self.refused = true;
+        }
+    }
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for SelfReadBack<'_> {
+    fn visit_identifier_reference(&mut self, ident: &IdentifierReference<'a>) {
+        if ident.name == self.name {
+            if self.values.iter().any(|(at, _)| *at == ident.span.start) {
+                self.stored += 1;
+            } else {
+                self.refused = true;
+            }
+        } else if ident.name == "eval" {
+            self.refused = true;
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if matches!(member.object, Expression::ThisExpression(_)) {
+            let property = member.property.name.as_str();
+            self.refused |=
+                property == self.name || self.values.iter().any(|(_, key)| key == property);
+        } else {
+            oxc_ast_visit::walk::walk_static_member_expression(self, member);
+        }
+    }
+
+    fn visit_this_expression(&mut self, _this: &ThisExpression) {
+        self.refused = true;
+    }
+
+    fn visit_super(&mut self, _super: &Super) {
+        self.refused = true;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.refuse_this_callee(&call.callee);
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_new_expression(&mut self, call: &NewExpression<'a>) {
+        self.refuse_this_callee(&call.callee);
+        oxc_ast_visit::walk::walk_new_expression(self, call);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.refuse_this_callee(&tagged.tag);
+        oxc_ast_visit::walk::walk_tagged_template_expression(self, tagged);
+    }
+}
+
+/// Whether a test could read one of the stored self references and call the
+/// owner with another input. The only mentions of a key that are allowed are
+/// an expected `key: name` property and, when the key is the owner's name, the
+/// name itself; a `.key` member, a quoted key or a renaming destructure is
+/// read as a possible call.
+pub(super) fn test_reads_stored_reference(body: &str, keys: &[String], name: &str) -> bool {
+    keys.iter().any(|key| {
+        let quoted = ['\'', '"', '`'].iter().any(|quote| {
+            body.match_indices(&format!("{quote}{key}{quote}"))
+                // The owner's name is often a test title, so only an index
+                // access counts for it.
+                .any(|(at, _)| key != name || body[..at].trim_end().ends_with('['))
+        });
+        quoted
+            || body.match_indices(key.as_str()).any(|(at, _)| {
+                let before = &body[..at];
+                let after = &body[at + key.len()..];
+                if before.chars().next_back().is_some_and(is_identifier_part)
+                    || after.starts_with(is_identifier_part)
+                    || before.ends_with(['\'', '"', '`'])
+                {
+                    return false;
+                }
+                let before = before.trim_end();
+                if before.ends_with('.') && !before.ends_with("...") {
+                    return true;
+                }
+                match after.trim_start().strip_prefix(':') {
+                    Some(value) => !value
+                        .trim_start()
+                        .strip_prefix(name)
+                        .is_some_and(|rest| !rest.starts_with(is_identifier_part)),
+                    None => key != name,
+                }
+            })
+    })
 }
 
 /// A line starting with a comparison may actually finish an operand from the
@@ -808,3 +1082,6 @@ pub(crate) fn typescript_changed_line_is_first_body_statement(
     }
     false
 }
+
+#[cfg(test)]
+mod tests;
