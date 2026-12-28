@@ -290,17 +290,26 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
     // a name that follows `(`, `,`, `*` or `lambda` there is a parameter.
     let mut def_header = None;
     let mut lambda_headers = Vec::new();
-    // Adjacent plain strings are one string: `'_' 'old'`.
+    // Adjacent strings are one string, so `'_' 'old'` or `'_' f'old'` spells
+    // the name where neither part does.
     let mut adjacent = String::new();
+    let mut spelled_apart = 0usize;
     for (at, token) in tokens.iter().enumerate() {
         match token {
-            Tok::String { value, kind, .. } if !kind.is_any_fstring() => {
+            Tok::String { value, kind, .. } => {
+                if !kind.is_any_fstring() && spells(value, name) {
+                    return false;
+                }
                 adjacent.push_str(value);
-                if spells(&adjacent, name) {
+                spelled_apart += value.matches(name).count();
+                if adjacent.matches(name).count() > spelled_apart {
                     return false;
                 }
             }
-            _ => adjacent.clear(),
+            _ => {
+                adjacent.clear();
+                spelled_apart = 0;
+            }
         }
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,

@@ -119,10 +119,11 @@ _old = 1
 def use(v: int = _old) -> int:
     return v + _old
 PAIR = ('_', 'old')
+TEXT = 'a' f'{_old}' 'b' f'{_old}'
 ";
     assert_eq!(
         renamed(before, "_old", "_new", &[]),
-        BTreeSet::from([2, 3, 4])
+        BTreeSet::from([2, 3, 4, 6])
     );
 }
 
@@ -244,6 +245,10 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         (
             "strings that join over a comment in a lambda default",
             "_old = 1\nf = lambda a=(\n    '_'  # half\n    'old'\n): a\nx = _old\n",
+        ),
+        (
+            "an f-string that joins in a guard",
+            "_old = 1\nmatch _old:\n    case x if x == '_' f'old':\n        pass\n",
         ),
         (
             "strings that join in a pattern",
