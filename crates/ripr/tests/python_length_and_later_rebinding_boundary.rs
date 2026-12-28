@@ -304,6 +304,88 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
     Ok(())
 }
 
+/// `if xs is None: xs = []` leaves the length of a list the call passes alone,
+/// and gives `None` a known one (#22304).
+#[test]
+fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), String> {
+    let is_none = &["if xs is None:", "    xs = []"][..];
+    for (name, setup) in [
+        ("is None", is_none),
+        (
+            "a plain default",
+            &["if xs is None:", "    xs = [1, 2]"][..],
+        ),
+        ("a call", &["if xs is None:", "    xs = list()"][..]),
+        ("falsy", &["if not xs:", "    xs = []"][..]),
+        ("or", &["xs = xs or []"][..]),
+    ] {
+        let on_the_bound = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(
+            class(&on_the_bound),
+            "exposed",
+            "{name}: {}",
+            missing(&on_the_bound)
+        );
+        let off_it = edited(setup, OLD, NEW, &asserts(&[("[1]", "small"), (SIX, "big")]))?;
+        assert_eq!(class(&off_it), "weakly_exposed", "{name}");
+        assert!(
+            missing(&off_it).contains("len(xs) == 5"),
+            "{name}: {}",
+            missing(&off_it)
+        );
+    }
+    // `None` has the length of the value filled in: 0 splits `> 0` and `>= 0`.
+    let filled = |argument: &str| {
+        edited(
+            is_none,
+            "if len(xs) > 0:",
+            "if len(xs) >= 0:",
+            &(asserts(&[(argument, "big")]) + UNREAD),
+        )
+    };
+    assert_eq!(class(&filled("None")?), "exposed");
+    assert_eq!(class(&filled("[1]")?), "weakly_exposed");
+    // An exception cannot come from the statement that fills the value in.
+    let raises = "def test_raises():\n    with pytest.raises(ValueError):\n        pick([1, 2, 3, 4, 5])\n\n\ndef test_five():\n    with check():\n        assert pick([1, 2, 3, 4, 5]) == \"big\"\n\n\n";
+    let found = edited(is_none, OLD, NEW, &(raises.to_string() + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), String> {
+    for (name, setup) in [
+        ("not None", &["if xs is not None:", "    xs = []"][..]),
+        (
+            "an empty list is replaced",
+            &["if not xs:", "    xs = [1]"][..],
+        ),
+        ("or with an item", &["xs = xs or [1]"][..]),
+        ("and", &["xs = xs and []"][..]),
+        ("another test", &["if ready is None:", "    xs = []"][..]),
+        (
+            "a second statement",
+            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
+        ),
+        (
+            "an else that cuts",
+            &["if xs is None:", "    xs = []", "else:", "    xs = xs[1:]"][..],
+        ),
+        (
+            "a later cut",
+            &["if xs is None:", "    xs = []", "xs = xs[1:]"][..],
+        ),
+        (
+            "an unread value",
+            &["if xs is None:", "    xs = defaults()"][..],
+        ),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
 /// Without an unread row beside them, these inputs are readable list displays
 /// the reader cannot place against the condition's own computation (#20275).
 #[test]

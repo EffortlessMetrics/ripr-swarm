@@ -1,0 +1,7 @@
+# A parameter whose missing value the owner fills in keeps its length (#22304).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_filled_in_missing_value_keeps_the_length_a_call_passes",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_rebinding_that_may_change_a_passed_length_is_not_a_fill",
+]

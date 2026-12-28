@@ -2551,7 +2551,12 @@ block or a `raises` check is read only when nothing above the condition can
 raise: a docstring, a readable length condition, a constant or an empty
 display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
-truth test, so nothing the owner does can change the length first. The name in a string or a
+truth test, so nothing the owner does can change the length first. One statement
+of the owner body may fill in a missing value (#22304): `if p is None: p = []`,
+with a list or tuple of constants, a string, `list()` or `tuple()`, or, when
+the value is empty, `if not p: p = []` or `p = p or []`. A list the call passes
+keeps its length there, `None` gets the length of the value filled in, and the
+statement cannot raise. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
 `async def` owner is not read. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its
