@@ -22430,6 +22430,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::eval_comparison_fails_open_on_multi_character_augmented_rebinding",
   "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::eval_comparison_fails_open_on_tuple_rebinding",
   "crates/ripr/src/analysis/language/python/guard_activation/issue_22075_tests.rs::continuation_line_for_rebinding_reads_exposed",
+  "crates/ripr/src/analysis/language/python/guard_activation/issue_22075_tests.rs::multiline_call_argument_does_not_rebind_parameter",
   "crates/ripr/src/analysis/language/python/guard_activation/issue_22075_tests.rs::unrebound_parameter_with_guard_only_stays_weak",
   "crates/ripr/src/analysis/language/python/guard_activation/issue_22075_tests.rs::raising_call_reason_names_the_comparison_not_a_later_loop",
   "crates/ripr/src/analysis/language/python/guard_activation/issue_22075_tests.rs::loop_passage_reason_mentions_an_observed_empty_input",

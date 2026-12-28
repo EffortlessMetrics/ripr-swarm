@@ -63,13 +63,14 @@ fn continuation_line_for_rebinding_reads_exposed() -> Result<(), String> {
     let owner = "def clamp(num, top):\n    for (\n        num\n    ) in ([1] if isinstance(num, str) else [num]): pass\n    if num > top:\n        return 0\n    return num + \"x\"\n";
     let tests = [(
         Path::new("tests/test_subject.py"),
-        "import pytest\nfrom src.subject import clamp\n\n\ndef test_clamp():\n    with pytest.raises(TypeError):\n        clamp(\"a\", 5)\n    assert clamp([], 12, 9) == 0\n",
+        "import pytest\nfrom src.subject import clamp\n\n\ndef test_clamp():\n    with pytest.raises(TypeError):\n        clamp(\"a\", 5)\n    assert clamp(12, 9) == 0\n",
     )];
     let finding = replaced(owner, &tests, 6, "    return num + \"x\"", "    return 1")?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
 
     for header in [
         "    for (\n        num,\n    ) in ([1] if isinstance(num, str) else [num]): pass\n",
+        "    async for (\n        num,\n    ) in ([1] if isinstance(num, str) else [num]): pass\n",
         "    match num:\n        case (\n            num\n        ):\n            pass\n",
     ] {
         let owner = format!(
@@ -90,6 +91,24 @@ fn continuation_line_for_rebinding_reads_exposed() -> Result<(), String> {
         assert_eq!(exposed.class, ExposureClass::Exposed, "{header}{exposed:?}");
     }
 
+    Ok(())
+}
+
+/// Multi-line call arguments must not count as parameter rebinding (#22075 review).
+#[test]
+fn multiline_call_argument_does_not_rebind_parameter() -> Result<(), String> {
+    let owner = "def clamp(num, top):\n    helper(\n        num,\n        top,\n    )\n    if num > top:\n        return 0\n    return num + \"x\"\n";
+    let finding = replaced(
+        owner,
+        &[(
+            Path::new("tests/test_subject.py"),
+            "from src.subject import clamp\n\n\ndef test_clamp():\n    assert clamp(12, 9) == 0\n",
+        )],
+        8,
+        "    return num + \"x\"",
+        "    return 1",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

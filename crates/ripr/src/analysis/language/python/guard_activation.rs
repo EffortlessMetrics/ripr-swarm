@@ -1753,13 +1753,20 @@ pub(super) fn parameter_rebound_before(
             break;
         };
         if let Some(end) = multiline_header_end(&lines, index, scan_end) {
-            if header_line_rebinds(&joined_header_text(&lines, index, end), name) {
+            if header_line_rebinds(&joined_header_text(&lines, index, end), name)
+                || multiline_header_span_rebinds(&lines, index, end, name)
+            {
                 return true;
             }
             index = end + 1;
             continue;
         }
         let trimmed = raw.trim();
+        if inside_multiline_header_continuation(&lines, index, owner_start, scan_end)
+            && multiline_header_target_line(trimmed, name)
+        {
+            return true;
+        }
         if header_line_rebinds(trimmed, name) {
             return true;
         }
@@ -1890,6 +1897,10 @@ fn peel_outer_grouping(mut targets: &str) -> &str {
 }
 
 fn for_target_rebinds(trimmed: &str, name: &str) -> bool {
+    let trimmed = trimmed
+        .strip_prefix("async ")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
     trimmed
         .strip_prefix("for ")
         .and_then(|rest| rest.split(" in ").next())
@@ -1933,7 +1944,10 @@ fn outside_brackets(text: &str, needle: &str) -> bool {
         match bytes[index] {
             b'\'' | b'"' => quote = Some(bytes[index]),
             b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b')' if depth > 0 => depth -= 1,
+            b']' if depth > 0 => depth -= 1,
+            b'}' if depth > 0 => depth -= 1,
+            b')' | b']' | b'}' => {}
             _ => {}
         }
         index += 1;
@@ -1980,10 +1994,27 @@ fn header_line_rebinds(joined: &str, name: &str) -> bool {
         || header_target_rebinds(joined, name)
         || import_binds(joined, name)
         || inline_suite(joined).is_some_and(|suite| import_binds(suite, name))
-        || joined
-            .trim()
-            .strip_suffix(',')
-            .is_some_and(|target| target.trim() == name)
+}
+
+/// Bare `name` or `name,` on a continuation line of a joined `for`/`case` header.
+fn multiline_header_target_line(text: &str, name: &str) -> bool {
+    text == name || text.strip_suffix(',').map(str::trim) == Some(name)
+}
+
+fn multiline_header_span_rebinds(lines: &[&str], start: usize, end: usize, name: &str) -> bool {
+    let first = lines.get(start).map(|line| line.trim()).unwrap_or("");
+    let head = first
+        .strip_prefix("async ")
+        .map(str::trim_start)
+        .unwrap_or(first);
+    if !head.starts_with("for ") && !case_header_opens(head) {
+        return false;
+    }
+    (start + 1..=end).any(|index| {
+        lines
+            .get(index)
+            .is_some_and(|line| multiline_header_target_line(line.trim(), name))
+    })
 }
 
 fn inside_multiline_header_continuation(
@@ -2175,7 +2206,7 @@ fn scan_owner_binding_lines(
                 return header_line_rebinds(
                     &joined_header_text(&line_texts, *index, header_end),
                     name,
-                );
+                ) || multiline_header_span_rebinds(&line_texts, *index, header_end, name);
             }
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
