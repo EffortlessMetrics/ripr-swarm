@@ -3070,7 +3070,7 @@ fn gap_record_from_python_no_repair_card_finding(
     let mut manual_step = if unplaced_operand {
         crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
     } else {
-        "add or strengthen a test by hand"
+        crate::output::gap_vocabulary::ADD_TEST_BY_HAND
     };
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
@@ -3101,6 +3101,7 @@ fn gap_record_from_python_no_repair_card_finding(
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
+    let manual_step = crate::output::gap_vocabulary::python_manual_step(&missing, manual_step);
     let detail = format!(
         "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );

@@ -471,13 +471,41 @@ seam's evidence files plus, for every item, its own file and fix-site file.
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
-and only on Windows is it a separator. A ready Rust item whose own file, or an
+and only on Windows is it a separator.
+
+Python, TypeScript and JavaScript items run the same check on the gap,
+limitation and prepare reads (#20432). The checked files are the item's own
+file, its fix-site file and its related test files, compared as raw bytes with
+what the language adapter read during the refresh, whether or not the workspace
+holds any Rust source. Other inputs to the analysis (for example
+`conftest.py`, helper modules, `package.json` or a runner config) are not
+re-read, and neither is a change that only moves `HEAD` without changing a
+checked file: run `ripr_refresh` after such a change.
+
+An item with a file that no read compares is served, and its gap document says
+`source_currentness: "not_checked"`, never `candidate_current`.
+The files looked at are the item's own file, the existing file its fix site
+names and its related test files, except that the Rust related tests of an item
+in a Rust file are not looked at here. A file has nothing to
+compare with when a committed refresh found it different on disk from the
+`HEAD` content it analyzed (or it changed during that refresh), and for a Rust
+item when the snapshot bound no Rust custody (for example a committed refresh
+with any uncommitted or untracked Rust source or test file, related to the item
+or not; no file of a Rust item is compared then). For a Python, TypeScript or
+JavaScript item the other files are still compared and can still refuse.
+`not_checked` is an MCP read-time value: it only ever replaces
+`candidate_current`, so a gap document carries `candidate_current`,
+`not_checked`, `base_deleted`, `moved_or_renamed` or `unresolved_subject`.
+`ripr_get_top_limitation` and `ripr_prepare_repair` name the first such file in
+`limitations`: commit your edits and run `ripr_refresh`,
+or refresh with `source: "worktree"`, to compare it.
+
+A ready Rust item whose own file, or an
 existing test its fix site names, has no captured digest (an absolute or
 `..` path, or an unavailable capture) is refused with `stale_snapshot`,
 `data.custody: "not_verifiable"` and a recovery that does not promise
-`ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
-no captured digest are not custody-checked; a ready packet says so in
-`limitations`. A committed refresh whose findings and checkout Rust files were not
+`ripr_refresh` will clear it. A proposed new test file with no captured digest
+is not custody-checked; a ready packet says so in `limitations`. A committed refresh whose findings and checkout Rust files were not
 shown to agree (a consumed file edited, staged, deleted or changed during the
 refresh, or any uncommitted or untracked Rust source or test file, including
 one outside the diff) likewise withholds repair cards (`incomplete_inventory`)
@@ -957,9 +985,27 @@ functions inside that module may be added; production code, the module
 declaration, and existing tests stay unchanged. The advertised output schema
 admits both forms while keeping the packet's top level closed. The packet also
 carries the edit-cage `must_not_change` statements, stop conditions, the
-before-evidence identity, an empty `command_routes` list with the typed
-limitation (concrete typed `CommandSpec` routes are published only by the
-durable CLI before phase), the shared non-claims, and the resource links. A
+before-evidence identity, an empty `command_routes` list with
+`command_route_limitation`, the shared non-claims, and the resource links.
+The session transaction never gets a receipt and reads `superseded` after the
+re-check refresh. A durable receipt needs the CLI: a ready packet's
+`next.cli_repair_route` carries the complete before-phase `command`
+(`ripr agent repair --gap-id <canonical_id> --base <base> --root . --phase before`)
+with `run_from`, `gap_id`, `base`, `phase` and a `note` giving the order: run it
+before editing the test, edit, run the `ripr continue` command it prints, then
+read `ripr_get_receipt_status` with that attempt id. `base` is the refresh's
+explicit `base`, or else the default base the analysis resolved. MCP runs
+nothing. The route and `command_route_limitation` are read again on every
+prepare call, replays included; the stored packet on `ripr_get_repair_attempt`
+carries no route. The route is omitted, and `command_route_limitation` says why,
+when the gap id does not resolve to the packet's one repair seam, `HEAD` or the
+base no longer names the analyzed commit, the root is below the Git top-level,
+the changed seam has no test path or no test file to confine the edit to, an
+uncommitted tracked file would make the before phase refuse the start, or
+Cargo's `target/` directory is missing or not Git-ignored. The CLI still
+rechecks the live workspace when it starts and can refuse for reasons the
+server does not read, such as another repair phase holding its lock or an
+unwritable `target/ripr`. A
 ready packet's `next` (`kind: edit_focused_test`) names the route that closes
 the item: `test_goal` carries `missing_discriminator` and
 `suggested_assertion`, the same goal `ripr_get_repair_card` projects as
