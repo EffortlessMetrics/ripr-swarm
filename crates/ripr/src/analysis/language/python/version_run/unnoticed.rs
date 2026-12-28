@@ -22,7 +22,7 @@
 //! it is.
 
 use super::super::PythonOwner;
-use super::super::constant_arithmetic::{RunOwnersAndTests, owner_calls_all_run};
+use super::super::constant_arithmetic::{RunOwnersAndTests, owner_calls_all_read};
 use super::super::module_constants::body_bound_names;
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
@@ -116,10 +116,7 @@ pub(in super::super) fn unnoticed_edit(
         })?;
         Some((seen, asked))
     })?;
-    // The tests run are all that can reach the function.
-    if !owner_calls_all_run(owner, Some(source), candidates, run, &|test| {
-        calls(test, owner)
-    }) {
+    if !no_other_way(owner, source, candidates, run, &tests) {
         return None;
     }
     let mut observed_values = seen;
@@ -134,6 +131,40 @@ pub(in super::super) fn unnoticed_edit(
             asked.results
         ),
         infection: "Related tests reach the changed line, but every check they make holds with the old code and with the new code.".to_string(),
+    })
+}
+
+/// Whether the tests that were run are all that can reach the function. What
+/// they call is known, so the search for another way reads them as empty.
+fn no_other_way(
+    owner: &PythonOwner,
+    source: &str,
+    candidates: &[PythonRelatedCandidate<'_>],
+    (owners, all_tests): RunOwnersAndTests<'_>,
+    ran: &[&PythonTest],
+) -> bool {
+    let mut others = all_tests.to_vec();
+    for (other, test) in others.iter_mut().zip(all_tests) {
+        if ran.iter().any(|ran| std::ptr::eq(*ran, test)) {
+            other.body_text = format!("def {}():\n    pass\n", test.name);
+            other.assertions.clear();
+            other.value_helpers.clear();
+        }
+    }
+    let related: Option<Vec<PythonRelatedCandidate<'_>>> = candidates
+        .iter()
+        .map(|candidate| {
+            let at = all_tests
+                .iter()
+                .position(|test| std::ptr::eq(candidate.test, test))?;
+            Some(PythonRelatedCandidate {
+                test: others.get(at)?,
+                ..*candidate
+            })
+        })
+        .collect();
+    related.is_some_and(|related| {
+        owner_calls_all_read(owner, Some(source), &related, (owners, &others))
     })
 }
 

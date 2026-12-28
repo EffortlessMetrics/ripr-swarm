@@ -370,9 +370,7 @@ pub(super) fn owner_paths_enumerated(
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> bool {
-    paths_enumerated(owner, owner_source, related_candidates, run, None, &|_| {
-        false
-    })
+    paths_enumerated(owner, owner_source, related_candidates, run, None)
 }
 
 /// [`owner_paths_enumerated`] for a caller that reads the calls of every
@@ -393,18 +391,6 @@ pub(super) fn owner_calls_all_read(
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> bool {
-    owner_calls_all_run(owner, owner_source, related_candidates, run, &|_| false)
-}
-
-/// [`owner_calls_all_read`] for a caller that ran the tests `ran` names from
-/// their first statement to their last (#22250): what they call is known.
-pub(super) fn owner_calls_all_run(
-    owner: &PythonOwner,
-    owner_source: Option<&str>,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    run: RunOwnersAndTests<'_>,
-    ran: &dyn Fn(&PythonTest) -> bool,
-) -> bool {
     let Some(reach) = owner_source.and_then(|source| {
         ModuleReach::of(source, &owner.name, |module| {
             // A project's own `parser.py` hides the standard one.
@@ -417,24 +403,18 @@ pub(super) fn owner_calls_all_run(
     }) else {
         return false;
     };
-    paths_enumerated(
-        owner,
-        owner_source,
-        related_candidates,
-        run,
-        Some(&reach),
-        ran,
-    ) && !super::related_tests::unread_test_may_reach_owner(
-        owner,
-        run.0,
-        run.1,
-        |name| reach.reaching.contains(name),
-        |file| {
-            related_candidates
-                .iter()
-                .any(|candidate| candidate.test.file == file)
-        },
-    )
+    paths_enumerated(owner, owner_source, related_candidates, run, Some(&reach))
+        && !super::related_tests::unread_test_may_reach_owner(
+            owner,
+            run.0,
+            run.1,
+            |name| reach.reaching.contains(name),
+            |file| {
+                related_candidates
+                    .iter()
+                    .any(|candidate| candidate.test.file == file)
+            },
+        )
 }
 
 fn paths_enumerated(
@@ -443,7 +423,6 @@ fn paths_enumerated(
     related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
     reach: Option<&ModuleReach>,
-    ran: &dyn Fn(&PythonTest) -> bool,
 ) -> bool {
     // The owner's own module runs code at import: `BIG = months(137)` below
     // `months` computes a value a test may import and assert, an input no
@@ -542,48 +521,44 @@ fn paths_enumerated(
         let callees = owner_module_callees(test, owner);
         imports_closed(test, &callees)
             && test.fixture_defs.is_empty()
+            && test.value_helpers.is_empty()
             && outside_clear(test)
-            && (ran(test)
-                || test.value_helpers.is_empty()
-                    && body_calls_enumerated(
-                        &test.body_text,
-                        &owner.name,
-                        &callees,
-                        method,
-                        AlsoInert {
-                            // One the reader did not record (inside a list or a
-                            // walrus) is an unread path.
-                            callable_raises: if reach.is_some() {
-                                test.assertions
-                                    .iter()
-                                    .filter(|assertion| {
-                                        assertion
-                                            .callable_call
-                                            .as_deref()
-                                            .and_then(|call| call.split_once('('))
-                                            .and_then(|(callee, _)| callee.rsplit('.').next())
-                                            .is_some_and(|callee| callee.trim() == owner.name)
-                                    })
-                                    .count()
-                            } else {
-                                0
-                            },
-                            // `imports_closed` holds each import to its own name.
-                            functions: test
-                                .imports
-                                .iter()
-                                .filter(|import| {
-                                    reach
-                                        .is_some_and(|reach| reach.apart.contains(&import.imported))
-                                        && import_source_module_matches_owner(
-                                            import, owner, &test.file,
-                                        )
-                                })
-                                .map(|import| import.imported.as_str())
-                                .collect(),
-                            reaching: reach.map(|reach| &reach.reaching),
-                        },
-                    ))
+            && body_calls_enumerated(
+                &test.body_text,
+                &owner.name,
+                &callees,
+                method,
+                AlsoInert {
+                    // One the reader did not record (inside a list or a
+                    // walrus) is an unread path.
+                    callable_raises: if reach.is_some() {
+                        test.assertions
+                            .iter()
+                            .filter(|assertion| {
+                                assertion
+                                    .callable_call
+                                    .as_deref()
+                                    .and_then(|call| call.split_once('('))
+                                    .and_then(|(callee, _)| callee.rsplit('.').next())
+                                    .is_some_and(|callee| callee.trim() == owner.name)
+                            })
+                            .count()
+                    } else {
+                        0
+                    },
+                    // `imports_closed` holds each import to its own name.
+                    functions: test
+                        .imports
+                        .iter()
+                        .filter(|import| {
+                            reach.is_some_and(|reach| reach.apart.contains(&import.imported))
+                                && import_source_module_matches_owner(import, owner, &test.file)
+                        })
+                        .map(|import| import.imported.as_str())
+                        .collect(),
+                    reaching: reach.map(|reach| &reach.reaching),
+                },
+            )
     };
     let related_plain = related_candidates.iter().all(|candidate| {
         matches!(
