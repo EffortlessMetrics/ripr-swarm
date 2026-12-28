@@ -2586,7 +2586,16 @@ block or a `raises` check is read only when nothing above the condition can
 raise: a docstring, a readable length condition, a constant or an empty
 display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
-truth test, so nothing the owner does can change the length first. The name in a string or a
+truth test, so nothing the owner does can change the length first. One statement
+of the owner body may fill in a missing value (#22304): `if p is None: p = []`,
+with a list or tuple of constants, a string, `list()` or `tuple()`, or, when
+the value is empty, `if not p: p = []` or `p = p or []`. A list the call passes
+keeps its length there, and the statement cannot raise. `None` gets the length
+of the value filled in, unless a statement above names the parameter, where
+`None` may raise. A `None` that raises is no call that stays out when a step
+between the statement and the condition reads the value and may raise
+(`p[0]`). A call that gets the value filled in tells nothing where an inserted
+strict arm returns that same value and the old code returned the parameter. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
 `async def` owner is not read. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its
@@ -2609,7 +2618,7 @@ that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. When a step above the condition may raise, such
 a test does not count if the code below the condition and outside its body plainly
 cannot raise (it only returns, assigns or names literals and names, or tests a
-length). A call there whose length is not read counts
+length). A call there whose length is not read, other than `None`, counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering

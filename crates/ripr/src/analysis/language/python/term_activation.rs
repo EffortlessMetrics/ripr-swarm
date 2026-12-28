@@ -112,6 +112,20 @@ pub(super) struct PythonTermFacts {
     /// and facts read from an older cache carry none.
     #[serde(default)]
     first_mention_lines: Vec<(String, usize)>,
+    /// The bare name this function hands its own parameters to: it is
+    /// undecorated, synchronous and nothing but `return name(p1, .., pn)`
+    /// with every parameter in order (#21491).
+    #[serde(default)]
+    forwards_to: Option<ForwardedCall>,
+}
+
+/// The one call a pure forwarder makes (#21491).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ForwardedCall {
+    pub(super) callee: String,
+    /// How many leading parameters are passed by position. The rest are passed
+    /// by keyword under their own names (`size=size`).
+    pub(super) positional: usize,
 }
 
 impl PythonTermFacts {
@@ -123,6 +137,15 @@ impl PythonTermFacts {
             .iter()
             .find(|(parameter, _)| parameter == name)
             .map(|(_, line)| *line)
+    }
+
+    pub(super) fn forwards_to(&self) -> Option<&ForwardedCall> {
+        self.forwards_to.as_ref()
+    }
+
+    pub(super) fn with_forwards_to(mut self, call: Option<ForwardedCall>) -> Self {
+        self.forwards_to = call;
+        self
     }
 
     pub(super) fn returns_no_value(&self) -> bool {
@@ -286,7 +309,73 @@ pub(super) fn term_facts(
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
+        forwards_to: None,
     }
+}
+
+/// The call of a body that is one `return name(p1, .., pn)`, a docstring
+/// aside, where `p1 .. pn` are all of `args`, plain and without defaults, in
+/// order. A parameter may be passed under its own name (`size=size`), and the
+/// result may be held in a local first (`out = name(size)`, `return out`).
+pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<ForwardedCall> {
+    let plain = args.posonlyargs.is_empty()
+        && args.kwonlyargs.is_empty()
+        && args.vararg.is_none()
+        && args.kwarg.is_none()
+        && args.args.iter().all(|arg| arg.default.is_none());
+    let body = match body {
+        [Stmt::Expr(docstring), rest @ ..]
+            if matches!(
+                docstring.value.as_ref(),
+                Expr::Constant(constant) if matches!(constant.value, ast::Constant::Str(_))
+            ) =>
+        {
+            rest
+        }
+        body => body,
+    };
+    let (held, returned) = match body {
+        [Stmt::Return(returned)] => (None, returned),
+        [Stmt::Assign(held), Stmt::Return(returned)] => (Some(held), returned),
+        _ => return None,
+    };
+    let returned = returned.value.as_deref()?;
+    let value = match held {
+        None => returned,
+        Some(held) => match (held.targets.as_slice(), returned) {
+            ([Expr::Name(target)], Expr::Name(returned)) if target.id == returned.id => {
+                held.value.as_ref()
+            }
+            _ => return None,
+        },
+    };
+    let Expr::Call(call) = value else {
+        return None;
+    };
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return None;
+    };
+    let own = |value: &Expr, parameter: &ast::ArgWithDefault| matches!(value, Expr::Name(name) if name.id == parameter.def.arg);
+    let (positional, named) = args.args.split_at_checked(call.args.len())?;
+    let handed_on = call
+        .args
+        .iter()
+        .zip(positional)
+        .all(|(argument, parameter)| own(argument, parameter))
+        && call.keywords.len() == named.len()
+        && named.iter().all(|parameter| {
+            call.keywords.iter().any(|keyword| {
+                keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
+            })
+        });
+    let own_name = args.args.iter().any(|arg| arg.def.arg == callee.id)
+        || held.is_some_and(|held| {
+            matches!(held.targets.as_slice(), [Expr::Name(target)] if target.id == callee.id)
+        });
+    (plain && handed_on && !own_name).then(|| ForwardedCall {
+        callee: callee.id.to_string(),
+        positional: positional.len(),
+    })
 }
 
 /// Whether `text` holds `token` as code, not in a string, docstring or
