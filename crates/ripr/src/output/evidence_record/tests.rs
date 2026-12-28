@@ -946,6 +946,34 @@ fn canonical_item_names_the_repair_start_only_past_the_repair_packet_flip() -> R
     Ok(())
 }
 
+/// #22168: a seam id check refuses carries no `canonical_item.repair_command`.
+#[test]
+fn check_refused_start_withholds_canonical_repair_command() -> Result<(), String> {
+    let mut entry = sample_classified(StageState::Yes, SeamGripClass::WeaklyGripped);
+    entry.evidence.reach = stage(StageState::No, "no test path");
+    let Some(start) = evidence_record_for(&entry, None)
+        .canonical_item
+        .repair_command
+        .clone()
+    else {
+        return Err("fixture must carry a repair start before the veto".to_string());
+    };
+    let mut refused = std::collections::BTreeSet::new();
+    refused.insert(entry.seam.id().as_str().to_string());
+    let gate = crate::output::evidence_record::RepairStartVeto::new(None, Some(&refused));
+    let record = evidence_record_for(&entry, None).with_repair_start_gate(&entry, gate);
+    if record.canonical_item.repair_command.is_some() {
+        return Err(format!("veto must withhold the start (had {start})"));
+    }
+    if record.canonical_item.gap_state != "actionable" {
+        return Err(format!(
+            "gap_state must stay actionable, got {}",
+            record.canonical_item.gap_state
+        ));
+    }
+    Ok(())
+}
+
 /// A seam whose related test lives in an inline `#[cfg(test)]` module of
 /// the source file passes the repair-packet flip, but `agent repair`
 /// refuses a non-test-surface edit target before it builds a cage. The

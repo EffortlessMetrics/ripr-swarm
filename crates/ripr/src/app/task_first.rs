@@ -2973,6 +2973,90 @@ pub(crate) fn seams_check_refuses_to_start(
         .collect()
 }
 
+/// Every classified seam that shares a source line with one of `entries`, so a
+/// check finding that names neither seam on a split line can still be judged
+/// (#22136, #22168).
+pub(crate) fn classified_seams_beside<'a>(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    entries: impl Iterator<Item = &'a crate::analysis::ClassifiedSeam>,
+) -> Result<Vec<crate::analysis::ClassifiedSeam>, String> {
+    let lines = |seam: &crate::analysis::seams::RepoSeam| {
+        seam.span()
+            .map_or((seam.display_line(), seam.display_line()), |span| {
+                (span.start_line, span.end_line)
+            })
+    };
+    let mut spots = std::collections::BTreeMap::<std::path::PathBuf, Vec<(usize, usize)>>::new();
+    for entry in entries {
+        let file = entry.seam.file();
+        spots
+            .entry(file.strip_prefix(root).unwrap_or(file).to_path_buf())
+            .or_default()
+            .push(lines(&entry.seam));
+    }
+    let files = spots.keys().cloned().collect::<Vec<_>>();
+    let report = crate::analysis::classify_seams_in_files_at_with_config(
+        root,
+        config,
+        &files,
+        &files,
+        &|seam| {
+            let (start, end) = lines(seam);
+            let file = seam.file();
+            spots
+                .get(file.strip_prefix(root).unwrap_or(file))
+                .is_some_and(|spots| spots.iter().any(|(from, to)| start <= *to && *from <= end))
+        },
+    )?;
+    Ok(report.classified)
+}
+
+/// Seam ids whose repair start `ripr check` would refuse for having no test
+/// path, using the same comparison the start makes (#22168).
+pub(crate) fn refused_repair_starts_for_inventory(
+    root: &Path,
+    classified: &[crate::analysis::ClassifiedSeam],
+    limit_info: Option<&crate::analysis::SeamLimitInfo>,
+    config: &crate::config::RiprConfig,
+) -> std::collections::BTreeSet<String> {
+    use crate::output::pilot::offers_unreached_start;
+
+    if !classified.iter().any(offers_unreached_start) {
+        return std::collections::BTreeSet::new();
+    }
+    let Some(output) = super::gap_bound_repair::default_check_output(root, None, config).ok()
+    else {
+        return std::collections::BTreeSet::new();
+    };
+    let findings = &output.findings;
+    let refused =
+        seams_check_refuses_to_start(classified, offers_unreached_start, findings, classified);
+    if refused.is_empty() || !limit_info.is_some_and(|info| info.is_truncated()) {
+        return refused;
+    }
+    match classified_seams_beside(
+        root,
+        config,
+        classified
+            .iter()
+            .filter(|entry| refused.contains(entry.seam.id().as_str())),
+    ) {
+        Ok(beside) => seams_check_refuses_to_start(
+            classified,
+            |entry| refused.contains(entry.seam.id().as_str()),
+            findings,
+            &beside,
+        ),
+        Err(_) => {
+            eprintln!(
+                "ripr check: could not read every gap beside a changed one, so a printed repair command may still refuse"
+            );
+            std::collections::BTreeSet::new()
+        }
+    }
+}
+
 /// An exact seam start still needs the same no-path veto as the editor and
 /// MCP when the current change binds an unreached finding to it.
 pub(crate) fn changed_seam_no_path_start_refusal(

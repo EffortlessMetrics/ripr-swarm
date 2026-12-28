@@ -360,6 +360,119 @@ fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() 
     Ok(())
 }
 
+fn canonical_repair_command_at_line(
+    document: &serde_json::Value,
+    list: &str,
+    line: u64,
+) -> Result<Option<String>, String> {
+    let items = document[list]
+        .as_array()
+        .ok_or_else(|| format!("{list} must be an array"))?;
+    for item in items {
+        if item["line"].as_u64() == Some(line) {
+            return Ok(item["evidence_record"]["canonical_item"]["repair_command"]
+                .as_str()
+                .map(str::to_string));
+        }
+    }
+    Ok(None)
+}
+
+/// #22168: `ripr check` packet JSON withholds `repair_command` when the start
+/// refuses a changed, called, untested function; keeps it for uncalled seams
+/// and when a seam cap splits comparisons on one line.
+#[test]
+fn check_packet_formats_withhold_refused_repair_starts() -> Result<(), String> {
+    let discount = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\n"
+        )
+    };
+    let fee = |op: &str| {
+        format!("pub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n")
+    };
+    let caller = "\npub fn total(w: u32) -> u32 {\n    fee(w)\n}\n";
+    let test = "use ar::discount;\n\n#[test]\nfn big() {\n    assert!(discount(200) > 1);\n}\n";
+    let read_check_json = |repo: &Repo, format: &str| -> Result<serde_json::Value, String> {
+        let output = repo.ripr_output(
+            &["check", "--root", ".", "--format", format, "--quiet"],
+            &[],
+        )?;
+        if !output.status.success() {
+            return Err(format!(
+                "check --format {format} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str(stdout.trim()).map_err(|e| format!("{e} in {stdout}"))
+    };
+
+    let repo = Repo::create(
+        &format!("{}{}{caller}", discount(">"), fee(">")),
+        &format!("{}{}{caller}", discount(">"), fee(">=")),
+        test,
+    )?;
+    for format in ["repo-exposure-json", "agent-seam-packets-json"] {
+        let list = if format == "repo-exposure-json" {
+            "seams"
+        } else {
+            "packets"
+        };
+        let json = read_check_json(&repo, format)?;
+        let command = canonical_repair_command_at_line(&json, list, 6)?;
+        if command.is_some() {
+            return Err(format!(
+                "{format} must withhold repair_command for refused fee: {json:#}"
+            ));
+        }
+    }
+
+    let repo = Repo::create(
+        &format!("{}{}", discount(">"), fee(">")),
+        &format!("{}{}", discount(">"), fee(">=")),
+        test,
+    )?;
+    let json = read_check_json(&repo, "repo-exposure-json")?;
+    if canonical_repair_command_at_line(&json, "seams", 2)?.is_none() {
+        return Err("uncalled fee must keep repair_command on discount".to_string());
+    }
+
+    let twins = |op: &str| {
+        format!(
+            "pub fn fee(w: u32, z: u32) -> u32 {{\n    if w {op} 50 && z > 9 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w, w)\n}}\n"
+        )
+    };
+    let limit = [("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1")];
+    let repo = Repo::create_uncommitted(&twins(">"), &twins(">="), "#[test]\nfn other() {}\n")?;
+    let output = repo.ripr_output(
+        &[
+            "check",
+            "--root",
+            ".",
+            "--format",
+            "repo-exposure-json",
+            "--quiet",
+        ],
+        &limit,
+    )?;
+    if !output.status.success() {
+        return Err(format!(
+            "check failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.trim()).map_err(|e| format!("{e} in {stdout}"))?;
+    if canonical_repair_command_at_line(&json, "seams", 2)?.is_none() {
+        return Err(
+            "two comparisons on one line must keep repair_command under a seam cap".to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// #22136: the start takes no base, so with `pilot --base` the answer still
 /// comes from the comparison the start makes. A narrower base must not bring
 /// the refused command back, and a wider one must not withhold a working start.
