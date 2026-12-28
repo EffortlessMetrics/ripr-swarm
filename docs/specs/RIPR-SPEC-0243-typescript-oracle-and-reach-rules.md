@@ -2499,7 +2499,9 @@ The file must also read the member only to call it, to check it with `expect` or
 to read a member of it, since `vi.mocked(cart.apply)` may give the spy a value,
 and must not read the spied object by a key that is not written out
 (`cart[name]`) or give any member read that way a value
-(`proto[name].mockReturnValue(..)`).
+(`proto[name].mockReturnValue(..)`). A spy or stub whose member is not a plain
+string (`vi.spyOn(cart, name)`, `sinon.stub(cart)`) may be on any name, so it
+withholds unless it calls through or is on another object.
 
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
