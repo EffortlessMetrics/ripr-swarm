@@ -35,11 +35,14 @@ mod discarded_owner_value;
 mod display_text_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
-pub(in crate::analysis) use disjunction_boundary::seam_boundary_no_call_decides;
+pub(in crate::analysis) use disjunction_boundary::{
+    refine_changed_guard, seam_boundary_no_call_decides,
+};
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
 mod field_reach;
+mod field_read_tail;
 mod flow;
 pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 #[cfg(test)]
@@ -101,8 +104,11 @@ mod related_tests;
 mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
+mod shared_owner_value;
 mod tolerance_macro;
+pub(in crate::analysis) use activation::MovedConstant;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
+pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
 mod scanner_transfer;
 mod slice_boundary;
 mod slice_counter_boundary;
@@ -114,10 +120,14 @@ mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
 mod unpolled_future;
+mod untouched_comparison;
+pub(in crate::analysis) use untouched_comparison::ChangedWrite;
 mod value_transfer;
 mod variant_field_pattern;
+mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
@@ -189,7 +199,8 @@ pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
-    returned_array_construction_plain, workspace_has_visible_non_plain_drop,
+    returned_array_construction_plain, workspace_has_uncapitalised_non_plain_drop,
+    workspace_has_visible_non_plain_drop,
 };
 pub(in crate::analysis) use facade_reach::{
     FacadeReachWitness, RUST_FACADE_REACH_MESSAGE, facade_reach_limitation_detail_lines,
@@ -198,6 +209,7 @@ pub(in crate::analysis) use facade_reach::{
 pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
+pub(in crate::analysis) use field_read_tail::{FieldReadTail, added_field_read_tail};
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
@@ -218,6 +230,7 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+pub(in crate::analysis) use helper_transfer::ChangedRustFiles;
 pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
@@ -227,9 +240,9 @@ pub(in crate::analysis) use helper_transfer::{
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
-    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_noting_private_rule,
-    resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
-    selected_inherent_calls, single_tuple_field_type,
+    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_for,
+    resolve_chain_noting_private_rule, resolve_chain_without_private_rule, returned_ledger,
+    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
@@ -301,18 +314,20 @@ pub(in crate::analysis) use propagation_witness::{
 pub(in crate::analysis) use propagation_witness::{
     changes_constant_owner_tail, changes_sibling_direct_return_tail_probe,
     constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
-    fallible_literal_witness, format_tail_witness, names_function_twice, result_map_witness,
+    fallible_literal_witness, field_read_tail_witness, format_tail_witness, names_function_twice,
+    result_map_witness,
 };
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
+pub(in crate::analysis) use reach::unchained_language_dispatch_caller;
 pub(in crate::analysis) use reach::{
-    UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
+    ProximityMacros, UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
     invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
     names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
-    owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
-    reach_evidence_with_diff, relation_establishes_reach,
+    owner_tested_through_production_caller, owner_unreferenced_in_workspace,
+    reach_evidence_reading_macros, relation_establishes_reach, skipped_source_names_any,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,
@@ -353,6 +368,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
+pub(in crate::analysis) use reveal::{LineReach, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,
@@ -368,6 +384,7 @@ pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
+pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_written_field};
 // RIPR-SPEC-0106: re-export the variant parsers so test_grip_evidence.rs can
 // apply variant-binding without reaching into the private `text` submodule.
 pub(in crate::analysis) use text::{
@@ -392,6 +409,8 @@ pub(in crate::analysis) use arm_selection::test_shadows_owner;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
+
+pub(in crate::analysis) use related_tests::assertion_misses_parse_result;
 
 pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
 pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;

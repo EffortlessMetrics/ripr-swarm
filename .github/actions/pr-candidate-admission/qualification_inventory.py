@@ -51,6 +51,11 @@ def target(words):
     return found
 
 
+def packet_selection(command):
+    # Lock/network flags do not change which tests the command selects.
+    return [w for w in command.split() if w not in ("--locked", "--offline")]
+
+
 def partition(raw):
     text = raw.decode()
     entries = tomllib.loads(text)["allow"]
@@ -65,12 +70,19 @@ def partition(raw):
                 words = command.split()
                 if words[:2] != ["cargo", "test"]:
                     continue
-                prepared = target(words) if host in ("all", "unix", "linux") else None
+                product = target(words)
+                require(product != ("test", "portable_consumer_packet"), "obsolete standalone packet target")
+                prepared = product and host in ("all", "unix", "linux")
                 if prepared:
-                    targets.add(prepared)
+                    targets.add(product)
                 rows["ripr" if prepared else "gate"].append((n, command, host))
-    for part in rows.values():
+    for side, part in rows.items():
         require(part and len(set(part)) == len(part), "empty or duplicate declarations")
+        packet, expected_host, _ = PACKET[side]
+        selection = packet_selection(packet)
+        require([(s, c, h) for s, group in rows.items() for _, c, h in group
+                 if packet_selection(c) == selection]
+                == [(side, packet, expected_host)], "missing or duplicate packet selector")
     return rows, targets
 
 
@@ -79,9 +91,9 @@ PACKET = {
     "gate": ("cargo test -p xtask --bin xtask --locked --offline portable_consumer", "all",
              {"portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client",
               "portable_consumer::tests::packet_digest_matches_the_producer_formula"}),
-    "ripr": ("cargo test -p ripr --locked --offline --test portable_consumer_packet", "unix",
-             {"native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-              "native_packet_pilot_consumes_the_summary_artifact"}),
+    "ripr": ("cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::", "unix",
+             {"portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+              "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact"}),
 }
 
 
@@ -177,7 +189,6 @@ def verify(ledger, directory, env):
         toolchains.add((doc["cargo"], doc["rustc"]))
         observed = {}
         packet, packet_host, subjects = PACKET[side]
-        require(sum(c == packet for _, c, _ in declared) == 1, "missing or duplicate packet selector")
         for row, (line, command, host) in zip(doc["rows"], declared, strict=True):
             require(type(row["line"]) is int and (row["line"], row["command"], row["declared_host"])
                     == (line, command, host), "wrong policy selector")

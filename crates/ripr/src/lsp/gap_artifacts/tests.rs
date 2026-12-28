@@ -925,7 +925,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
     let artifact = actionable_gaps_report();
     let validated = validate_gap_artifact(&artifact, &context(&[LanguageId::Rust]))
         .map_err(|error| format!("producer specs were rejected: {error:?}"))?;
-    let projected = command_specs_for_projection(&validated)
+    let projected = command_specs_for_projection(Path::new("/workspace"), &validated)
         .ok_or_else(|| "producer specs were omitted".to_string())?;
     if projected["verify"]["command_id"] != "ripr:agent:verify"
         || projected["receipt"]["command_id"] != "ripr:agent:receipt"
@@ -952,7 +952,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .receipt_command_specs_mut()
         .ok_or_else(|| "validated artifact omitted receipt command specs".to_string())?
         .push(receipt_spec);
-    let projected_multiple = command_specs_for_projection(&multiple)
+    let projected_multiple = command_specs_for_projection(Path::new("/workspace"), &multiple)
         .ok_or_else(|| "multiple producer specs were omitted".to_string())?;
     if !projected_multiple["verify"].is_array() || !projected_multiple["receipt"].is_array() {
         return Err(format!(
@@ -969,7 +969,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .receipt_command_specs_mut()
         .ok_or_else(|| "validated artifact omitted receipt command specs".to_string())?
         .clear();
-    if command_specs_for_projection(&empty).is_some() {
+    if command_specs_for_projection(Path::new("/workspace"), &empty).is_some() {
         return Err("empty producer specs were projected".to_string());
     }
 
@@ -981,7 +981,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .ok_or_else(|| "validated artifact omitted verify command spec".to_string())?
         .program
         .clear();
-    if command_specs_for_projection(&invalid).is_some() {
+    if command_specs_for_projection(Path::new("/workspace"), &invalid).is_some() {
         return Err("invalid producer spec was projected".to_string());
     }
 
@@ -992,8 +992,53 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .first_mut()
         .ok_or_else(|| "validated artifact omitted receipt command spec".to_string())?
         .role = crate::domain::CommandRole::Verify;
-    if command_specs_for_projection(&mismatched).is_some() {
+    if command_specs_for_projection(Path::new("/workspace"), &mismatched).is_some() {
         return Err("role-mismatched producer spec was projected".to_string());
+    }
+    Ok(())
+}
+
+/// #4001: a typed route offered by the editor shows the selected workspace
+/// root and keeps its portable argv. A display the editor cannot bind drops
+/// the typed routes instead of showing one of them.
+#[test]
+fn projected_command_specs_bind_their_display_and_keep_the_route() -> Result<(), String> {
+    let validated = validate_gap_artifact(&actionable_gaps_report(), &context(&[LanguageId::Rust]))
+        .map_err(|error| format!("producer specs were rejected: {error:?}"))?;
+    let root = Path::new("/work space");
+    let projected = command_specs_for_projection(root, &validated)
+        .ok_or_else(|| "producer specs were omitted".to_string())?;
+    let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+        &root.to_string_lossy(),
+    ));
+    for (role, recorded) in [
+        ("verify", validated.verify_command_specs()),
+        ("receipt", validated.receipt_command_specs()),
+    ] {
+        let spec: CommandSpec = serde_json::from_value(projected[role].clone())
+            .map_err(|error| format!("projected {role} spec does not parse: {error}"))?;
+        assert_eq!(
+            spec.display,
+            format!("ripr agent {role} --root {bound} --json")
+        );
+        assert!(spec.same_route(&recorded[0]), "{spec:?}");
+    }
+
+    for refused in [
+        "ripr agent receipt --root /elsewhere --json",
+        "ripr agent receipt --root . --json; echo injected",
+    ] {
+        let mut unbindable = validated.clone();
+        unbindable
+            .receipt_command_specs_mut()
+            .and_then(|specs| specs.first_mut())
+            .ok_or_else(|| "validated artifact omitted receipt command spec".to_string())?
+            .display = refused.to_string();
+        assert_eq!(
+            command_specs_for_projection(root, &unbindable),
+            None,
+            "{refused}"
+        );
     }
     Ok(())
 }
@@ -2104,6 +2149,7 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         "npx --no-install ava tests/math.test.ts",
         "pnpm exec jest tests/token.test.ts",
         "pnpm exec vitest run src/util.test.ts",
+        "pnpm exec vp test run src/util.test.ts",
         "yarn jest tests/math.test.ts",
         "yarn ava tests/math.test.ts",
         "npx --no-install mocha test/age.spec.js",
@@ -2118,6 +2164,7 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         "npx --no-install jest --coverage=false tests/discount.test.ts",
         "pnpm exec jest --coverage=false tests/token.test.ts",
         "yarn jest --coverage=false 'tests/my file.test.ts'",
+        "npx --no-install jest --coverage=false --runTestsByPath 'pages/[id]/x.test.ts'",
     ] {
         assert!(command_payload_is_safe(&workspace, command), "{command}");
     }
@@ -2142,9 +2189,12 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         // Runner options can load a config, plugin or module beyond the
         // one test the packet names.
         "npx --no-install jest --config other.config.js tests/a.test.ts",
-        // Only the one coverage-off option, only for Jest, only first.
+        // Only the producer's two options, only for Jest, only first.
         "npx --no-install jest --coverage=false --config other.config.js tests/a.test.ts",
         "npx --no-install jest tests/a.test.ts --coverage=false",
+        "npx --no-install jest --coverage=false --runTestsByPath --config other.config.js tests/a.test.ts",
+        "npx --no-install jest --coverage=false --runTestsByPath ../a.test.ts",
+        "npx --no-install vitest run --runTestsByPath tests/a.test.ts",
         "npx --no-install jest --coverage=true tests/a.test.ts",
         "npx --no-install vitest run --coverage=false tests/a.test.ts",
         "node --test --import ./setup.mjs tests/math.test.ts",
@@ -2260,6 +2310,66 @@ fn unstamped_rust_gap_ledger() -> Value {
     record["repair_route"]["target_file"] = json!("tests/pricing.rs");
     record["repair_route"]["related_test"] = json!("tests/pricing.rs::t");
     ledger
+}
+
+/// #20523: an already-observed gap can precede the gap the report offers to
+/// repair, and it carries a verify command of its own. The first identity,
+/// repair kind, file and commands still describe the offered gap.
+#[test]
+fn an_observed_gap_listed_first_does_not_lend_its_identity_to_the_offered_commands()
+-> Result<(), String> {
+    let mut ledger = unstamped_rust_gap_ledger();
+    let mut observed = no_action_gap_record();
+    observed["verification_commands"] = json!(["cargo test observed"]);
+    observed["anchor"] = json!({"file": "src/observed.rs", "line": 1});
+    ledger["records"]
+        .as_array_mut()
+        .ok_or("expected records")?
+        .insert(0, observed);
+    let mut report = unstamped_actionable_gaps_report();
+    let packets = report["packets"].as_array_mut().ok_or("expected packets")?;
+    let offered_gap = packets[0]["canonical_gap_id"].clone();
+    let offered_verify = packets[0]["verify_command"].clone();
+    packets[0]["receipt_command_or_path"] = json!("ripr agent receipt --root . --json");
+    packets.insert(
+        0,
+        json!({
+            "canonical_gap_id": "gap:rust:observed",
+            "gap_state": "already_observed",
+            "language": "rust",
+            "language_status": "stable",
+            "verify_command": "cargo test observed",
+        }),
+    );
+
+    for (artifact, gap, verify) in [
+        (
+            ledger,
+            json!("gap:rust:pricing"),
+            json!("ripr agent verify --root . --json"),
+        ),
+        (report, offered_gap, offered_verify),
+    ] {
+        let validated = validate_gap_artifact(&stamped(artifact), &context(&[LanguageId::Rust]))
+            .map_err(|err| format!("{err:?}"))?;
+        let ids = validated
+            .identities()
+            .iter()
+            .map(|identity| json!(identity.canonical_gap_id))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [gap, json!("gap:rust:observed")]);
+        assert_eq!(json!(validated.verify_commands().first()), verify);
+        assert_eq!(
+            validated.receipt_commands(),
+            ["ripr agent receipt --root . --json"]
+        );
+        assert!(validated.repair_kind().is_some());
+        assert_ne!(
+            validated.related_paths().first().map(String::as_str),
+            Some("src/observed.rs")
+        );
+    }
+    Ok(())
 }
 
 /// #4544: every file an actionable packet names is part of its subject,

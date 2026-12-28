@@ -236,6 +236,10 @@ fn review_comments_currentness_problem(
     }
     match string_path(report, &["status"]) {
         Some(status) if status == "advisory" => {}
+        // The analysis finished; it only met changed files in a language it
+        // does not read. Its cards stand, and a report without a repair start
+        // is still refused below because `analysis_complete` is false.
+        Some(status) if status == "incomplete" && digest::unread_files_note(report).is_some() => {}
         Some(status) => {
             return Some((
                 "blocked_artifact",

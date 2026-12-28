@@ -48,6 +48,16 @@ fn changed_file(path: &str) -> diff::ChangedFile {
     }
 }
 
+#[test]
+fn committed_dirty_disclosure_is_silent_without_dirty_paths() {
+    assert_eq!(super::committed_dirty_disclosure(&[]), None);
+    assert!(
+        super::committed_dirty_disclosure(&["src/a.ts"]).is_some_and(
+            |line| line.ends_with("1 tracked file(s) with uncommitted changes: src/a.ts")
+        )
+    );
+}
+
 /// Draft-mode diff-text options over a temp root, the shape every
 /// `run_pipeline_for_diff_text` behavioral test below uses.
 fn draft_diff_options(root: PathBuf) -> AnalysisOptions {
@@ -8300,4 +8310,21 @@ fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(
         "{disclosed:?}"
     );
     Ok(())
+}
+
+#[test]
+fn git_range_input_is_restored_when_the_run_unwinds() {
+    let current =
+        || GIT_RANGE_INPUT.with(|slot| slot.borrow().as_ref().map(|input| input.base.clone()));
+    let scope = GitRangeScope::AnalyzedRoot;
+    with_git_range_input("outer", "HEAD", scope, None, || {
+        let unwound = std::panic::catch_unwind(|| {
+            with_git_range_input("inner", "HEAD", scope, None, || {
+                std::panic::resume_unwind(Box::new("stop"));
+            })
+        });
+        assert!(unwound.is_err());
+        assert_eq!(current().as_deref(), Some("outer"));
+    });
+    assert_eq!(current(), None);
 }

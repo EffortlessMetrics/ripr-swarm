@@ -736,7 +736,8 @@ fn reject_site_starts(masked: &str) -> Vec<usize> {
 }
 
 /// Whether the name at `at` sits directly in a parameter list: the
-/// enclosing `( ... )` is followed by `=>` or by a function body `{`.
+/// enclosing `( ... )` is followed on the same line by `=>` or by a
+/// function body `{`.
 fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     // A default value (`(resolve, fail = reject) => ...`) hands the
     // reference on, so only a name at the start of a parameter counts.
@@ -768,7 +769,9 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    let after = masked[open + offset + 1..].trim_start();
+                    // Only on the same line: `g(reject)` followed by a
+                    // block statement on the next line is a call.
+                    let after = masked[open + offset + 1..].trim_start_matches([' ', '\t']);
                     return after.starts_with("=>") || after.starts_with('{');
                 }
             }

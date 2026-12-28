@@ -923,9 +923,9 @@ impl StaticLimitKind {
                  limitation, not a reach, receipt, or coverage claim."
             }
             StaticLimitKind::WrapperErrorBindingUnresolved => {
-                "The changed line converts a callee's error through a boxed wrapper \
-                 (`map_err(Into::into)`), so whether the wrapper faithfully carries the \
-                 callee's error variant is not statically established; ripr cannot credit \
+                "The changed line converts a callee's error into another error (for example \
+                 `map_err(Into::into)` or a `map_err` closure), so which error variant the \
+                 converted error carries is not statically established; ripr cannot credit \
                  a downcast witness to this conversion."
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
@@ -987,8 +987,8 @@ impl StaticLimitKind {
                  this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustImplicitCallUnresolved => {
-                "A Rust test names the type of the changed trait-impl method and may run that \
-                 method through an operator, scope exit, loop, index or a method call on a \
+                "A Rust test names the type of the changed trait-impl method, or gets a value of \
+                 that type from a function, and may run that method through an operator, scope exit, loop, index or a method call on a \
                  receiver whose type ripr does not infer (`dyn Trait`, a second impl of the \
                  trait), but ripr does not follow that call to the changed method. ripr does \
                  not claim a gap; this is a named limitation, not a coverage claim."
