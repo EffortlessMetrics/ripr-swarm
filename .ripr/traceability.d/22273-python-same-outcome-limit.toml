@@ -16,5 +16,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_separating_input_stays_exposed",
   "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape5_module_constant_separating_call_stays_exposed",
   "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::separating_raise_from_return_stays_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::patched_module_constant_does_not_falsely_downgrade",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::mixed_direct_and_forwarder_separating_stays_exposed",
   "crates/ripr/src/analysis/language/python/version_run/tests.rs::raised_outcomes_include_literal_messages",
 ]

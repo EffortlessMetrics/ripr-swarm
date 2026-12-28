@@ -176,6 +176,49 @@ fn shape4_separating_boundary_stays_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn patched_module_constant_does_not_falsely_downgrade() -> Result<(), String> {
+    let tests = concat!(
+        "import src.m as m\nm.LIM = 3\n\nfrom src.m import f\n\n\ndef test_f():\n",
+        "    assert f(9) == 9\n",
+    );
+    assert_eq!(
+        finding_function(CAP_LIM, "ttl < LIM", "ttl <= 9", &tests)?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_direct_and_forwarder_separating_stays_exposed() -> Result<(), String> {
+    let core = "def f(ttl):\n    if ttl <= 0:\n        raise ValueError(\"bad\")\n    return ttl\n";
+    let app = "from src.m import f\n\n\ndef run(ttl):\n    return f(ttl)\n";
+    let test = concat!(
+        "from src.m import f\nfrom app import run\nimport pytest\n\n\n",
+        "def test_mixed():\n",
+        "    assert f(5) == 5\n",
+        "    with pytest.raises(ValueError):\n",
+        "        f(-1)\n",
+        "    assert run(0) == 0\n",
+    );
+    let line = 2;
+    let files = [
+        ("src/m.py", core),
+        ("app.py", app),
+        ("tests/test_mixed.py", test),
+    ];
+    let class = super::super::super::call_chain_tests::classify(
+        &files,
+        "src/m.py",
+        line,
+        "    if ttl < 0:",
+        "    if ttl <= 0:",
+    )?
+    .class;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn shape5_module_constant_is_weakly_exposed() -> Result<(), String> {
     let tests = test_of(
         "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nassert f(10) == 10",

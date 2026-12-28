@@ -78,6 +78,7 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    run: super::super::constant_arithmetic::RunOwnersAndTests<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     if sole_line
         && let Some(evidence) = equality_order::evidence(edit, owner, source, candidates, focus)
@@ -89,7 +90,7 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
             sole_line
                 .then(|| {
                     super::super::version_run::same_outcome_evidence(
-                        edit, owner, source, candidates, focus,
+                        edit, owner, source, candidates, focus, run,
                     )
                 })
                 .flatten()

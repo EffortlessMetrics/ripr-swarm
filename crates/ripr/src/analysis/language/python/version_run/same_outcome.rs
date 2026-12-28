@@ -15,15 +15,18 @@ use super::super::boundary::{
 };
 use super::super::related_tests::PythonRelatedCandidate;
 use super::telling_input::{Arguments, telling_input};
-use super::witness::{WitnessSite, literal, with_versions};
+use super::witness::{WitnessSite, literal, may_replace, with_versions};
 use super::{Module, Run};
 use crate::analysis::language::python::OwnerKind;
+use crate::analysis::language::python::PythonTest;
+use crate::analysis::language::python::constant_arithmetic::RunOwnersAndTests;
 use crate::domain::OracleStrength;
+use std::collections::{BTreeSet, HashSet};
 
 #[cfg(test)]
 mod tests;
 
-fn row_arguments(owner: &PythonOwner, row: &CallRow) -> Option<Arguments> {
+fn row_arguments(owner: &PythonOwner, row: &CallRow, init_owner: bool) -> Option<Arguments> {
     let nothing = Module::read("", &[]);
     let positional_count = owner
         .parameters
@@ -33,6 +36,9 @@ fn row_arguments(owner: &PythonOwner, row: &CallRow) -> Option<Arguments> {
     let mut positional = Vec::new();
     let mut keywords = Vec::new();
     for (index, parameter) in owner.parameters.iter().enumerate() {
+        if init_owner && parameter.name == "self" {
+            continue;
+        }
         let binding = row.bindings.get(&parameter.name)?;
         let value = literal(binding.value.trim(), &nothing)?;
         if index < positional_count {
@@ -99,6 +105,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    run: RunOwnersAndTests<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     let (line, new_line, old_line) = edit;
     let init_owner = owner.owner_kind == Some(OwnerKind::Method)
@@ -123,6 +130,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         return None;
     }
     let constants = unrebound_constants(owner, candidates);
+    let trusted_constants: HashSet<&str> = constants.iter().map(|c| c.name.as_str()).collect();
     let (rows, gaps, callable) = strong_call_rows(
         owner,
         source,
@@ -139,20 +147,44 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         line,
         old_line_text: old_line,
     };
+    let (owners, all_tests) = run;
+    let tests: Vec<&PythonTest> = all_tests
+        .iter()
+        .filter(|test| {
+            candidates
+                .iter()
+                .any(|candidate| candidate.test.file == test.file)
+        })
+        .collect();
     let (discriminator, results_text) = with_versions(owner, site, |old_module, new_module| {
+        let mut read = BTreeSet::new();
         for row in &rows {
-            let (positional, keywords) = row_arguments(owner, row)?;
+            let (positional, keywords) = row_arguments(owner, row, init_owner)?;
             let mut old_run = Run::new(old_module);
             let mut new_run = Run::new(new_module);
             let before = old_run.outcome_call(&callable, positional.clone(), keywords.clone())?;
             let after = new_run.outcome_call(&callable, positional, keywords)?;
+            read.extend(old_run.read);
+            read.extend(new_run.read);
             if !before.same_observable(&after) {
                 return None;
             }
         }
+        let module = owners
+            .iter()
+            .find(|module| module.is_module_owner() && module.file == owner.file)?;
+        let replaced = |name: &String| {
+            owner.module_constants.iter().any(|constant| {
+                constant.name == *name && !trusted_constants.contains(name.as_str())
+            }) || module.foreign_writes.may_rebind(name, &owner.file)
+                || tests.iter().any(|test| may_replace(test, name))
+        };
+        if read.iter().any(replaced) {
+            return None;
+        }
         let arguments: Vec<Arguments> = rows
             .iter()
-            .filter_map(|row| row_arguments(owner, row))
+            .filter_map(|row| row_arguments(owner, row, init_owner))
             .collect();
         let telling = telling_input(
             owner,

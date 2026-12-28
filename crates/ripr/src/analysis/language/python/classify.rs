@@ -2069,23 +2069,29 @@ fn classify_change_for_owner_inner<'a>(
             {
                 return Some(read);
             }
-            if let (Some(old), Some(source)) = (old_line_text, owner_source)
-                && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
+            let paths_ok = super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            );
+            let comparison_gap = match (old_line_text, owner_source) {
+                (Some(old), Some(source)) => super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
                     no_behavior.sole_line_replacement,
                     (owner, owners),
                     source,
                     &related_candidates,
                     &focus,
-                )
-                && (super::constant_arithmetic::owner_paths_enumerated(
-                    owner,
-                    owner_source,
-                    &related_candidates,
                     (owners, all_tests),
-                ) || matches!(gap.activation, super::boundary::BoundaryActivation::Missing))
+                ),
+                _ => None,
+            };
+            if let Some(gap) = &comparison_gap
+                && paths_ok
+                && gap.activation != BoundaryActivation::Missing
             {
-                return Some(gap);
+                return Some(gap.clone());
             }
             let read = |candidates: &[PythonRelatedCandidate<'_>]| {
                 python_boundary_evidence(
@@ -2112,7 +2118,7 @@ fn classify_change_for_owner_inner<'a>(
             // (`check(x)` returning `big(x)`) passes the owner an input no row
             // holds, so a miss is read again with that test's forwarder calls
             // as owner rows, as the guarded-arm readers do (#19203).
-            match (evidence, owner_source) {
+            let evidence = match (evidence, owner_source) {
                 (Some(found), Some(source)) if misses_the_boundary(&found) => {
                     let forwarded = super::caller_rows::forwarded_caller_candidates(
                         owner, owners, all_tests, source, &focus,
@@ -2127,8 +2133,21 @@ fn classify_change_for_owner_inner<'a>(
                     )
                 }
                 (evidence, _) => evidence,
+            };
+            if evidence
+                .as_ref()
+                .is_some_and(|found| !misses_the_boundary(found))
+                && comparison_gap.is_none()
+            {
+                return evidence;
             }
-            .or_else(|| {
+            if let Some(gap) = comparison_gap
+                && paths_ok
+                && gap.activation == BoundaryActivation::Missing
+            {
+                return Some(gap);
+            }
+            evidence.or_else(|| {
                 super::boundary::predicate_edit::whole_condition_gap(
                     (line, line_text, old_line_text?),
                     owner,
