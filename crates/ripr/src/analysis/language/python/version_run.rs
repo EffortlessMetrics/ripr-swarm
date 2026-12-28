@@ -25,8 +25,10 @@ mod unnoticed;
 mod witness;
 
 pub(super) use equal_answers::equal_answers;
-pub(super) use unnoticed::unnoticed_edit;
 pub(super) use witness::WitnessSite;
+
+// The checks of a test, beside the answers of its calls.
+pub(super) use unnoticed::unnoticed_edit;
 
 /// Expressions and statements one version may run for one test.
 const STEP_LIMIT: usize = 20_000;

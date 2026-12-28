@@ -115,6 +115,15 @@ fn a_check_the_result_does_not_decide_earns_no_credit() -> Result<(), String> {
             ),
             ("", "assert fee(1) == \"few\", fee(5)"),
             ("", "assert fee(5) == fee(5)"),
+            // ripr reads a changed copy of a test with such an expected value.
+            (
+                "",
+                "assert fee(abs(1)) == \"few\"\nassert isinstance(fee(5), str) is True",
+            ),
+            (
+                "",
+                "assert len(fee(abs(1))) == abs(3)\nassert isinstance(fee(5), str) is True",
+            ),
         ],
     )?;
     assert_eq!(wrong, Vec::<String>::new());

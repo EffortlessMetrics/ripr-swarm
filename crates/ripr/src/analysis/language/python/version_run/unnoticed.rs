@@ -116,7 +116,7 @@ pub(in super::super) fn unnoticed_edit(
         })?;
         Some((seen, asked))
     })?;
-    if !no_other_way(owner, source, candidates, run, &tests) {
+    if !no_other_way(owner, source, candidates, run) {
         return None;
     }
     let mut observed_values = seen;
@@ -141,31 +141,34 @@ fn no_other_way(
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
-    ran: &[&PythonTest],
 ) -> bool {
-    let mut others = all_tests.to_vec();
-    for (other, test) in others.iter_mut().zip(all_tests) {
-        if ran.iter().any(|ran| std::ptr::eq(*ran, test)) {
-            other.body_text = format!("def {}():\n    pass\n", test.name);
-            other.assertions.clear();
-            other.value_helpers.clear();
+    // Every test of a candidate's file that calls the function was run.
+    let related = |test: &PythonTest| {
+        candidates
+            .iter()
+            .any(|candidate| candidate.test.file == test.file)
+    };
+    let emptied = |test: &PythonTest| {
+        let mut test = test.clone();
+        if calls(&test, owner) && related(&test) {
+            test.body_text = format!("def {}():\n    pass\n", test.name);
+            test.assertions.clear();
+            test.value_helpers.clear();
         }
-    }
-    let related: Option<Vec<PythonRelatedCandidate<'_>>> = candidates
+        test
+    };
+    let others: Vec<PythonTest> = all_tests.iter().map(emptied).collect();
+    // A candidate may be a changed copy of its test.
+    let tests: Vec<PythonTest> = candidates
         .iter()
-        .map(|candidate| {
-            let at = all_tests
-                .iter()
-                .position(|test| std::ptr::eq(candidate.test, test))?;
-            Some(PythonRelatedCandidate {
-                test: others.get(at)?,
-                ..*candidate
-            })
-        })
+        .map(|candidate| emptied(candidate.test))
         .collect();
-    related.is_some_and(|related| {
-        owner_calls_all_read(owner, Some(source), &related, (owners, &others))
-    })
+    let related: Vec<PythonRelatedCandidate<'_>> = candidates
+        .iter()
+        .zip(&tests)
+        .map(|(candidate, test)| PythonRelatedCandidate { test, ..*candidate })
+        .collect();
+    owner_calls_all_read(owner, Some(source), &related, (owners, &others))
 }
 
 /// The lines before and after, where the two files differ in one place and that
