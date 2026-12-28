@@ -305,9 +305,9 @@ fn repair_refusal(
             } else if reason == RepairPacketIneligibility::RouteNotReady {
                 // Name the evidence the route still needs, not just the gate
                 // verdict: "repair route not ready" alone sends the reader
-                // hunting for what to strengthen (#9604). The parenthetical
-                // matches the agent card's readiness line so both surfaces
-                // read the same way.
+                // hunting for what to strengthen (#9604). The agent
+                // card's readiness line names the same evidence; this one words
+                // the two test-link codes plainly (#20589).
                 // #10683: when a related test already reaches the boundary and
                 // only its assertion is weak, reuse `check`'s wording and point
                 // at that test: no internal evidence jargon, no new test.
@@ -489,6 +489,29 @@ fn opaque_reach_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<Stri
     ))
 }
 
+/// The missing evidence of a refusal in plain words (#20589). The shared
+/// humanizer passes two test-link codes through because pilot reads "unchanged"
+/// as "nothing to name", so this list words them itself. Both come from one
+/// missing link, a test that calls the code directly, so together they are one
+/// entry. Alone, the symbol code means a test calls the code but ripr admitted
+/// no repair target in it, so the entry must not say that no such test is known.
+fn refusal_evidence(missing_evidence: &[String]) -> Vec<String> {
+    const TEST_SYMBOL: &str = "producer-owned test symbol";
+    const DIRECT_CALL: &str = "direct owner relationship";
+    let no_direct_call = missing_evidence.iter().any(|item| item == DIRECT_CALL);
+    missing_evidence
+        .iter()
+        .filter(|item| !(no_direct_call && *item == TEST_SYMBOL))
+        .map(|item| match item.as_str() {
+            DIRECT_CALL => "a test that calls this code directly".to_string(),
+            TEST_SYMBOL => {
+                "an existing test of this code that ripr can build the repair on".to_string()
+            }
+            other => humanize_evidence(other),
+        })
+        .collect()
+}
+
 /// The route-not-ready refusal wording: the plain-language missing evidence
 /// plus any concrete manual route (predicate or return-value stub).
 fn route_not_ready_reason(
@@ -497,11 +520,7 @@ fn route_not_ready_reason(
     missing_evidence: &[String],
     root: RefusalRoot<'_>,
 ) -> String {
-    let missing = missing_evidence
-        .iter()
-        .map(|evidence| humanize_evidence(evidence))
-        .collect::<Vec<_>>()
-        .join("; ");
+    let missing = refusal_evidence(missing_evidence).join("; ");
     let mut label = if missing.is_empty() {
         label.to_string()
     } else {
@@ -729,7 +748,7 @@ fn stub_refusal(
 ) -> Option<TestStubRefusal> {
     let root = root.source?;
     let source = std::fs::read_to_string(root.join(entry.seam.file())).ok()?;
-    crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, &source).err()
+    crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, &source, None).err()
 }
 
 /// The most common refusal on real crates: no test calls the changed owner
@@ -1669,11 +1688,12 @@ pub(crate) fn resolve_repair_start_with_progress(
     })?;
     // #13701: a menu or a single start chosen with no readable change is not
     // narrowed to it either, so it carries the same note the refusal leads
-    // with. The refusal already has it among its reasons.
+    // with. `ripr repair` prints the refusal's copy from its reasons;
+    // `ripr continue`, which leaves the reasons out, prints this one.
     let subject = match &decision {
         RepairStartDecision::Start { .. } => Some(unscoped_subject::STARTED_SPOT),
         RepairStartDecision::Action(..) => Some(unscoped_subject::OFFERED_CHOICES),
-        RepairStartDecision::NoEligible { .. } => None,
+        RepairStartDecision::NoEligible { .. } => Some(unscoped_subject::COUNTED_SPOTS),
     };
     let unscoped_note = subject
         .filter(|_| !narrowed)
@@ -1690,10 +1710,11 @@ pub(crate) fn resolve_repair_start_with_progress(
 pub(crate) struct ResolvedRepairStart {
     pub(crate) zero_seam_check: Option<super::diff_source::DefaultBranchCheck>,
     pub(crate) decision: RepairStartDecision,
-    /// The unscoped note (#11246) when the start or the menu was chosen with
-    /// no readable change, so it is not narrowed to the change; `None` when
-    /// the diff was read (the selection is then scoped by it) and always for
-    /// a no-eligible outcome, whose reasons already lead with the note.
+    /// The unscoped note (#11246) when the outcome was reached with no
+    /// readable change, so it is not narrowed to the change; `None` when the
+    /// diff was read (the selection is then scoped by it). A no-eligible
+    /// outcome also leads its reasons with the note, so only a caller that
+    /// leaves those out (`ripr continue`) prints this copy.
     pub(crate) unscoped_note: Option<String>,
 }
 
@@ -2366,7 +2387,7 @@ pub(crate) fn no_test_route_refusal(
         && weak_oracle_guidance(entry).is_none()
         && source.is_some_and(|text| {
             matches!(
-                rust_test_stub_for_selected_classified_seam(root, entry, text),
+                rust_test_stub_for_selected_classified_seam(root, entry, text, None),
                 Err(TestStubRefusal::SameBoundaryOutput)
             )
         })
@@ -2403,7 +2424,7 @@ pub(crate) fn no_test_route_refusal(
     // lookup does not call a gap: the printed `--at ... --kind` form reads
     // the file's shape and does not ask the class.
     let stub_refuses = source.is_some_and(|text| {
-        crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text)
+        crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text, None)
             .is_err_and(|refusal| {
                 refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
             })
@@ -2929,6 +2950,27 @@ pub(crate) fn count_withheld_seams_check_reads_as_gap(
             })
         })
         .count()
+}
+
+/// The ids of the `offered` seams whose exact start
+/// [`changed_seam_no_path_start_refusal`] would refuse, from check's findings
+/// for the same change (#22136). `candidates` holds every seam that could share
+/// such a finding: a finding that names two of them refuses neither.
+pub(crate) fn seams_check_refuses_to_start(
+    classified: &[crate::analysis::ClassifiedSeam],
+    offered: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+    findings: &[crate::domain::Finding],
+    candidates: &[crate::analysis::ClassifiedSeam],
+) -> std::collections::BTreeSet<String> {
+    classified
+        .iter()
+        .filter(|entry| offered(entry))
+        .filter(|entry| {
+            super::repair_card_handoff::bound_no_path_start_refusal(findings, entry, candidates)
+                .is_some()
+        })
+        .map(|entry| entry.seam.id().as_str().to_string())
+        .collect()
 }
 
 /// An exact seam start still needs the same no-path veto as the editor and
@@ -4622,6 +4664,8 @@ pub(crate) mod unscoped_subject {
     /// A refusal that found no repairable spot at all, so no list follows
     /// (#16113).
     pub(crate) const REFUSAL_SEARCH: &str = "the search for repairable spots is";
+    /// A refusal whose spots are only counted, not listed (`ripr continue`).
+    pub(crate) const COUNTED_SPOTS: &str = "the spots counted here are";
     /// The selection menu's choices.
     pub(crate) const OFFERED_CHOICES: &str = "the repairs ripr offers here are";
     /// The one spot a bare `ripr repair` started on.
