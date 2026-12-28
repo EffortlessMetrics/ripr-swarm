@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
-    AssignmentTarget, BindingPattern, Declaration, Expression, Function, ObjectExpression,
-    ObjectProperty, ObjectPropertyKind, Program, PropertyKey, PropertyKind, SimpleAssignmentTarget,
-    Statement, StaticMemberExpression, Super, TSType, ThisExpression, UnaryExpression,
-    UnaryOperator, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
+    AssignmentTarget, BindingPattern, Declaration, Expression, Function, ImportDeclaration,
+    ImportDeclarationSpecifier, ObjectExpression, ObjectProperty, ObjectPropertyKind, Program,
+    PropertyKey, PropertyKind, SimpleAssignmentTarget, Statement, StaticMemberExpression, Super,
+    TSType, ThisExpression, UnaryExpression, UnaryOperator, UpdateExpression, VariableDeclaration,
+    VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -290,7 +291,8 @@ impl Edit<'_> {
         if !from_module
             || !is_alone
             || !only_calls_members(&ts_mask_literals_and_comments(source), &object, calls)
-            || !loads_nothing_else(path, source, &import.source)
+            || !loads_nothing_else(path, source, Some(&import.source))
+            || !loads_nothing_else(&method.file, self.module?, None)
         {
             return None;
         }
@@ -357,9 +359,13 @@ fn has_another_name(module: &str, method: &TypeScriptOwner) -> bool {
     let code = ts_mask_literals_and_comments(module);
     let object = method.class_name.as_deref().unwrap_or_default();
     mentions(&code, object).any(|(start, end)| {
-        let after = code[end..].trim_start();
-        after.starts_with("as ") && !after[3..].trim_start().starts_with("const")
-            || code[..start].trim_end().ends_with("default")
+        let mut after = code[end..]
+            .split(|letter: char| !in_name(letter))
+            .filter(|word| !word.is_empty());
+        let is_renamed = code[end..].trim_start().starts_with("as")
+            && after.next() == Some("as")
+            && after.next() != Some("const");
+        is_renamed || code[..start].trim_end().ends_with("default")
     })
 }
 
@@ -382,34 +388,103 @@ const RUNNERS: [&str; 15] = [
     "vitest",
 ];
 
-/// Whether the test file loads its runner and `module` alone. Any other module
-/// can replace a method of the object, also through a name of its own.
-fn loads_nothing_else(file: &Path, source: &str, module: &str) -> bool {
-    let code = ts_mask_literals_and_comments(source);
-    let at_run_time = ["require", "createRequire", "importActual", "requireActual"]
-        .iter()
-        .any(|word| mentions(&code, word).next().is_some())
-        || mentions(&code, "import")
-            .any(|(_, end)| code[end..].trim_start().starts_with(['(', '.']));
-    let module = module.to_string();
-    !at_run_time
-        && parse_on_worker(file, source, move |file, source, allocator| {
-            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-            parsed.errors.is_empty()
-                && parsed.program.body.iter().all(|statement| match statement {
-                    Statement::ImportDeclaration(import) => {
-                        let loaded = import.source.value.as_str();
-                        import.import_kind.is_type()
-                            || loaded == module
-                            || RUNNERS.contains(&loaded)
+/// Names that load a module at run time, or lead to one that does.
+const LOADERS: [&str; 11] = [
+    "Function",
+    "createRequire",
+    "eval",
+    "global",
+    "globalThis",
+    "jest",
+    "mock",
+    "module",
+    "process",
+    "require",
+    "vi",
+];
+
+/// Members of `vi` and `jest` that load and replace no module.
+const HARMLESS: [&str; 7] = [
+    "advanceTimersByTime",
+    "clearAllMocks",
+    "fn",
+    "resetAllMocks",
+    "setSystemTime",
+    "useFakeTimers",
+    "useRealTimers",
+];
+
+/// Whether `file` loads its runner and `module` alone. Any other module can
+/// replace a method of the object, also through a name of its own.
+fn loads_nothing_else(file: &Path, source: &str, module: Option<&str>) -> bool {
+    let module = module.map(str::to_string);
+    let imports = parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut imports = Vec::new();
+        for statement in &parsed.program.body {
+            match statement {
+                Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
+                    let loaded = import.source.value.as_str();
+                    let is_runner = RUNNERS.contains(&loaded) && has_plain_names(import);
+                    if !is_runner && module.as_deref() != Some(loaded) {
+                        return None;
                     }
-                    Statement::ExportNamedDeclaration(export) => export.source.is_none(),
-                    Statement::ExportAllDeclaration(_)
-                    | Statement::TSImportEqualsDeclaration(_) => false,
-                    _ => true,
-                })
+                    imports.push(import.span.start as usize..import.span.end as usize);
+                }
+                Statement::ExportNamedDeclaration(export)
+                    if export.source.is_some() && !export.export_kind.is_type() =>
+                {
+                    return None;
+                }
+                Statement::ExportAllDeclaration(export) if !export.export_kind.is_type() => {
+                    return None;
+                }
+                Statement::TSImportEqualsDeclaration(_) => return None,
+                _ => {}
+            }
+        }
+        Some(imports)
+    });
+    let Ok(Some(imports)) = imports else {
+        return false;
+    };
+    let code = ts_mask_literals_and_comments(source);
+    let is_harmless = |end: usize| {
+        let member = code[end..].trim_start().strip_prefix('.');
+        let member = member.map(str::trim_start).unwrap_or_default();
+        let after = member.trim_start_matches(in_name);
+        HARMLESS.contains(&&member[..member.len() - after.len()])
+    };
+    // An escape spells a name that the search does not know.
+    !code.contains("\\u")
+        && mentions(&code, "import").all(|(start, end)| {
+            imports.iter().any(|import| import.contains(&start))
+                || !code[end..].trim_start().starts_with(['(', '.'])
         })
-        .unwrap_or(false)
+        && LOADERS.iter().all(|name| {
+            mentions(&code, name).all(|(start, end)| {
+                imports.iter().any(|import| import.contains(&start)) || is_harmless(end)
+            })
+        })
+}
+
+/// Whether what an import of a runner binds keeps its name, so that a search
+/// for `vi` finds it.
+fn has_plain_names(import: &ImportDeclaration<'_>) -> bool {
+    import
+        .specifiers
+        .iter()
+        .flatten()
+        .all(|specifier| match specifier {
+            ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                named.imported.name() == named.local.name
+            }
+            ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => true,
+            ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => false,
+        })
 }
 
 /// The exact assertions that `test` always runs, with their expected text.

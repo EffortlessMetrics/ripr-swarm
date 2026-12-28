@@ -122,10 +122,12 @@ Owners the adapter must recognise:
   simple value than each old one, and the assertion expects one of the two. A
   line with no old counterpart, an `async` method, an error, an effect, and a
   run that reads the object itself or any other array or object of the module or
-  the test have no such proof. Neither has a test file that uses the object for
-  more than calls of methods written in it, that imports a module other than its
-  runner and the module of the object, or that loads one at run time: another
-  module can replace the method through a name of its own. A setup file of the
+  the test have no such proof. Neither has an object whose module imports
+  another one or exports from it, nor a test file that uses the object for more
+  than calls of methods written in it, that imports a module other than its
+  runner and the module of the object, or that can load or mock one at run time
+  (`import()`, `require`, `vi.importActual`): another module can replace the
+  method through a name of its own. A setup file of the
   runner counts only where it writes the method by name (RIPR-SPEC-0243 rule
   29). The finding keeps the id it has under the constant in every case
 - React-ish component functions when obvious (named PascalCase function

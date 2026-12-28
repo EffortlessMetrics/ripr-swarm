@@ -514,6 +514,8 @@ fn a_test_file_that_may_reach_the_object_otherwise_earns_no_exact_credit() -> Re
     let started = format!(
         "import {{ start }} from \"./start\";\nexport const def: any = {{\n  {method},\n  start,\n}};\n"
     );
+    let started_inside = started.replace("  start,", "  start,\n  boot() { def.start(); },");
+    let constant = format!("{object}export {{ def as\n  constant }};\n");
     let two_names = format!("{object}export {{ def as again }};\n");
     let write = "Object.assign(again, { code: () => true });\n";
     let rows = [
@@ -534,6 +536,19 @@ fn a_test_file_that_may_reach_the_object_otherwise_earns_no_exact_credit() -> Re
             &object,
             format!("{NAMED}const again = require(\"./m\")[\"def\"];\n{write}"),
         ),
+        (
+            &object,
+            format!(
+                "{NAMED}const again = (await (vi as any)[\"importActual\"](\"./m\"))[\"def\"];\n{write}"
+            ),
+        ),
+        (&started_inside, format!("{NAMED}def.boot();\n")),
+        (
+            &constant,
+            format!(
+                "{NAMED}import {{ constant }} from \"./m\";\nconstant[\"code\"] = () => true;\n"
+            ),
+        ),
         // `start` writes `code` through `this`, in its own module.
         (&started, format!("{NAMED}def.start();\n")),
     ];
@@ -544,7 +559,7 @@ fn a_test_file_that_may_reach_the_object_otherwise_earns_no_exact_credit() -> Re
             "{imports}"
         );
     }
-    for module in [&object, &two_names, &started] {
+    for module in [&object, &two_names, &constant] {
         assert_eq!(
             class_of(module, &test_file(NAMED, AT_LIMIT))?,
             "exposed",
