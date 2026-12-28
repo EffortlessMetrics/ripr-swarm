@@ -15,21 +15,21 @@
 //! each left routes open: a wrapper, a rename, a macro handed over by name,
 //! a generated macro, a keyword or a path handed over as a fragment, a
 //! repetition, a glob import, an included file. So the reading is closed
-//! the other way round: the unwrapped pin is withheld whenever the owner's
-//! module, or a module around it in the same file, holds a macro call in
-//! item position that is not a standard macro known to write no type.
+//! the other way round: the unwrapped pin is withheld whenever a scope the
+//! owner sits in (the file, an inline module, a block) holds a macro call
+//! that is not a standard macro known to write no type.
 //!
-//! A macro call inside a function body or an `impl` writes no item of the
-//! owner's module. One in a sibling or nested module (`mod tests`) reaches
-//! the owner only through an import, which `file_rebinds_prelude_name`
-//! reads.
+//! A macro call inside another function's body or an `impl` writes no item
+//! of the owner's scopes. One in a sibling or nested module (`mod tests`)
+//! reaches the owner only through an import: `file_rebinds_prelude_name`
+//! reads globs and plainly spelled imports, and [`imports`] reads the
+//! file's imports again on the syntax tree for the spellings it misses.
 //!
 //! Not read: an attribute or derive macro, and a macro call in another file
 //! whose items the owner's file imports (`use super::*;`).
 
 use super::super::super::super::rust_index::RustIndex;
 use super::super::super::call_identity::MacroDefinitions;
-use super::super::super::reveal::flattened_use_paths;
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, ast};
 use std::path::Path;
@@ -81,63 +81,169 @@ const EDITIONS: [Edition; 4] = [
     Edition::CURRENT,
 ];
 
-/// Whether a macro call in the module of the owner `name`, declared at
-/// `owner_start_line` of `source` (the file at `file`), or in a module
-/// around it in that file, may declare or import a standard type name.
+/// Whether a macro call in a scope of the owner `name`, declared at
+/// `owner_start_line` of `source` (the file at `file`), may declare or
+/// import `std_type`, or an import of the file binds that name in a
+/// spelling the text scans do not read (`use g::r#Option;`, `use{g::Option};`).
 pub(super) fn module_macro_may_bind(
     file: &Path,
     source: &str,
     owner_start_line: usize,
     name: &str,
+    std_type: &str,
     index: &RustIndex,
 ) -> bool {
     index.call_identity_memos.memo_flag(
         format!(
-            "macro-made-name {name} {owner_start_line} {}",
+            "macro-made-name {std_type} {name} {owner_start_line} {}",
             file.display()
         ),
-        || may_bind(source, owner_start_line, name, index),
+        || may_bind(source, owner_start_line, name, std_type, index),
     )
 }
 
-fn may_bind(source: &str, owner_start_line: usize, name: &str, index: &RustIndex) -> bool {
-    if !source.contains('!') {
+fn may_bind(
+    source: &str,
+    owner_start_line: usize,
+    name: &str,
+    std_type: &str,
+    index: &RustIndex,
+) -> bool {
+    if !source.contains('!') && !source.contains(std_type) {
         return false;
     }
-    let uses = flattened_use_paths(source);
     let mut editions = EDITIONS.to_vec();
     editions.dedup();
     editions.into_iter().any(|edition| {
         let parsed = ast::SourceFile::parse(source, edition);
         let root = parsed.syntax_node();
-        // The item lists the owner sits in. An owner this cannot place is
-        // read against every module of the file.
+        let imports = imports(&root);
+        let std_module = if std_type == "Result" {
+            "result"
+        } else {
+            "option"
+        };
+        if imports.iter().any(|import| {
+            import.bound == std_type
+                && !["std", "core"]
+                    .iter()
+                    .any(|root| import.path == format!("{root}::{std_module}::{std_type}"))
+        }) {
+            return true;
+        }
+        if !source.contains('!') {
+            return false;
+        }
+        // The scopes the owner sits in: the file, inline modules, and any
+        // block around it. An owner this cannot place is read against every
+        // scope of the file.
         let around: Option<Vec<SyntaxNode>> = owner_node(&root, source, owner_start_line, name)
             .map(|owner| {
                 owner
                     .ancestors()
-                    .filter(|node| {
-                        matches!(node.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST)
-                    })
+                    .filter(|node| is_scope(node.kind()))
                     .collect()
+            });
+        let standard_roots_rebound = imports
+            .iter()
+            .any(|import| matches!(import.bound.as_str(), "std" | "core"))
+            || root.descendants().any(|node| {
+                ast::Module::cast(node.clone())
+                    .and_then(|module| module.name())
+                    .or_else(|| {
+                        ast::ExternCrate::cast(node)
+                            .and_then(|item| item.rename())
+                            .and_then(|rename| rename.name())
+                    })
+                    .is_some_and(|name| matches!(raw(name.text()), "std" | "core"))
             });
         root.descendants()
             .filter_map(ast::MacroCall::cast)
             .filter(|call| {
-                call.syntax().parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
-                    ) && around
-                        .as_ref()
-                        .is_none_or(|around| around.contains(&parent))
-                })
+                // The nearest scope of the call: an `impl` or trait body
+                // holds its items; any other is where they land.
+                call.syntax()
+                    .ancestors()
+                    .skip(1)
+                    .find(|node| {
+                        is_scope(node.kind()) || node.kind() == SyntaxKind::ASSOC_ITEM_LIST
+                    })
+                    .is_some_and(|scope| {
+                        scope.kind() != SyntaxKind::ASSOC_ITEM_LIST
+                            && around.as_ref().is_none_or(|around| around.contains(&scope))
+                    })
             })
-            .any(|call| !writes_no_type(&call, &uses, index))
+            .any(|call| standard_roots_rebound || !writes_no_type(&call, &imports, index))
     })
 }
 
-/// The `fn name` item that starts on 1-based `line`.
+fn is_scope(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::STMT_LIST
+    )
+}
+
+fn raw(text: &str) -> &str {
+    text.trim_start_matches("r#")
+}
+
+/// One name a `use` of the file binds: the name (its rename, or the last
+/// segment) and the full path, both without `r#`, spaces or a leading `::`.
+struct Import {
+    bound: String,
+    path: String,
+}
+
+/// Every name the file's `use` declarations bind, read from the syntax tree
+/// so the spelling (`use{a::B};`, `r#B`, comments) does not matter. Globs
+/// are left to `file_rebinds_prelude_name`.
+fn imports(root: &SyntaxNode) -> Vec<Import> {
+    let mut out = Vec::new();
+    for tree in root.descendants().filter_map(ast::UseTree::cast) {
+        if tree.use_tree_list().is_some() || tree.star_token().is_some() {
+            continue;
+        }
+        // The path of this leaf, prefixed by every enclosing `a::{..}`.
+        let mut segments: Vec<String> = Vec::new();
+        let mut trees = vec![tree.clone()];
+        trees.extend(
+            tree.syntax()
+                .ancestors()
+                .skip(1)
+                .filter_map(ast::UseTree::cast),
+        );
+        for part in trees.iter().rev() {
+            if let Some(path) = part.path() {
+                segments.extend(
+                    path.syntax()
+                        .descendants()
+                        .filter_map(ast::NameRef::cast)
+                        .map(|name| raw(name.text()).to_string()),
+                );
+            }
+        }
+        let renamed = tree
+            .rename()
+            .and_then(|rename| rename.name())
+            .map(|name| raw(name.text()).to_string());
+        // `use a::Name::{self};` binds `Name`.
+        if segments.last().is_some_and(|last| last == "self") && segments.len() > 1 {
+            segments.pop();
+        }
+        let Some(bound) = renamed.or_else(|| segments.last().cloned()) else {
+            continue;
+        };
+        out.push(Import {
+            bound,
+            path: segments.join("::"),
+        });
+    }
+    out
+}
+
+/// The `fn name` item whose header (from its first token to its name)
+/// covers 1-based `line`.
 fn owner_node(root: &SyntaxNode, source: &str, line: usize, name: &str) -> Option<SyntaxNode> {
     let line_start: usize = source
         .split_inclusive('\n')
@@ -147,9 +253,9 @@ fn owner_node(root: &SyntaxNode, source: &str, line: usize, name: &str) -> Optio
     let line_end = line_start + source[line_start..].split_inclusive('\n').next()?.len();
     let mut found = root.descendants().filter_map(ast::Fn::cast).filter(|item| {
         item.name().is_some_and(|item_name| {
-            let at: usize = item_name.syntax().text_range().start().into();
-            item_name.text().trim_start_matches("r#") == name.trim_start_matches("r#")
-                && (line_start..line_end).contains(&at)
+            let name_at: usize = item_name.syntax().text_range().start().into();
+            let starts: usize = item.syntax().text_range().start().into();
+            raw(item_name.text()) == raw(name) && starts < line_end && name_at >= line_start
         })
     });
     let owner = found.next()?;
@@ -157,13 +263,9 @@ fn owner_node(root: &SyntaxNode, source: &str, line: usize, name: &str) -> Optio
 }
 
 /// Whether `call` is a standard macro that writes no type: a listed name,
-/// bare or under `std` / `core`, that nothing in the workspace or the
-/// file's imports can have put another macro under.
-fn writes_no_type(
-    call: &ast::MacroCall,
-    uses: &[super::super::super::reveal::UsePath],
-    index: &RustIndex,
-) -> bool {
+/// bare or under `std` / `core`, that no workspace `macro_rules!` and no
+/// import of the file can have put another macro under.
+fn writes_no_type(call: &ast::MacroCall, imports: &[Import], index: &RustIndex) -> bool {
     let Some(path) = call.path() else {
         return false;
     };
@@ -174,9 +276,15 @@ fn writes_no_type(
     else {
         return false;
     };
-    let qualifier = path
-        .qualifier()
-        .map(|qualifier| qualifier.syntax().text().to_string().replace(' ', ""));
+    let qualifier = path.qualifier().map(|qualifier| {
+        qualifier
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .map(|token| token.text().to_string())
+            .collect::<String>()
+    });
     let workspace = workspace_macro_names(index);
     (EXPRESSION_MACROS.contains(&name.as_str()) || name == "thread_local")
         && qualifier
@@ -184,35 +292,21 @@ fn writes_no_type(
             .is_none_or(|text| matches!(text, "std" | "::std" | "core" | "::core"))
         && !workspace.defines_macros
         && !workspace.defined.contains(&name)
-        && !workspace.aliases.contains(&name)
-        // A plain import of the name counts unless it names the standard
-        // one. A glob that could bring a macro in already refuses the file
+        // An import of the name counts unless it names the standard one. A
+        // glob that could bring a macro in already refuses the file
         // (`file_rebinds_prelude_name`).
-        && !uses.iter().any(|import| {
-            let last = import.path.rsplit("::").next().unwrap_or("");
-            let first = import
-                .path
-                .trim_start_matches("::")
-                .split("::")
-                .next()
-                .unwrap_or("");
-            import.alias.is_none() && last == name && !matches!(first, "std" | "core")
+        && !imports.iter().any(|import| {
+            import.bound == name
+                && !matches!(import.path.split("::").next(), Some("std" | "core"))
         })
 }
 
-/// The macro names the workspace defines or renames, read once per index.
+/// The macro names the workspace defines, read once per index.
 fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
     index.call_identity_memos.macro_definitions(|| {
         let mut found = MacroDefinitions::default();
         for facts in index.files().values() {
             let source = &facts.source;
-            if source.contains("as") {
-                for import in flattened_use_paths(source) {
-                    if let Some(alias) = import.alias {
-                        found.aliases.insert(alias);
-                    }
-                }
-            }
             if !source.contains("macro_rules") {
                 continue;
             }
@@ -224,7 +318,7 @@ fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
                     listed += 1;
                     match rule.name() {
                         Some(name) => {
-                            found.defined.insert(name.text().to_string());
+                            found.defined.insert(raw(name.text()).to_string());
                         }
                         None => found.defines_macros = true,
                     }

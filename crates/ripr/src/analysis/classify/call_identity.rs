@@ -134,14 +134,12 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
-/// #21901: the macro names the workspace defines or renames, read once per
+/// #21901: the macro names the workspace defines, read once per
 /// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
 #[derive(Debug, Default)]
 pub(super) struct MacroDefinitions {
     /// Every name a `macro_rules!` defines.
     pub(super) defined: BTreeSet<String>,
-    /// Every name a `use .. as name` binds.
-    pub(super) aliases: BTreeSet<String>,
     /// Some macro may define macros `defined` does not list.
     pub(super) defines_macros: bool,
 }

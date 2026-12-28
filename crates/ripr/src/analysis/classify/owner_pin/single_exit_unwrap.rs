@@ -64,7 +64,14 @@ pub(super) fn wrapper(
         || [head, opposite]
             .into_iter()
             .any(|constructor| source_binds_value_name(source, constructor))
-        || macro_made_name::module_macro_may_bind(owner_file, source, owner_start_line, name, index)
+        || macro_made_name::module_macro_may_bind(
+            owner_file,
+            source,
+            owner_start_line,
+            name,
+            std_type,
+            index,
+        )
     {
         return None;
     }
