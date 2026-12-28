@@ -2,6 +2,7 @@
 mod classification;
 mod unread_files;
 
+pub(crate) use crate::output::cap_omitted_scope::cap_may_hide_changed_lines;
 pub(crate) use classification::{
     PREVIEW_NOT_PROJECTED, PREVIEW_UNLISTED_NOTE, bounded_report, changed_limitations,
     exact_changed_line, gap_ledger_report, has_unplaced_limitation, limitation_label,
