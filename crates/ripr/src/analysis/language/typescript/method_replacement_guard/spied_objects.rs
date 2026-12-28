@@ -53,7 +53,9 @@ struct Held {
     given: BTreeSet<String>,
     /// Every name in the types it is declared with.
     types: BTreeSet<String>,
-    declared_as_variable: bool,
+    /// The types it is declared as: `Repo` for `jest.Mocked<Repo>`, `Store`
+    /// for `Store<Item>`.
+    declared: Vec<String>,
     /// It holds an object literal or a module at some point.
     plain: bool,
     /// It is given a value that names no class.
@@ -63,6 +65,8 @@ struct Held {
 #[derive(Default)]
 pub(super) struct Holders {
     bindings: BTreeMap<String, usize>,
+    /// How many of `bindings` are an import or a class declaration.
+    class_bindings: BTreeMap<String, usize>,
     held: BTreeMap<String, Held>,
     values: BTreeSet<String>,
     /// What a testing module gives for a class: `{ provide: Repo, useValue: repo }`.
@@ -82,19 +86,25 @@ impl Holders {
         *self.bindings.entry(name.name.to_string()).or_default() += 1;
     }
 
+    pub(super) fn declare_class(&mut self, name: &str) {
+        *self.class_bindings.entry(name.to_string()).or_default() += 1;
+    }
+
     pub(super) fn declare(&mut self, declarator: &VariableDeclarator<'_>) {
         let BindingPattern::BindingIdentifier(name) = &declarator.id else {
             return;
         };
         let held = self.held.entry(name.name.to_string()).or_default();
         held.placed += 1;
-        held.declared_as_variable = true;
         if let Some(classes) = declarator
             .type_annotation
             .as_ref()
             .and_then(|annotation| named_types(annotation))
         {
             held.types.extend(classes);
+        }
+        if let Some(annotation) = &declarator.type_annotation {
+            declared_types(&annotation.type_annotation, &mut held.declared);
         }
         if let Some(value) = &declarator.init {
             held.give(value);
@@ -111,6 +121,11 @@ impl Holders {
         let source = import.source.value.as_str();
         let node = source.starts_with("node:") || NODE_MODULES.contains(&source);
         for specifier in import.specifiers.iter().flatten() {
+            self.declare_class(&specifier.local().name);
+            // `Repository<User>` from TypeORM is a class of its own.
+            if ["typeorm", "mongoose"].contains(&source) {
+                self.use_value(&specifier.local().name);
+            }
             let namespace = matches!(
                 specifier,
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
@@ -189,7 +204,7 @@ impl Holders {
         }
     }
 
-    /// `target = ..`, also as part of a pattern, which places nothing.
+    /// `target = ..`, also as part of a pattern or loop, which places nothing.
     pub(super) fn write(&mut self, name: &str) {
         *self.bindings.entry(name.to_string()).or_default() += 1;
     }
@@ -234,13 +249,10 @@ impl Holders {
                 self.with_provided(self.held_classes(name)?)?
             }
         };
-        // `const Alias = Cart` names a class that is not read here.
-        let aliased = |class: &String| {
-            self.held
-                .get(class)
-                .is_some_and(|held| held.declared_as_variable)
-        };
-        if classes.iter().any(aliased) {
+        // `const Alias = Cart` or a parameter `C` names a class that is not
+        // read here.
+        let unread = |class: &String| self.bindings.get(class) != self.class_bindings.get(class);
+        if classes.iter().any(unread) {
             return None;
         }
         match target {
@@ -273,7 +285,8 @@ impl Holders {
         }
         // The owner may implement the interface a variable is declared as, so
         // the type alone places a value only when it is a class.
-        let declared = held.types.iter().any(|name| self.values.contains(name));
+        let declared = !held.declared.is_empty()
+            && held.declared.iter().all(|name| self.values.contains(name));
         let valued = held.plain || !held.classes.is_empty() || !held.given.is_empty();
         // A provider in another file may give the object under test for `Repo`.
         let placed = Some(&held.placed) == self.bindings.get(name)
@@ -437,6 +450,53 @@ fn mocked_type(call: &CallExpression<'_>) -> Option<String> {
 /// `Repo`, not `repo` and not the token `REPO`.
 fn is_class_name(name: &str) -> bool {
     name.starts_with(char::is_uppercase) && name.contains(char::is_lowercase)
+}
+
+/// Types that stand for the type they are given.
+const TYPE_WRAPPERS: [&str; 9] = [
+    "Mocked",
+    "MockedObject",
+    "MockedObjectDeep",
+    "MockedClass",
+    "DeepMocked",
+    "DeepMockProxy",
+    "MockProxy",
+    "Partial",
+    "SinonStubbedInstance",
+];
+
+/// The types a value of `declared` has, without what they are given:
+/// `IStore` for `IStore<Item> | undefined`. A type with no name is `""`.
+fn declared_types(declared: &TSType<'_>, names: &mut Vec<String>) {
+    match declared {
+        TSType::TSUnionType(union) => {
+            for member in &union.types {
+                declared_types(member, names);
+            }
+        }
+        TSType::TSParenthesizedType(inner) => declared_types(&inner.type_annotation, names),
+        // A part of an intersection names the value as well as the whole.
+        TSType::TSIntersectionType(parts) => {
+            if let Some(first) = parts.types.first() {
+                declared_types(first, names);
+            }
+        }
+        TSType::TSUndefinedKeyword(_) | TSType::TSNullKeyword(_) => {}
+        TSType::TSTypeReference(named) => {
+            let name = match &named.type_name {
+                TSTypeName::IdentifierReference(name) => name.name.as_str(),
+                TSTypeName::QualifiedName(name) => name.right.name.as_str(),
+                TSTypeName::ThisExpression(_) => "",
+            };
+            match named.type_arguments.as_ref().map(|given| &given.params[..]) {
+                Some([inner, ..]) if TYPE_WRAPPERS.contains(&name) => {
+                    declared_types(inner, names);
+                }
+                _ => names.push(name.to_string()),
+            }
+        }
+        _ => names.push(String::new()),
+    }
 }
 
 /// Every type name in the annotation: `jest`, `Mocked` and `Repo` for

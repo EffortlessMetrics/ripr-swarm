@@ -21,10 +21,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, BindingProperty,
-    CallExpression, ComputedMemberExpression, Expression, ExpressionStatement, FormalParameter,
-    IdentifierReference, ImportDeclaration, ObjectExpression, Program, SimpleAssignmentTarget,
-    Statement, StaticMemberExpression, TSClassImplements, TSInterfaceDeclaration, TSType,
-    VariableDeclarator,
+    CallExpression, Class, ComputedMemberExpression, Expression, ExpressionStatement,
+    ForStatementLeft, FormalParameter, IdentifierReference, ImportDeclaration, ObjectExpression,
+    Program, SimpleAssignmentTarget, Statement, StaticMemberExpression, TSClassImplements,
+    TSInterfaceDeclaration, TSType, TSTypeAliasDeclaration, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -649,6 +649,26 @@ impl<'a> Visit<'a> for Spies {
     fn visit_ts_class_implements(&mut self, _: &TSClassImplements<'a>) {}
 
     fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
+
+    fn visit_ts_type_alias_declaration(&mut self, _: &TSTypeAliasDeclaration<'a>) {}
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(name) = &class.id {
+            self.holders.declare_class(&name.name);
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_for_statement_left(&mut self, left: &ForStatementLeft<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = left {
+            for declarator in &declaration.declarations {
+                if let BindingPattern::BindingIdentifier(name) = &declarator.id {
+                    self.holders.write(&name.name);
+                }
+            }
+        }
+        walk::walk_for_statement_left(self, left);
+    }
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.holders.use_value(&name.name);
