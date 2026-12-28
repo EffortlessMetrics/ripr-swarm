@@ -8782,7 +8782,17 @@ fn ts_test_local_is_mutated(test: &TypeScriptTest, ident: &str) -> bool {
     let matchers: Vec<&str> = test
         .assertions
         .iter()
-        .map(|assertion| assertion.matcher.as_str())
+        .flat_map(|assertion| {
+            // A check read as another one (`assert.ok(bad)` as
+            // `strictEqual`) is still spelled as the test writes it.
+            let written = assertion
+                .rendered_call
+                .as_deref()
+                .and_then(|call| call.split('(').next())
+                .and_then(|callee| callee.rsplit('.').next());
+            [Some(assertion.matcher.as_str()), written]
+        })
+        .flatten()
         .collect();
     // One shared char table for every paren scan below: `call_callee`
     // locates each `(` by offset instead of re-collecting the whole body
@@ -12426,6 +12436,33 @@ fn classify_resolved_owner_once(
     } else {
         probe_shape
     };
+    // RIPR-SPEC-0247 rule 5: a check of a `boolean` owner's answer reads as the
+    // plain check it is equal to, on a changed condition or result.
+    let decides_the_answer = |shape: &TypeScriptProbeShape| {
+        matches!(
+            shape.family,
+            ProbeFamily::Predicate | ProbeFamily::ReturnValue
+        )
+    };
+    let boolean_answers = if decides_the_answer(&probe_shape) {
+        ts_boolean_answer_readings(
+            owner,
+            related_candidates,
+            sources,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        Vec::new()
+    };
+    let as_written = related_candidates;
+    let plain_answers: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if boolean_answers.is_empty() {
+        related_candidates
+    } else {
+        plain_answers = ts_rebind_loose_literal_demotions(related_candidates, &boolean_answers);
+        &plain_answers
+    };
     // RIPR-SPEC-0254 rule 1: a changed entry of a lookup table the owner
     // returns from is a return-value change, credited only under rule 2.
     let lookup_change = (!probe_shape.specific)
@@ -12583,6 +12620,11 @@ fn classify_resolved_owner_once(
         TypeScriptProbeShape::new(ProbeFamily::CallDeletion, DeltaKind::Effect)
     } else {
         probe_shape
+    };
+    let related_candidates = if decides_the_answer(&probe_shape) {
+        related_candidates
+    } else {
+        as_written
     };
     // A write to the flag captured by a returned closure changes the
     // callback count. Limit this line's view to that effect so an unrelated
@@ -13000,15 +13042,6 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
-    // #21991: joined to `pin_facts` below. A test can read a `boolean` pin on
-    // both versions, so these pins alone do not end that reading.
-    let boolean_pins = ts_boolean_pin_facts(
-        &probe_shape.family,
-        owner,
-        related_candidates,
-        alias_map,
-        workspace_root,
-    );
     pin_facts.extend(ts_throw_boundary_pin_facts(
         &probe_shape.family,
         line_text,
@@ -13062,8 +13095,6 @@ fn classify_resolved_owner_once(
         owner,
         related_candidates,
     ));
-    let only_boolean_pins = pin_facts.is_empty();
-    pin_facts.extend(boolean_pins);
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, &mut row_evidence, &pin_facts);
     }
@@ -13568,7 +13599,7 @@ fn classify_resolved_owner_once(
     // strong assertions write; the same value everywhere is a change none
     // sees.
     let unseen_by_tested_inputs = || {
-        (context.single_line_replacement && only_boolean_pins && lookup_change.is_none())
+        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
                 unseen_change::ts_change_unseen_by_tested_inputs(
                     &unseen_change::ReplacedLine {

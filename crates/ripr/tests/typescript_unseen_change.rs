@@ -1459,3 +1459,78 @@ fn a_negated_answer_of_unknown_type_stays_a_smoke_check() -> Result<(), String> 
     .map(|body| (body, &UNDECLARED, both_test(body)));
     assert_class(&cases, "weakly_exposed")
 }
+
+/// #21991: the rules that withdraw credit from a plain check withdraw it from
+/// the negated and the truthiness form too, on edits ripr judges without
+/// running both versions. A boundary edit is credited at its boundary only.
+#[test]
+fn other_edits_judge_a_negated_answer_like_the_plain_one() -> Result<(), String> {
+    const AT_LEAST: Edit = Edit {
+        source: "export const both = (n: number, m: number): boolean => @@;\n",
+        old: "n >= 18",
+        new: "n > 18",
+    };
+    const TEXT: Edit = Edit {
+        source: "export function both(n: string): boolean {\n  return @@;\n}\n",
+        old: "n.toLowerCase() === \"x\"",
+        new: "n === \"x\"",
+    };
+    const WHOLE: Edit = Edit {
+        source: "export function both(n: number, m: number): boolean {\n  return @@;\n}\n",
+        old: "Number.isInteger(n) || m > 3",
+        new: "Number.isInteger(n) && m > 3",
+    };
+    const LOOSE: Edit = Edit {
+        source: "export function both(n: number): boolean {\n  return @@;\n}\n",
+        old: "n === 3",
+        new: "n == 3",
+    };
+    // `@` stands for the arguments, `%` for `!` where the answer is `false`.
+    let forms = [
+        "expect(!both(@)).toBe(NOT);",
+        "assert.ok(%both(@));",
+        "const bad = !both(@);\n  expect(bad).toBe(NOT);",
+        "const good = %both(@);\n  assert.ok(good);",
+        "expect(both(@)).toBe(IS);\n  expect(!both(@)).toBe(NOT);",
+    ];
+    let row = |form: &'static str, edit: &'static Edit, arguments: &str, answer: bool| {
+        let body = form
+            .replace('@', arguments)
+            .replace('%', if answer { "" } else { "!" })
+            .replace("NOT", if answer { "false" } else { "true" })
+            .replace("IS", if answer { "true" } else { "false" });
+        (form, edit, both_test(&body))
+    };
+    let mut caught = Vec::new();
+    let mut blind = Vec::new();
+    for form in forms {
+        caught.push(row(form, &AT_LEAST, "18, 0", true));
+        blind.push(row(form, &AT_LEAST, "30, 0", true));
+        blind.push(row(form, &TEXT, "\"x\"", true));
+    }
+    for form in &forms[..2] {
+        blind.push(row(form, &WHOLE, "1.5, 1", false));
+        blind.push(row(form, &LOOSE, "3", true));
+    }
+    assert_class(&caught, "exposed")?;
+    assert_class(&blind, "weakly_exposed")
+}
+
+/// `export const bad = !both(2, 0)` may be checked in another file, so the
+/// check here that cannot tell the versions apart is not known to be the only
+/// one.
+#[test]
+fn an_exported_negated_answer_may_be_checked_elsewhere() -> Result<(), String> {
+    let test = both_test("expect(both(2, 2)).toBe(true);");
+    let other = "import { expect, it } from \"vitest\";\nimport { bad } from \"./m.test\";\nit(\"other\", () => {\n  expect(bad).toBe(false);\n});\n";
+    let class = |holder: &str| {
+        class_beside(
+            &DECLARED,
+            &format!("{test}{holder} bad = !both(2, 0);\n"),
+            &[("src/other.test.ts", other)],
+        )
+    };
+    assert_eq!(class("export const")?, "exposed");
+    assert_eq!(class("const")?, "weakly_exposed");
+    Ok(())
+}

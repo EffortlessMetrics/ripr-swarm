@@ -11,7 +11,7 @@ fn node_test(body: &str) -> String {
     )
 }
 
-/// Related candidates and credited assertions for `isAdult` as declared by
+/// Related candidates and assertions read as the plain exact check for `isAdult` as declared by
 /// `owner_source`, read against `test_source`.
 fn boolean_pin_credits(
     label: &str,
@@ -34,17 +34,28 @@ fn boolean_pin_credits(
         None,
         &RelationIndex::empty(),
     );
-    let facts = ts_boolean_pin_facts(
-        &ProbeFamily::Predicate,
-        &owner,
-        &candidates,
-        None,
-        Some(&root),
-    );
-    let credited = tests
+    let sources = std::collections::HashMap::from([(
+        PathBuf::from("tests/adult.test.ts"),
+        test_source.to_string(),
+    )]);
+    let readings =
+        ts_boolean_answer_readings(&owner, &candidates, Some(&sources), None, Some(&root));
+    // Each rewritten check must be an exact one of the call without its `!`.
+    let credited = readings
         .iter()
-        .flat_map(|test| test.assertions.iter().map(move |a| (test, a)))
-        .filter(|(test, assertion)| facts.credits(&test.file, assertion))
+        .flat_map(|(index, copy)| {
+            let written = &candidates[*index].test.assertions;
+            copy.assertions.iter().zip(written)
+        })
+        .filter(|(read, written)| {
+            matches!(read.oracle_kind, OracleKind::ExactValue)
+                && (matches!(written.oracle_kind, OracleKind::SmokeOnly)
+                    || read.observed_expression != written.observed_expression)
+                && !read
+                    .observed_expression
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with('!'))
+        })
         .count();
     let _ = std::fs::remove_dir_all(&root);
     Ok((candidates.len(), credited))
@@ -162,6 +173,10 @@ fn a_negated_answer_compared_with_a_boolean_is_a_pin() -> Result<(), String> {
         (
             "held, dynamic argument",
             "  const age = 17;\n  const minor = !isAdult(age);\n  assert.equal(minor, true);",
+        ),
+        (
+            "held, read twice",
+            "  const minor = !isAdult(17);\n  if (!minor) return;\n  assert.equal(minor, true);",
         ),
         ("relational", "  assert.equal(!isAdult(17) > false, true);"),
     ] {

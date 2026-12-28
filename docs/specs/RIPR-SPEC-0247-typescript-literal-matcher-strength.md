@@ -405,16 +405,18 @@ pins the value.** On a Predicate or ReturnValue seam, `assert.ok(f(1))`,
 - the test does not declare its own owner name.
 
 The same holds when the negated call is compared with a written `true` or
-`false` (#21991): `expect(!f(1)).toBe(false)`, `assert.equal(!!f(1), true)`.
+`false` (#21991): `expect(!f(1)).toBe(false)`, `assert.strictEqual(!!f(1), true)`.
 RIPR-SPEC-0243 rule 9b reads that comparison as smoke because `!` folds a
 value of unknown type, but `!` loses nothing of a `boolean`. The negated call
-may also be held in one local that the test does not change
+may also be held in one local that nothing but the check reads
 (`const bad = !f(1); expect(bad).toBe(false)`).
 
-When these pins are the only extra credit, RIPR-SPEC-0243 ("A change the
-tested inputs cannot show") still runs both versions on the tested inputs. A pin whose call returns the same answer on
-both (`assert.ok(f(2, 2))` for `n > 1 && m > 1` becoming `n > 1 || m > 1`)
-passes on both and earns nothing.
+Each such check is judged as the plain check it is equal to:
+`assert.ok(!f(1))` as `f(1)` compared with `false`. It earns credit where the
+plain check does and loses it where the plain check does. In particular the
+rules of RIPR-SPEC-0243 that withdraw credit apply, so `assert.ok(f(2, 2))`
+for `n > 1 && m > 1` becoming `n > 1 || m > 1` passes on both versions and
+earns nothing.
 
 Anything else stays `smoke_only` / weak: a non-literal argument, a wrapper
 (`Boolean(f(1))`, `f(1) && x`, `f(1).valueOf()`), an unannotated or
