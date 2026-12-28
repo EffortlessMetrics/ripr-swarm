@@ -12,6 +12,8 @@ use crate::analysis::path_glob::path_glob_matches;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+const IMPORT_META_GLOB: &str = "import.meta.glob";
+
 /// Normalized workspace-relative paths another file may load.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkspaceTestLoads {
@@ -20,6 +22,24 @@ pub(crate) struct WorkspaceTestLoads {
 
 impl WorkspaceTestLoads {
     pub(crate) fn build(sources: &HashMap<PathBuf, String>) -> Self {
+        let mut normalized_paths = Vec::with_capacity(sources.len());
+        let mut stem_index: HashMap<String, Vec<String>> = HashMap::new();
+        for file in sources.keys() {
+            let normalized = normalized_path(file);
+            if normalized.is_empty() {
+                continue;
+            }
+            if let Some(file_name) = normalized
+                .rsplit('/')
+                .next()
+                .filter(|part| !part.is_empty())
+            {
+                let stem = basename_stem(file_name).to_string();
+                stem_index.entry(stem).or_default().push(normalized.clone());
+            }
+            normalized_paths.push(normalized);
+        }
+
         let mut loaded = HashSet::new();
         for (file, source) in sources {
             let from = normalized_path(file);
@@ -27,16 +47,13 @@ impl WorkspaceTestLoads {
                 continue;
             }
             let directory = parent_dir(&from);
-            if source.contains("import.meta.glob") {
-                for pattern in import_meta_glob_patterns(source) {
-                    let Some(pattern_path) = join_normalized(directory, &pattern) else {
-                        continue;
-                    };
-                    for target in sources.keys() {
-                        let normalized = normalized_path(target);
-                        if normalized != from && path_glob_matches(&pattern_path, &normalized) {
-                            loaded.insert(normalized);
-                        }
+            for pattern in import_meta_glob_patterns(source) {
+                let Some(pattern_path) = join_normalized(directory, &pattern) else {
+                    continue;
+                };
+                for target in &normalized_paths {
+                    if target != &from && path_glob_matches(&pattern_path, target) {
+                        loaded.insert(target.clone());
                     }
                 }
             }
@@ -48,19 +65,13 @@ impl WorkspaceTestLoads {
                     }
                 }
                 if !specifier.starts_with("./") && !specifier.starts_with("../") {
-                    for target in sources.keys() {
-                        let normalized = normalized_path(target);
-                        if normalized != from && specifier_names_target(&specifier, &normalized) {
-                            loaded.insert(normalized);
-                        }
-                    }
+                    credit_alias_tail(&specifier, &from, &stem_index, &mut loaded);
                 }
             }
             if computed_import && lists_files(source) {
-                for target in sources.keys() {
-                    let normalized = normalized_path(target);
-                    if normalized != from && under_directory(directory, &normalized) {
-                        loaded.insert(normalized);
+                for target in &normalized_paths {
+                    if target != &from && under_directory(directory, target) {
+                        loaded.insert(target.clone());
                     }
                 }
             }
@@ -70,12 +81,7 @@ impl WorkspaceTestLoads {
                     for candidate in resolve_specifier(config_dir, &path) {
                         loaded.insert(candidate);
                     }
-                    for target in sources.keys() {
-                        let normalized = normalized_path(target);
-                        if specifier_names_target(&path, &normalized) {
-                            loaded.insert(normalized);
-                        }
-                    }
+                    credit_alias_tail(&path, &from, &stem_index, &mut loaded);
                 }
             }
         }
@@ -85,6 +91,39 @@ impl WorkspaceTestLoads {
     pub(crate) fn loads(&self, normalized: &str) -> bool {
         self.loaded.contains(normalized)
     }
+}
+
+fn credit_alias_tail(
+    specifier: &str,
+    from: &str,
+    stem_index: &HashMap<String, Vec<String>>,
+    loaded: &mut HashSet<String>,
+) {
+    if !alias_like_specifier(specifier) {
+        return;
+    }
+    let Some(spec_tail) = specifier.rsplit('/').next().filter(|part| !part.is_empty()) else {
+        return;
+    };
+    let stem = basename_stem(spec_tail).to_string();
+    let Some(candidates) = stem_index.get(&stem) else {
+        return;
+    };
+    for target in candidates {
+        if target != from && specifier_names_target(specifier, target) {
+            loaded.insert(target.clone());
+        }
+    }
+}
+
+/// Path-like or alias-shaped specifiers; bare package names (`"vitest"`) are
+/// excluded so they cannot match an unrelated workspace file with the same stem.
+fn alias_like_specifier(specifier: &str) -> bool {
+    specifier.starts_with('@')
+        || specifier.starts_with('~')
+        || specifier.starts_with('#')
+        || specifier.starts_with('/')
+        || specifier.contains('/')
 }
 
 fn specifier_names_target(specifier: &str, target: &str) -> bool {
@@ -147,17 +186,36 @@ fn resolve_specifier(directory: &str, specifier: &str) -> Vec<String> {
 
 fn import_meta_glob_patterns(source: &str) -> Vec<String> {
     let mut patterns = Vec::new();
-    let mut from = 0;
-    while let Some(at) = source[from..].find("import.meta.glob") {
-        let start = from + at + "import.meta.glob".len();
-        from = start;
-        let rest = skip_trivia(&source[start..]);
-        let Some(rest) = rest.strip_prefix('(') else {
+    let bytes = source.as_bytes();
+    let needle = IMPORT_META_GLOB.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(next) = skip_comment(bytes, index) {
+            index = next;
             continue;
-        };
-        if let Some(literal) = read_quoted_literal(skip_trivia(rest)) {
-            patterns.push(literal);
         }
+        if bytes.get(index) == Some(&b'/') && bytes.get(index + 1) == Some(&b'/') {
+            index = bytes[index..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |at| index + at);
+            continue;
+        }
+        if bytes
+            .get(index..)
+            .is_some_and(|rest| rest.starts_with(needle))
+        {
+            let after = &source[index + needle.len()..];
+            let rest = skip_trivia(after);
+            if let Some(rest) = rest.strip_prefix('(')
+                && let Some(literal) = read_quoted_literal(skip_trivia(rest))
+            {
+                patterns.push(literal);
+            }
+            index += needle.len();
+            continue;
+        }
+        index += 1;
     }
     patterns
 }

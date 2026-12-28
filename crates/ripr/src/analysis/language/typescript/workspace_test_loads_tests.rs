@@ -83,3 +83,50 @@ fn alias_like_and_setup_file_paths_keep_credit() {
     ];
     assert!(loads(setup_target, &setup_files));
 }
+
+#[test]
+fn bare_package_import_does_not_credit_an_unrelated_same_stem_file() {
+    let files = [
+        ("src/vitest.ts", "export const helper = 1;\n"),
+        (
+            "test/run.test.ts",
+            "import { it } from \"vitest\";\nit(\"x\", () => {});\n",
+        ),
+    ];
+    assert!(!loads("src/vitest.ts", &files));
+}
+
+#[test]
+fn commented_out_import_meta_glob_does_not_credit() {
+    let target = "test/parts/m.test.ts";
+    let files = [
+        (target, "it(\"x\", () => {});\n"),
+        (
+            "test/index.test.ts",
+            "// import.meta.glob(\"./parts/*.test.ts\");\n",
+        ),
+    ];
+    assert!(!loads(target, &files));
+}
+
+#[test]
+fn build_stays_fast_on_a_large_workspace_with_bare_package_imports() {
+    use std::time::{Duration, Instant};
+
+    let mut sources = HashMap::new();
+    for index in 0..2_000 {
+        let path = format!("packages/pkg{index}/src/module.ts");
+        sources.insert(PathBuf::from(path), "export const v = 1;\n".to_string());
+    }
+    sources.insert(
+        PathBuf::from("test/index.test.ts"),
+        "import \"vitest\";\nimport \"react\";\n".to_string(),
+    );
+    let started = Instant::now();
+    WorkspaceTestLoads::build(&sources);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "workspace loader summary took {:?}",
+        started.elapsed()
+    );
+}
