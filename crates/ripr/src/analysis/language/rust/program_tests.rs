@@ -290,6 +290,8 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
 
 /// Where code, not a comment, a text or an import, names a built program, in
 /// order. With `own`, a `cargo_bin` call counts only for one of those names.
+/// Without, a helper whose name ends that way counts too, such as
+/// `insta_cmd::get_cargo_bin`.
 fn program_name_places(source: &str, own: Option<&BTreeSet<String>>) -> Vec<usize> {
     // Same byte offsets as `source`, with comments and texts blanked.
     let code = mask_comments_and_strings(source);
@@ -318,7 +320,8 @@ fn program_name_places(source: &str, own: Option<&BTreeSet<String>>) -> Vec<usiz
         .flat_map(|name| code.match_indices(name))
         .filter(|(at, name)| {
             let before = code.get(..*at).and_then(|text| text.chars().next_back());
-            !before.is_some_and(|c| c == '_' || c.is_alphanumeric())
+            let helper = own.is_none() && *name == "cargo_bin";
+            (helper || !before.is_some_and(|c| c == '_' || c.is_alphanumeric()))
                 && after_parenthesis(at + name.len()).is_some_and(|argument| match *name {
                     "env!" => argument.starts_with("\"CARGO_BIN_EXE_"),
                     "cargo_bin" => names_own(argument),
