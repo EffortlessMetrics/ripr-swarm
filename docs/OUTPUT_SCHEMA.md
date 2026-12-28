@@ -4033,6 +4033,12 @@ JSON fields:
   line. With
   it, a bare `toThrow()` packet targets `toThrow('<message>')` (RIPR-SPEC-0087
   G-C). Without it, the generic `Error` gets no packet.
+  Pinned error class (#22006): `typescript_error_class_pin: <Class>` evidence
+  names the new class when a change swaps one built-in error class for a
+  sibling, the related tests check only the message, and their calls certainly
+  run the changed `throw`.
+  With it, the packet targets `toThrow(<Class>)` as a second assertion in a
+  test that checks the message (RIPR-SPEC-0087 G-C).
   Derived boundary input (#4215 follow-up): when the finding carries
   `typescript_boundary_input: parameter=<p>;index=<i>;operand=<o>;value=<v>`
   evidence, the analysis side has pinned the call input that hits the
