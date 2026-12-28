@@ -7,13 +7,14 @@
 
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
-    TypeScriptRelatedCandidate,
+    TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        another_test_may_run_owner, expected_moves_with_owner, identifier_offsets,
-        other_names_of_owner, owner_call_left_unread,
+        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
+        identifier_offsets, other_names_of_owner, owner_call_left_unread,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, change_is_unseen,
 };
@@ -32,8 +33,8 @@ const CONTENT_MATCHERS: [&str; 8] = [
     "toMatchInlineSnapshot",
 ];
 
-/// How one test file names the owner, and the lines of its assertions whose
-/// observed text a table row or a helper filled in.
+/// How one test file names the owner, and the 1-based line of each of its
+/// observed expressions.
 #[derive(Default)]
 struct OwnerMentions<'a> {
     names: Vec<&'a str>,
@@ -135,25 +136,37 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 .into_iter()
                 .filter_map(|text| text.as_deref()),
             );
-            if assertion.observed_start.is_none() {
-                named.lines.push(assertion.line);
-            }
+            named.lines.push(assertion.line);
         }
     }
     let other_names = other_names_of_owner(owner, &versions.new_source);
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
-        let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
-        if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines)
-            || expected_moves_with_owner(&file.source, &named.names, &named.expected)
+        if owner_call_left_unread(
+            &file.source,
+            &named.names,
+            &reads(&file.observed, &named.lines),
+        ) || expected_moves_with_owner(&file.source, &named.names, &named.expected)
         {
             return None;
         }
     }
-    let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+    let mut judged = Vec::new();
+    for file in &files {
+        let observed = file.observed.iter().map(|o| (o.text.clone(), o.start));
+        judged.push((file.path.clone(), observed.collect::<Vec<_>>()));
+    }
     let unseen = change_is_unseen(versions, files)?;
-    let judged: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources)) {
+    let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
+        .iter()
+        .zip(&mentions)
+        .map(|((path, observed), named)| {
+            let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
+            (path.as_path(), places(observed, &named.lines))
+        })
+        .collect();
+    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
+    {
         return None;
     }
     let example = match unseen.example {
@@ -169,12 +182,126 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ))
 }
 
+/// Where `text` first stands in `source` on 1-based `line` or below.
+fn offset_from_line(source: &str, text: &str, line: usize) -> Option<usize> {
+    let above: usize = source
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    Some(above + source.get(above..)?.find(text)?)
+}
+
+/// Whether every assertion of `test` compares a literal with itself, nothing
+/// else in it can fail, and it calls nothing but the owner beside them.
+fn checks_nothing(test: &TypeScriptTest, owner: &str) -> bool {
+    !test.assertions.is_empty()
+        && test.assertions.iter().all(|assertion| {
+            assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| super::always_passes(test, assertion, observed))
+        })
+        && calls_only_the_owner(&test.body_text, owner)
+}
+
+/// Whether `test` starts by ending itself as skipped (`t.skip("why")`), so no
+/// check in it fails the run. `slow && t.skip()` may not be taken, and `t.skip`
+/// of `tape` skips one check alone.
+fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
+    let text = test.body_text.as_str();
+    let opens = ["=> {", ") {"].into_iter();
+    let start = opens.filter_map(|open| text.find(open).map(|at| at + open.len()));
+    let read = || {
+        let (head, body) = text.split_at_checked(start.min()?)?;
+        let (call, reason) = body.trim_start().split_once('(')?;
+        let reason = reason.split_once(')')?.0.trim();
+        let is_plain = call.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+        let is_skip = matches!(call.rsplit('.').next()?, "skip" | "todo" | "fixme");
+        let receiver = call.split('.').next()?;
+        // `(t) => {`, or `"title", t => {`.
+        let has_brackets = head.ends_with(") => {") || head.ends_with(") {");
+        let params = head.rsplit(if has_brackets { '(' } else { ',' }).next()?;
+        let names = |runner: &str| source.contains(runner);
+        let is_context = receiver == "this"
+            || receiver == "test" && names("@playwright/test")
+            || (names("node:test") || names("vitest"))
+                && !identifier_offsets(params, receiver).is_empty();
+        let quote = reason.chars().next().unwrap_or('"');
+        let is_text = reason.is_empty()
+            || "\"'`".contains(quote)
+                && reason.ends_with(quote)
+                && reason.matches(quote).count() == 2;
+        Some(is_plain && is_skip && is_context && is_text)
+    };
+    let guard = test.conditional_registration.as_deref();
+    guard.is_some_and(|guard| guard.contains(SKIPPED_IN_BODY)) && read().unwrap_or(false)
+}
+
+/// Whether a test may run the owner outside the assertions of `candidates`.
+/// A reading that judged those assertions alone then has no answer.
+pub(super) fn ts_another_use_may_notice(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+) -> bool {
+    let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
+    for candidate in candidates {
+        let test = candidate.test;
+        let reads = test.assertions.iter().filter_map(|assertion| {
+            Some(Read {
+                text: assertion.observed_expression.as_deref()?,
+                start: assertion.observed_start.map(|start| start as usize),
+                line: assertion.line,
+            })
+        });
+        match judged.iter_mut().find(|(path, _)| *path == test.file) {
+            Some((_, all)) => all.extend(reads),
+            None => judged.push((&test.file, reads.collect())),
+        }
+        // `f(0); expect("a").toBe("a")` passes whatever `f` returns.
+        if let Some(source) = sources.get(&test.file)
+            && (checks_nothing(test, &owner.name) || skips_itself(test, source))
+            && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
+            && let Some(start) = offset_from_line(source, &test.body_text, test.line)
+        {
+            all.push(Read {
+                text: &test.body_text,
+                start: Some(start),
+                line: test.line,
+            });
+        }
+    }
+    another_test_may_run_owner(owner, &judged, sources, alias_map)
+}
+
+fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {
+    places(observed.iter().map(|o| (o.text.as_str(), o.start)), lines)
+}
+
+fn places<'a>(
+    observed: impl Iterator<Item = (&'a str, Option<u32>)>,
+    lines: &[usize],
+) -> Vec<Read<'a>> {
+    observed
+        .zip(lines)
+        .map(|((text, start), &line)| Read {
+            text,
+            start: start.map(|start| start as usize),
+            line,
+        })
+        .collect()
+}
+
 /// The text the analysis read `file` as.
 fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
         .and_then(super::super::decode_source_bytes)
+        // Every place the analysis knows is a place in the text with `\n`.
+        .map(super::super::normalize_crlf)
 }
 
 /// The owner's file with the changed line, and with the old line in its
