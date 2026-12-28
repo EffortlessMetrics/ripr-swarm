@@ -3467,8 +3467,10 @@ run the same code. All of these must hold; otherwise the call reads as before:
   comprehension, f-string, walrus, `await` or `yield`. An assert message must
   be a plain name or literal that the rewrite can keep. Dropping a message
   such as `(yield n)` would turn a generator into an ordinary function.
-  A name bound to one plain call is
-  replaced by that call (`assert total(0) == False`) when the next statement
+  The same restrictions on expressions apply to local annotations, which
+  can affect the helper's scope even though Python never evaluates them.
+  A name bound to one plain call is replaced by that call
+  (`assert total(0) == False`) when the next statement
   alone reads it, once and first, and asserts on it as it is: whole, after
   `not`, in one comparison or as an argument of an assertion. A computed value
   or assert, such as `total(size) // 10` or `str(out)[0]`, keeps the binding: it

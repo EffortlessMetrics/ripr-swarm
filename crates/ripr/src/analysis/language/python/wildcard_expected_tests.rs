@@ -748,23 +748,41 @@ fn wildcard_equality_needs_a_known_shape_and_a_deciding_assertion() -> Result<()
 }
 
 #[test]
-fn an_assertion_helper_cannot_discard_its_failure_message() -> Result<(), String> {
-    for (expected, message, exposed) in [
-        ("[ANY]", "'length'", true),
-        ("[ANY]", "(yield n)", false),
-        ("[ANY]", "(yield from ())", false),
-        ("[ANY]", "(ANY := 2)", false),
-        ("[ANY]", "1/0", false),
-        ("[2]", "(yield n)", false),
+fn an_assertion_helper_preserves_execution_and_local_bindings() -> Result<(), String> {
+    for (body, exposed) in [
+        ("assert f(n) == [ANY], 'length'", true),
+        ("assert f(n) == [ANY], (yield n)", false),
+        ("assert f(n) == [ANY], (yield from ())", false),
+        ("assert f(n) == [ANY], (ANY := 2)", false),
+        ("assert f(n) == [ANY], 1/0", false),
+        ("assert f(n) == [2], (yield n)", false),
+        ("result: list[int] = f(n)\n    assert result == [ANY]", true),
+        (
+            "result: (yield n) = f(n)\n    assert result == [ANY]",
+            false,
+        ),
+        (
+            "result: (yield from ()) = f(n)\n    assert result == [ANY]",
+            false,
+        ),
+        (
+            "result: (ANY := 2) = f(n)\n    assert result == [ANY]",
+            false,
+        ),
+        ("result: (yield n) = f(n)\n    assert result == [2]", false),
+        (
+            "result: (lambda x=(yield n): x) = f(n)\n    assert result == [ANY]",
+            false,
+        ),
     ] {
-        let import = if expected == "[ANY]" {
+        let import = if body.contains("ANY") {
             "from unittest.mock import ANY\n"
         } else {
             ""
         };
         let test = format!(
             "from src.lib import f\n{import}\n\
-             def verify(n):\n    assert f(n) == {expected}, {message}\n\n\
+             def verify(n):\n    {body}\n\n\
              def test_f():\n    verify(2)\n"
         );
         let finding =

@@ -517,6 +517,22 @@ fn read_helper(
     })
 }
 
+fn unsupported_in_helper(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Lambda(_)
+            | Expr::ListComp(_)
+            | Expr::SetComp(_)
+            | Expr::DictComp(_)
+            | Expr::GeneratorExp(_)
+            | Expr::JoinedStr(_)
+            | Expr::NamedExpr(_)
+            | Expr::Await(_)
+            | Expr::Yield(_)
+            | Expr::YieldFrom(_)
+    )
+}
+
 /// `name = value`, with or without an annotation.
 fn binding(stmt: &Stmt) -> Option<(&str, &Expr)> {
     let (target, value) = match stmt {
@@ -524,7 +540,11 @@ fn binding(stmt: &Stmt) -> Option<(&str, &Expr)> {
             [target] => (target, &*assign.value),
             _ => return None,
         },
-        Stmt::AnnAssign(assign) => (&*assign.target, assign.value.as_deref()?),
+        // Even an unevaluated annotation can affect the enclosing function.
+        // For example, `result: (yield n) = f(n)` makes it a generator.
+        Stmt::AnnAssign(assign) if !any_expr(&assign.annotation, unsupported_in_helper) => {
+            (&*assign.target, assign.value.as_deref()?)
+        }
         _ => return None,
     };
     match target {
@@ -732,19 +752,7 @@ impl Reader<'_> {
                     uses.push((at, Piece::Local(id.to_string())));
                 }
             }
-            matches!(
-                inner,
-                Expr::Lambda(_)
-                    | Expr::ListComp(_)
-                    | Expr::SetComp(_)
-                    | Expr::DictComp(_)
-                    | Expr::GeneratorExp(_)
-                    | Expr::JoinedStr(_)
-                    | Expr::NamedExpr(_)
-                    | Expr::Await(_)
-                    | Expr::Yield(_)
-                    | Expr::YieldFrom(_)
-            )
+            unsupported_in_helper(inner)
         });
         if unread {
             return None;
