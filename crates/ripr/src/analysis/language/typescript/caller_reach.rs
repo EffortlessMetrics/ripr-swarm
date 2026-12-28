@@ -166,15 +166,9 @@ struct Use {
     /// Handed to a call, or in a function that is: what runs it may catch
     /// its error.
     handed: bool,
+    /// Called, and not in a function that something else runs.
+    now: bool,
 }
-
-const CALLED: Use = Use {
-    whole: false,
-    run: false,
-    live: false,
-    called: true,
-    handed: false,
-};
 
 /// What one test uses.
 #[derive(Clone, Debug)]
@@ -325,12 +319,9 @@ impl<'a> CallerReachIndex<'a> {
         if self.modules.borrow().len() >= MAX_MODULES {
             return None;
         }
-        let mut names = self
-            .graph
-            .sources
-            .get(&key)
-            .and_then(|source| module_names(file, source))
-            .unwrap_or_default();
+        let source = self.graph.sources.get(&key);
+        let names = source.and_then(|source| module_names(file, source));
+        let mut names = names.unwrap_or_default();
         let imports = names.imports.iter().map(|import| &import.source);
         let forwards = names.forwards.iter().map(|(_, _, source)| source);
         let links: Vec<(&String, Link)> = imports
@@ -562,13 +553,9 @@ impl<'a> CallerReachIndex<'a> {
                 .iter()
                 .any(|script| extension == *script)
         });
+        let mut importers = self.importers().get(&place.module).into_iter().flatten();
         let is_entry = matches!(file_stem(file).as_str(), "index" | "main" | "mod")
-            || self
-                .importers()
-                .get(&place.module)
-                .into_iter()
-                .flatten()
-                .all(|importer| is_test_file(importer));
+            || importers.all(|importer| is_test_file(importer));
         if !is_script || !is_entry {
             return false;
         }
@@ -756,20 +743,21 @@ impl<'a> CallerReachIndex<'a> {
             },
         };
         let locals = std::slice::from_ref(&import.local);
-        let found = declarations_using(module, path, locals, member.as_deref(), place);
+        let mut found = declarations_using(module, path, locals, member.as_deref(), place);
         if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
-            let whole = import
-                .imported
-                .as_deref()
-                .is_none_or(|name| name == DEFAULT);
+            let whole = matches!(import.imported.as_deref(), None | Some(DEFAULT));
             if whole
                 && place.name == DEFAULT
                 && member.is_none()
                 && !module.uses_whole(&import.local)
             {
                 return;
+            }
+            // `const r = width(1)` is the related-test graph's to read too.
+            if place.owner {
+                found.retain(|user| !module.called_for(user, &import.local));
             }
             if module.tests_use(locals, member.as_deref(), place) {
                 users.push(User::Test(file.clone(), None));
@@ -948,9 +936,8 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
 impl Declared {
     /// Whether `member` is a function, given that what it uses is one.
     fn is_function(&self, member: &str, used: bool) -> bool {
-        self.functions
-            .get(member)
-            .is_some_and(|itself| *itself || used)
+        let itself = self.functions.get(member);
+        itself.is_some_and(|itself| *itself || used)
     }
 }
 
@@ -969,9 +956,7 @@ impl ModuleNames {
     /// Whether any code here reads a property `member`, or destructures it.
     fn names_member(&self, member: &str) -> bool {
         self.declarations.iter().any(|it| it.name == member)
-            || self
-                .all_uses()
-                .any(|uses| uses.properties.contains_key(member))
+            || (self.all_uses()).any(|uses| uses.properties.contains_key(member))
     }
 
     /// Whether the declaration `name` does nothing but throw.
@@ -1044,6 +1029,13 @@ impl ModuleNames {
                 });
                 has(&test.uses) && (helped || test.asserts && (test.errors || !place.thrown))
             })
+    }
+
+    /// Whether `user` is a value here that a call of `local` gives.
+    fn called_for(&self, user: &User, local: &str) -> bool {
+        let calls = |it: &&Declared| it.uses.names.get(local).is_some_and(|name| name.now);
+        matches!(user, User::Place(place) if !place.function
+            && self.declarations.iter().filter(calls).any(|it| it.name == place.name))
     }
 
     /// Whether any code here uses `local` other than as `local.member`.
@@ -1365,11 +1357,8 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
     for decorator in &class.decorators {
         rest.visit_decorator(decorator);
     }
-    let extends = match class
-        .super_class
-        .as_ref()
-        .map(Expression::get_inner_expression)
-    {
+    let parent = class.super_class.as_ref();
+    let extends = match parent.map(Expression::get_inner_expression) {
         Some(Expression::Identifier(parent)) => {
             rest.name(parent.name.as_str(), false, true);
             Some(parent.name.to_string())
@@ -1471,6 +1460,19 @@ impl Uses {
         used.live |= more.live;
         used.called |= more.called;
         used.handed |= more.handed;
+        used.now |= more.now;
+    }
+
+    fn called(&mut self, name: &str) {
+        let (called, now) = (true, true);
+        self.note(
+            name,
+            Use {
+                called,
+                now,
+                ..Use::default()
+            },
+        );
     }
 
     fn property(&mut self, name: &str, run: bool) {
@@ -1479,17 +1481,14 @@ impl Uses {
 
     /// A use of `name` that is `whole` and `run` or not.
     fn name(&mut self, name: &str, whole: bool, run: bool) {
-        let live = !self.in_throw;
-        self.note(
-            name,
-            Use {
-                whole,
-                run,
-                live,
-                called: false,
-                handed: self.handed,
-            },
-        );
+        let used = Use {
+            whole,
+            run,
+            live: !self.in_throw,
+            handed: self.handed,
+            ..Use::default()
+        };
+        self.note(name, used);
     }
 
     /// `member` of `object`.
@@ -1574,6 +1573,7 @@ impl Uses {
                 }
             }
         }
+        inner.names.values_mut().for_each(|used| used.now = false);
         self.add(inner);
     }
 
@@ -2049,7 +2049,7 @@ impl<'a> Visit<'a> for Uses {
             self.spied.insert(name.to_string());
         }
         if let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left {
-            self.note(name.name.as_str(), CALLED);
+            self.called(name.name.as_str());
         }
     }
 
@@ -2077,7 +2077,7 @@ impl<'a> Visit<'a> for Uses {
             return;
         }
         if let Some(root) = names.last() {
-            self.note(root, CALLED);
+            self.called(root);
         }
         // `run().then(use, (error) => ..)`, `Promise.allSettled([run()])`.
         if matches!(names.first(), Some(&"allSettled"))

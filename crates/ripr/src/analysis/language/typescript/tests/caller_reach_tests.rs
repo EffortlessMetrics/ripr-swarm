@@ -42,10 +42,7 @@ fn class_of(label: &str, persist: &str, test: &str) -> Result<ExposureClass, Str
         ("test/persist.test.ts", test),
     ];
     let finding = finding(label, "src/width.ts", &files)?;
-    let says = finding
-        .missing
-        .iter()
-        .any(|line| line.contains("leads to it"));
+    let says = finding.missing.iter().any(|line| line.contains("leads to it"));
     assert_eq!(says, finding.class == UNKNOWN, "{label}");
     Ok(finding.class)
 }

@@ -26,19 +26,21 @@ same name behind it. Another name of a function (`const f = g as T`) is one too.
 All that a `setup()` returns counts as made from the class. A declaration of the
 test file itself, such as `function Probe() { useLabel("a") }`, counts when the
 file's tests use it, also for the changed function's own name; the finding then
-names it. When only a default export as a whole leads to the function, as with
-`export default create(deps)`, the test file has to use that export itself, as
-in `lib(1)` or `mount(Lib)`: `lib.parse()` runs one member, and which member
-leads to the function is not known. Nearly every test of a package uses its
-entry, so a use of the entry's whole default export does not count for a
-function behind a further module: `ky(url)` says nothing about one helper deep
-inside. The entry is a script file named `index`, `main` or `mod`, or one that
-only tests import; a re-export is no further module. A test file does not count
-when it mocks a module on the way or replaces a name on the way with `spyOn`,
-`replaceProperty`, `stub`, `mock.method` or `s.save = vi.fn()` (on any object:
-the name alone is compared), or when ripr reads no assertion directly in any of
-its tests, as with only `waitFor(() => { expect(..) })` or supertest's
-`.expect(200)`. These tests do not count either, in the spellings listed here:
+names it. A value that the test file gets by calling the changed function
+(`const r = width(1)`) is left to the related-test graph. When only a default
+export as a whole leads to the function, as with `export default create(deps)`,
+the test file has to use that export itself, as in `lib(1)` or `mount(Lib)`:
+`lib.parse()` runs one member, and which member leads to the function is not
+known. Nearly every test of a package uses its entry, so a use of the entry's
+whole default export does not count for a function behind a further module:
+`ky(url)` says nothing about one helper deep inside. The entry is a script file
+named `index`, `main` or `mod`, or one that only tests import; a re-export is no
+further module. A test file does not count when it mocks a module on the way or
+replaces a name on the way with `spyOn`, `replaceProperty`, `stub`,
+`mock.method` or `s.save = vi.fn()` (on any object: the name alone is compared),
+or when ripr reads no assertion directly in any of its tests, as with only
+`waitFor(() => { expect(..) })` or supertest's `.expect(200)`. These tests do
+not count either, in the spellings listed here:
 
 - one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
   the like, the option `{ skip: true }`, or a body that starts with `t.skip()`;
