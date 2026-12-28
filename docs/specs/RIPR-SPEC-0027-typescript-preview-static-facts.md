@@ -207,6 +207,20 @@ Test discovery:
     A single empty row `[[]]` remains active even when the callback has no parameters. This decision
     applies to the ordinary single-argument `.each(table)` form; extra arguments
     and nonliteral tables keep their existing unresolved behavior (#7596).
+  - A tagged table (`` it.each`n | want ..` ``) of a global, `vitest` or
+    `@jest/globals` runner is read as the array of row objects the runner builds
+    from it (#21890): a first line of plain names, then rows that each hold one
+    `${..}` per name, separated by `|`. A table of another shape (a missing
+    cell, a comment line, a repeated name, a tab after a name) stays unindexed and disclosed.
+  - An inline `describe.each` table is read as the `it.each` table of each test
+    in the suite that names a row value (#21890) when its rows are plain literals, or arrays or objects
+    of them, and only plain tests (`it("..", () => ..)`, also inside a nested
+    `describe`) name a row value. Another statement of the suite may stay when
+    it names none or is a skipped test. When a hook, a `const`, a helper or a
+    test with its own parameter names one, when the suite writes a row value or
+    declares its name again, uses `arguments`, or hands a row object on, the rows are not
+    read: one test could then change what another reads, or a name could mean
+    something other than the row.
 - `test(...)`, `it(...)`, and `describe(...)` registered inside a `for`,
   `for...of`, or `for...in` loop body or a `.forEach(...)` callback, at file
   or `describe` level. The body is extracted once and relates to owners
