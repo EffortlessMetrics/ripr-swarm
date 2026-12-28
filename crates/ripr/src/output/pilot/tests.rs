@@ -112,6 +112,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -198,6 +199,7 @@ fn pilot_context_with_python<'a>(
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -1263,6 +1265,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1855,6 +1858,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1920,6 +1924,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -2904,6 +2909,20 @@ fn repair_ineligibility_reason_tokens_are_pinned() {
             "cross_language_test_target_unresolved",
             "route_not_ready",
             "named_static_limitation",
+        ]
+    );
+    let own = [
+        commands::PilotRepairIneligibilityReason::ConfiguredOff,
+        commands::PilotRepairIneligibilityReason::CheckFindsNoTestPath,
+        commands::PilotRepairIneligibilityReason::NoEditableTestTarget,
+    ]
+    .map(commands::PilotRepairIneligibilityReason::as_str);
+    assert_eq!(
+        own,
+        [
+            "configured_off",
+            "check_finds_no_test_path",
+            "no_editable_test_target",
         ]
     );
     assert_eq!(
@@ -6863,6 +6882,7 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
     let based_context = PilotSummaryContext {
         current_change: Some(&uncommitted),
         requested_base: Some("origin/release-1"),
+        refused_starts: None,
         ..pilot_context(&artifacts)
     };
     let based_terminal = render_pilot_terminal(&entries, based_context);

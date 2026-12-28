@@ -35,11 +35,14 @@ mod discarded_owner_value;
 mod display_text_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
-pub(in crate::analysis) use disjunction_boundary::seam_boundary_no_call_decides;
+pub(in crate::analysis) use disjunction_boundary::{
+    refine_changed_guard, seam_boundary_no_call_decides,
+};
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
 mod field_reach;
+mod field_read_tail;
 mod flow;
 pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 #[cfg(test)]
@@ -206,6 +209,7 @@ pub(in crate::analysis) use facade_reach::{
 pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
+pub(in crate::analysis) use field_read_tail::{FieldReadTail, added_field_read_tail};
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
@@ -310,7 +314,8 @@ pub(in crate::analysis) use propagation_witness::{
 pub(in crate::analysis) use propagation_witness::{
     changes_constant_owner_tail, changes_sibling_direct_return_tail_probe,
     constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
-    fallible_literal_witness, format_tail_witness, names_function_twice, result_map_witness,
+    fallible_literal_witness, field_read_tail_witness, format_tail_witness, names_function_twice,
+    result_map_witness,
 };
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
@@ -322,7 +327,7 @@ pub(in crate::analysis) use reach::{
     names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace,
-    reach_evidence_reading_macros, relation_establishes_reach,
+    reach_evidence_reading_macros, relation_establishes_reach, skipped_source_names_any,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,

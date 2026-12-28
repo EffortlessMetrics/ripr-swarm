@@ -2528,6 +2528,7 @@ golden fixtures/typescript_tothrow_exact_oracle/expected human.txt
 golden fixtures/typescript_trailing_setup_hook_argument/expected human-full.txt human.txt
 golden fixtures/typescript_tsc_outdir_committed_emit_control/expected human-full.txt human.txt
 golden fixtures/typescript_tsx_preview/expected human.txt
+golden fixtures/typescript_vitest_keyword_boundary_call/expected human-full.txt human.txt
 golden fixtures/typescript_typeof_kind_exposed/expected human.txt
 golden fixtures/typescript_typeof_kind_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_compound_gap/expected human.txt
