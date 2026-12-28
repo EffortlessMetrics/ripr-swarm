@@ -1522,22 +1522,48 @@ fn other_edits_judge_a_negated_answer_like_the_plain_one() -> Result<(), String>
     assert_class(&blind, "weakly_exposed")
 }
 
-/// `export const bad = !both(2, 0)` may be checked in another file, so the
-/// check here that cannot tell the versions apart is not known to be the only
-/// one.
+/// Beside a check that passes on both versions, a negated local whose check
+/// the rule does not read may be the one that notices the edit, so the credit
+/// stays (#21991).
 #[test]
-fn an_exported_negated_answer_may_be_checked_elsewhere() -> Result<(), String> {
+fn a_negated_local_the_rule_does_not_read_keeps_the_credit() -> Result<(), String> {
+    let mut cases = Vec::new();
+    for (edit, body) in [
+        (
+            &DECLARED,
+            "const bad: boolean = !both(2, 0);\n  expect(bad).toBe(false);",
+        ),
+        (
+            &DECLARED,
+            "const bad = !both(2, 0); // the bad pair\n  expect(bad).toBe(false);",
+        ),
+        (
+            &DECLARED,
+            "const bad = !both(2, 0);\n  assert.ok(bad === false);",
+        ),
+        (
+            &UNDECLARED,
+            "const bad = !both(2, 0);\n  expect(bad).toBe(false);",
+        ),
+    ] {
+        let body = format!("{body}\n  expect(both(2, 2)).toBe(true);");
+        cases.push((body.clone(), edit, both_test(&body)));
+    }
+    let named: Vec<_> = cases
+        .iter()
+        .map(|(name, edit, test)| (name.as_str(), *edit, test.clone()))
+        .collect();
+    assert_class(&named, "exposed")?;
+
+    // Another file may check what this one exports.
     let test = both_test("expect(both(2, 2)).toBe(true);");
     let other = "import { expect, it } from \"vitest\";\nimport { bad } from \"./m.test\";\nit(\"other\", () => {\n  expect(bad).toBe(false);\n});\n";
-    let class = |holder: &str| {
-        class_beside(
-            &DECLARED,
-            &format!("{test}{holder} bad = !both(2, 0);\n"),
-            &[("src/other.test.ts", other)],
-        )
-    };
-    assert_eq!(class("export const")?, "exposed");
-    assert_eq!(class("const")?, "weakly_exposed");
+    let class = class_beside(
+        &DECLARED,
+        &format!("{test}export const bad = !both(2, 0);\n"),
+        &[("src/other.test.ts", other)],
+    )?;
+    assert_eq!(class, "exposed");
     Ok(())
 }
 
