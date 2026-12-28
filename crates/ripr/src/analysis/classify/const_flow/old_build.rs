@@ -97,11 +97,12 @@ impl OldBuild {
                     index: None,
                 };
             };
-            let wanted = if constants.is_empty() {
-                !changed.names.is_empty()
+            let wanted = if !changed.names.is_empty() {
+                true
+            } else if constants.is_empty() {
+                false
             } else {
-                changed.names.contains(ANY)
-                    || !changed.names.is_disjoint(&names_around(constants, index))
+                !changed.names.is_disjoint(&names_around(constants, index))
             };
             let index = wanted
                 .then(|| (!changed.cargo_root_moved).then(|| old_index(&self.root, files, index)))
@@ -446,14 +447,18 @@ fn lib_root_path_line(manifest: &str) -> Option<String> {
             in_lib = line == "[lib]";
             continue;
         }
-        if in_lib {
-            let line = line.trim_end_matches(',');
-            if line.starts_with("path") {
-                return Some(line.to_string());
-            }
-            if !line.is_empty() && !line.starts_with('#') {
-                return None;
-            }
+        if !in_lib {
+            continue;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.trim_end_matches(',');
+        if line
+            .strip_prefix("path")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+        {
+            return Some(line.to_string());
         }
     }
     None

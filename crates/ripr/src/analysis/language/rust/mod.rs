@@ -4451,12 +4451,11 @@ impl RustAdapter {
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
                 .with_changed_consts({
-                    let known_files =
-                        every_changed_file().or_else(|| Some(analyzable_changed_files.clone()));
+                    let read_every_changed_file = every_changed_file;
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
                         .with_old_build(
                             &options.root,
-                            || known_files.clone(),
+                            read_every_changed_file,
                             || deleted_paths.to_vec(),
                         )
                 })

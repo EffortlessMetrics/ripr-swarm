@@ -1,12 +1,8 @@
-#![cfg(not(ripr_lib_test_skip = "import_redirect_reach"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::import_redirect_reach_tests"))]
 #![cfg(test)]
 
-use crate::analysis::diff::parse_unified_diff;
-use crate::analysis::language::LanguageAdapter;
-use crate::analysis::language::RustAdapter;
-use crate::analysis::{AnalysisMode, AnalysisOptions};
-use crate::config::OraclePolicy;
 use crate::domain::{ExposureClass, Finding};
+use crate::{CheckInput, Mode, OutputFormat, check_workspace};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,36 +30,18 @@ fn rates_body(factor: u32) -> String {
     format!("pub fn scale(n: u32) -> u32 {{\n    n * {factor}\n}}\n")
 }
 
-fn options(root: PathBuf) -> AnalysisOptions {
-    AnalysisOptions {
-        root,
-        base: None,
-        diff_file: None,
-        mode: AnalysisMode::Ready,
-        resolved_subject_identity: None,
-        open_rust_index_paths: Default::default(),
-        include_unchanged_tests: true,
-        resolve_tsconfig_paths: false,
-        perl_facts_path: None,
-        perl_producer_failure: None,
-        git_timeout: None,
-        git_candidate: None,
-        production_like_targets: Default::default(),
-        test_harnesses: Vec::new(),
-        scip_index_path: None,
-        scip_manifest_path: None,
-    }
-}
-
 fn findings(root: &Path, diff_text: &str) -> Result<Vec<Finding>, String> {
-    let changed_files = parse_unified_diff(diff_text);
-    RustAdapter
-        .analyze_diff(
-            &options(root.to_path_buf()),
-            &OraclePolicy::default(),
-            &changed_files,
-        )
-        .map(|result| result.findings)
+    write(root, "diff.patch", diff_text)?;
+    let output = check_workspace(CheckInput {
+        root: root.to_path_buf(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    Ok(output.findings)
 }
 
 fn scale_return_finding(findings: &[Finding]) -> Option<&Finding> {
@@ -182,6 +160,37 @@ fn cargo_lib_root_moved_beside_changed_scale_is_not_exposed() -> Result<(), Stri
 }
 
 #[test]
+fn deleted_src_module_beside_redirect_and_scale_change_is_not_exposed() -> Result<(), String> {
+    let root = temp_root("deleted-mod")?;
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root, "src/rates.rs", &rates_body(5))?;
+    write(
+        &root,
+        "src/lib.rs",
+        "pub mod rates;\npub use self::rates::scale;\n",
+    )?;
+    write(
+        &root,
+        "tests/t.rs",
+        "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n",
+    )?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,2 @@\n pub mod rates;\n-pub mod tw;\n-pub use self::tw::scale;\n+pub use self::rates::scale;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n\ndiff --git a/src/tw.rs b/src/tw.rs\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/src/tw.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "deleted module plus re-export turn must not read exposed"
+    );
+    Ok(())
+}
+
+#[test]
 fn changed_scale_without_import_turn_stays_exposed() -> Result<(), String> {
     let root = temp_root("stays-exposed")?;
     write(
@@ -213,6 +222,57 @@ fn changed_scale_without_import_turn_stays_exposed() -> Result<(), String> {
         finding.class,
         ExposureClass::Exposed,
         "without an import turn the test discriminates the scale change"
+    );
+    Ok(())
+}
+
+#[test]
+fn changed_constant_with_unrelated_re_export_turn_still_classifies_scale() -> Result<(), String> {
+    let root = temp_root("const-plus-redirect")?;
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root,
+        "src/rates.rs",
+        "pub const LIMIT: u32 = 10;\npub fn scale(n: u32) -> u32 {\n    n * 5\n}\n",
+    )?;
+    write(
+        &root,
+        "src/tw.rs",
+        "pub static scale: fn(u32) -> u32 = |n| n * 5;\n",
+    )?;
+    write(
+        &root,
+        "src/lib.rs",
+        "pub mod rates;\npub mod tw;\npub use self::rates::scale;\n",
+    )?;
+    write(
+        &root,
+        "tests/t.rs",
+        "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n",
+    )?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub mod rates;\n pub mod tw;\n-pub use self::tw::scale;\n+pub use self::rates::scale;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,5 +1,5 @@\n-pub const LIMIT: u32 = 8;\n+pub const LIMIT: u32 = 10;\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = output
+        .iter()
+        .find(|finding| {
+            finding
+                .probe
+                .location
+                .file
+                .to_string_lossy()
+                .replace('\\', "/")
+                .ends_with("src/rates.rs")
+                && finding.probe.location.line == 3
+        })
+        .ok_or_else(|| "expected a finding on src/rates.rs scale return".to_string())?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "unrelated const change must not break redirect handling for scale"
     );
     Ok(())
 }
