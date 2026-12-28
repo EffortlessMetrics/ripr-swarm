@@ -3934,6 +3934,26 @@ one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose changed `return` is its first
 statement (nothing after the opening brace, on the declaration line or
 between it and the return) and which never reassigns a parameter.
+The declaration, the return and the closing brace may share the changed line
+(`function ok(a, b) { return a + 1 <= b; }`) when the return is the whole body
+and only its expression changed. Such a line keeps the comparison the parse
+found, so an input off the boundary earns nothing (#22299).
+For a one-line edit of a comparison, an argument may tell the versions apart
+without spelling the boundary (`n * 2 > 50` called with 25, `n > 50` to `n > 40`
+called with 45), and the comparison may have no boundary the reader can name.
+When both versions of the function can be run on the arguments of an exact
+assertion (RIPR-SPEC-0027, #22276), and the changed one alone returns the expected
+value, that call is a boundary witness (#22299). It is none when a branch, loop or
+early exit in the test may skip the assertion, when the expected value is an array
+or object, or when the edit also changes the signature, an arm of a conditional
+or a second statement of the line, which the test could see instead (a changed
+text counts, also one of the same length). At most 200 different calls of a finding
+are run. An exact assertion that running shows to fail on both versions is no
+witness of a changed operator either: neither returns the expected value, or
+`.resolves` is given the plain value they return.
+A one-line function that cannot be run (an `async` or generator function,
+destructured parameters, a library call) reads `weakly_exposed`, as the same
+function over several lines does.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot
