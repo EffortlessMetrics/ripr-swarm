@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript: when a changed comparison reads a value the function computes itself, `ripr check` lists the exact tests it can read, and no longer points only at another test that spreads its arguments or compares against a variable. It asks you to run the related tests on the old and the new code before you write another. A function with a rest, optional, default or destructured parameter (ufo `joinRelativeURL(..._input)`) no longer gets a "complete" repair packet that asks for a call its test already makes (#22023).
