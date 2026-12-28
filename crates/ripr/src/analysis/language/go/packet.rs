@@ -118,10 +118,10 @@ pub(super) struct Missing {
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Packet, String> {
     let packet: Packet = serde_json::from_slice(bytes)
-        .map_err(|error| format!("the Go facts packet could not be read: {error}"))?;
+        .map_err(|error| format!("the Go facts packet could not be read: {error}; rerun, and report a repeat as a ripr bug with this message"))?;
     if packet.schema != SCHEMA {
         return Err(format!(
-            "the Go facts packet has schema `{}`; expected `{SCHEMA}`",
+            "the Go facts packet has schema `{}`; expected `{SCHEMA}`; report this as a ripr bug",
             packet.schema
         ));
     }
