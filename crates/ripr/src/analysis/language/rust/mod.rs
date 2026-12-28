@@ -2908,10 +2908,17 @@ fn apply_rust_transitive_reach_limit(
     finding
         .evidence
         .push(classify::transitive_reach_witness_pointer(witness));
+    let failing_edge = finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|owner| transitive_reach.first_failing_edge(owner, &witness.entry_symbol));
     finding
         .evidence
         .extend(classify::transitive_reach_limitation_detail_lines(
-            witness, owner_name,
+            witness,
+            owner_name,
+            failing_edge.as_deref(),
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
@@ -3217,6 +3224,16 @@ impl<'a> GeneratedRustSources<'a> {
     /// Whether a repository-relative Rust path is generated or vendored.
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.is_convention_excluded(path) || self.has_stronger_exclusion(path)
+    }
+
+    /// Whether discovery leaves this path out as generated code: by naming
+    /// convention, a configured pattern or a generator header. Unlike
+    /// [`Self::contains`] a vendored crate does not count: it is third-party
+    /// code, not a module of this workspace (#20863).
+    pub(crate) fn is_generated_source(&self, path: &Path) -> bool {
+        self.is_convention_excluded(path)
+            || self.is_configured_pattern_exclusion(path)
+            || (route(path) == Some(LanguageId::Rust) && self.has_generated_header(path))
     }
 
     /// Whether the repository's own `[languages.rust] generated_file_patterns`
@@ -3844,6 +3861,13 @@ impl RustAdapter {
         let loaded_files = origin_sources(loaded_files, &index);
         let property_macro_mentions =
             oracles::PropertyMacroMentionIndex::new(&index, &options.root);
+        // #21997: code appended after an edited function can take that
+        // function's unchanged end as its own in Git's diff. Every line-level
+        // reader below sees the function's end as unchanged instead.
+        let analyzable_changed_files = analyzable_changed_files
+            .iter()
+            .map(|changed| analysis_probes::realign_function_ends(changed, &index).into_owned())
+            .collect::<Vec<_>>();
         // #8387: tests this diff adds or changes lead their relation tier.
         // Ranking only; nothing is admitted or lifted.
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
@@ -4268,6 +4292,9 @@ impl RustAdapter {
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_moved_expectations(moved_expectations.clone())
                 .with_diff_touched(diff_touched.clone())
+                .with_changed_files(classify::ChangedRustFiles::from_changed_files(
+                    changed_files,
+                ))
                 // #18826: every changed file, for the Display rendering gate.
                 // `None` when the pipeline set a section aside before this
                 // adapter ran: its per-file counts would read that file as

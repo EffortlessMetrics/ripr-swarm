@@ -70,6 +70,30 @@ pub(crate) enum FindingsBudgetSource {
     Configured,
 }
 
+/// The build that wrote a `--candidate-tree` artifact, in the same place a gate
+/// decision records its own (#21852). `ripr baseline create --from-check` copies
+/// it, so a later `baseline update` can tell a fixed gap from one whose id
+/// another build spells differently. Only that route reads the build back, so
+/// other runs omit it.
+fn producing_build_json(out: &mut String, output: &CheckOutput) {
+    let candidate_tree_run = output
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.identity.git_candidate_subject.is_some());
+    if !candidate_tree_run {
+        return;
+    }
+    out.push_str("  \"subject\": {\n");
+    field(
+        out,
+        2,
+        "analyzer_version",
+        crate::build_identity::cache_identity(),
+        false,
+    );
+    out.push_str("  },\n");
+}
+
 /// Additive base/head identity for a live-repository diff (RIPR-SPEC-0116
 /// amendment): `base_commit` (and `merge_base_commit` when the diff started
 /// from a different commit) beside the existing `base` ref, and `head` naming
@@ -207,6 +231,7 @@ pub(crate) fn render_with_config(
         &crate::output::path::display_path(&output.root),
         true,
     );
+    producing_build_json(&mut out, output);
     // RIPR-SPEC-0255 (#7536): name the ripr.toml that governed the run so
     // JSON consumers and stderr-discarding CI logs can tell which file
     // applied. Absent exactly when built-in defaults governed.

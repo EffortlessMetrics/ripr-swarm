@@ -52,6 +52,9 @@ pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
+pub(in crate::analysis::classify) use module_helper::{
+    may_be_mounted_module_function, test_root_binds_module_function,
+};
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
@@ -279,6 +282,8 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// The files the diff changes (#20375). Empty in a run without a diff.
+    changed_files: super::ChangedRustFiles,
     /// #18826: every changed file's added and removed line counts; `None`
     /// (not computed) credits no rendering.
     changed_line_counts: Option<super::ChangedLineCounts>,
@@ -475,6 +480,19 @@ impl RelatedTestCandidateIndex {
     ) -> Self {
         self.diff_touched = diff_touched;
         self
+    }
+
+    /// Record the files the diff changes (#20375).
+    pub(in crate::analysis) fn with_changed_files(
+        mut self,
+        files: super::ChangedRustFiles,
+    ) -> Self {
+        self.changed_files = files;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_files(&self) -> &super::ChangedRustFiles {
+        &self.changed_files
     }
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {
@@ -1617,20 +1635,18 @@ fn find_related_tests_with_candidates<'a>(
                 })
                 .map(|(_, hop)| &hop.caller)
                 .filter(|caller| {
-                    matches!(caller.item.container, FunctionContainer::Inherent { .. })
-                        && !caller.item.has_self_param
+                    !caller.item.has_self_param
                         && !caller.source_role.is_evidence_role()
                         && !caller
                             .attrs
                             .iter()
                             .chain(&caller.impl_attrs)
                             .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
-                        && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
                 })
                 .filter_map(|caller| {
                     Some(AssocEntryHop {
                         caller,
-                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
+                        identity: assoc_entry_identity(index, caller)?,
                     })
                 })
                 .collect()
@@ -4306,10 +4322,14 @@ fn imported_own_crate_prefix_is_bound_to_the_library(
 /// block or the test's own body, a test inside a module, or a second `fn`
 /// of the test's name anywhere in the file, declines (#15073).
 fn glob_and_test_share_the_file_scope(source: &str, test_name: &str) -> bool {
+    top_level_globs_beside_test(source, test_name) == Some(1)
+}
+
+/// How many glob imports are top-level items of the file, when `test_name`
+/// names one `fn` of the file and that is a top-level one.
+fn top_level_globs_beside_test(source: &str, test_name: &str) -> Option<usize> {
     use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
-        return false;
-    };
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
     let mut top_level_globs = 0usize;
     let mut top_level_test = false;
     for item in parse.tree().items() {
@@ -4343,7 +4363,7 @@ fn glob_and_test_share_the_file_scope(source: &str, test_name: &str) -> bool {
                 .is_some_and(|name| name.text().trim_start_matches("r#") == test_name)
         })
         .count();
-    top_level_globs == 1 && top_level_test && functions_so_named == 1
+    (top_level_test && functions_so_named == 1).then_some(top_level_globs)
 }
 
 /// Whether the test file declares any item named `name` at any depth (a `fn`,
@@ -6783,7 +6803,7 @@ pub(in crate::analysis::classify) fn free_fn_tuple_element_type(
 
 /// The declared return type of an indexed, synchronous function with a body
 /// and no type parameter spelled `ty`; anything unknown fails closed.
-fn declared_return_type(
+pub(in crate::analysis::classify) fn declared_return_type(
     function: &FunctionSummary,
     index: &RustIndex,
     ty: &str,
@@ -7994,6 +8014,43 @@ fn helper_borne_method_entry(
     })
 }
 
+/// The type binding of a chain entry a test calls as `Type::name(..)`: the one
+/// inherent associated function of its name on its type (#5334), or the
+/// `from_str` of the one standard `impl FromStr for T` with no other `from_str`
+/// a spelled `T::from_str(..)` could run (#20723).
+fn assoc_entry_identity(
+    index: &RustIndex,
+    entry: &FunctionSummary,
+) -> Option<super::call_identity::OwnerCallIdentity> {
+    if matches!(entry.item.container, FunctionContainer::Inherent { .. }) {
+        return super::helper_transfer::inherent_entry_type_is_unambiguous(index, entry)
+            .then(|| super::call_identity::assoc_entry_type_identity(index, entry))
+            .flatten();
+    }
+    let self_type = sole_std_from_str_impl_type(entry, index)?;
+    if !from_str_names_only_std_or_inherent(index) {
+        return None;
+    }
+    super::call_identity::from_str_entry_type_identity(index, entry, self_type)
+}
+
+/// Whether no trait but `FromStr` puts a `from_str` in the workspace. A trait
+/// declaration or a foreign-trait impl of that name could be what a test's
+/// `Type::from_str(..)` runs when the test imports that trait instead.
+fn from_str_names_only_std_or_inherent(index: &RustIndex) -> bool {
+    index
+        .functions()
+        .iter()
+        .filter(|function| function.name.trim_start_matches("r#") == "from_str")
+        .all(|function| match &function.item.container {
+            FunctionContainer::Free
+            | FunctionContainer::Local
+            | FunctionContainer::Inherent { .. } => true,
+            FunctionContainer::TraitImpl { .. } => parse_dispatch::has_parse_shape(function),
+            FunctionContainer::Trait { .. } | FunctionContainer::Unknown => false,
+        })
+}
+
 /// The self type of the one standard `impl FromStr for T` whose `from_str` is
 /// `owner` (#5334), by the `str::parse` dispatch's standard-impl authority.
 pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
@@ -8064,7 +8121,12 @@ pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
             && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
     });
     spelled
-        && identity.binds_assoc_entry_type(test, index, &entry.name)
+        && match entry.item.container {
+            FunctionContainer::TraitImpl { .. } => {
+                identity.binds_from_str_entry_type(test, index, entry)
+            }
+            _ => identity.binds_assoc_entry_type(test, index, &entry.name),
+        }
         && !impl_identity_is_shadowed(
             test,
             entry,
@@ -8483,7 +8545,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 {
                     return false;
                 }
-                if free_fn_returns_type(index, head, impl_type) {
+                // #20447: a head whose name is not unique in the workspace is
+                // settled by the call's own binding in this test.
+                if free_fn_returns_type(index, head, impl_type)
+                    || super::owner_pin::factory_receiver::called_function_builds(
+                        head, impl_type, test, index,
+                    )
+                {
                     return true;
                 }
                 if free_function_declared(index, &test.file, head) {

@@ -698,9 +698,7 @@ impl RepairRouteRefusal {
             Self::SeamGrippedFindingNot => "no repair start offered: `ripr check` reads a gap \
                  or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds \
                  its tests already notice changes there (exposed), so it has no gap to start \
-                 from. The two read different evidence (your changed lines versus the surrounding \
-                 code as a whole) and ripr does not start a repair on conflicting evidence; follow the \
-                 Next step above"
+                 from; follow the Next step above"
                 .to_string(),
             Self::SeveralBindingSeams => "no repair start offered: several gaps bind this finding \
                  and the check screen never picks one; `ripr repair` needs the ID of the gap \
@@ -809,6 +807,11 @@ pub(crate) struct FindingNavigation {
     /// replay, so the JSON `finding_routes` projection must not name commands
     /// that would analyze the live checkout instead (#11976).
     finding_routes_withheld: bool,
+}
+
+/// The ` --was CONDITION` a stub command ends with, or nothing.
+pub(crate) fn stub_was_args(was: Option<&str>) -> String {
+    was.map_or_else(String::new, |was| format!(" --was {}", shell_arg(was)))
 }
 
 impl FindingNavigation {

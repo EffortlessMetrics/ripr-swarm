@@ -1,0 +1,21 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/pending_promise_guard.rs",
+  "crates/ripr/src/output/typescript_packet_projection/assertion_style.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/pending_promise_tests.rs::an_unawaited_async_owner_earns_no_exact_value_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/pending_promise_tests.rs::an_awaited_async_owner_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/pending_promise_tests.rs::only_the_owners_own_async_keyword_withdraws_the_credit",
+  "crates/ripr/src/output/typescript_packet_projection/assertion_style_tests.rs::an_async_owner_is_awaited_in_every_style",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_literal_compared_with_the_promise_is_a_gap_and_the_awaited_check_is_not",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::the_suggested_shape_awaits_an_async_owner_on_every_check_surface",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::other_assertion_libraries_and_owner_forms_read_the_same",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::an_async_iterator_gets_no_complete_packet",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_promise_held_in_a_local_is_awaited_in_the_shape",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::only_a_local_that_awaited_the_owner_is_compared_as_written",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_boundary_that_may_reject_gets_no_complete_packet",
+  "fixtures/typescript_vitest_unawaited_async_owner",
+  "fixtures/typescript_vitest_awaited_async_owner_control",
+]
