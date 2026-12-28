@@ -8342,21 +8342,11 @@ fn find_conditional_assertion_credit(
                         sample,
                     ),
                     None => {
-                        // Do not credit this link when the assertion lives only
-                        // deeper in a braceless or `else if` chain; recursion
-                        // reaches the inner unevaluated condition (#20756).
-                        let consequent_holds = if braceless_if_chain_consequent(
-                            &if_stmt.consequent,
-                            &if_stmt.alternate,
-                        ) {
-                            false
-                        } else {
-                            branch_statements_hold_assertion(
-                                std::slice::from_ref(&if_stmt.consequent),
-                                source,
-                                sample,
-                            )
-                        };
+                        let consequent_holds = branch_statements_hold_assertion(
+                            std::slice::from_ref(&if_stmt.consequent),
+                            source,
+                            sample,
+                        );
                         let alternate_holds = if_stmt.alternate.as_ref().is_some_and(|alternate| {
                             branch_statements_hold_assertion(
                                 std::slice::from_ref(alternate),

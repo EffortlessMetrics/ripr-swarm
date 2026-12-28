@@ -95,16 +95,64 @@ fn chained_else_if_records_assertion_in_first_arm() -> Result<(), String> {
     Ok(())
 }
 
-/// Braceless nested `if`s must still disclose the inner unevaluated condition
-/// (#20756).
+/// Braceless nested `if`s disclose the outer unevaluated guard first (#20756).
 #[test]
-fn chained_braceless_if_records_inner_assertion_condition() -> Result<(), String> {
+fn chained_braceless_if_records_outer_assertion_condition() -> Result<(), String> {
     let gap = credit_gap_for_issue_20756_tail("if (a)\n  if (b)\n    expect(f(1)).toBe(true);\n")
         .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
     assert_eq!(
         gap.condition.trim(),
-        "b",
-        "gap must name the inner condition: {gap:?}"
+        "a",
+        "gap must name the outer condition: {gap:?}"
+    );
+    Ok(())
+}
+
+/// A constant-truthy inner `if` must not hide the outer guard caveat (#20756).
+#[test]
+fn chained_braceless_if_records_enabled_before_constant_truthy_inner() -> Result<(), String> {
+    let gap = credit_gap_for_issue_20756_tail(
+        "if (enabled)\n  if (true)\n    expect(f(1)).toBe(true);\n",
+    )
+    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    assert_eq!(
+        gap.condition.trim(),
+        "enabled",
+        "gap must name the outer live guard: {gap:?}"
+    );
+    assert!(
+        !gap.sites.iter().any(|site| site.withheld),
+        "enabled is not an environment withheld site: {gap:?}"
+    );
+    Ok(())
+}
+
+/// An environment outer guard must stay withheld when a braceless inner `if`
+/// holds the assertion (#20756).
+#[test]
+fn chained_braceless_if_records_environment_withheld_on_outer_guard() -> Result<(), String> {
+    let gap = credit_gap_for_issue_20756_tail(
+        "if (process.env.RUN_SLOW)\n  if (enabled)\n    expect(f(1)).toBe(true);\n",
+    )
+    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    assert!(
+        gap.condition.contains("process.env.RUN_SLOW"),
+        "gap sample must name the environment guard: {gap:?}"
+    );
+    let outer = gap
+        .sites
+        .iter()
+        .find(|site| site.condition.contains("process.env.RUN_SLOW"))
+        .ok_or_else(|| format!("expected an environment credit site: {gap:?}"))?;
+    assert!(
+        outer.withheld,
+        "environment guard must be marked withheld: {outer:?}"
+    );
+    assert!(
+        !gap.sites
+            .iter()
+            .any(|site| site.condition.trim() == "enabled" && !site.withheld),
+        "inner enabled must not be credited as a non-withheld site: {gap:?}"
     );
     Ok(())
 }
