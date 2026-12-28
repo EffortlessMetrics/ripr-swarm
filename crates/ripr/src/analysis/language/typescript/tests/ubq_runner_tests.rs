@@ -290,7 +290,7 @@ fn a_getter_ubq_replaces_by_a_computed_key_is_not_credited() -> Result<(), Strin
 /// Findings of a review bot on PR #22409.
 #[test]
 fn ubq_replacement_and_identity_details() -> Result<(), String> {
-    let api = "export const api = {\n  big(n: number) {\n    return n >= 10;\n  },\n  other() { return 1; },\n};\n";
+    let api = "export const api = { big(n: number) {\n    return n >= 10;\n  },\n  other() { return 1; },\n};\n";
     let related = |setup: &str| {
         let test = format!(
             "import {{ assert, beforeEach, spyOn, stub, test }} from 'ubqtest'\nimport {{ api }} from '../src/t.ts'\n{setup}\ntest('b', () => {{\n  assert.equal(api.big(10), true)\n}})\n"
