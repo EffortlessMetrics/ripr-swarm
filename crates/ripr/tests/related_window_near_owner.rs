@@ -463,6 +463,19 @@ fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Resul
 #[test]
 fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
     for (body, expected) in [
+        // Whichever strong assertion is at the boundary names the test (#22157).
+        (
+            "assert eligible(20) == True\n    assert eligible(10) == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(20) == True\n    result = eligible(10)\n    assert result == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(30) == True\n    assert eligible(10) == True and eligible(20) == True",
+            None,
+        ),
         ("assert eligible(10) == True", Some("test_split")),
         (
             "result = eligible(10)\n    assert result == True",
@@ -475,19 +488,6 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
         (
             "assert eligible(10) == True  # boundary",
             Some("test_split"),
-        ),
-        // Whichever strong assertion is at the boundary names the test (#22157).
-        (
-            "assert eligible(20) == True\n    assert eligible(10) == True",
-            Some("test_split"),
-        ),
-        (
-            "assert eligible(20) == True\n    result = eligible(10)\n    assert result == True",
-            Some("test_split"),
-        ),
-        (
-            "assert eligible(30) == True\n    eligible(10); assert eligible(20) == True",
-            None,
         ),
         ("eligible(10); assert eligible(20) == True", None),
         (
