@@ -4081,6 +4081,12 @@ JSON fields:
   arguments and expected value are written out, and gives up to three,
   closest test file first and its last lines first. They are places to look,
   not credit.
+  Unconfirmed boundary (#22276): `typescript_boundary_unconfirmed: <name>` says
+  that the named input lies beside a changed operator (`x == 11` for `x === 10` to
+  `x >= 10`) and that no `typescript_boundary_input` was kept for it: running both
+  versions did not show them to differ there, or the owner's module does not pin
+  the input.
+  The packet fails closed the same way.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
