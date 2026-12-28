@@ -1401,6 +1401,61 @@ fn static_policy_finding(file: &str, line: usize, id: &str, class: ExposureClass
     finding
 }
 
+fn owned_rust_finding(id: &str, line: usize, class: ExposureClass, owner: &str) -> Finding {
+    let file = "src/lib.rs";
+    let mut finding = static_policy_finding(file, line, id, class);
+    finding.probe.owner = Some(crate::domain::SymbolId(format!("{file}::{owner}")));
+    finding
+}
+
+/// #21967 / #19572: a closed prefix `let`, an `exposed` field that reads it,
+/// and a second function's unknown — the shape `ripr check` ranks with line 11
+/// leading because the field decides the prefix `let`.
+fn prefix_let_exposed_field_and_other_unknown() -> Vec<Finding> {
+    let mut prefix_unknown = owned_rust_finding(
+        "probe:prefix-let",
+        3,
+        ExposureClass::StaticUnknown,
+        "version",
+    );
+    prefix_unknown.probe.expression = "let k = a + 2;".to_string();
+    prefix_unknown.probe.before = Some("let k = a + 1;".to_string());
+    prefix_unknown.probe.after = Some("let k = a + 2;".to_string());
+    let mut exposed =
+        owned_rust_finding("probe:field-exposed", 5, ExposureClass::Exposed, "version");
+    exposed.probe.family = ProbeFamily::FieldConstruction;
+    exposed.probe.expression = "k: k + 1".to_string();
+    let mut other_unknown = owned_rust_finding(
+        "probe:other-fn",
+        11,
+        ExposureClass::StaticUnknown,
+        "other_fn",
+    );
+    other_unknown.probe.expression = "let mut b = a + 2;".to_string();
+    vec![prefix_unknown, exposed, other_unknown]
+}
+
+fn withheld_marker_lead_line(findings: &[Finding]) -> Result<usize, String> {
+    let grouped = withheld_markers(LspDiagnosticProfile::Actionable, findings);
+    let markers: Vec<_> = grouped
+        .values()
+        .flatten()
+        .filter(|diagnostic| {
+            diagnostic
+                .data
+                .as_ref()
+                .and_then(|data| data.get("kind"))
+                .and_then(|kind| kind.as_str())
+                .is_some_and(|kind| kind.ends_with("_withheld"))
+        })
+        .collect();
+    let [marker] = markers.as_slice() else {
+        return Err(format!("expected one withheld marker: {markers:?}"));
+    };
+    usize::try_from(marker.range.start.line.saturating_add(1))
+        .map_err(|err| format!("marker line out of range: {err}"))
+}
+
 /// #11798: a Rust file whose gap findings the actionable profile
 /// withheld (a changed function no test calls) carries exactly one
 /// passive Hint under the same governed code, in static vocabulary, with
@@ -1563,6 +1618,101 @@ fn withheld_static_gap_markers_share_the_snapshot_cap() -> Result<(), String> {
     let withheld = withheld_gap_findings(LspDiagnosticProfile::Actionable, &findings);
     if withheld.len() != total {
         return Err(format!("counts must stay uncapped: {}", withheld.len()));
+    }
+    Ok(())
+}
+
+/// #21967: the withheld marker leads with the finding `ripr check` would,
+/// using visible decisive findings for shadowing even though they are not
+/// hidden candidates.
+#[test]
+fn withheld_marker_leads_with_unhidden_exposed_decisive_verdict() -> Result<(), String> {
+    let findings = prefix_let_exposed_field_and_other_unknown();
+    let exposed = &findings[1];
+    if finding_is_withheld_unknown(exposed) || finding_is_withheld_gap(exposed) {
+        return Err("fixture exposed finding must never feed the withheld marker".to_string());
+    }
+    for finding in [&findings[0], &findings[2]] {
+        if finding_is_visible_in_profile(LspDiagnosticProfile::Actionable, finding) {
+            return Err("fixture unknown findings must be withheld".to_string());
+        }
+    }
+    let lead_line = withheld_marker_lead_line(&findings)?;
+    if lead_line != 11 {
+        return Err(format!(
+            "withheld marker must anchor on line 11, not shadowed line 3: got {lead_line}"
+        ));
+    }
+    let grouped = withheld_markers(LspDiagnosticProfile::Actionable, &findings);
+    let message = grouped
+        .values()
+        .flatten()
+        .next()
+        .map(|marker| marker.message.as_str())
+        .ok_or("marker message")?;
+    if !message.ends_with(super::WITHHELD_LEAD_LINE_NOTE) {
+        return Err(format!(
+            "marker must name the lead line among withheld: {message}"
+        ));
+    }
+    Ok(())
+}
+
+/// #21967 control: without a decisive sibling, the earliest withheld unknown
+/// still leads the marker.
+#[test]
+fn withheld_marker_keeps_earliest_unknown_without_decisive_shadow() -> Result<(), String> {
+    let mut findings = prefix_let_exposed_field_and_other_unknown();
+    findings.remove(1);
+    let lead_line = withheld_marker_lead_line(&findings)?;
+    if lead_line != 3 {
+        return Err(format!(
+            "without shadowing, line 3 must lead: got {lead_line}"
+        ));
+    }
+    Ok(())
+}
+
+/// #21967 control: a decisive verdict on another owner does not demote the
+/// prefix `let` unknown among the withheld findings.
+#[test]
+fn withheld_marker_keeps_prefix_unknown_when_exposed_is_different_owner() -> Result<(), String> {
+    let mut findings = prefix_let_exposed_field_and_other_unknown();
+    let other = owned_rust_finding(
+        "probe:other-exposed",
+        9,
+        ExposureClass::Exposed,
+        "unrelated",
+    );
+    findings[1] = other;
+    let lead_line = withheld_marker_lead_line(&findings)?;
+    if lead_line != 3 {
+        return Err(format!(
+            "unrelated owner must not shadow prefix let: got {lead_line}"
+        ));
+    }
+    Ok(())
+}
+
+/// #21967 control: when every withheld unknown is shadowed, the marker still
+/// names the best remaining withheld candidate (here the other function).
+#[test]
+fn withheld_marker_skips_fully_shadowed_unknowns() -> Result<(), String> {
+    let findings = prefix_let_exposed_field_and_other_unknown();
+    let withheld: Vec<&Finding> = findings
+        .iter()
+        .filter(|finding| !finding_is_visible_in_profile(LspDiagnosticProfile::Actionable, finding))
+        .collect();
+    let ranking: Vec<&Finding> = findings.iter().collect();
+    let lead = crate::output::human::lead_finding_with_ranking_context(
+        &withheld,
+        &ranking,
+        Path::new("/workspace"),
+        &crate::config::RiprConfig::default(),
+    )
+    .ok_or("expected a lead among withheld findings")?;
+    if lead.id != "probe:other-fn" {
+        return Err(format!("expected the other function unknown: {}", lead.id));
     }
     Ok(())
 }

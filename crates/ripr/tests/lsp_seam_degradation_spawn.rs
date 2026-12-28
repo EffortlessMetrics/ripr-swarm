@@ -1493,6 +1493,121 @@ fn lead_below_topmost_fixture_root(name: &str) -> Result<FixtureRoot, String> {
     Ok(fixture)
 }
 
+/// #21967: a visible `exposed` field construction shadows a withheld prefix
+/// `static_unknown`, so the withheld marker must not default to the earliest
+/// hidden line.
+fn exposed_field_shadows_prefix_let_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unique_fixture_root(name)?;
+    fs::create_dir_all(fixture.path.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::create_dir_all(fixture.path.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(
+        fixture.path.join("Cargo.toml"),
+        "[package]\nname = \"pairlead\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|err| format!("write Cargo.toml: {err}"))?;
+    let lib = "pub struct Pair {\n    pub k: u32,\n}\n\npub fn version(a: u32) -> Pair {\n    let k = a + 1;\n    Pair {\n        k: k,\n    }\n}\n\npub fn other(a: u32) -> u32 {\n    let mut b = a + 1;\n    b\n}\n";
+    fs::write(fixture.path.join("src/lib.rs"), lib).map_err(|err| format!("write lib: {err}"))?;
+    fs::write(
+        fixture.path.join("tests/pair.rs"),
+        "use pairlead::version;\n\n#[test]\nfn version_k_observed() {\n    let p = version(3);\n    assert_eq!(p.k, 4);\n}\n",
+    )
+    .map_err(|err| format!("write test: {err}"))?;
+    fixture_git_ok(&fixture.path, &["init", "-q"])?;
+    fixture_git_ok(&fixture.path, &["add", "-A"])?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture baseline",
+        ],
+    )?;
+    let changed = "pub struct Pair {\n    pub k: u32,\n}\n\npub fn version(a: u32) -> Pair {\n    let k = a + 2;\n    Pair {\n        k: k + 1,\n    }\n}\n\npub fn other(a: u32) -> u32 {\n    let mut b = a + 2;\n    b\n}\n";
+    fs::write(fixture.path.join("src/lib.rs"), changed)
+        .map_err(|err| format!("write changed lib: {err}"))?;
+    Ok(fixture)
+}
+
+/// #21967: when an `exposed` finding stays visible under the actionable profile
+/// and decides a withheld prefix `let` unknown, the withheld marker leads with
+/// the same line as `ripr check` / `start_here` — not the earlier hidden line.
+#[test]
+fn withheld_marker_lead_matches_check_when_exposed_decides_prefix_let() -> Result<(), String> {
+    let fixture = exposed_field_shadows_prefix_let_fixture_root("withheld-lead-21967")?;
+    let check = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--base", "HEAD"])
+        .current_dir(&fixture.path)
+        .output()
+        .map_err(|err| format!("run ripr check: {err}"))?;
+    let human = String::from_utf8_lossy(&check.stdout).into_owned();
+    let lead = human
+        .split_once("Start here:")
+        .and_then(|(_, rest)| {
+            rest.lines()
+                .find_map(|line| line.trim().strip_prefix("File: "))
+        })
+        .and_then(|place| place.rsplit_once(':'))
+        .and_then(|(_, line)| line.trim().parse::<u64>().ok())
+        .ok_or_else(|| format!("ripr check named no first finding: {human}"))?;
+
+    let (status, diagnostics) = refresh_lib_in_mode(&fixture, "actionable", "draft")?;
+    let (_, full) = refresh_lib_in_mode(&fixture, "full", "draft")?;
+    let line_of = |diagnostic: &serde_json::Value| {
+        diagnostic["range"]["start"]["line"]
+            .as_u64()
+            .map(|line| line + 1)
+    };
+    if !full
+        .iter()
+        .any(|row| row["code"].as_str() == Some("exposed"))
+    {
+        return Err(format!(
+            "fixture must publish a visible exposed finding under full: {full:?}"
+        ));
+    }
+    if !full.iter().any(|row| {
+        line_of(row).is_some_and(|line| line < lead)
+            && row["code"].as_str() == Some("static_unknown")
+    }) {
+        return Err(format!(
+            "fixture needs a prefix static_unknown above the lead line {lead}: {full:?}"
+        ));
+    }
+    let markers: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["code"]
+                .as_str()
+                .is_some_and(|code| code.contains("withheld"))
+        })
+        .collect();
+    let [marker] = markers.as_slice() else {
+        return Err(format!(
+            "expected exactly one withheld marker on src/lib.rs: {diagnostics:?}"
+        ));
+    };
+    if line_of(marker) != Some(lead)
+        || !marker["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with("Of these, look at this line first"))
+    {
+        return Err(format!(
+            "the marker must sit on line {lead}, not the shadowed prefix let: {marker}"
+        ));
+    }
+    let place = &status["start_here"];
+    if place["file"].as_str() != Some("src/lib.rs") || place["line"].as_u64() != Some(lead) {
+        return Err(format!("the status must name line {lead}: {place}"));
+    }
+    Ok(())
+}
+
 /// #21212: the editor points at the finding `ripr check` leads with. Under the
 /// actionable profile the withheld marker sits on that line and says so, in
 /// both profiles the status names its place, and under the full profile the

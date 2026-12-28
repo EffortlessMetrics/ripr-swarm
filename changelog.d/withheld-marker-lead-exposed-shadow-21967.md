@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- The editor withheld-preview marker "look at this line first" now ranks hidden findings with the same decisive-verdict shadowing as `ripr check` and `start_here`, so a visible `exposed` sibling can demote an earlier withheld prefix `let` unknown instead of anchoring the note on that line (#21967).
