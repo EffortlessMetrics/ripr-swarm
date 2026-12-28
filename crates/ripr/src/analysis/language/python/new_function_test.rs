@@ -33,7 +33,7 @@ use crate::domain::{
     MissingDiscriminatorFact, OwnerKind, PYTHON_NEW_FUNCTION, PYTHON_NEW_TEST_BESIDE, ProbeFamily,
     UNREFERENCED_IN_WORKSPACE,
 };
-use rustpython_parser::ast::{Constant, Expr, MatchCase, Mod, Pattern, Stmt};
+use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -223,52 +223,31 @@ fn line_ends_the_function(owner: &PythonOwner, source: &str, line: usize) -> boo
     returns_a_value
         && !examples
         && line_for_range_start(&text, last.range) == line
-        && !before.iter().any(|stmt| match match_can_be_passed(stmt) {
-            Some(passed) => !passed,
-            None => always_leaves(stmt) || plainly_ends(stmt),
-        })
+        && !before
+            .iter()
+            .any(|stmt| always_leaves(stmt) || match_leaves(stmt) || plainly_ends(stmt))
         && !deferred_body(&function.body)
         && !bound_again(&module.body, &owner.name)
 }
 
-/// Whether ripr can tell a call that gets past the `match` from one that does
-/// not: it compares a name with plain values. `None` for any other statement
-/// and for a `match` that no call leaves.
-fn match_can_be_passed(stmt: &Stmt) -> Option<bool> {
-    let Stmt::Match(node) = stmt else {
-        return None;
-    };
-    let ends = |case: &MatchCase| case.body.iter().any(always_leaves);
-    node.cases.iter().any(ends).then(|| {
-        matches!(node.subject.as_ref(), Expr::Name(_))
-            && node
-                .cases
-                .iter()
-                .all(|case| case.guard.is_none() && is_plain_value(&case.pattern))
-    })
+/// Whether a case of a `match` leaves the function. The classifier reads few
+/// of them, so a correct test of the last line may not close it.
+fn match_leaves(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Match(node)
+        if node.cases.iter().any(|case| case.body.iter().any(always_leaves)))
 }
 
-/// A number, a text or `None`, or several of them (`1 | 2`).
-fn is_plain_value(pattern: &Pattern) -> bool {
-    match pattern {
-        Pattern::MatchValue(node) => match node.value.as_ref() {
-            Expr::Constant(_) => true,
-            Expr::UnaryOp(node) => matches!(node.operand.as_ref(), Expr::Constant(_)),
-            _ => false,
-        },
-        Pattern::MatchSingleton(node) => matches!(node.value, Constant::None),
-        Pattern::MatchOr(node) => node.patterns.iter().all(is_plain_value),
-        _ => false,
-    }
-}
-
-/// Whether nothing runs after the statement: `sys.exit(..)`, `assert False` or
-/// `if True:` with a `return`.
+/// Whether nothing runs after the statement: `sys.exit(..)`, `assert False`,
+/// `if True:` with a `return`, or a loop over written values that returns.
 fn plainly_ends(stmt: &Stmt) -> bool {
     let constant = |expr: &Expr| matches!(expr, Expr::Constant(_));
     match stmt {
         Stmt::Assert(node) => constant(&node.test),
         Stmt::If(node) => constant(&node.test),
+        Stmt::For(node) => {
+            matches!(node.iter.as_ref(), Expr::Tuple(_) | Expr::List(_))
+                && node.body.iter().any(always_leaves)
+        }
         Stmt::Expr(node) => match node.value.as_ref() {
             Expr::Call(call) => {
                 let called = match call.func.as_ref() {

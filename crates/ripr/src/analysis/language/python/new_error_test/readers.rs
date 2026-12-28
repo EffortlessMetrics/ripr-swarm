@@ -301,7 +301,7 @@ impl UnnamedUses {
         let read = self.texts.get_or_init(|| Texts::read(sources));
         read.texts.iter().any(|(file, line, text)| {
             !(file == owner.file && (owner.line..=end).contains(line))
-                && text != owner.name
+                && (text != owner.name || is_test_source(file))
                 && names(text, owner.name)
         })
     }
@@ -531,10 +531,14 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
                     let part = part.to_string_lossy();
                     part.contains("test") || matches!(part.as_ref(), "fixtures" | "data" | "cases")
                 });
-            if !kind.is_file() || extension.as_deref().is_some_and(names_no_call) {
+            if extension.as_deref().is_some_and(names_no_call) {
                 continue;
             }
-            left = left.checked_sub(entry.metadata().ok()?.len())?;
+            // As for Python: a link may lead out of the checkout.
+            if !kind.is_file() && !(kind.is_symlink() && links_to_a_file_in(root, &path)) {
+                return None;
+            }
+            left = left.checked_sub(std::fs::metadata(&path).ok()?.len())?;
             let bytes = std::fs::read(&path).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             if (!prose || holds_code(&text)) && !text.contains("\"canonical_gap_id\"") {

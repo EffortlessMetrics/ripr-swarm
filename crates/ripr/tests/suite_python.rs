@@ -62,6 +62,8 @@ mod python_multiline_def_boundary;
 mod python_nested_packages_root_hint;
 #[path = "python_nested_project_verify_cwd.rs"]
 mod python_nested_project_verify_cwd;
+#[path = "python_new_function_test_repair.rs"]
+mod python_new_function_test_repair;
 #[path = "python_owner_substituted.rs"]
 mod python_owner_substituted;
 #[path = "python_parse_nesting.rs"]

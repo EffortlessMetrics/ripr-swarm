@@ -243,14 +243,6 @@ fn a_new_function_closes_with_its_first_test() -> Result<(), String> {
             ..Case::default()
         },
         NEW_TEST,
-    )?;
-    closes(
-        "a match that takes some values",
-        &Case {
-            added: "def share(part, whole):\n    match part:\n        case 0:\n            return \"0%\"\n    return f\"{part * 100 // whole}%\"\n",
-            ..Case::default()
-        },
-        NEW_TEST,
     )
 }
 
@@ -454,6 +446,13 @@ fn no_start_when_something_may_already_call_it() -> Result<(), String> {
             &[("tests/cases.txt", "share 1 4\n")],
         ),
         (
+            "a test looks it up by an escaped name",
+            &[(
+                "tests/test_more.py",
+                "import shop.core\n\n\ndef test_more():\n    assert getattr(shop.core, \"\\x73hare\")(1, 4) == \"25%\"\n",
+            )],
+        ),
+        (
             "a table of local names",
             &[(
                 "shop/__init__.py",
@@ -506,6 +505,8 @@ fn no_start_for_a_function_the_named_check_may_not_close() -> Result<(), String>
         ("a match that takes every value", "def share(part, whole):\n    match part:\n        case 0:\n            return 1\n        case _:\n            return 2\n    return whole\n".to_string()),
         ("a match on more than a name", "def share(part, whole):\n    match (part, whole):\n        case (0, _):\n            return 0\n    return part / whole\n".to_string()),
         ("a match with a condition", "def share(part, whole):\n    match part:\n        case x if x > 5:\n            return 0\n    return part / whole\n".to_string()),
+        ("a loop that returns at once", "def share(part, whole):\n    for _ in (0,):\n        return part\n    return whole\n".to_string()),
+        ("a match on a local", "def share(part, whole):\n    k = part % 3\n    match k:\n        case 0:\n            return 0\n    return part / whole\n".to_string()),
         ("two early returns of one value", "def share(part, whole):\n    if part is None:\n        return None\n    if whole is None:\n        return None\n    return part / whole\n".to_string()),
         ("the last value is returned before", "def share(part, whole):\n    if part > whole:\n        return whole\n    return whole\n".to_string()),
         ("an assertion that always fails", "def share(part, whole):\n    assert False, part\n    return whole\n".to_string()),
@@ -585,6 +586,21 @@ fn no_start_without_a_test_to_put_it_beside() -> Result<(), String> {
                 ..Case::default()
             },
         )?;
+    }
+    Ok(())
+}
+
+/// What a link outside the checkout says is not known.
+#[cfg(unix)]
+#[test]
+fn no_start_when_test_data_is_a_link_out_of_the_repository() -> Result<(), String> {
+    let (_guard, root) = repository(&Case::default())?;
+    write(&root, "../cases.txt", "share 1 4\n")?;
+    std::os::unix::fs::symlink("../../cases.txt", root.join("tests/cases.txt"))
+        .map_err(|error| format!("link: {error}"))?;
+    let all = findings(&root)?;
+    if all.iter().any(adds_a_test) {
+        return Err(format!("a repair is offered:\n{all:#?}"));
     }
     Ok(())
 }

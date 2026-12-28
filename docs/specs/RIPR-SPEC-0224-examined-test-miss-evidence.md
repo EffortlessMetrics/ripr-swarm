@@ -815,9 +815,9 @@ all of these hold:
 
 - the changed line is the `return` of a value that ends the function, and no
   statement before it plainly stops every call (`sys.exit()`, `assert False`,
-  an `if` whose branches all leave; a `try` that may leave counts as one that
-  does, because a call that gets past it cannot be told apart, and so does a
-  `match` unless it compares a name with plain values). An exact check of a call that gets there
+  an `if` whose branches all leave). A `try` that may leave, or a `match` with
+  a case that leaves, gets no start either: a correct test of a call that gets
+  past it may not close the finding. An exact check of a call that gets there
   is what the classifier credits for that line. A function has at most one such
   line, so it gets at most one start;
 - the change adds every line of the function, and removes no line anywhere that
