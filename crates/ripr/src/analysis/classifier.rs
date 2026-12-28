@@ -9,11 +9,11 @@ pub(in crate::analysis) use evidence::assertion_text_with_local_initializers;
 pub(in crate::analysis) use evidence::owner_parameter_names;
 pub(in crate::analysis) use finding::oracle_binds_sink_identity;
 
-use self::evidence::ClassifiedProbeEvidence;
+use self::evidence::{BorrowedCredit, ClassifiedProbeEvidence, borrowed_credit};
 use self::finding::build_finding_with_origins;
 use self::owner::resolve_owner_function;
 use super::classify::{
-    DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
+    DependencyEdgeContext, HelperChain, LinkReading, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
@@ -133,7 +133,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .then(|| generated_owner_probe(probe, index, candidate_index, changed_file))
         .flatten();
     if let Some((generated_probe, generated)) = &generated {
-        let mut reading = classify_with_owner(
+        let mut reading = classify_with_settled_credit(
             read_trace,
             generated_probe,
             Some(&generated.owner.function),
@@ -154,7 +154,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         reading.finding.probe = probe.clone();
         return (reading.finding, reading.pre_cap_syntax_only);
     }
-    let reading = classify_with_owner(
+    let reading = classify_with_settled_credit(
         read_trace,
         probe,
         owner_fn,
@@ -225,6 +225,98 @@ struct OwnerReading {
     pre_cap_syntax_only: Option<bool>,
     /// An owner-return pin matched an assertion on the owner's own call.
     owner_pin_credited: bool,
+    borrowed_credit: BorrowedCredit,
+}
+
+/// [`classify_with_owner`], where `exposed` never rests on a link matched by a
+/// name, nor beside a direct call on one that #21212 added.
+///
+/// ripr follows more callers than it did, and such a link relates a test. Where
+/// the credit may owe something to one ([`BorrowedCredit`]), the finding is
+/// read again on the settled links alone. `exposed` there too, it stands.
+/// Otherwise the settled reading is reported beside a direct call of the owner,
+/// and without one ripr says that it cannot tell.
+///
+/// An added link takes no credit away either: a second caller that is now seen
+/// tested leaves the first one's hop reach only. So a finding that took one and
+/// does not read `exposed` keeps an `exposed` settled reading.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "classification inputs plus explicit run-local origin context"
+)]
+fn classify_with_settled_credit(
+    read_trace: super::probe_read_trace::Scope,
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+    workspace_complete: bool,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    transitive_reach: &TransitiveReachIndex<'_>,
+    propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
+    value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
+    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+) -> OwnerReading {
+    let read = |links: LinkReading, read_trace| {
+        links.within(|| {
+            let reading = classify_with_owner(
+                read_trace,
+                probe,
+                owner_fn,
+                index,
+                workspace_complete,
+                dependency_edges,
+                candidate_index,
+                transitive_reach,
+                propagation_origin,
+                value_origins,
+                scip_bindings,
+                workspace_root,
+                whole_function_arm,
+                changed_file,
+            );
+            (reading, LinkReading::added_link_was_read())
+        })
+    };
+    let again = |links| read(links, super::probe_read_trace::Scope::begin(probe)).0;
+    // No call names `Drop::drop`: `drop(value)` is the prelude's function, so
+    // a longer chain of names above it shows nothing.
+    let is_destructor = owner_fn.is_some_and(|owner| {
+        owner.name == "drop"
+            && matches!(
+                &owner.item.container,
+                crate::analysis::facts::FunctionContainer::TraitImpl { trait_path, .. }
+                    if trait_path.rsplit("::").next() == Some("Drop")
+            )
+    });
+    let links = if is_destructor {
+        LinkReading::Settled
+    } else {
+        LinkReading::All
+    };
+    let (reading, took_added_link) = read(links, read_trace);
+    if reading.finding.class != ExposureClass::Exposed {
+        if took_added_link {
+            let settled = again(LinkReading::Settled);
+            if settled.finding.class == ExposureClass::Exposed {
+                return settled;
+            }
+        }
+        return reading;
+    }
+    if reading.borrowed_credit == BorrowedCredit::None {
+        return reading;
+    }
+    let settled = again(LinkReading::Settled);
+    if settled.finding.class == ExposureClass::Exposed
+        || reading.borrowed_credit == BorrowedCredit::BesideDirectCall
+    {
+        return settled;
+    }
+    again(LinkReading::AllWithoutCredit)
 }
 
 #[allow(
@@ -262,6 +354,7 @@ fn classify_with_owner(
             finding: test_input_generator::finding(probe),
             pre_cap_syntax_only: None,
             owner_pin_credited: false,
+            borrowed_credit: BorrowedCredit::None,
         };
     }
     // #20644: a one-line tail that replaces its old tail and lines that could
@@ -587,6 +680,7 @@ fn classify_with_owner(
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched())
     .with_changed_line_counts(candidate_index.changed_line_counts());
+    context.credit_rests_on_a_name = LinkReading::current() == LinkReading::AllWithoutCredit;
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
@@ -1028,6 +1122,11 @@ fn classify_with_owner(
     let complete_proximity_oracles_only = evidence.complete_proximity_oracles_only;
     let direct_rows = std::mem::take(&mut evidence.direct_rows);
     let owner_pin_credited = evidence.owner_pin_credited;
+    let borrowed_credit = if class == ExposureClass::Exposed {
+        borrowed_credit(&context)
+    } else {
+        BorrowedCredit::None
+    };
     let mut finding = build_finding_with_origins(&context, class, evidence, value_origins);
     #[cfg(feature = "lang-rust")]
     if context.tier_flow.is_some() {
@@ -1057,6 +1156,7 @@ fn classify_with_owner(
         finding,
         pre_cap_syntax_only,
         owner_pin_credited,
+        borrowed_credit,
     }
 }
 

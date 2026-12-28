@@ -56,11 +56,13 @@ pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
 mod expected_binding;
+pub(super) mod factory_receiver;
 mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
 mod helper_arguments;
+mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 pub(super) use persisted_macro_scan::stored_macro_binding_sites;
@@ -72,6 +74,7 @@ mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod single_exit_unwrap;
 mod tuple_receiver;
+pub(super) mod type_binding;
 mod type_name_counts;
 mod unseen_member;
 mod unseen_rebinding;
@@ -661,6 +664,8 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// probe, test and assertion, and each input below scans the workspace,
     /// so every answer is kept for the run under the key it depends on.
     path_memo: SyncMemo<PathCallMemo>,
+    /// #20447: what each bare call of a test builds (see `factory_receiver`).
+    factory_memo: SyncMemo<factory_receiver::FactoryMemo>,
     /// Pure workspace-source checks for projected collection equality,
     /// keyed by the retained source identities of the indexed files.
     projected_collection_workspace: SyncMemo<ProjectedCollectionWorkspaceMemo>,
@@ -12847,7 +12852,10 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     if let Some(inner) = unsafe_block_value(operand) {
         return owner_call_shape(inner, name);
     }
-    if let Some(receiver) = constructed_receiver(operand, name) {
+    // #20447: `version("1.0.0").name(..)`, typed as the `let` form is.
+    if let Some(receiver) = constructed_receiver(operand, name)
+        .or_else(|| factory_receiver::called_receiver(operand, name))
+    {
         let call_start = receiver.len() + 1;
         let masked = mask_comments_and_strings(operand);
         let closing = matching_close(&masked, call_start + name.len(), b'(', b')')?;
@@ -23133,6 +23141,13 @@ fn binding_type(
         );
     }
     let (initializer, unwrapped) = strip_unwrap(initializer);
+    // #20447: `= version("1.0.0")`, a bare call of a function that declares
+    // the type it returns.
+    if !unwrapped
+        && let Some(typed) = factory_receiver::factory_receiver_type(initializer, test, index)
+    {
+        return Some(typed);
+    }
     if !unwrapped
         && !initializer.is_empty()
         && initializer
@@ -24216,6 +24231,57 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
         .unwrap_or(0)
 }
 
+/// Whether `name`, spelled in `from`, can only be one type of the workspace:
+/// the index holds one type declaration of it, and no package a narrowed index
+/// left out may declare it (#21301). Library code cannot name what a file of
+/// `tests/`, `examples/` or `benches/` declares, so those do not count for it.
+pub(super) fn type_name_is_the_workspaces_one(name: &str, from: &Path, index: &RustIndex) -> bool {
+    if index
+        .package_scope
+        .as_deref()
+        .is_some_and(|scope| scope.may_declare(name))
+    {
+        return false;
+    }
+    match workspace_type_name_count(name, index) {
+        0 => false,
+        1 => true,
+        _ => {
+            !file_of_another_target(from)
+                && index.call_identity_memos.memo_flag(
+                    format!("library_type_unique:{name}"),
+                    || {
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(file, facts)| {
+                                !file_of_another_target(file) && facts.source.contains(name)
+                            })
+                            .map(|(_, facts)| {
+                                let masked = mask_comments_and_strings(&facts.source);
+                                type_name_counts::declared_type_names(&masked)
+                                    .into_iter()
+                                    .filter(|declared| *declared == name)
+                                    .count()
+                            })
+                            .sum::<usize>()
+                            == 1
+                    },
+                )
+        }
+    }
+}
+
+/// Whether `file` sits in a package's `tests/`, `examples/` or `benches/`
+/// directory, outside any `src/`: a target of its own that library code never
+/// names.
+fn file_of_another_target(file: &Path) -> bool {
+    file.components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .find(|part| matches!(*part, "src" | "tests" | "examples" | "benches"))
+        .is_some_and(|part| part != "src")
+}
+
 /// Whether some `type NAME` item of the workspace (a type alias, or an
 /// associated type) or some `.. as NAME` rename declares `name` (#5334).
 /// Built once per index.
@@ -24531,6 +24597,17 @@ fn parent_chain_shadows_item(
             kind,
             &owner_ancestors,
         )
+            // #21297: tests beside an owner whose `impl` takes its self type
+            // from this very root read that type too, so the declaration hides
+            // nothing. A test in another file may mean another type.
+            && !(kind == ShadowKind::Type
+                && test.file == owner.file
+                && parent_declared_type::owner_impl_takes_type_from(
+                    index,
+                    owner,
+                    &edge.parent,
+                    base,
+                ))
     })
 }
 
