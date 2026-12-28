@@ -246,16 +246,30 @@ readback. No resident polling worker is needed while native CI owns the wait.
 
 ### Focused tests before enqueue
 
-The `ripr` lib test does not build in a 15 GB cloud session container, so a
-change that touches it can otherwise reach the merge queue with its unit tests
-never run. A failing test there ejects the entry and rebuilds every entry behind
-it. Before the final review and enqueue, run the tests the change touches on a
-GitHub-hosted runner with the manual `Focused Tests` workflow
-(`focused-tests.yml`) on the pushed branch:
+Run the tests the change touches during development. On a 15 GB host, try
+the [local test-area route](agent-context/validation.md#lib-unit-tests-on-a-small-host)
+for `ripr` library tests (#17707). This Bash command checks the LSP area.
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test --locked -j1 -p ripr --lib -- lsp::
+```
+
+The area limits compilation. The trailing filter limits execution. Check the
+partial-build warning and confirm the intended tests actually ran. Keep the
+variable scoped to that command. For integration tests,
+`cargo test -p ripr --test <name>` still selects one target, including
+a standalone suite member.
+
+If local proof does not fit or you need another platform, the manual
+`Focused Tests` workflow (`focused-tests.yml`) is available on the pushed
+branch. Neither route is a required admission check on H (#17709). Full
+qualification on G remains authoritative. This example requests only the hosted
+library leg for the same area on the current branch.
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
-  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+  -f "ref=$(git branch --show-current)" -f 'inputs[packages]=ripr' -f 'inputs[legs]=lib' \
+  -f 'inputs[filter]=test(/lsp::/)'
 ```
 
 `packages` is a space-separated list of workspace packages (default `ripr`), and
