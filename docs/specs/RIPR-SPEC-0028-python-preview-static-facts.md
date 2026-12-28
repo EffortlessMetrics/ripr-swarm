@@ -2557,7 +2557,23 @@ side of the changed `if`, at the top of the function's body, always ends in a
 other side holds no `raise` or `assert`. When the check reads the message, the
 other side may call only builtins such as `int` and `len` (`max` and `min` only
 of two or more arguments, since they have a message for one empty argument),
-with no keyword argument and no string literal. Otherwise the other side must
+with no keyword argument and no string literal, and may pass `int` and `float`
+only numbers, since their error quotes the text they are given. The same holds
+for the key of a lookup (`table[key]`, `table[key] += 1`, `del table[key]`) when
+the test names `KeyError`, `LookupError`, `Exception` or `BaseException` outside
+its strings. A
+number is a written one, a comparison or `not`, the result of `abs`, `bool`,
+`float`, `int`, `len`, `round` or `sum`, `max` or `min` of numbers, arithmetic,
+`and`, `or` or a conditional expression over numbers, or a name that holds one:
+a parameter the call or its default gives a number, `True` or `False`, a module
+constant that is one, a local, or the variable of a loop or a comprehension over
+`range` or over a parameter given a list of numbers that is otherwise only
+measured, when no statement outside the raising side binds the name to anything
+else. A name a nested `def` or `class` binds is another one unless it is read
+there. Any value will do when no text can arrive:
+outside the raising side the function writes no string, has no `try`, and reads
+no attribute, no parameter given text and no name whose value is not known
+(#22326). Otherwise the other side must
 hold nothing but `return`, `pass`, assignments to names and `if`, over names,
 literals, comparisons and their sums, differences and products, and the test
 must name the raised class and none of `TypeError`, `NameError`,

@@ -2930,7 +2930,7 @@ pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>,
     }
 }
 
-fn argument_names(args: &ast::Arguments) -> Vec<String> {
+pub(super) fn argument_names(args: &ast::Arguments) -> Vec<String> {
     args.posonlyargs
         .iter()
         .chain(&args.args)

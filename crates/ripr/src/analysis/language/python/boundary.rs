@@ -1005,7 +1005,14 @@ fn boundary_evidence_from_test_calls(
         });
     let reads_the_result = |row: &CallRow| {
         discarded_call::strong_assertion_reads(row, owner, related_candidates)
-            || one_sided_raise::is_checked(row, owner, owner_source, line_text, related_candidates)
+            || one_sided_raise::is_checked(
+                row,
+                owner,
+                &constants,
+                owner_source,
+                line_text,
+                related_candidates,
+            )
     };
     // A moved constant (`score >= 70` -> `score >= 71`) differs on the
     // inputs between the two constants, not where the operands are equal
