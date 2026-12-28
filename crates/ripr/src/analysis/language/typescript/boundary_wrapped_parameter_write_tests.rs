@@ -160,6 +160,13 @@ fn wrapped_read_or_later_write_keeps_operator_boundary_exposed() -> Result<(), S
             guard_source("", added),
             "  expect(isBlank(3)).toBe(1);",
         ),
+        (
+            "multiline-arrow-write-after-guard",
+            4,
+            "export const isBlank =\n  // note\n  (d: any) => {\n  if (d > 3) {\n    return 1;\n  }\n  (d as any) = 9;\n  return 2;\n};\n"
+                .to_string(),
+            "  expect(isBlank(3)).toBe(1);",
+        ),
     ] {
         let finding = run_edits(label, line, removed, added, &source, assertion)?;
         assert_eq!(

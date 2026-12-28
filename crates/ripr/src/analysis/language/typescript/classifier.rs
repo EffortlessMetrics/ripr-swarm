@@ -5712,7 +5712,7 @@ fn predicate_operands_kept_above_change(
         || owner.source_text.as_deref().is_none_or(|source| {
             super::clause_witness::operands_kept_above_line(
                 source,
-                changed_line.saturating_sub(owner.start_line),
+                changed_line.saturating_sub(owner.source_start_line()),
                 left,
                 right,
                 &owner.params,
