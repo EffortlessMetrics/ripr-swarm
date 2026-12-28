@@ -48,6 +48,7 @@ use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
@@ -1622,10 +1623,10 @@ fn initializer_in(directory: &Path) -> bool {
 /// modules before a test runs, so `from math import floor` never loads a
 /// workspace `math.py` (#9226).
 pub(super) fn names_stdlib_module(module: &str) -> bool {
-    let top = module.split('.').next().unwrap_or_default();
-    STDLIB_MODULE_NAMES
-        .split_whitespace()
-        .any(|name| name == top)
+    // Asked once per import of every test, so the names are split only once.
+    static NAMES: LazyLock<HashSet<&str>> =
+        LazyLock::new(|| STDLIB_MODULE_NAMES.split_whitespace().collect());
+    NAMES.contains(module.split('.').next().unwrap_or_default())
 }
 
 /// Every top-level standard-library module name from CPython 3.9 to 3.14:

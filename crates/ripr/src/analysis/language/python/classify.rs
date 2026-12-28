@@ -56,7 +56,7 @@ use super::related_tests::{
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
-use super::row_miss::{RowMissChange, annotate_row_misses};
+use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
 use super::sink_alignment::field_apart::FieldsApart;
 use super::sink_alignment::{
@@ -98,6 +98,15 @@ use std::path::Path;
 /// line asks the user to check existing tests before adding one.
 pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
     "ripr found no Python test that references ";
+
+/// The Missing line for a weak finding whose strong assertions are not seen to
+/// read the owner's output. It is replaced when a row says ripr could not tell.
+fn output_not_observed_missing(owner: &PythonOwner) -> String {
+    format!(
+        "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
+        owner.name
+    )
+}
 
 #[cfg(test)]
 mod tests;
@@ -2285,6 +2294,14 @@ fn classify_change_for_owner_inner<'a>(
     // equality side. Unreadable guards, unbound operands, and rows without
     // literal inputs fail open and keep the existing oracle verdict.
     let read_guarded_arm = |related_candidates: &[PythonRelatedCandidate<'_>]| {
+        let every_path_is_read = || {
+            super::constant_arithmetic::owner_calls_all_read(
+                owner,
+                owner_source,
+                related_candidates,
+                (owners, all_tests),
+            )
+        };
         let guarded_arm_gap = (static_limit.is_none()
             && matches!(
                 family,
@@ -2337,12 +2354,13 @@ fn classify_change_for_owner_inner<'a>(
                     .brackets
                     .span
                     .map_or(line, |(open, _)| open.min(line));
-                guard_activation::python_guarded_arm_gap(
+                guard_activation::arm_gap_beside_raising_calls(
                     owner,
                     source,
                     statement_line,
                     related_candidates,
                     &focus,
+                    &every_path_is_read,
                 )
                 .or_else(|| {
                     // #9429: a `match` arm or a `.get` default that no
@@ -2422,6 +2440,7 @@ fn classify_change_for_owner_inner<'a>(
                         view.line,
                         related_candidates,
                         &focus,
+                        &every_path_is_read,
                         &view.parameters,
                     )
                 })
@@ -3505,10 +3524,7 @@ fn classify_change_for_owner_inner<'a>(
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
             } else {
-                format!(
-                    "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
-                    owner.name
-                )
+                output_not_observed_missing(owner)
             }],
         )
     } else {
@@ -3840,6 +3856,12 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.passage_not_established())
         {
             "Related tests reach the changed owner, but no strong related test input is shown to get past an earlier exit.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| gap.some_call_raises)
+        {
+            "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes under an observed input.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
@@ -4708,6 +4730,21 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
+    // The rows just said which strong assertion ripr could not judge. The
+    // reason must not claim that same assertion misses the output (#22151).
+    if missing.first() == Some(&output_not_observed_missing(owner))
+        && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
+    {
+        missing[0] = format!(
+            "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
+            owner.name,
+            crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+            row.name,
+            super::normalized_path(&row.file),
+            row.line,
+            owner.name
+        );
+    }
     evidence.extend(
         stale_raised_type_pins
             .iter()

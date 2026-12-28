@@ -341,10 +341,17 @@ impl ClassifiedProbeEvidence {
     ) -> ExposureClass {
         let stage =
             |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
-        self.reach = stage(format!(
-            "`{}` formats the `{}` that `{}` returns",
-            flow.test, flow.error_type, flow.producer
-        ));
+        self.reach = stage(if flow.built {
+            format!(
+                "`{}` formats a `{}`, built as `{}`",
+                flow.test, flow.type_name, flow.producer
+            )
+        } else {
+            format!(
+                "`{}` formats the `{}` that `{}` returns",
+                flow.test, flow.type_name, flow.producer
+            )
+        });
         self.infect = stage(if flow.expects_new {
             format!("Only the changed line can write {:?}", flow.text)
         } else {
@@ -471,9 +478,23 @@ impl ClassifiedProbeEvidence {
             // chain caller that is such a trait method leaves reach
             // undecided rather than ruled out.
             Some(owner) if reach.state == StageState::No && context.related_tests.is_empty() => {
-                match context.helper_chain.as_ref().and_then(|chain| {
-                    crate::analysis::classify::chain_language_dispatch_caller(chain, context.index)
-                }) {
+                let chain = context.helper_chain.as_ref();
+                let caller = match chain {
+                    Some(chain) if !chain.hops.is_empty() => {
+                        crate::analysis::classify::chain_language_dispatch_caller(
+                            chain,
+                            context.index,
+                        )
+                    }
+                    // #20999: the chain stopped before any hop because it
+                    // could not bind the call (a local receiver, two
+                    // callers), not because nothing calls the owner.
+                    _ => crate::analysis::classify::unchained_language_dispatch_caller(
+                        owner,
+                        context.index,
+                    ),
+                };
+                match caller {
                     Some(caller) => StageEvidence::new(
                         StageState::Weak,
                         Confidence::Low,
@@ -531,6 +552,15 @@ impl ClassifiedProbeEvidence {
                 (context.owner_fn, context.constant_tail_change.as_ref())
         {
             flow_sinks = vec![change.return_sink(owner)];
+        }
+        // #21971: the field an added owner's whole body reads is its return.
+        if flow_sinks
+            .iter()
+            .all(|sink| sink.kind == FlowSinkKind::Unknown)
+            && let (Some(owner), Some(tail)) =
+                (context.owner_fn, context.added_field_read_tail.as_ref())
+        {
+            flow_sinks = vec![tail.return_sink(owner)];
         }
         let returned_ledger = match (context.owner_fn, context.helper_chain.as_ref()) {
             (Some(owner), Some(chain)) if helper_only_reach(&context.related_tests) => {
@@ -600,6 +630,19 @@ impl ClassifiedProbeEvidence {
                         owner,
                         &flow_sinks,
                         change,
+                    )
+                })
+        })
+        .or_else(|| {
+            context
+                .owner_fn
+                .zip(context.added_field_read_tail.as_ref())
+                .and_then(|(owner, tail)| {
+                    crate::analysis::classify::field_read_tail_witness(
+                        context.probe,
+                        owner,
+                        &flow_sinks,
+                        tail,
                     )
                 })
         })
@@ -784,6 +827,7 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut gathered,
         );
+        crate::analysis::classify::refine_changed_guard(context, &mut gathered);
         let mut activation = gathered.activation;
         let byte_peek_assertion = |test: &TestSummary, assertion: &OracleFact| {
             let change = context.byte_peek_change?;
@@ -2492,6 +2536,15 @@ impl ClassifiedProbeEvidence {
                 owner_is_free_function: context.owner_fn.is_some_and(|owner| {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
+                changed_line_reach: context.owner_fn.map_or(
+                    crate::analysis::classify::LineReach::Always,
+                    |owner| {
+                        crate::analysis::classify::line_reach(
+                            &owner.body,
+                            context.probe.location.line.saturating_sub(owner.start_line),
+                        )
+                    },
+                ),
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
