@@ -67,6 +67,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod lexical_test_grip;
+pub(crate) use lexical_test_grip::LIMITATION_NAME as RUST_LEXICAL_TEST_INDEX_PARTIAL;
 
 /// Default ceiling on the number of Rust files a diff-scoped analysis will
 /// load into the index. A large multi-crate diff expands the index far beyond

@@ -38,7 +38,9 @@ use ripr_contract::analysis::router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
-pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use rust::{
+    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape, rust_gap_id_for_seam_shape,
+};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
