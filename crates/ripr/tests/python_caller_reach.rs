@@ -74,6 +74,11 @@ const REDUCERS: &str = "def dot(left, right):\n    return left + \"NEW\" + right
 
 const CALLED: &str = "class Base:\n    def __call__(self, left, right):\n        return self._join(left, right)\n\n    def _join(self, left, right):\n        return left + \"NEW\" + right\n";
 
+const TABLE: &str = "import reducers\n\nTABLE = {\"dot\": reducers.dot}\n\n\ndef flatten(name):\n    return TABLE[name](\"a\", \"b\")\n";
+
+/// A `flat` fixture that hands `flatten` on.
+const FLAT_FIXTURE: &str = "import pytest\n\nfrom core import flatten\n\n\n@pytest.fixture\ndef flat():\n    return flatten\n";
+
 /// Name, files, the test file, and what the message says it uses.
 type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
 
@@ -185,6 +190,64 @@ fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
             "test_core.py",
             "flatten",
         ),
+        (
+            "a subclass in the test file runs the changed method",
+            &[
+                (
+                    "demo.py",
+                    "class Base:\n    def join(self, left):\n        return self._join(left)\n\n    def _join(self, left):\n        return left + \"NEW\"\n",
+                ),
+                (
+                    "test_demo.py",
+                    "import demo\n\n\nclass Dots(demo.Base):\n    pass\n\n\ndef test_join():\n    dots = Dots()\n    assert dots.join(\"a\") == \"a.\"\n",
+                ),
+            ],
+            "test_demo.py",
+            "Dots.join",
+        ),
+        (
+            "a helper that a test calls",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "test_core.py",
+                    "import core\n\n\ndef run(name):\n    return core.flatten(name)\n\n\ndef test_flatten():\n    assert run(\"dot\") == \"a.b\"\n",
+                ),
+            ],
+            "test_core.py",
+            "run",
+        ),
+        (
+            "an import inside the function that uses it",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    "def flatten(name):\n    from reducers import dot\n\n    return {\"dot\": dot}[name](\"a\", \"b\")\n",
+                ),
+                (
+                    "test_core.py",
+                    "def test_flatten():\n    import core\n\n    assert core.flatten(\"dot\") == \"a.b\"\n",
+                ),
+            ],
+            "test_core.py",
+            "flatten",
+        ),
+        (
+            "a fixture that extends the one it replaces",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\n\n@pytest.fixture\ndef flat(flat):\n    return flat\n\n\ndef test_flatten(flat):\n    assert flat(\"dot\") == \"a.b\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "flat",
+        ),
     ];
     for (name, files, test, caller) in cases {
         let (class, missing, related) = finding(files)?;
@@ -261,6 +324,119 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
                     "tests/test_core.py",
                     "import core\n\n\ndef test_flatten(monkeypatch):\n    monkeypatch.setattr(core, \"TABLE\", {\"dot\": min})\n    assert core.flatten(\"dot\") == \"a\"\n",
                 ),
+            ],
+        ),
+        (
+            "the test reads the name off something else",
+            &[
+                (
+                    "demo.py",
+                    "LIMIT = 3\n\n\ndef _pick(name):\n    return name + \"NEW\"\n\n\ndef get(name):\n    return [_pick][0](name)\n",
+                ),
+                (
+                    "tests/test_demo.py",
+                    "import demo\n\n\ndef test_limit():\n    assert {\"k\": 1}.get(\"k\") + demo.LIMIT == 4\n",
+                ),
+            ],
+        ),
+        (
+            "the test file has a fixture of its own by that name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\n\n@pytest.fixture\ndef flat():\n    return str\n\n\ndef test_flatten(flat):\n    assert flat(\"dot\") == \"dot\"\n",
+                ),
+            ],
+        ),
+        (
+            "a nearer conftest has a fixture of its own by that name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/unit/conftest.py",
+                    "import pytest\n\n\n@pytest.fixture\ndef flat():\n    return str\n",
+                ),
+                (
+                    "tests/unit/test_core.py",
+                    "def test_flatten(flat):\n    assert flat(\"dot\") == \"dot\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test class has a fixture of its own by that name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\n\nclass TestFlat:\n    @pytest.fixture\n    def flat(self):\n        return str\n\n    def test_flatten(self, flat):\n        assert flat(\"dot\") == \"dot\"\n",
+                ),
+            ],
+        ),
+        (
+            "parametrize supplies the parameter",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\n\n@pytest.mark.parametrize(\"flat\", [str, repr])\ndef test_flatten(flat):\n    assert flat(1) == \"1\"\n",
+                ),
+            ],
+        ),
+        (
+            "only a helper no test calls uses it",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef run(name):\n    return core.flatten(name)\n\n\ndef test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+        ),
+        (
+            "only a skipped test uses it",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\nimport core\n\n\n@pytest.mark.skip\ndef test_flatten():\n    assert core.flatten(\"dot\") == \"a.b\"\n\n\ndef test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+        ),
+        (
+            "an import inside another function has the name",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "other.py",
+                    "def dot(left, right):\n    return left + right\n",
+                ),
+                (
+                    "core.py",
+                    "from other import dot\n\nTABLE = {\"dot\": dot}\n\n\ndef spare():\n    from reducers import dot\n\n    return dot\n\n\ndef flatten(name):\n    return TABLE[name](\"a\", \"b\")\n",
+                ),
+                test,
+            ],
+        ),
+        (
+            "a lambda parameter and a caught error hide the imported name",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    "from reducers import dot\n\n\ndef flatten(name):\n    try:\n        return (lambda dot: dot)(name)\n    except ValueError as dot:\n        return str(dot)\n",
+                ),
+                test,
             ],
         ),
     ];
