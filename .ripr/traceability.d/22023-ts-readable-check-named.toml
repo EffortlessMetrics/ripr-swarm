@@ -1,0 +1,22 @@
+# Registers the readable check that is named on a computed local boundary (#22023).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand/tests.rs::a_local_beside_parameters_that_are_no_plain_list_is_named",
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand/tests.rs::a_written_out_argument_holds_no_name_and_no_spread",
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand/tests.rs::the_readable_checks_are_counted_and_three_given",
+  "crates/ripr/src/analysis/language/typescript/tests/local_boundary_check_tests.rs::the_readable_check_is_named_beside_an_unreadable_one",
+  "crates/ripr/src/analysis/language/typescript/tests/local_boundary_check_tests.rs::a_boundary_on_a_parameter_still_names_the_spread_test",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_readable_check_on_a_computed_local_is_the_blocker_that_is_named",
+]
+fixtures = [
+  "fixtures/typescript_computed_local_readable_check",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand.rs",
+  "crates/ripr/src/output/typescript_packet_projection.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]
+outputs = [
+  "fixtures/typescript_computed_local_readable_check/expected/check.json",
+]

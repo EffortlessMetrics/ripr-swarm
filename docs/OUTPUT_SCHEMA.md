@@ -4076,6 +4076,11 @@ JSON fields:
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails
   closed with the boundary placeholder.
+  `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
+  then counts the test lines that hold a related exact assertion whose call
+  arguments and expected value are written out, and gives up to three,
+  closest test file first and its last lines first. They are places to look,
+  not credit.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
