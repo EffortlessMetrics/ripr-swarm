@@ -367,6 +367,7 @@ mod message_pin;
 mod module_entry;
 mod module_value;
 mod overload_stub;
+mod private_rename;
 mod range_activation;
 mod returned_function;
 mod test_local_literal;
@@ -2871,6 +2872,14 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
+            // #20251: a private name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                &options.root,
+                changed,
+                &counterparts,
+                &workspace_read,
+                old_source.as_deref(),
+            );
             let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
                 workspace_read
                     .sources
@@ -3029,7 +3038,10 @@ impl PythonAdapter {
                 // the same added run are (#4216 for Rust). An added import is
                 // not a behavior probe of its own either (the Rust adapter
                 // ignores `use` lines).
-                if covered[added_index] || is_added_import(added) {
+                if covered[added_index]
+                    || is_added_import(added)
+                    || renamed_lines.contains(&added.line)
+                {
                     continue;
                 }
                 let old_line_text = old_line.map(|removed| removed.text.as_str());
