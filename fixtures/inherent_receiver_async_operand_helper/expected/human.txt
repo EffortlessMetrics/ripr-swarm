@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/inherent_receiver_async_operand_helper/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 2 partly noticed (2 only through a test link ripr could not confirm, so no test is known to notice them), 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked on 1 candidate line: 2 partly noticed (2 only through a test link ripr could not confirm, so no test is known to notice them)
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -21,7 +21,12 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
+  Next step: No test is seen calling `as_object` directly, but `src/lib.rs` uses `read_as_object`,
+    and ripr matched calls from `read_as_object` to `as_object` by name only. ripr cannot tell
+    whether that test would notice this change. Read `decoy` (line 13). If it would not fail when
+    this line is wrong, add a test that would. `as_object` is declared in src/lib.rs, where the test
+    `decoy` already lives: a test there that calls it directly and asserts its result is one ripr
+    can read. This limitation does not establish a missing test
   File: ./src/lib.rs:6
   Static exposure: weak (severity: note, confidence 0.66)
   Why weak: test reach to this change is not established
@@ -30,12 +35,6 @@ Start here:
     fully trace (macros, generics, trait dispatch, or depth greater than 5). This is a named
     limitation, not a coverage claim
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step: ripr cannot trace entry `read_as_object` -> owner `as_object` through a transitive Rust
-    helper path; helper chain from the owner stops at `as_object`: call site for `as_object` in
-    `read_as_object` is not statically splittable, so it cannot tell whether the existing tests
-    notice this change. `as_object` is declared in src/lib.rs, where the test `decoy` already lives:
-    a test there that calls it directly and asserts its result is one ripr can read. Inspect the
-    existing assertions first; this limitation does not establish a missing test
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
     - reach weak: No test is seen calling as_object; tests share only its file or a name token: decoy
     - infection yes: Reachable tests can plausibly activate this changed behavior
@@ -49,8 +48,8 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:6 (weak); kind: return_value; reason: A test may reach this change through an internal helper-call chain ripr cannot fully trace (macros, generics, trait dispatch, or depth greater than 5). This is a named limitation,…
+    - ./src/lib.rs:6 (weak)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
