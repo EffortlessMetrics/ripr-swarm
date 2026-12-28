@@ -9608,10 +9608,12 @@ impl OwnerReturnPin {
         assertion: &OracleFact,
     ) -> bool {
         withhold_same_variant_exact_err_pin(
-            &self.owner_body,
-            self.changed_line_in_body,
-            &self.changed_exit_expression,
-            &self.name,
+            SameVariantExactErrPinSite {
+                owner_body: &self.owner_body,
+                changed_line_in_body: self.changed_line_in_body,
+                changed_exit_expression: &self.changed_exit_expression,
+                name: &self.name,
+            },
             self.forwarding_chain.as_ref(),
             assertion,
             self.closed_owner.as_ref(),
@@ -12844,25 +12846,31 @@ fn method_call_in_assertion(assertion: &str, name: &str) -> Option<String> {
     Some(masked[start..=close].to_string())
 }
 
+/// Owner and changed-exit context for #22209 same-variant withhold.
+pub(in crate::analysis) struct SameVariantExactErrPinSite<'a> {
+    pub owner_body: &'a str,
+    pub changed_line_in_body: usize,
+    pub changed_exit_expression: &'a str,
+    pub name: &'a str,
+}
+
 /// Whether an exact `Err(..)` assertion must not credit the changed return
 /// because the test's input reaches another exit that already returns the same
 /// variant (#22209). Applies with or without an established owner pin.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "policy:22209-same-variant-withhold: one explicit input per seam"
-)]
 pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
-    owner_body: &str,
-    changed_line_in_body: usize,
-    changed_exit_expression: &str,
-    name: &str,
+    site: SameVariantExactErrPinSite<'_>,
     forwarding_chain: Option<&super::helper_transfer::HelperChain>,
     assertion: &OracleFact,
     closed_change: Option<&super::owner_value::ClosedChange>,
     before_line: Option<&str>,
 ) -> bool {
     let built_closed = before_line.and_then(|before| {
-        super::owner_value::ClosedChange::read(owner_body, name, changed_line_in_body, before)
+        super::owner_value::ClosedChange::read(
+            site.owner_body,
+            site.name,
+            site.changed_line_in_body,
+            before,
+        )
     });
     let effective_closed = closed_change.or(built_closed.as_ref());
     let Some([left, right]) = assertion_comparison_operands(&assertion.text) else {
@@ -12876,23 +12884,23 @@ pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
         .map(|(call, expected)| (call.trim().to_string(), expected.trim().to_string()))
         .collect();
     operand_pairs.into_iter().any(|(mut call, expected)| {
-        call = method_call_in_assertion(&assertion.text, name).unwrap_or(call);
+        call = method_call_in_assertion(&assertion.text, site.name).unwrap_or(call);
         let mut texts = vec![call];
         if let Some(chain) = forwarding_chain
             && let Some(entry) = chain.hops.last()
-            && super::helper_transfer::chain_forwards_owner_result(name, chain)
+            && super::helper_transfer::chain_forwards_owner_result(site.name, chain)
         {
             let entry_name = entry.caller.name.as_str();
             if let Some(arguments) = super::activation::call_arguments(&texts[0], entry_name) {
-                texts.push(format!("{name}({})", arguments.join(", ")));
+                texts.push(format!("{}({})", site.name, arguments.join(", ")));
             }
         }
         texts.iter().any(|candidate| {
             super::owner_value::exact_err_pin_skips_changed_return(
-                owner_body,
-                changed_line_in_body,
-                changed_exit_expression,
-                name,
+                site.owner_body,
+                site.changed_line_in_body,
+                site.changed_exit_expression,
+                site.name,
                 candidate,
                 &expected,
                 effective_closed,

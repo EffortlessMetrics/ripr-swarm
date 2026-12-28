@@ -2195,10 +2195,12 @@ impl ClassifiedProbeEvidence {
             context.owner_fn.is_some_and(|owner| {
                 let changed_line = context.probe.location.line.saturating_sub(owner.start_line);
                 crate::analysis::classify::withhold_same_variant_exact_err_pin(
-                    &owner.body,
-                    changed_line,
-                    &context.probe.expression,
-                    &owner.name,
+                    crate::analysis::classify::SameVariantExactErrPinSite {
+                        owner_body: &owner.body,
+                        changed_line_in_body: changed_line,
+                        changed_exit_expression: &context.probe.expression,
+                        name: &owner.name,
+                    },
                     context.helper_chain.as_ref(),
                     assertion,
                     None,
