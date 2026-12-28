@@ -591,6 +591,8 @@ fn a_value_for_the_method_of_an_unplaced_object_withholds() -> Result<(), String
         format!("it('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ const repo = pick(cart); {set} }});\n"),
         format!("it('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ let repo; repo = pick(cart); {set} }});\n"),
         format!("beforeEach(() => {{ const c = new Cart(); build({{ providers: [Other] }}).overrideProvider(Other, {{ useValue: c }}); const repo = m.get(Other); {set} }});\n"),
+        format!("import {{ repo }} from './make';\nit('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ {set} }});\n"),
+        format!("beforeEach(() => {{ const m = build([{{ provide: Other, useValue: {{}}, ...given }}]); const repo = m.get(Other); {set} }});\n"),
         format!("beforeEach(() => {{ const repo: Applies<Other> = pick(cart); {set} }});\nit('b', () => {{ new Other(); }});\n"),
     ]
     .iter()

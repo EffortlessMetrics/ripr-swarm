@@ -141,6 +141,7 @@ impl Holders {
             held.placed += 1;
             held.plain |= node || namespace;
             held.unknown |= !node && !namespace;
+            held.untyped |= !node && !namespace;
         }
     }
 
@@ -327,6 +328,12 @@ fn property_value<'b, 'a>(
 /// What `{ useClass: Fake }` or `{ useValue: repo }` gives, `None` as for
 /// `given_value`.
 fn given_by_provider(provider: &ObjectExpression<'_>) -> Option<Provided> {
+    let spread = |property: &ObjectPropertyKind<'_>| {
+        matches!(property, ObjectPropertyKind::SpreadProperty(_))
+    };
+    if provider.properties.iter().any(spread) || property_value(provider, "useFactory").is_some() {
+        return Some(Provided::Unread);
+    }
     property_value(provider, "useClass")
         .or_else(|| property_value(provider, "useExisting"))
         .map(given_class)
