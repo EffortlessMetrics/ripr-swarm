@@ -194,3 +194,5 @@ mod typescript_vitest_match_object;
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]
 mod typescript_wrapped_constructor_receiver;
+#[path = "typescript_zone_callbacks.rs"]
+mod typescript_zone_callbacks;

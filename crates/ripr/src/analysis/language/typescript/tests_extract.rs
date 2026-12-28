@@ -152,9 +152,12 @@ pub(crate) fn try_extract_tests_with_expansion(
     // the tests that read it, on the line that opens each test.
     // #21890: a tagged-template table and a `describe.each` table become the
     // array table of the tests they run.
+    // #22426: a callback inside Angular's `fakeAsync(..)` or `waitForAsync(..)`
+    // becomes the test's own.
     let table_forms = super::table_forms::may_hold_table_form(source);
     let suite_values = super::suite_value::may_bind_suite_value(source);
-    let hoisted = if table_forms || suite_values || source.contains("require(") {
+    let wrapped = super::zone_callbacks::may_wrap_callbacks(source);
+    let hoisted = if table_forms || wrapped || suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             // A rewrite that fails to parse degrades to the source before it.
             let parses = |text: &String| {
@@ -164,24 +167,24 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .is_empty()
             };
             let mut tabled: Option<super::table_forms::Rewritten> = None;
-            if table_forms {
-                for step in [
-                    super::table_forms::tagged_tables_as_arrays,
-                    super::table_forms::suite_tables_as_test_tables,
-                ] {
-                    let text = tabled
-                        .as_ref()
-                        .map_or(source, |tabled| tabled.text.as_str());
-                    let ret = Parser::new(allocator, text, source_type_for(file)).parse();
-                    if !ret.errors.is_empty() {
-                        return None;
-                    }
-                    let next = step(&ret.program, text).filter(|next| parses(&next.text));
-                    tabled = match (tabled, next) {
-                        (Some(tabled), Some(next)) => Some(tabled.then(next)),
-                        (tabled, next) => next.or(tabled),
-                    };
+            let steps: [(bool, RewriteStep); 3] = [
+                (wrapped, super::zone_callbacks::unwrapped_callbacks),
+                (table_forms, super::table_forms::tagged_tables_as_arrays),
+                (table_forms, super::table_forms::suite_tables_as_test_tables),
+            ];
+            for (_, step) in steps.into_iter().filter(|(applies, _)| *applies) {
+                let text = tabled
+                    .as_ref()
+                    .map_or(source, |tabled| tabled.text.as_str());
+                let ret = Parser::new(allocator, text, source_type_for(file)).parse();
+                if !ret.errors.is_empty() {
+                    return None;
                 }
+                let next = step(&ret.program, text).filter(|next| parses(&next.text));
+                tabled = match (tabled, next) {
+                    (Some(tabled), Some(next)) => Some(tabled.then(next)),
+                    (tabled, next) => next.or(tabled),
+                };
             }
             let source = tabled
                 .as_ref()
@@ -230,6 +233,9 @@ pub(crate) fn try_extract_tests_with_expansion(
     }
     Ok(extraction)
 }
+
+/// One rewrite of a parsed file, or `None` when nothing in it applies.
+type RewriteStep = fn(&oxc_ast::ast::Program<'_>, &str) -> Option<super::table_forms::Rewritten>;
 
 /// `source` with suite values copied into their tests and in-body `require`
 /// calls hoisted, when either applies.
