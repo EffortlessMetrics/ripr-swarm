@@ -661,10 +661,8 @@ fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(),
     let after = PICK.replace("<=", "<");
     fs::write(root.join(path), &after)?;
     let test = "packages/integration/test/s.test.js";
-    fs::write(
-        root.join(test),
-        CAPTURE.replace("../lib/s", "../../core/lib/s"),
-    )?;
+    let capture = CAPTURE.replace("../lib/s", "../../core/lib/s");
+    fs::write(root.join(test), &capture)?;
     let run = || check(root, path, PICK, &after);
     let owner = core.join("package.json");
     let runner = integration.join("package.json");
@@ -714,15 +712,21 @@ fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(),
     // discovery. Its path is not relative to the source package's cwd.
     fs::remove_file(shared)?;
     fs::remove_file(runner)?;
-    fs::rename(root.join(test), integration.join("test/s.test.cjs"))?;
+    fs::remove_file(root.join(test))?;
+    let cjs = integration.join("test/s.test.cjs");
+    let spaced = capture.replace("require('node:test')", "require ('node:test')");
+    let same_line = capture.replace("')\ntest(", "'); test(");
     for package in [
         r#"{"scripts":{"test":"node --test"}}"#,
         r#"{"devDependencies":{"vitest":"^4.1.0"}}"#,
     ] {
         fs::write(&owner, package)?;
-        let rows = run()?;
-        assert_eq!(rows[0]["classification"], "exposed");
-        assert!(rows[0]["typescript_preview_card"]["verify"]["command"].is_null());
+        for body in [&capture, &spaced, &same_line] {
+            fs::write(&cjs, body)?;
+            let rows = run()?;
+            assert_eq!(rows[0]["classification"], "exposed");
+            assert!(rows[0]["typescript_preview_card"]["verify"]["command"].is_null());
+        }
     }
     Ok(())
 }

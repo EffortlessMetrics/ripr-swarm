@@ -1645,9 +1645,9 @@ pub(crate) fn verify_route_with_terms(
     if test_package.package_root == changed.package_root {
         return VerifyRoute::ChangedPackage;
     }
-    // No manifest above the related test: the changed file's package keeps the
-    // route, as before. The related test's path then stays relative to the
-    // workspace root (#17529 residual).
+    // Without a manifest above the related test, retain the changed
+    // package's facts (#17529). The file argument check below still
+    // withholds a command from a package that does not contain the test.
     if test_package.package_root.is_none() {
         return VerifyRoute::ChangedPackage;
     }
@@ -1830,16 +1830,11 @@ pub(crate) fn verify_command_for_test_file(
     test_file: &Path,
     registered_with_node: impl FnOnce() -> bool,
 ) -> Option<String> {
-    // A test without its own manifest can inherit the source package's
-    // route. Its workspace-relative path cannot be run from a sibling.
-    let outside_package = discovery
-        .package_root
-        .as_deref()
-        .is_some_and(|dir| dir != Path::new(".") && !test_file.starts_with(dir));
-    let node_fallback =
-        discovery.framework_hint.is_none() && discovery.test_script_rejects_file_arg;
-    if (outside_package || node_fallback) && registered_with_node() {
-        if outside_package || node_test_cannot_load(test_file) {
+    if discovery.framework_hint.is_none()
+        && discovery.test_script_rejects_file_arg
+        && registered_with_node()
+    {
+        if node_test_cannot_load(test_file) {
             return None;
         }
         let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
@@ -1908,16 +1903,17 @@ fn package_relative_file_arg(
     node_test: bool,
 ) -> Option<String> {
     let pkg_root = discovery.package_root.as_deref()?;
-    // `test_file` may already be relative to the workspace root (which is
-    // what the diff-mode pipeline uses), and `pkg_root` is also relative to
-    // the workspace root.
-    let rel_file = test_file
-        .strip_prefix(pkg_root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| test_file.to_path_buf());
+    // A test with no manifest can inherit a sibling source package's
+    // runner. Only the workspace root can use the workspace-relative
+    // path unchanged. Check the path independently of runner detection.
+    let rel_file = match test_file.strip_prefix(pkg_root) {
+        Ok(relative) => relative,
+        Err(_) if pkg_root == Path::new(".") => test_file,
+        Err(_) => return None,
+    };
     // Normalize separators: CRITICAL for Windows-blessed goldens to pass
     // Linux CI.
-    let relative = normalized_path(&rel_file);
+    let relative = normalized_path(rel_file);
     if node_test && !super::node_test_selection::runnable_path(&relative) {
         return None;
     }
