@@ -467,6 +467,12 @@ fn a_test_that_starts_the_program_itself_is_the_one_to_read() -> Result<(), Stri
             "#[test]\nfn prints() {\n    #[cfg(windows)]\n    {\n        let _ = std::process::Command::new(env!(\"CARGO_BIN_EXE_subject\")).output();\n    }\n}\n".to_string(),
             false,
         ),
+        (
+            "main_launch_cfg_named_beside",
+            "tests/run.rs",
+            "#[test]\nfn prints() {\n    // CARGO_BIN_EXE_subject is the program.\n    use assert_cmd::cargo::cargo_bin;\n    println!(\"cargo_bin\");\n    #[cfg(windows)]\n    let _ = std::process::Command::new(cargo_bin(\"subject\")).output();\n}\n".to_string(),
+            false,
+        ),
         ("main_cfg_off", "tests/run.rs", off.clone(), false),
     ] {
         let found = check(name, &[("src/main.rs", main.clone()), (path, text)])?;

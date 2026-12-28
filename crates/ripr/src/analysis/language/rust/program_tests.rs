@@ -279,6 +279,18 @@ pub(super) fn is_library_or_program_source(file: &Path) -> bool {
 /// name of one of its `own` programs. Code that a `cfg` may remove from the
 /// test build names nothing.
 fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
+    let places = program_name_places(source, Some(own));
+    if places.is_empty() {
+        return None;
+    }
+    let file = SourceFile::parse(source, Edition::CURRENT).tree();
+    let at = places.into_iter().find(|at| is_built_at(&file, *at))?;
+    Some(source.get(..at)?.matches('\n').count() + 1)
+}
+
+/// Where code, not a comment, a text or an import, names a built program, in
+/// order. With `own`, a `cargo_bin` call counts only for one of those names.
+fn program_name_places(source: &str, own: Option<&BTreeSet<String>>) -> Vec<usize> {
     // Same byte offsets as `source`, with comments and texts blanked.
     let code = mask_comments_and_strings(source);
     let after_parenthesis = |at: usize| {
@@ -292,6 +304,9 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
         )
     };
     let names_own = |argument: &str| {
+        let Some(own) = own else {
+            return true;
+        };
         let literal = argument
             .strip_prefix('"')
             .and_then(|rest| rest.split_once('"'));
@@ -312,13 +327,8 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
         })
         .map(|(at, _)| at)
         .collect();
-    if places.is_empty() {
-        return None;
-    }
     places.sort_unstable();
-    let file = SourceFile::parse(source, Edition::CURRENT).tree();
-    let at = places.into_iter().find(|at| is_built_at(&file, *at))?;
-    Some(source.get(..at)?.matches('\n').count() + 1)
+    places
 }
 
 /// The tests, by file and first line, that start a built program from their own
@@ -356,12 +366,13 @@ pub(super) fn always_built_program_tests(index: &RustIndex, root: &Path) -> Alwa
         }
         let source: &str = &facts.source;
         let tree = SourceFile::parse(source, Edition::CURRENT).tree();
+        let places = program_name_places(source, None);
         built.extend(
             lines
                 .into_iter()
                 .filter(|(start, end)| {
                     is_built_at(&tree, first_code_on(source, *start))
-                        && starts_program_when_built(&tree, source, *start, *end)
+                        && starts_program_when_built(&tree, source, &places, (*start, *end))
                 })
                 .map(|(start, _)| (file.clone(), start)),
         );
@@ -372,16 +383,15 @@ pub(super) fn always_built_program_tests(index: &RustIndex, root: &Path) -> Alwa
 /// Whether a test on these lines names the program where no `cfg` may remove
 /// that code. A test a macro writes may name it elsewhere, so none on the lines
 /// refuses nothing.
-fn starts_program_when_built(tree: &SourceFile, source: &str, start: usize, end: usize) -> bool {
-    let (from, to) = (line_start(source, start), line_start(source, end + 1));
-    let names = ["CARGO_BIN_EXE_", "cargo_bin"];
-    let mut places = names
-        .iter()
-        .flat_map(|name| source.match_indices(name))
-        .map(|(at, _)| at)
-        .filter(|at| (from..to).contains(at))
-        .peekable();
-    places.peek().is_none() || places.any(|at| is_built_at(tree, at))
+fn starts_program_when_built(
+    tree: &SourceFile,
+    source: &str,
+    places: &[usize],
+    (start, end): (usize, usize),
+) -> bool {
+    let lines = line_start(source, start)..line_start(source, end + 1);
+    let mut named = places.iter().filter(|at| lines.contains(*at)).peekable();
+    named.peek().is_none() || named.any(|at| is_built_at(tree, *at))
 }
 
 fn line_start(source: &str, line: usize) -> usize {
