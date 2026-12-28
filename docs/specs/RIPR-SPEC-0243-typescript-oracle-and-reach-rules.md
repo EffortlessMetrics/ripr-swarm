@@ -2509,14 +2509,15 @@ calls through or is on another object. So do, wherever they stand:
   when it names this member or does not write its member out, unless its first
   argument is a string;
 - a write by key (`cart[name] = fake`), unless the object is such another
-  object, a name the file binds only to object or array literals, `new Array` or
-  typed arrays, or a field of `this`;
+  object or a name the file declares with an object or array literal, `new Array`
+  or a typed array and never assigns;
 - a mock value given to a name that is bound to `cart[name]` or by a function's
   parameters;
 - `spyOn` read as a value.
 
-Not seen: a method that is read by key and passed on in another way before it is
-faked (`const { [name]: one } = cart`, `for (const one of [proto[name]])`).
+Not seen: a method that is read by key, or by `Reflect.get` with a receiver, and
+passed on in another way before it is faked (`const { [name]: one } = cart`,
+`for (const one of [proto[name]])`).
 
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read

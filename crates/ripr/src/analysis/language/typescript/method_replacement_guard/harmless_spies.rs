@@ -18,7 +18,8 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
     BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Expression,
     ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration, Program,
-    Statement, StaticMemberExpression, VariableDeclarationKind, VariableDeclarator,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, VariableDeclarationKind,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -149,6 +150,7 @@ struct Spies {
     found: Vec<Spy>,
     /// Spies whose value goes nowhere, or to this name.
     settled: BTreeMap<u32, Option<String>>,
+    /// How often a name is declared or assigned.
     bindings: BTreeMap<String, usize>,
     /// Names that hold an object literal (`const`) or a Node module.
     other_objects: BTreeSet<String>,
@@ -369,14 +371,6 @@ fn reads_by_key(value: &Expression<'_>) -> bool {
     )
 }
 
-/// `this.store`, in a class of the test file.
-fn is_own_field(object: &Expression<'_>) -> bool {
-    matches!(
-        object.get_inner_expression(),
-        Expression::StaticMemberExpression(field) if matches!(field.object, Expression::ThisExpression(_))
-    )
-}
-
 /// A literal or a built-in collection, which no class method is written into.
 fn is_container(value: &Expression<'_>) -> bool {
     match value.get_inner_expression() {
@@ -461,7 +455,7 @@ impl<'a> Visit<'a> for Spies {
                 if !matches!(
                     member.expression,
                     Expression::StringLiteral(_) | Expression::NumericLiteral(_)
-                ) && !is_own_field(&member.object) =>
+                ) =>
             {
                 let object = match member.object.get_inner_expression() {
                     Expression::Identifier(name) => name.name.to_string(),
@@ -472,6 +466,13 @@ impl<'a> Visit<'a> for Spies {
             _ => {}
         }
         walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = target {
+            *self.bindings.entry(name.name.to_string()).or_default() += 1;
+        }
+        walk::walk_simple_assignment_target(self, target);
     }
 
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
