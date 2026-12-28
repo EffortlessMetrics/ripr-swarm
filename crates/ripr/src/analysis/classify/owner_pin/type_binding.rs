@@ -29,23 +29,25 @@
 //! function does not share, and, for a glob, whatever may take the name first
 //! (an item of the module, an `include!`, a macro whose text spells the name).
 //! A type or import that an attribute or a dependency's macro emits stays
-//! unseen.
+//! unseen, except on a path `krate::Type`, where either one refuses.
 
+use super::factory_receiver::{derives_are_std, known_crate_aliases, known_crate_path};
 use super::{
     FreeOwnerBinding, OwnerPinSyntax, ScopeContext, composed_root, contains_as_whole_word,
-    has_cfg_that_may_drop, partition_name_uses, pop_super_across_files, split_binding_use,
-    split_glob_prefix, strip_raw, workspace_type_name_count,
+    has_cfg_that_may_drop, partition_name_uses, pop_super_across_files, recognized_target_root,
+    split_binding_use, split_glob_prefix, strip_raw, workspace_type_name_count,
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{
-    attribute_is_plain_test_gate, attribute_preserves_source_items,
+    attribute_is_plain_test_gate, attribute_preserves_entry_items, attribute_preserves_source_items,
 };
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
-    AstNode, SyntaxKind, SyntaxNode,
+    AstNode, Edition, SyntaxKind, SyntaxNode,
     ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility},
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// How many modules a name is followed through after the one that spells it.
@@ -177,8 +179,103 @@ pub(super) fn declaration_bound_in_scope(
         from: Place { file, modules },
         index,
         syntax,
+        strict: false,
     };
     walk.visibility_in(walk.from, HOPS).is_some()
+}
+
+/// By name: each file with an `extern crate .. as name`, also in a macro, and
+/// whether that item renames `self`. The name `$` is one a macro is given.
+pub(super) type CrateAliases = BTreeMap<String, Vec<(PathBuf, bool)>>;
+
+pub(super) fn crate_aliases(index: &RustIndex) -> CrateAliases {
+    let mut aliases = CrateAliases::new();
+    for (file, facts) in index.files().iter() {
+        let source = facts.data().source.as_ref();
+        if !source.contains("extern") || !source.contains("crate") {
+            continue;
+        }
+        let parse = ast::SourceFile::parse(source, Edition::Edition2024);
+        let tree = parse.tree();
+        let tokens = tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .map(|token| token.text().to_string())
+            .collect::<Vec<_>>();
+        for (at, pair) in tokens.windows(2).enumerate() {
+            if pair[0] != "extern" || pair[1] != "crate" {
+                continue;
+            }
+            // `extern crate self as name`, `extern crate $from as $name`.
+            let item = tokens[at + 2..].split(|token| token == ";").next();
+            let Some((head, name)) = item.and_then(|item| {
+                let renamed = item.iter().take(4).position(|token| token == "as")?;
+                Some((&item[..renamed], item.get(renamed + 1)?))
+            }) else {
+                continue;
+            };
+            aliases
+                .entry(strip_raw(name).to_string())
+                .or_default()
+                .push((file.clone(), head == ["self"]));
+        }
+    }
+    aliases
+}
+
+/// Whether a file of the workspace holds an `extern crate .. as krate`. At a
+/// crate's root that name reaches every module of the crate.
+/// `extern crate self as krate` at the root of the library `library` gives the
+/// library its own name.
+fn crate_name_is_an_alias(krate: &str, library: &Path, index: &RustIndex) -> bool {
+    let aliases = known_crate_aliases(index);
+    aliases.contains_key("$")
+        || aliases
+            .get(krate)
+            .is_some_and(|files| files.iter().any(|(file, own)| !own || file != library))
+}
+
+/// Whether the path `krate::Type`, spelled in a body of `test`, means the
+/// declaration through the library named `krate`.
+///
+/// An expression looks the crate's name up in the test's module before the
+/// crates it links, so an import, an item, or a glob that may supply another
+/// `krate` refuses. So does an `extern crate` that gives the name to another.
+pub(super) fn crate_path_names_type(
+    declaration: &Declaration,
+    krate: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let read = || {
+        if index.doctest_source(test).is_some() || !krate.is_ascii() {
+            return None;
+        }
+        let around = syntax.item_nesting(index, &test.file, &test.name, test.start_line)?;
+        let walk = NameWalk {
+            declaration,
+            from: Place {
+                file: &test.file,
+                modules: &around.modules,
+            },
+            index,
+            syntax,
+            strict: true,
+        };
+        let key = (
+            test.file.clone(),
+            around.modules.clone(),
+            format!("{krate}::{}", declaration.name),
+        );
+        Some(
+            known_crate_path(index, key, || walk.module_reads_crate_path(krate).is_some())
+                && walk.body_leaves_alone(krate, test),
+        )
+    };
+    read().unwrap_or(false)
 }
 
 /// Whether a bare call `name(..)` in `test` means `function`, by the names in
@@ -222,6 +319,7 @@ fn call_target_visibility(
         from,
         index,
         syntax,
+        strict: false,
     }
     .module_items(declaration.place())?;
     let mut named = items.iter().filter_map(|item| match item {
@@ -241,6 +339,7 @@ fn call_target_visibility(
         from,
         index,
         syntax,
+        strict: false,
     };
     match walk.body_import(test)? {
         Some(import) => {
@@ -270,6 +369,9 @@ struct NameWalk<'a> {
     from: Place<'a>,
     index: &'a RustIndex,
     syntax: &'a OwnerPinSyntax,
+    /// Whether a glob gives way to any macro, attribute or derive beside it
+    /// that may write an item, seen to spell the name or not.
+    strict: bool,
 }
 
 impl Declaration {
@@ -335,6 +437,191 @@ impl NameWalk<'_> {
             }
         });
         (!head_bound).then(|| Some(import.clone()))
+    }
+
+    /// `Some` when `krate::Type` in the spelling module, outside of any body, is
+    /// the declaration.
+    fn module_reads_crate_path(self, krate: &str) -> Option<()> {
+        let context = ScopeContext {
+            file: self.from.file,
+            source: self
+                .index
+                .files()
+                .get(self.from.file)?
+                .data()
+                .source
+                .as_ref(),
+            stack: self.from.modules,
+        };
+        if self.may_supply(self.from, krate, HOPS) || !self.crate_root_is_known() {
+            return None;
+        }
+        let (file, modules) = self.used_module(krate, &[], context)?;
+        if self.index.member_crates.library_links_to_no_target(&file)
+            || crate_name_is_an_alias(krate, &file, self.index)
+        {
+            return None;
+        }
+        let library = Place {
+            file: &file,
+            modules: &modules,
+        };
+        (self.visibility_in(library, HOPS)? == Visible::Everywhere).then_some(())
+    }
+
+    /// Whether nothing in the test's own body may bind the module name `name`:
+    /// no glob import, no module or crate item, no import of it, and no macro
+    /// that takes the place of an item.
+    fn body_leaves_alone(self, name: &str, test: &TestSummary) -> bool {
+        let Some(items) = self.module_items(self.from) else {
+            return false;
+        };
+        let mut named = items.iter().filter_map(|item| match item {
+            ast::Item::Fn(item) => item
+                .name()
+                .is_some_and(|it| strip_raw(it.text()) == strip_raw(&test.name))
+                .then_some(item),
+            _ => None,
+        });
+        let (Some(body), None) = (named.next().and_then(|item| item.body()), named.next()) else {
+            return false;
+        };
+        !body.syntax().descendants().any(|node| {
+            if self.attribute_may_emit(&node, self.from.file) {
+                return true;
+            }
+            if let Some(item) = ast::Use::cast(node.clone()) {
+                let paths = flattened_use_paths(&node.text().to_string());
+                let (_, globs) = partition_name_uses(&paths, name);
+                return binds_module(&paths, name)
+                    || !globs.is_empty()
+                    || may_be_rewritten(&item)
+                    || import_is_unread(&ast::Item::Use(item));
+            }
+            ast::Module::can_cast(node.kind())
+                || ast::ExternCrate::can_cast(node.kind())
+                || (ast::MacroCall::can_cast(node.kind())
+                    && contains_as_whole_word(
+                        &mask_comments_and_strings(&node.text().to_string()),
+                        "use",
+                    ))
+        })
+    }
+
+    /// Whether an attribute of `node` may be a macro, which can write an item
+    /// beside it. The standard derives, when nothing rebinds them, write only
+    /// `impl`s.
+    fn attribute_may_emit(self, node: &SyntaxNode, file: &Path) -> bool {
+        let Some(item) = ast::AnyHasAttrs::cast(node.clone()) else {
+            return false;
+        };
+        item.attrs().any(|attr| {
+            let text = attr.syntax().text().to_string();
+            let name = attr
+                .path()
+                .map(|path| path.syntax().text().to_string())
+                .unwrap_or_default();
+            if contains_as_whole_word(&text, "derive")
+                && !derives_are_std(self.index, file, || root_of(node))
+            {
+                return true;
+            }
+            let plain = matches!(
+                name.as_str(),
+                "test"
+                    | "should_panic"
+                    | "ignore"
+                    | "macro_export"
+                    | "no_mangle"
+                    | "used"
+                    | "target_feature"
+                    | "link_section"
+            ) || name.starts_with("diagnostic::")
+                || attribute_preserves_entry_items(&text)
+                || attr.meta().is_some_and(|meta| !meta_may_rewrite(&meta));
+            !plain
+        })
+    }
+
+    /// Whether a macro call, an attribute or a derive of `item` may write
+    /// another item beside it.
+    fn item_may_write(self, item: &ast::Item, file: &Path) -> bool {
+        matches!(item, ast::Item::MacroCall(_)) || self.attribute_may_emit(item.syntax(), file)
+    }
+
+    /// Whether the file that roots the crate of the spelling module is one that
+    /// Cargo builds. A file whose parent ripr did not index, or did not see
+    /// mount it, roots itself.
+    fn crate_root_is_known(self) -> bool {
+        let roots = self.syntax.target_roots(self.index);
+        self.index
+            .execution_context(self.from.file)
+            .is_some_and(|context| {
+                !context.roots.is_empty()
+                    && context.roots.iter().all(|root| {
+                        recognized_target_root(root, &roots.src_dirs)
+                            || self.index.member_crates.is_custom_lib_path_root(root)
+                            || self.index.member_crates.is_declared_target_entry(root)
+                    })
+            })
+    }
+
+    /// Whether the module `place` may hold a module or crate named `name`: by an
+    /// item, an import, a macro, or a glob import of a module that may.
+    fn may_supply(self, place: Place<'_>, name: &str, hops: usize) -> bool {
+        let supplies = || {
+            let hops = hops.checked_sub(1)?;
+            let items = self.module_items(place)?;
+            let named =
+                |item: Option<ast::Name>| item.is_some_and(|it| strip_raw(it.text()) == name);
+            let direct = items.iter().any(|item| match item {
+                _ if self.item_may_write(item, place.file) => true,
+                // `extern crate name;` names the crate that is linked as `name`.
+                ast::Item::ExternCrate(item) => {
+                    item.rename().is_some()
+                        && contains_as_whole_word(&item.syntax().text().to_string(), name)
+                }
+                ast::Item::Module(item) => named(item.name()) || may_be_rewritten(item),
+                ast::Item::Struct(item) => named(item.name()),
+                ast::Item::Enum(item) => named(item.name()),
+                ast::Item::Union(item) => named(item.name()),
+                ast::Item::Trait(item) => named(item.name()),
+                ast::Item::TypeAlias(item) => named(item.name()),
+                ast::Item::Use(_) => import_is_unread(item) || import_may_be_rewritten(item),
+                _ => false,
+            });
+            let scopes = self.syntax.file_scopes(self.index, place.file)?;
+            let scope = scopes.scope_with_stack(place.modules)?;
+            let (_, globs) = partition_name_uses(&scope.uses, name);
+            let context = ScopeContext {
+                file: place.file,
+                source: self.index.files().get(place.file)?.data().source.as_ref(),
+                stack: place.modules,
+            };
+            let by_glob = || {
+                globs.iter().any(|glob| {
+                    let read = || {
+                        let (first, middle) = split_glob_prefix(&glob.path)?;
+                        let in_crate = matches!(first, "crate" | "self" | "super")
+                            || self.child_module(place, first, hops)?.is_some();
+                        if in_crate {
+                            self.declared_module(first, &middle, context, hops)
+                        } else {
+                            self.used_module(first, &middle, context)
+                        }
+                    };
+                    read().is_none_or(|(file, modules)| {
+                        let target = Place {
+                            file: &file,
+                            modules: &modules,
+                        };
+                        self.may_supply(target, name, hops)
+                    })
+                })
+            };
+            Some(direct || binds_module(&scope.uses, name) || by_glob())
+        };
+        supplies().unwrap_or(true)
     }
 
     /// How far the name reaches through its one import `import`, before that
@@ -434,7 +721,11 @@ impl NameWalk<'_> {
                 import_visibility(&items, |uses| !partition_name_uses(uses, name).0.is_empty())
             }
             [] => {
-                if items.iter().any(|item| self.item_may_take_name(item)) {
+                let hidden = |item: &ast::Item| {
+                    self.item_may_take_name(item)
+                        || (self.strict && self.item_may_write(item, place.file))
+                };
+                if items.iter().any(hidden) {
                     return None;
                 }
                 globs
@@ -623,8 +914,11 @@ impl NameWalk<'_> {
                 return None;
             }
             let key = (parent.file.to_path_buf(), segment.to_string());
-            let file = self.syntax.mod_children(self.index).get(&key)?.clone()?;
-            if may_be_rewritten(module) {
+            let file = match self.syntax.mod_children(self.index).get(&key) {
+                Some(file) => file.clone()?,
+                None => self.shared_test_module(parent.file, module, segment)?,
+            };
+            if may_be_rewritten(module) || self.mounted_elsewhere(parent.file, segment, &file) {
                 return None;
             }
             if has_cfg_that_may_drop(module) && !self.is_above(&file) && file != self.from.file {
@@ -661,6 +955,46 @@ impl NameWalk<'_> {
             modules: &modules,
         };
         self.child_module(target, segment, hops)?.map(Some)
+    }
+
+    /// Whether `mod segment;` of `parent` may be another file than `file`: when
+    /// `parent.rs` is itself a module, its children are in `parent/`.
+    fn mounted_elsewhere(self, parent: &Path, segment: &str, file: &Path) -> bool {
+        let beside = parent.with_extension("");
+        [
+            beside.join(format!("{segment}.rs")),
+            beside.join(segment).join("mod.rs"),
+        ]
+        .iter()
+        .any(|other| other != file && self.index.files().get(other).is_some())
+    }
+
+    /// The file that `mod segment;` at the top of the crate root `root` mounts.
+    /// The table keeps one parent for each file, and test files share a
+    /// `tests/util/mod.rs`. A `#[path]` is not read.
+    fn shared_test_module(
+        self,
+        root: &Path,
+        module: &ast::Module,
+        segment: &str,
+    ) -> Option<PathBuf> {
+        let moved = module
+            .attrs()
+            .any(|attr| contains_as_whole_word(&attr.syntax().text().to_string(), "path"));
+        if moved || composed_root(root, self.index) != root {
+            return None;
+        }
+        let directory = root.parent()?;
+        let mut files = [
+            directory.join(format!("{segment}.rs")),
+            directory.join(segment).join("mod.rs"),
+        ]
+        .into_iter()
+        .filter(|file| self.index.files().get(file).is_some());
+        let (Some(file), None) = (files.next(), files.next()) else {
+            return None;
+        };
+        Some(file)
     }
 
     /// Whether `file` is above the spelling module: compiled whenever it is.
@@ -776,6 +1110,25 @@ fn is_test_only(item: &impl HasAttrs) -> bool {
         let text = attr.syntax().text().to_string();
         attribute_is_plain_test_gate(&text) || attribute_preserves_source_items(&text)
     })
+}
+
+/// Whether an import of `uses` binds `name` to something else than the crate of
+/// that name: `use a::name;` and `use a::name::{self};` do, `use name::{self};`
+/// does not.
+fn binds_module(uses: &[UsePath], name: &str) -> bool {
+    uses.iter().any(|import| {
+        let path = import.path.strip_suffix("::self").unwrap_or(&import.path);
+        let bound = import
+            .alias
+            .as_deref()
+            .or_else(|| path.rsplit("::").next())
+            .unwrap_or(path);
+        strip_raw(bound.trim()) == name && strip_raw(path.trim()) != name
+    })
+}
+
+fn root_of(node: &SyntaxNode) -> SyntaxNode {
+    node.ancestors().last().unwrap_or_else(|| node.clone())
 }
 
 /// Whether an attribute of an import or a module may be a macro, which can put

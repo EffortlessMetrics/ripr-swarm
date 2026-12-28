@@ -724,7 +724,7 @@ tests = [
   "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::foreign_crate_qualified_receiver_keeps_no_direct_call",
   "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::local_module_shadowing_the_crate_name_keeps_no_direct_call",
   "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::renamed_import_of_the_crate_name_keeps_no_direct_call",
-  "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::test_module_child_file_keeps_no_direct_call",
+  "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::test_module_child_file_needs_the_library_to_own_the_name",
   "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::enum_variant_spelling_is_not_a_constructor_receiver",
   "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::function_local_namesake_type_method_gets_no_credit",
   "crates/ripr/tests/receiver_reach/crate_qualified_receiver.rs::crate_qualified_receiver_of_a_same_named_type_in_another_module_gets_no_direct_call",
