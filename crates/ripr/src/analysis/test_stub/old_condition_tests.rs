@@ -285,6 +285,12 @@ fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<()
         [(1, "pub fn owner(v: i64) -> bool {".to_string())],
     );
     assert_eq!(side_in(&moved, None, &new, "v >= 11")?, OldSide::Unknown);
+    // Moved here from a file the diff deletes, whose lines are not at hand.
+    let mut moved = diff("src/lib.rs", "", &new);
+    moved.record_deleted("notes.md".to_string());
+    assert_eq!(side_in(&moved, None, &new, "v >= 11")?, OldSide::NoOldCode);
+    moved.record_deleted("src/old.rs".to_string());
+    assert_eq!(side_in(&moved, None, &new, "v >= 11")?, OldSide::Unknown);
     // Two functions of that name in one place.
     let twins = format!("#[cfg(unix)]\n{new}#[cfg(windows)]\n{new}");
     let before = twins.replacen("v >= 11", "v >= 10", 1);

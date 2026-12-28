@@ -235,7 +235,9 @@ fn is_new_function(
             .windows(2)
             .any(|pair| pair == ["fn", name])
     });
-    places(old).is_subset(&places(new)) && !removed
+    // The index holds no lines of a deleted file, which may be the old home.
+    let deleted = diff.deleted_files().any(|path| path.ends_with(".rs"));
+    places(old).is_subset(&places(new)) && !removed && !deleted
 }
 
 /// What the names a function reads stood for before and after the change.
