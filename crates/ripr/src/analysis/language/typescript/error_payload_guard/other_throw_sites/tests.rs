@@ -199,6 +199,11 @@ fn an_executor_parameter_named_reject_is_not_a_site() {
         "new Promise((resolve, reject) => {",
         "new Promise(function (resolve, reject) {",
         "new Promise((resolve: Done, reject: Fail) => {",
+        // #22004: the brace can stand on the next line, or behind a type.
+        "new Promise(function (resolve, reject)\n  {",
+        "new Promise(function run(resolve, reject)\n  {",
+        "new Promise(function (resolve, reject): void {",
+        "new Promise(function run<T extends () => void>(resolve, reject)\n  {",
     ] {
         let owner = format!(
             "function f (a) {{\n  return {head}\n    if (a) reject(new Error('x'))\n    resolve(a)\n  }})\n}}"
@@ -219,6 +224,8 @@ fn a_reject_reference_handed_on_stays_a_site_that_may_carry_any_message() {
         "run().then(resolve).catch(reject)",
         "run().then(resolve, reject)",
         "stream.on('error', reject)",
+        "o. function(reject)",
+        "run<T>(reject)",
         "listen((ok, fail = reject) => fail(ok))",
     ] {
         let owner = format!(
