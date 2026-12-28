@@ -649,3 +649,78 @@ fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// #22257: longer `&&` chains evaluate both versions on one argument row.
+#[test]
+fn unpaired_return_evaluates_masked_and_chains() -> Result<(), String> {
+    let owner = "fn own(x: i64, f: bool, g: bool) -> bool {\n    x >= 100 && f && g\n}";
+    let after = ShortCircuitTail::parse_unpaired_return(owner, "x >= 100 && f && g", true)
+        .ok_or("after")?;
+    let before = after
+        .with_unpaired_chain("x > 100 && f && g")
+        .ok_or("before")?;
+    let masked = [
+        Some("100".to_string()),
+        Some("false".to_string()),
+        Some("true".to_string()),
+    ];
+    assert_eq!(before.evaluate_run(&masked), Some(false));
+    assert_eq!(after.evaluate_run(&masked), Some(false));
+    let separating = [
+        Some("100".to_string()),
+        Some("true".to_string()),
+        Some("true".to_string()),
+    ];
+    assert_ne!(
+        before.evaluate_run(&separating),
+        after.evaluate_run(&separating)
+    );
+    Ok(())
+}
+
+#[test]
+fn unpaired_operator_reads_and_inside_wrapped_whole_body() {
+    use super::{unpaired_chain_text, unpaired_operator};
+    let wrapped = "(x >= 100 && f)";
+    let masked = crate::analysis::extract::mask_comments_and_strings(&unpaired_chain_text(wrapped));
+    assert_eq!(unpaired_operator(&masked), Some("&&"));
+}
+
+#[test]
+fn unpaired_return_parses_wrapped_whole_body() -> Result<(), String> {
+    let owner = "fn own(x: i64, f: bool) -> bool { (x >= 100 && f) }";
+    let after =
+        ShortCircuitTail::parse_unpaired_return(owner, "(x >= 100 && f)", true).ok_or("after")?;
+    let before_text =
+        super::unpaired_before_expression("(x >= 100 && f)", Some(">="), "(x > 100 && f)");
+    assert_eq!(before_text, "(x > 100 && f)");
+    let before = after.with_unpaired_chain(&before_text).ok_or("before")?;
+    assert!(after.comparison_gate(&before).is_some());
+    let masked = [Some("100".to_string()), Some("false".to_string())];
+    assert_eq!(before.evaluate_run(&masked), after.evaluate_run(&masked));
+    Ok(())
+}
+
+#[test]
+fn unpaired_return_parses_or_chain_and_bit_or() {
+    let triple = "fn own(x: i64, f: bool, g: bool) -> bool { x >= 100 || f || g }";
+    assert!(ShortCircuitTail::parse_unpaired_return(triple, "x >= 100 || f || g", true).is_some());
+    let bit_or = "fn own(x: i64, f: bool) -> bool { (x >= 100) | f }";
+    assert!(ShortCircuitTail::parse_unpaired_return(bit_or, "(x >= 100) | f", true).is_some());
+}
+
+/// #22257: `(f || g)` and `s.is_empty()` operands parse for the refusal path.
+#[test]
+fn unpaired_return_parses_group_and_is_empty_operands() -> Result<(), String> {
+    let owner_and = "fn own(x: i64, f: bool, g: bool) -> bool {\n    x >= 100 && (f || g)\n}";
+    assert!(
+        ShortCircuitTail::parse_unpaired_return(owner_and, "x >= 100 && (f || g)", true).is_some()
+    );
+    let owner_empty = "fn own(x: i64, s: &str) -> bool {\n    x >= 100 && s.is_empty()\n}";
+    let chain =
+        ShortCircuitTail::parse_unpaired_return(owner_empty, "x >= 100 && s.is_empty()", true)
+            .ok_or("is_empty chain")?;
+    let values = [Some("100".to_string()), Some("\"a\"".to_string())];
+    assert_eq!(chain.evaluate_run(&values), Some(false));
+    Ok(())
+}

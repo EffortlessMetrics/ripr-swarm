@@ -50,6 +50,10 @@ enum OperandKind {
         operator: &'static str,
         right: Atom,
     },
+    /// A parenthesized `&&`/`||` subchain of bool parameters only (#22257).
+    Nested(Box<ShortCircuitTail>),
+    /// `{parameter}.is_empty()` on a plain parameter name (#22257).
+    IsEmpty(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,13 +68,12 @@ enum Atom {
     },
 }
 
-/// The unchanged gate and the one comparison whose spelling changed.
+/// One comparison operand changed between the two chains while the rest of
+/// each chain is unchanged.
 pub(in crate::analysis::classify) struct GuardedReturnChange<'a> {
     pub(in crate::analysis::classify) gate_name: String,
-    gate: &'a Operand,
-    open: bool,
-    before: &'a Operand,
-    after: &'a Operand,
+    before_tail: &'a ShortCircuitTail,
+    after_tail: &'a ShortCircuitTail,
 }
 
 impl GuardedReturnChange<'_> {
@@ -85,9 +88,13 @@ impl GuardedReturnChange<'_> {
             return false;
         };
         runs.iter().any(|row| {
-            self.gate.evaluate(row) == Some(self.open)
-                && matches!((self.before.evaluate(row), self.after.evaluate(row)),
-                    (Some(old), Some(new)) if old != new || self.before.is_reversed_form_of(self.after))
+            matches!(
+                (
+                    self.before_tail.evaluate_run(row),
+                    self.after_tail.evaluate_run(row)
+                ),
+                (Some(old), Some(new)) if old != new
+            )
         })
     }
 }
@@ -147,50 +154,138 @@ impl ShortCircuitTail {
             .then_some(chain)
     }
 
-    /// A comparison edit with one unchanged Boolean parameter or comparison
-    /// guarding its result.
+    /// A comparison edit with every other operand unchanged between the two
+    /// chains (#19523, #22257).
     pub(in crate::analysis::classify) fn comparison_gate<'a>(
         &'a self,
         before: &'a Self,
     ) -> Option<GuardedReturnChange<'a>> {
-        if self.operator != before.operator
-            || self.operands.len() != 2
-            || before.operands.len() != 2
+        if self.operator != before.operator || self.parameters != before.parameters {
+            return None;
+        }
+        if self.operands.len() != before.operands.len() || self.operands.len() < 2 {
+            return None;
+        }
+        let mut changed = None;
+        for index in 0..self.operands.len() {
+            if self.operands[index] != before.operands[index] {
+                if changed.is_some() {
+                    return None;
+                }
+                changed = Some(index);
+            }
+        }
+        let changed = changed?;
+        if !matches!(self.operands[changed].kind, OperandKind::Compare { .. })
+            || !matches!(before.operands[changed].kind, OperandKind::Compare { .. })
         {
             return None;
         }
-        for (gate, changed) in [(0, 1), (1, 0)] {
-            // #19523: an unchanged comparison guards the changed one exactly
-            // as an unchanged Boolean parameter does (`a > 10 && b > 10` to
-            // `a >= 10 && b > 10`): the changed operand decides the result
-            // only on a run where the other one lets it.
-            let gate_name = match &self.operands[gate].kind {
-                OperandKind::Flag(parameter) => self.parameters.get(*parameter)?.clone(),
-                OperandKind::Compare {
-                    left,
-                    operator,
-                    right,
-                } => format!(
-                    "{} {operator} {}",
-                    self.atom_text(left),
-                    self.atom_text(right)
-                ),
-            };
-            if self.operands[gate] == before.operands[gate]
-                && self.operands[changed] != before.operands[changed]
-                && matches!(self.operands[changed].kind, OperandKind::Compare { .. })
-                && matches!(before.operands[changed].kind, OperandKind::Compare { .. })
-            {
-                return Some(GuardedReturnChange {
-                    gate_name,
-                    gate: &self.operands[gate],
-                    open: self.operator == "&&",
-                    before: &before.operands[changed],
-                    after: &self.operands[changed],
-                });
-            }
+        let gate_name = (0..self.operands.len())
+            .find(|&index| index != changed && self.operands[index] == before.operands[index])
+            .and_then(|index| self.operand_label(index))
+            .unwrap_or_else(|| "operands".to_string());
+        Some(GuardedReturnChange {
+            gate_name,
+            before_tail: before,
+            after_tail: self,
+        })
+    }
+
+    /// The chain when `unpaired_return_gate` refuses false `exposed` credit
+    /// (#22257): `return`, outer parentheses, `&`/`|`, nested bool groups and
+    /// `s.is_empty()` on a parameter are read in addition to
+    /// [`Self::parse_grouped`].
+    pub(in crate::analysis::classify) fn parse_unpaired_return(
+        function: &str,
+        changed: &str,
+        grouped: bool,
+    ) -> Option<Self> {
+        let parameters = parameter_names(function)?;
+        let text = unpaired_tail_text(changed);
+        let body_tail = owner_body_tail(function).map(|body| unpaired_tail_text(&body));
+        if !is_whole_body_for_unpaired(function, changed) && body_tail.as_ref() != Some(&text) {
+            return None;
         }
-        None
+        let chain = Self::from_operands_unpaired(parameters, &text, grouped)?;
+        let types = parameter_types(function)?;
+        chain
+            .operands
+            .iter()
+            .all(|operand| operand.string_compare_is_plain(&types))
+            .then_some(chain)
+    }
+
+    /// [`Self::with_chain`] for [`Self::parse_unpaired_return`].
+    pub(in crate::analysis::classify) fn with_unpaired_chain(&self, chain: &str) -> Option<Self> {
+        let text = unpaired_tail_text(chain);
+        Self::from_operands_unpaired(self.parameters.clone(), &text, true)
+    }
+
+    /// Evaluate this chain on one owner-call argument row.
+    pub(in crate::analysis::classify) fn evaluate_run(
+        &self,
+        values: &[Option<String>],
+    ) -> Option<bool> {
+        match self.operator {
+            "&&" => {
+                let mut operands = self.operands.iter();
+                let mut folded = operands.next()?.evaluate(values)?;
+                for operand in operands {
+                    if !folded {
+                        return Some(false);
+                    }
+                    folded = operand.evaluate(values)?;
+                }
+                Some(folded)
+            }
+            "||" => {
+                let mut operands = self.operands.iter();
+                let mut folded = operands.next()?.evaluate(values)?;
+                for operand in operands {
+                    if folded {
+                        return Some(true);
+                    }
+                    folded = operand.evaluate(values)?;
+                }
+                Some(folded)
+            }
+            "&" => {
+                let mut folded = true;
+                for operand in &self.operands {
+                    folded &= operand.evaluate(values)?;
+                }
+                Some(folded)
+            }
+            "|" => {
+                let mut folded = false;
+                for operand in &self.operands {
+                    folded |= operand.evaluate(values)?;
+                }
+                Some(folded)
+            }
+            _ => None,
+        }
+    }
+
+    fn operand_label(&self, index: usize) -> Option<String> {
+        match &self.operands.get(index)?.kind {
+            OperandKind::Flag(parameter) => self.parameters.get(*parameter).cloned(),
+            OperandKind::Compare {
+                left,
+                operator,
+                right,
+            } => Some(format!(
+                "{} {operator} {}",
+                self.atom_text(left),
+                self.atom_text(right)
+            )),
+            OperandKind::Nested(_) => Some("group".to_string()),
+            OperandKind::IsEmpty(parameter) => self
+                .parameters
+                .get(*parameter)
+                .map(|name| format!("{name}.is_empty()")),
+        }
     }
 
     fn atom_text(&self, atom: &Atom) -> String {
@@ -259,6 +354,29 @@ impl ShortCircuitTail {
             start = at + operator.len();
         }
         operands.push(read(&changed[start..], &parameters)?);
+        (operands.len() >= 2).then_some(Self {
+            operator,
+            parameters,
+            operands,
+        })
+    }
+
+    fn from_operands_unpaired(
+        parameters: Vec<String>,
+        changed: &str,
+        grouped: bool,
+    ) -> Option<Self> {
+        let masked = mask_comments_and_strings(changed);
+        if masked.len() != changed.len() || masked.contains("//") || masked.contains("/*") {
+            return None;
+        }
+        let operator = detect_unpaired_operator(&masked)?;
+        let _ = grouped;
+        let slices = split_unpaired_operands(changed, &masked, operator)?;
+        let operands = slices
+            .iter()
+            .map(|slice| parse_unpaired_operand(slice, &parameters))
+            .collect::<Option<Vec<_>>>()?;
         (operands.len() >= 2).then_some(Self {
             operator,
             parameters,
@@ -634,38 +752,16 @@ fn top_level_operands<'a>(text: &'a str, operator: &str) -> Option<Vec<&'a str>>
 }
 
 impl Operand {
-    /// A spelling-only reversal (e.g. `n >= 3` to `3 <= n`) has no
-    /// separating old/new input. Keep its existing comparison-pin reading
-    /// when that same observed row actually opens the gate.
-    fn is_reversed_form_of(&self, other: &Self) -> bool {
-        let OperandKind::Compare {
-            left,
-            operator,
-            right,
-        } = &self.kind
-        else {
-            return false;
-        };
-        let OperandKind::Compare {
-            left: other_left,
-            operator: other_op,
-            right: other_right,
-        } = &other.kind
-        else {
-            return false;
-        };
-        left == other_right
-            && right == other_left
-            && matches!(
-                (*operator, *other_op),
-                ("<", ">") | (">", "<") | ("<=", ">=") | (">=", "<=") | ("==", "==") | ("!=", "!=")
-            )
-    }
-
     /// Whether a comparison with a string literal compares a parameter
     /// declared as a plain string type (`&str`, `String`, `&String`) by
     /// `==` or `!=`.
     fn string_compare_is_plain(&self, types: &[String]) -> bool {
+        if matches!(
+            &self.kind,
+            OperandKind::Flag(_) | OperandKind::Nested(_) | OperandKind::IsEmpty(_)
+        ) {
+            return true;
+        }
         let OperandKind::Compare {
             left,
             operator,
@@ -704,6 +800,11 @@ impl Operand {
                 operator,
                 right,
             } => compare(&left.value(values)?, operator, &right.value(values)?)?,
+            OperandKind::Nested(chain) => chain.evaluate_run(values)?,
+            OperandKind::IsEmpty(parameter) => {
+                let argument = values.get(*parameter)?.as_deref()?;
+                plain_string_body(argument).map(str::is_empty)?
+            }
         };
         Some(if self.negations.is_multiple_of(2) {
             value
@@ -799,6 +900,222 @@ fn compare(left: &Value, operator: &str, right: &Value) -> Option<bool> {
         ">=" => ordering.is_ge(),
         _ => return None,
     })
+}
+
+fn normalize_return_expression(changed: &str) -> String {
+    let text = changed.trim().trim_end_matches(';').trim();
+    text.strip_prefix("return ")
+        .map(str::trim)
+        .unwrap_or(text)
+        .to_string()
+}
+
+fn peel_balanced_outer_parens(text: &str) -> &str {
+    let mut text = text.trim();
+    loop {
+        let masked = mask_comments_and_strings(text);
+        if masked.len() != text.len() || !masked.starts_with('(') {
+            break;
+        }
+        let Some(close) = super::matching_close(&masked, 0, b'(', b')') else {
+            break;
+        };
+        if masked[close + 1..].trim().is_empty() {
+            text = text[1..close].trim();
+        } else {
+            break;
+        }
+    }
+    text
+}
+
+pub(in crate::analysis::classify) fn unpaired_chain_text(changed: &str) -> String {
+    unpaired_tail_text(changed)
+}
+
+fn unpaired_tail_text(changed: &str) -> String {
+    let text = normalize_return_expression(changed);
+    peel_balanced_outer_parens(&text).to_string()
+}
+
+fn is_whole_body_for_unpaired(function: &str, changed: &str) -> bool {
+    let tail = unpaired_tail_text(changed);
+    if is_whole_body(function, &tail) || is_whole_body(function, changed) {
+        return true;
+    }
+    owner_body_tail(function).is_some_and(|body| unpaired_tail_text(&body) == tail)
+}
+
+fn owner_body_tail(function: &str) -> Option<String> {
+    let masked = mask_comments_and_strings(function);
+    let close = masked.rfind('}')?;
+    let open = super::body_block_open(&masked)?;
+    Some(function[open + 1..close].trim().to_string())
+}
+
+pub(in crate::analysis::classify) fn unpaired_operator(masked: &str) -> Option<&'static str> {
+    detect_unpaired_operator(masked)
+}
+
+pub(in crate::analysis::classify) fn unpaired_return_expression(
+    function: &str,
+    probe_expression: &str,
+) -> String {
+    owner_body_tail(function)
+        .filter(|tail| unpaired_operator(&mask_comments_and_strings(tail)).is_some())
+        .unwrap_or_else(|| probe_expression.to_string())
+}
+
+pub(in crate::analysis::classify) fn unpaired_before_expression(
+    expression: &str,
+    after_fragment: Option<&str>,
+    before_fragment: &str,
+) -> String {
+    if unpaired_tail_text(before_fragment) == unpaired_tail_text(expression) {
+        return before_fragment.to_string();
+    }
+    if let Some(after_fragment) = after_fragment.filter(|fragment| !fragment.is_empty()) {
+        // Replace only a token-sized `before`/`after` pair inside `expression`.
+        // When `probe.before` is the whole old expression, swapping the
+        // short `after` token would splice the full before text into the
+        // middle of `(x >= 100 && f)` (#22257).
+        let token_swap = before_fragment.len() <= after_fragment.len().saturating_add(4);
+        if token_swap && expression.contains(after_fragment) {
+            return expression.replacen(after_fragment, before_fragment, 1);
+        }
+    }
+    before_fragment.to_string()
+}
+
+fn detect_unpaired_operator(masked: &str) -> Option<&'static str> {
+    if top_level_operands(masked, "&&").is_some_and(|operands| operands.len() >= 2) {
+        return Some("&&");
+    }
+    if top_level_operands(masked, "||").is_some_and(|operands| operands.len() >= 2) {
+        return Some("||");
+    }
+    if top_level_has_single_operator(masked, b'&') {
+        return Some("&");
+    }
+    if top_level_has_single_operator(masked, b'|') {
+        return Some("|");
+    }
+    None
+}
+
+fn top_level_has_single_operator(masked: &str, operator: u8) -> bool {
+    let bytes = masked.as_bytes();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && bytes[at] == operator => {
+                if bytes.get(at + 1) == Some(&operator) {
+                    at += 2;
+                    continue;
+                }
+                return true;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    false
+}
+
+fn split_unpaired_operands<'a>(
+    text: &'a str,
+    masked: &'a str,
+    operator: &str,
+) -> Option<Vec<&'a str>> {
+    if operator == "&&" || operator == "||" {
+        return top_level_operands(text, operator);
+    }
+    let op = operator.chars().next()?;
+    let bytes = masked.as_bytes();
+    let mut operands = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            _ if depth == 0 && bytes[at] == op as u8 => {
+                if bytes.get(at + 1) == Some(&(op as u8)) {
+                    at += 2;
+                    continue;
+                }
+                operands.push(&text[start..at]);
+                at += 1;
+                start = at;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    operands.push(&text[start..]);
+    Some(operands)
+}
+
+fn parse_unpaired_operand(text: &str, parameters: &[String]) -> Option<Operand> {
+    let text = text.trim();
+    parse_bool_group_operand(peel_balanced_outer_parens(text), parameters)
+        .or_else(|| parse_grouped_operand(text, parameters))
+        .or_else(|| parse_is_empty_operand(text, parameters))
+}
+
+fn parse_bool_group_operand(text: &str, parameters: &[String]) -> Option<Operand> {
+    let text = text.trim();
+    let masked = mask_comments_and_strings(text);
+    if masked.len() != text.len() {
+        return None;
+    }
+    let operator = match detect_unpaired_operator(&masked) {
+        Some("&&") | Some("||") => detect_unpaired_operator(&masked)?,
+        _ => return None,
+    };
+    let slices = split_unpaired_operands(text, &masked, operator)?;
+    if slices.len() < 2 {
+        return None;
+    }
+    let operands = slices
+        .iter()
+        .map(|slice| parse_operand(slice.trim(), parameters))
+        .collect::<Option<Vec<_>>>()?;
+    if !operands
+        .iter()
+        .all(|operand| matches!(operand.kind, OperandKind::Flag(_)))
+    {
+        return None;
+    }
+    Some(Operand {
+        negations: 0,
+        kind: OperandKind::Nested(Box::new(ShortCircuitTail {
+            operator,
+            parameters: parameters.to_vec(),
+            operands,
+        })),
+    })
+}
+
+fn parse_is_empty_operand(text: &str, parameters: &[String]) -> Option<Operand> {
+    let text = text.trim();
+    for (parameter, name) in parameters.iter().enumerate() {
+        if text == format!("{name}.is_empty()") {
+            return Some(Operand {
+                negations: 0,
+                kind: OperandKind::IsEmpty(parameter),
+            });
+        }
+    }
+    None
 }
 
 fn parse_operand(text: &str, parameters: &[String]) -> Option<Operand> {

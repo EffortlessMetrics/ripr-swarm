@@ -49,21 +49,24 @@ pub(in crate::analysis) fn unpaired_return_gate(
     admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
 ) -> Option<String> {
     use super::owner_pin::short_circuit::ShortCircuitTail;
+    let old = probe.before.as_deref()?;
+    let _ = grouped;
+    let expression =
+        super::owner_pin::short_circuit::unpaired_return_expression(&owner.body, &probe.expression);
+    let chain_text = super::owner_pin::short_circuit::unpaired_chain_text(&expression);
+    let masked_expression = crate::analysis::extract::mask_comments_and_strings(&chain_text);
     if probe.family != ProbeFamily::ReturnValue
-        || !(probe.expression.contains("&&") || probe.expression.contains("||"))
+        || super::owner_pin::short_circuit::unpaired_operator(&masked_expression).is_none()
     {
         return None;
     }
-    let old = probe.before.as_deref()?;
-    let (after, before) = if grouped {
-        let after = ShortCircuitTail::parse_grouped(&owner.body, &probe.expression)?;
-        let before = after.with_grouped_chain(old)?;
-        (after, before)
-    } else {
-        let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
-        let before = after.with_chain(old)?;
-        (after, before)
-    };
+    let after = ShortCircuitTail::parse_unpaired_return(&owner.body, &expression, grouped)?;
+    let before_text = super::owner_pin::short_circuit::unpaired_before_expression(
+        &expression,
+        probe.after.as_deref(),
+        old,
+    );
+    let before = after.with_unpaired_chain(&before_text)?;
     let change = after.comparison_gate(&before)?;
     let paired = tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {
