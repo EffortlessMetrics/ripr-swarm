@@ -8,8 +8,10 @@
 mod common;
 
 use common::fixture_git::fixture_git_ok;
-use ripr::app::{CheckInput, OutputFormat, check_workspace, render_check};
+use ripr::app::{CheckInput, OutputFormat, check_workspace_with_config, render_check};
 use ripr::cli::{CommandError, run};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
 use serde_json::Value;
 use std::error::Error;
 use std::fs;
@@ -68,13 +70,18 @@ fn repository(old: &str, new: &str, test: &str) -> Result<TempDir> {
 }
 
 fn header(root: &Path, line: usize) -> Result<Value> {
-    let output = check_workspace(CheckInput {
-        root: root.to_path_buf(),
-        base: Some("HEAD~1".to_owned()),
-        format: OutputFormat::Json,
-        include_unchanged_tests: true,
-        ..CheckInput::default()
-    })?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let output = check_workspace_with_config(
+        CheckInput {
+            root: root.to_path_buf(),
+            base: Some("HEAD~1".to_owned()),
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
     let report: Value = serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)?;
     let matches: Vec<_> = report["findings"]
         .as_array()
