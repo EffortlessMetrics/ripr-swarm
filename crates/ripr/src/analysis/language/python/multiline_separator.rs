@@ -59,22 +59,22 @@ pub(super) fn refine(
             let (Some(a), Some(b)) = (&after, &before) else {
                 continue;
             };
-            if !a.changed_data(&mut remaining) || !b.changed_data(&mut remaining) {
+            if !a.may_be_data(&mut remaining) || !b.may_be_data(&mut remaining) {
                 continue;
             }
         } else if let (Some(a), Some(b)) = (&after, &before)
             && a.kind != Kind::Text
             && b.kind != Kind::Text
-            && a.unchanged(
+            && a.compare_statement(
                 brackets.wrapped_statements(),
                 brackets.new_shared_statement(a.at),
                 &mut remaining,
-            ) == Some(true)
-            && b.unchanged(
+            ) == Some(Comparison::Unchanged)
+            && b.compare_statement(
                 brackets.old_wrapped_statements(),
                 brackets.old_shared_statement(b.at),
                 &mut remaining,
-            ) == Some(true)
+            ) == Some(Comparison::Unchanged)
         {
             separators.insert(pair);
             continue;
@@ -186,14 +186,28 @@ fn site<'a>(
     })
 }
 
+/// None still denotes unavailable syntax, e.g. an unsupported field
+/// comment. Running out of comparison budget says nothing about syntax.
+#[derive(PartialEq, Eq)]
+enum Comparison {
+    Unchanged,
+    Changed,
+    Limited,
+}
+
 impl Site<'_> {
     // A formatted token can span an inline return or a call in a
     // standalone field. Compare that token, even when the statement
     // cannot be summarized. A real field comment leaves the tree intact.
-    fn changed_data(&self, remaining: &mut usize) -> bool {
+    // A spent budget cannot prove that a hash inside a verified token
+    // starts a comment. An earlier field may have used the allowance.
+    fn may_be_data(&self, remaining: &mut usize) -> bool {
         match self.kind {
             Kind::Text => true,
-            Kind::Formatted { start, end } => self.same_tree(start, end, remaining) == Some(false),
+            Kind::Formatted { start, end } => matches!(
+                self.compare(start, end, remaining),
+                Some(Comparison::Changed | Comparison::Limited)
+            ),
             _ => false,
         }
     }
@@ -210,30 +224,30 @@ impl Site<'_> {
     /// Toggle just this comma on each side independently. A debug field
     /// prints its source, so its tree changes even if the value does not.
     /// A comma after closing quotes can form a tuple.
-    fn unchanged(
+    fn compare_statement(
         &self,
         statements: &[(usize, usize)],
         shared: Option<&std::ops::Range<usize>>,
         remaining: &mut usize,
-    ) -> Option<bool> {
+    ) -> Option<Comparison> {
         if let Some(span) = shared {
-            return self.same_tree(span.start, span.end, remaining);
+            return self.compare(span.start, span.end, remaining);
         }
         let index = statements.partition_point(|&(_, last)| last < self.line);
         let &(first, last) = statements.get(index)?;
         let start = self.context.lines.get(first.checked_sub(1)?)?.0;
         let end = self.context.lines.get(last.checked_sub(1)?)?.1;
-        self.same_tree(start, end, remaining)
+        self.compare(start, end, remaining)
     }
 
-    fn same_tree(&self, start: usize, end: usize, remaining: &mut usize) -> Option<bool> {
+    fn compare(&self, start: usize, end: usize, remaining: &mut usize) -> Option<Comparison> {
         // Apply the same limits to a field, a shared line and a whole statement.
         let first = self.context.lines.partition_point(|&(at, _)| at <= start);
-        if self.line.checked_sub(first)? > SEPARATOR_MAX_LINES_BACK {
-            return None;
-        }
         let text = self.context.source.get(start..end)?;
-        *remaining = remaining.checked_sub(text.len())?;
+        if self.line.checked_sub(first)? > SEPARATOR_MAX_LINES_BACK || text.len() > *remaining {
+            return Some(Comparison::Limited);
+        }
+        *remaining -= text.len();
         let (prefix, tail) = text.split_at_checked(self.at.checked_sub(start)?)?;
         let toggled = match tail.strip_prefix(',') {
             Some(suffix) => format!("{prefix}{suffix}"),
@@ -242,14 +256,31 @@ impl Site<'_> {
         let parse = |text: &str| {
             let path = Path::new("line.py");
             let text = text.trim_start();
-            // The lexical span of a compound header stops at its colon.
-            // Give it the same inert body for both comparisons.
+            // A compound header ends at its colon. A dependent clause
+            // also needs its parent. Supply identical inert context without
+            // reindenting any byte of a multiline string.
             let module = parse_module_result(path, text)
-                .or_else(|_| parse_module_result(path, &format!("{text}\n    pass\n")))
+                .or_else(|_| {
+                    let keyword = text
+                        .split(|c: char| c != '_' && !c.is_alphanumeric())
+                        .next();
+                    let (prefix, body) = match keyword {
+                        Some("elif") => ("if False: pass\n", "    pass"),
+                        Some("except") => ("try: pass\n", "    pass"),
+                        Some("case") => ("match None:\n    ", "        pass"),
+                        Some("match") => ("", "    case _: pass"),
+                        _ => ("", "    pass"),
+                    };
+                    parse_module_result(path, &format!("{prefix}{text}\n{body}\n"))
+                })
                 .ok()?;
             WithoutPositions.fold_mod(module).ok()
         };
-        Some(parse(text)? == parse(&toggled)?)
+        Some(if parse(text)? == parse(&toggled)? {
+            Comparison::Unchanged
+        } else {
+            Comparison::Changed
+        })
     }
 }
 

@@ -342,6 +342,47 @@ fn an_inline_suite_compares_only_its_own_statement() -> TestResult {
 }
 
 #[test]
+fn a_comparison_limit_cannot_turn_string_data_into_a_comment() -> TestResult {
+    // Each call's comma is harmless. Their independent checks leave
+    // too little of the 1 MiB allowance for one more token comparison.
+    let fields = format!(
+        "def load():\n    if True: return f\"\"\"{}\n#color[~\n{}\"\"\"\n",
+        "{str(\n1~\n)}".repeat(92),
+        "x".repeat(4683)
+    );
+    check_marked_commas(&fields, r"'1' * 92 + '\n#color[\n' + 'x' * 4683", &[187])?;
+    let distant = format!(
+        "def load():\n    if True: return f\"\"\"{{1}}\n{}#color[~\n\"\"\"\n",
+        "x\n".repeat(200)
+    );
+    check_marked_commas(&distant, r"'1\n' + 'x\n' * 200 + '#color[\n'", &[203])
+}
+
+#[test]
+fn dependent_headers_keep_their_original_string_bytes() -> TestResult {
+    let item = "\"\"\"data\n    #color\"\"\"~\n    ";
+    let value = r"'data\n    #color'";
+    for (start, end) in [
+        ("if False: return 0\n    elif ", ": return 1\n    return 0"),
+        ("match 0:\n        case _ if ", ": return 1\n    return 0"),
+        (
+            "try: raise ValueError()\n    except (ValueError if ",
+            " else TypeError): return 1\n    except ValueError: return 0",
+        ),
+    ] {
+        let prefix = format!("def load():\n    {start}");
+        let list = format!("{prefix}[{item}] == [{value}]{end}\n");
+        check_marked_commas(&list, "1", &[])?;
+        let group = format!("{prefix}({item}) == {value}{end}\n");
+        check_marked_commas(&group, "1", &[4])?;
+    }
+    let subject = format!("def load():\n    match [{item}]:\n        case x: return x\n");
+    check_marked_commas(&subject, &format!("[{value}]"), &[])?;
+    let group = format!("def load():\n    match ({item}):\n        case x: return x\n");
+    check_marked_commas(&group, value, &[3])
+}
+
+#[test]
 fn a_hash_before_closing_quotes_does_not_start_a_comment() -> TestResult {
     for prefix in ["", "r", "f", "Fr"] {
         let token = format!("{prefix}\"\"\"\n        #cyan\"\"\"");
