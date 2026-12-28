@@ -4642,6 +4642,41 @@ too (`self.cap` to `self.size` at `Item { size: 5, cap: 5 }`), and telling the
 two apart needs a reading of the receiver. The rows are in
 `crates/ripr/tests/added_field_read_owner.rs`.
 
+#### New functions in new files (#22220)
+
+A function in a new file comes with a new `mod item;` line on its module chain.
+The gate decision (#15104) counts any touched declaration as one that may have
+swapped the owner, which left a new constant, bare name or field read
+`propagation_unknown` although its test pinned the result. The classifier asks
+`diff::added_owner_may_be_swapped` instead, which does not count an added
+out-of-line `mod name;` that carries no attribute, when:
+
+- the diff adds every line of the owner, and no removed `fn` line had its name
+  or the name `deref`;
+- the index holds no other function a call of the owner may have named: another
+  free function of its name, or for a method another of its name on a type of
+  the same name, or a `deref` of that type. A re-export, a glob, a macro or an
+  `include!` may have put such a function where the new module stands, and a
+  test that pins the shared value then passes on both versions. A test named
+  after the function it tests does not count.
+
+It still counts a declaration with any attribute (`cfg`, `path`, `allow`), one
+under an inline module header or a file attribute the diff touches, a new
+declaration on a module path with a name that a removed module declaration,
+inline or not, or a removed `use` spells, and any new declaration when the diff removes a line
+of a macro call or `include!` at item position. A changed function under a new declaration
+keeps the wider question.
+
+Not seen: something of the same value that answered the test's call before the
+diff and that the index does not hold under the owner's name. That is a
+function of a dependency (in draft mode also of another workspace package), of
+a file discovery skips (`src/generated.rs`, `// @generated`) or of a macro
+body, one re-exported from another name (`use old as seven`), a `const` or
+`static` that holds a function, a method on a type that was renamed on import,
+or a method reached through a derived `Deref`. A new function in an existing
+file has the same limit. This is a recorded limit. The rows are in
+`crates/ripr/tests/added_module_owner.rs`.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`

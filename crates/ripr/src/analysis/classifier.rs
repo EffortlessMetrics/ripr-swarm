@@ -777,8 +777,20 @@ fn classify_with_owner(
         })
     };
     let file_may_swap = |owner: &FunctionSummary| {
+        // #22220: a new function in a new file comes with a new `mod` line.
+        let added = changed_file
+            .zip(candidate_index.changed_line_counts())
+            .is_some_and(|(changed, counts)| {
+                super::classify::adds_owner(owner, changed, counts)
+                    && !super::classify::has_namesake(owner, index)
+            });
+        let may_be_swapped = if added {
+            crate::analysis::diff::added_owner_may_be_swapped
+        } else {
+            crate::analysis::diff::owner_may_be_swapped
+        };
         find_file_facts(index, &owner.file).is_none_or(|facts| {
-            crate::analysis::diff::owner_may_be_swapped(
+            may_be_swapped(
                 facts.source.as_ref(),
                 &owner.file,
                 candidate_index.module_declarations(),
