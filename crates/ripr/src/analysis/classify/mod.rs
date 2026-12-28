@@ -33,7 +33,9 @@ mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
 mod display_text_flow;
+mod from_str_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
+pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
     refine_changed_guard, seam_boundary_no_call_decides,
