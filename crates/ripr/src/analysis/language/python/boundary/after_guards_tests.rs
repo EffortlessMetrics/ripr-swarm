@@ -56,6 +56,9 @@ fn classify(
 
 const HASHLIB_PREFIX: &str = "import hashlib\n\ndef f(n, m):\n    hashlib.md5(b'x').hexdigest()\n";
 
+const HASHLIB_THREE_ARG: &str =
+    "import hashlib\n\ndef f(n, flag, m):\n    hashlib.md5(b'x').hexdigest()\n";
+
 #[test]
 fn truthy_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), String> {
     let source = format!(
@@ -100,21 +103,22 @@ fn inserting_guard_while_widening_comparison_is_weakly_exposed() -> Result<(), S
     let source = format!(
         "{HASHLIB_PREFIX}    if m:\n        return 0\n    if n <= 10:\n        return 'in'\n    return 'out'\n"
     );
-    let before = format!("{HASHLIB_PREFIX}    if n < 10:\n        return 'in'\n    return 'out'\n");
-    let tests = "def test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
-    let file = Path::new("demo.py");
-    let owners = extract_owners(file, &source);
-    let tests = extract_tests(Path::new("tests/test_demo.py"), tests);
-    let finding = classify_change_with_source(
-        file,
-        4,
-        "    if m:",
-        Some("    if n < 10:"),
-        &owners,
-        &tests,
-        Some(&before),
-    )
-    .ok_or_else(|| "expected a finding".to_string())?;
+    let guarded = "from demo import f\n\ndef test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
+    let finding = classify(&source, guarded, 7, "    if n < 10:", "    if n <= 10:")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let passing = "from demo import f\n\ndef test_boundary():\n    assert f(10, False) == 'in'\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
+    let finding = classify(&source, passing, 7, "    if n < 10:", "    if n <= 10:")?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn non_exiting_guard_does_not_skip_a_later_exiting_guard() -> Result<(), String> {
+    let source = format!(
+        "{HASHLIB_THREE_ARG}    if flag:\n        _ = 0\n    if m:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+    );
+    let tests = "from demo import f\n\ndef test_sent_away():\n    assert f(10, True, True) == 0\n";
+    let finding = classify(&source, tests, 9, "    if n < 10:", "    if n <= 10:")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
