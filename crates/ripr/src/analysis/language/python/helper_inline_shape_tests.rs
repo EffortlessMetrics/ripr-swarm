@@ -44,89 +44,70 @@ fn check(rows: &[(&str, &str, &str)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Rows of `helper >> the lines of test_total => what they then read`.
+fn check_rows(rows: &[&str]) -> Result<(), String> {
+    for row in rows {
+        let (helper, call) = row.split_once(" >> ").ok_or("a row names its helper")?;
+        check_calls(helper, &[call])?;
+    }
+    Ok(())
+}
+
+/// Rows of `the lines of test_total => what they then read`, for one helper.
+fn check_calls(helper: &str, rows: &[&str]) -> Result<(), String> {
+    for row in rows {
+        let (lines, want) = row.split_once(" => ").ok_or("a row has two parts")?;
+        let test = format!("def test_total():\n    {}\n", lines.replace('\n', "\n    "));
+        check(&[(helper, &test, want)])?;
+    }
+    Ok(())
+}
+
 #[test]
 fn an_argument_is_placed_as_the_call_gives_it() -> Result<(), String> {
-    check(&[
-        (
-            PLAIN,
-            "def test_total():\n    verify(size=0, want=False)\n",
-            "assert total(0) == False",
-        ),
-        (
-            PLAIN,
-            "def test_total():\n    verify([1, 2], {'a': 1})\n",
-            "assert total([1, 2]) == {'a': 1}",
-        ),
-        (
-            PLAIN,
-            "def test_total():\n    size = 0\n    verify(size, False)\n",
-            "size = 0|assert total(size) == False",
-        ),
-        (
-            PLAIN,
-            "def test_total():\n    verify(Item(3), enum.Enum)\n",
-            "assert total(Item(3)) == enum.Enum",
-        ),
-        (
-            LOCAL,
-            "def test_total():\n    verify(\n        'a',\n        [Item('a', 1), Item('b', 2)],\n    )\n",
-            "assert total('a') == [Item('a', 1), Item('b', 2)]",
-        ),
-        (
-            "def verify(size, *, want=False):\n    assert total(size) == want\n",
-            "def test_total():\n    verify(0)\n",
-            "assert total(0) == False",
-        ),
-        (
-            PLAIN,
-            "def test_total():\n    verify(\n        0,\n        (1, 2),\n    )  # edge\n    assert True\n",
-            "assert total(0) == (1, 2)|||# edge|assert True",
-        ),
-    ])
+    check_rows(&[
+        "def verify(size, *, want=False):\n    assert total(size) == want\n >> verify(0) => assert total(0) == False",
+    ])?;
+    check_calls(
+        PLAIN,
+        &[
+            "verify(size=0, want=False) => assert total(0) == False",
+            "verify([1, 2], {'a': 1}) => assert total([1, 2]) == {'a': 1}",
+            "size = 0\nverify(size, False) => size = 0|assert total(size) == False",
+            "verify(Item(3), enum.Enum) => assert total(Item(3)) == enum.Enum",
+            "verify(\n    0,\n    (1, 2),\n)  # edge\nassert True => assert total(0) == (1, 2)|||# edge|assert True",
+        ],
+    )?;
+    check_calls(
+        LOCAL,
+        &[
+            "verify(\n    'a',\n    [Item('a', 1), Item('b', 2)],\n) => assert total('a') == [Item('a', 1), Item('b', 2)]",
+        ],
+    )
 }
 
 #[test]
 fn a_name_bound_for_the_next_statement_is_folded_into_it() -> Result<(), String> {
-    check(&[
-        (
-            LOCAL,
-            "def test_total():\n    verify(0, False)\n    verify(1, True)\n",
-            "assert total(0) == False|assert total(1) == True",
-        ),
-        (
-            "def verify(size, want):\n    out = total(size) + 1\n    assert out * 2 == want\n",
-            "def test_total():\n    verify(0, 4)\n",
-            "out = total(0) + 1; assert out * 2 == 4",
-        ),
-        // Read twice: kept, once for the test.
-        (
-            TWICE,
-            "def test_total():\n    verify(0)\n",
-            "out = total(0); assert out; assert out == 1",
-        ),
-        (
-            TWICE,
-            "def test_total():\n    verify(0)\n    verify(1)\n",
-            "out = total(0); assert out; assert out == 1|verify(1)",
-        ),
-        // The test has its own `out`.
-        (
-            TWICE,
-            "def test_total():\n    out = 1\n    verify(0)\n    assert out\n",
-            "out = 1|verify(0)|assert out",
-        ),
+    check_rows(&[
+        "def verify(size, want):\n    out = total(size) + 1\n    assert out * 2 == want\n >> verify(0, 4) => out = total(0) + 1; assert out * 2 == 4",
         // Something runs between the binding and its read.
-        (
-            "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n",
-            "def test_total():\n    verify([], 0)\n",
-            "verify([], 0)",
-        ),
-        (
-            "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n",
-            "def test_total():\n    box = []\n    verify(box, 0)\n",
-            "box = []|count = len(box); total(box); assert count == 0",
-        ),
-    ])
+        "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n >> verify([], 0) => verify([], 0)",
+        "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n >> box = []\nverify(box, 0) => box = []|count = len(box); total(box); assert count == 0",
+    ])?;
+    check_calls(
+        LOCAL,
+        &["verify(0, False)\nverify(1, True) => assert total(0) == False|assert total(1) == True"],
+    )?;
+    check_calls(
+        TWICE,
+        &[
+            // Read twice: kept, once for the test.
+            "verify(0) => out = total(0); assert out; assert out == 1",
+            "verify(0)\nverify(1) => out = total(0); assert out; assert out == 1|verify(1)",
+            // The test has its own `out`.
+            "out = 1\nverify(0)\nassert out => out = 1|verify(0)|assert out",
+        ],
+    )
 }
 
 #[test]
@@ -170,68 +151,11 @@ fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
             call,
             kept,
         ),
-        (
-            PLAIN,
-            "def test_total():\n    verify = print\n    verify(0, False)\n",
-            "verify = print|verify(0, False)",
-        ),
-        // The test binds a name that the helper reads from the module.
-        (
-            PLAIN,
-            "def test_total():\n    total = abs\n    verify(0, False)\n",
-            "total = abs|verify(0, False)",
-        ),
-        (
-            PLAIN,
-            "def test_total():\n    for total in [abs]:\n        verify(0, False)\n",
-            "for total in [abs]:|verify(0, False)",
-        ),
-        // The helper binds its own parameter, or a name twice.
-        (
-            "def verify(size, want):\n    size = 1\n    assert total(size) == want\n",
-            call,
-            kept,
-        ),
-        // The helper does not always reach its assert.
-        (
-            "def verify(size, want):\n    return\n    assert total(size) == want\n",
-            call,
-            kept,
-        ),
-        (
-            "def verify(size, want):\n    assert total(size) == want\n    yield\n",
-            call,
-            kept,
-        ),
-        // A list written twice is two lists, and a call written twice runs
-        // twice.
-        (
-            "def verify(size):\n    assert total(size) == size\n",
-            "def test_total():\n    verify([1])\n",
-            "verify([1])",
-        ),
-        (
-            "def verify(size):\n    assert total(size) == size\n",
-            "def test_total():\n    verify(Item(1))\n",
-            "verify(Item(1))",
-        ),
-        // An attribute is read before the helper runs, not after.
-        (
-            PLAIN,
-            "def test_total():\n    item = Item()\n    verify(item, item.size)\n",
-            "item = Item()|verify(item, item.size)",
-        ),
         // `made(1)` may see what the helper ran.
         (
             &format!("def made(size):\n    return size\n\n\n{PLAIN}"),
             "def test_total():\n    verify(0, made(1))\n",
             "verify(0, made(1))",
-        ),
-        // A helper that only looks at the test's object has its own reader.
-        (
-            "def verify(item, want):\n    assert item.size == want\n",
-            "def test_total():\n    item = Item()\n    verify(item, 1)\n",
-            "item = Item()|verify(item, 1)",
         ),
         // Another method of the same name.
         (
@@ -244,7 +168,31 @@ fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
             "class TestTotal:\n    def test_total(self):\n        self.verify(0, False)\n",
             "self.verify(0, False)",
         ),
-    ])
+    ])?;
+    check_rows(&[
+        // The helper binds its own parameter, or a name twice.
+        "def verify(size, want):\n    size = 1\n    assert total(size) == want\n >> verify(0, False) => verify(0, False)",
+        // The helper does not always reach its assert.
+        "def verify(size, want):\n    return\n    assert total(size) == want\n >> verify(0, False) => verify(0, False)",
+        "def verify(size, want):\n    assert total(size) == want\n    yield\n >> verify(0, False) => verify(0, False)",
+        // A list written twice is two lists, and a call written twice runs
+        // twice.
+        "def verify(size):\n    assert total(size) == size\n >> verify([1]) => verify([1])",
+        "def verify(size):\n    assert total(size) == size\n >> verify(Item(1)) => verify(Item(1))",
+        // A helper that only looks at the test's object has its own reader.
+        "def verify(item, want):\n    assert item.size == want\n >> item = Item()\nverify(item, 1) => item = Item()|verify(item, 1)",
+    ])?;
+    check_calls(
+        PLAIN,
+        &[
+            "verify = print\nverify(0, False) => verify = print|verify(0, False)",
+            // The test binds a name that the helper reads from the module.
+            "total = abs\nverify(0, False) => total = abs|verify(0, False)",
+            "for total in [abs]:\n    verify(0, False) => for total in [abs]:|verify(0, False)",
+            // An attribute is read before the helper runs, not after.
+            "item = Item()\nverify(item, item.size) => item = Item()|verify(item, item.size)",
+        ],
+    )
 }
 
 /// A binding that one helper leaves in the test must not reach the code of
@@ -297,12 +245,10 @@ fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
             "def test_total():\n    verify(0, missing)\n",
             "verify(0, missing)",
         ),
+    ])?;
+    check_rows(&[
         // `reset()` binds the module's `state` again.
-        (
-            "state = 0\n\n\ndef reset():\n    global state\n    state = 1\n\n\ndef verify(size):\n    reset()\n    assert total(size)\n",
-            "def test_total():\n    verify(state)\n",
-            "verify(state)",
-        ),
+        "state = 0\n\n\ndef reset():\n    global state\n    state = 1\n\n\ndef verify(size):\n    reset()\n    assert total(size)\n >> verify(state) => verify(state)",
     ])
 }
 
@@ -348,28 +294,18 @@ fn a_helper_of_several_calls_or_bindings_is_written_whole() -> Result<(), String
             "def test_total():\n    outer()\n",
             "assert total(5) == False; assert total(0) == False",
         ),
-        (
-            "def verify(size, want):\n    out = size\n    assert out.bit_length() == want\n    assert total(size)\n",
-            "def test_total():\n    verify(5, 3)\n",
-            "out = 5; assert out.bit_length() == 3; assert total(5)",
-        ),
-        (
-            "def verify(run, size, want):\n    assert run(size) == want\n",
-            "def test_total():\n    verify(total, 0, False)\n",
-            "assert total(0) == False",
-        ),
-        // A chain of bindings stays as it is.
-        (
-            "def verify(size, want):\n    out = total(size)\n    text = out[0]\n    assert text == want\n",
-            "def test_total():\n    verify(0, 'a')\n",
-            "out = total(0); text = out[0]; assert text == 'a'",
-        ),
         // The next line's parenthesis is not this name's call.
         (
             &format!("{PLAIN}\n\nfrom other import verify\n(1)\n"),
             "def test_total():\n    verify(0, False)\n",
             "verify(0, False)",
         ),
+    ])?;
+    check_rows(&[
+        "def verify(size, want):\n    out = size\n    assert out.bit_length() == want\n    assert total(size)\n >> verify(5, 3) => out = 5; assert out.bit_length() == 3; assert total(5)",
+        "def verify(run, size, want):\n    assert run(size) == want\n >> verify(total, 0, False) => assert total(0) == False",
+        // A chain of bindings stays as it is.
+        "def verify(size, want):\n    out = total(size)\n    text = out[0]\n    assert text == want\n >> verify(0, 'a') => out = total(0); text = out[0]; assert text == 'a'",
     ])
 }
 
@@ -415,47 +351,30 @@ fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String
         )])?;
     }
     check(&[
-        (
-            helper,
-            "def test_total():\n    size = 0\n    with self.subTest():\n        verify(size, [size])\n",
-            "size = 0|with self.subTest():|assert total(size) == False; assert [size]",
-        ),
-        // `enum` is the test's own name, unbound at the call; without the later
-        // line it is the module's.
-        (
-            helper,
-            "def test_total():\n    with raises(Exception):\n        verify(0, enum)\n    enum = 2\n",
-            "with raises(Exception):|verify(0, enum)|enum = 2",
-        ),
-        (
-            helper,
-            "def test_total():\n    with raises(Exception):\n        verify(0, enum)\n",
-            "with raises(Exception):|assert total(0) == False; assert enum",
-        ),
-        // The first item may handle what `two()` raises.
-        (
-            helper,
-            "def test_total():\n    with one(), two() as key:\n        pass\n    with raises(Exception):\n        verify(0, key)\n",
-            "with one(), two() as key:|pass|with raises(Exception):|verify(0, key)",
-        ),
-        (
-            helper,
-            "def test_total():\n    with one(), two() as key:\n        verify(0, key)\n",
-            "with one(), two() as key:|assert total(0) == False; assert key",
-        ),
         // The module's `self` is not the object of the test.
         (
             "self = 0\n\n\ndef verify():\n    assert total(self) == 1\n",
             "class TestTotal:\n    def test_total(self):\n        verify()\n",
             "verify()",
         ),
+    ])?;
+    check_rows(&[
         // The message is built for a failed assert only.
-        (
-            "def verify(size, extra):\n    assert total(size) == False, extra\n",
-            "def test_total():\n    verify(0, Item(1))\n",
-            "verify(0, Item(1))",
-        ),
-    ])
+        "def verify(size, extra):\n    assert total(size) == False, extra\n >> verify(0, Item(1)) => verify(0, Item(1))",
+    ])?;
+    check_calls(
+        helper,
+        &[
+            "size = 0\nwith self.subTest():\n    verify(size, [size]) => size = 0|with self.subTest():|assert total(size) == False; assert [size]",
+            // `enum` is the test's own name, unbound at the call; without the later
+            // line it is the module's.
+            "with raises(Exception):\n    verify(0, enum)\nenum = 2 => with raises(Exception):|verify(0, enum)|enum = 2",
+            "with raises(Exception):\n    verify(0, enum) => with raises(Exception):|assert total(0) == False; assert enum",
+            // The first item may handle what `two()` raises.
+            "with one(), two() as key:\n    pass\nwith raises(Exception):\n    verify(0, key) => with one(), two() as key:|pass|with raises(Exception):|verify(0, key)",
+            "with one(), two() as key:\n    verify(0, key) => with one(), two() as key:|assert total(0) == False; assert key",
+        ],
+    )
 }
 
 #[test]
@@ -468,16 +387,17 @@ fn an_unrelated_class_or_comprehension_leaves_the_helper_readable() -> Result<()
             "assert total(0) == False",
         ),
         (
-            PLAIN,
-            "def test_total():\n    verify(0, False)\n    assert [total for total in (1,)] == [1]\n",
-            "assert total(0) == False|assert [total for total in (1,)] == [1]",
-        ),
-        (
             "",
             "class TestTotal:\n    def setup_method(self):\n        self.__dict__.update(MORE)\n\n    def verify(self, size):\n        assert total(size)\n\n    def test_total(self):\n        self.verify(0)\n",
             "self.verify(0)",
         ),
-    ])
+    ])?;
+    check_calls(
+        PLAIN,
+        &[
+            "verify(0, False)\nassert [total for total in (1,)] == [1] => assert total(0) == False|assert [total for total in (1,)] == [1]",
+        ],
+    )
 }
 
 /// The assert, or the binding, computes from the result: as written, with the
@@ -504,27 +424,11 @@ fn an_assert_that_computes_from_a_result_keeps_the_binding() -> Result<(), Strin
             "{source}"
         );
     }
-    check(&[
-        (
-            "def verify(got, want):\n    out = got.bit_length()\n    assert out == want\n",
-            "def test_total():\n    verify(total(0), 10)\n",
-            "verify(total(0), 10)",
-        ),
-        (
-            "def verify(got, want):\n    total(1)\n    assert got == want\n",
-            "def test_total():\n    verify(total(0), 10)\n",
-            "verify(total(0), 10)",
-        ),
-        (
-            "def verify(got, size):\n    assert got == total(size)\n",
-            "def test_total():\n    verify(total(0), 10)\n",
-            "assert total(0) == total(10)",
-        ),
-        (
-            "def verify(size):\n    out = total(size)\n    assert not out\n",
-            "def test_total():\n    verify(0)\n",
-            "assert not total(0)",
-        ),
+    check_rows(&[
+        "def verify(got, want):\n    out = got.bit_length()\n    assert out == want\n >> verify(total(0), 10) => verify(total(0), 10)",
+        "def verify(got, want):\n    total(1)\n    assert got == want\n >> verify(total(0), 10) => verify(total(0), 10)",
+        "def verify(got, size):\n    assert got == total(size)\n >> verify(total(0), 10) => assert total(0) == total(10)",
+        "def verify(size):\n    out = total(size)\n    assert not out\n >> verify(0) => assert not total(0)",
     ])
 }
 
@@ -590,43 +494,8 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
         ),
         (
             helper,
-            "def test_total():\n    if MORE:\n        key = 1\n    with raises(NameError):\n        verify(0, key)\n",
-            "if MORE:|key = 1|with raises(NameError):|verify(0, key)",
-        ),
-        (
-            helper,
-            "def test_total():\n    key = 1\n    del key\n    with raises(NameError):\n        verify(0, key)\n",
-            "key = 1|del key|with raises(NameError):|verify(0, key)",
-        ),
-        (
-            helper,
             "def test_total(key):\n    with raises(NameError):\n        verify(0, key)\n    del key\n",
             "with raises(NameError):|verify(0, key)|del key",
-        ),
-        (
-            helper,
-            "def test_total():\n    key: int\n    with raises(NameError):\n        verify(0, key)\n",
-            "key: int|with raises(NameError):|verify(0, key)",
-        ),
-        (
-            helper,
-            "def test_total():\n    ok = 0 and (key := 1)\n    with raises(NameError):\n        verify(0, key)\n",
-            "ok = 0 and (key := 1)|with raises(NameError):|verify(0, key)",
-        ),
-        (
-            helper,
-            "def test_total():\n    key = 1\n    try:\n        run()\n    except ValueError as key:\n        pass\n    with raises(NameError):\n        verify(0, key)\n",
-            "key = 1|try:|run()|except ValueError as key:|pass|with raises(NameError):|verify(0, key)",
-        ),
-        (
-            helper,
-            "def test_total():\n    for key in ROWS:\n        with self.subTest():\n            verify(0, key)\n",
-            "for key in ROWS:|with self.subTest():|assert total(0) == False; assert key",
-        ),
-        (
-            helper,
-            "def test_total():\n    with raises(NameError):\n        verify(0, late)\n    late = 1\n",
-            "with raises(NameError):|verify(0, late)|late = 1",
         ),
         (
             &format!("KEY = 1\n\n\n{helper}"),
@@ -638,12 +507,22 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             "@pytest.mark.xfail(raises=ValueError)\ndef test_total():\n    verify(0, Item(-1))\n",
             "verify(0, Item(-1))",
         ),
-        (
-            "def verify(step, size):\n    step()\n    assert total(size)\n",
-            "def test_total():\n    size = 0\n    def step():\n        nonlocal size\n        size = 1\n    verify(step, size)\n",
-            "size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
-        ),
-    ])
+    ])?;
+    check_rows(&[
+        "def verify(step, size):\n    step()\n    assert total(size)\n >> size = 0\ndef step():\n    nonlocal size\n    size = 1\nverify(step, size) => size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
+    ])?;
+    check_calls(
+        helper,
+        &[
+            "if MORE:\n    key = 1\nwith raises(NameError):\n    verify(0, key) => if MORE:|key = 1|with raises(NameError):|verify(0, key)",
+            "key = 1\ndel key\nwith raises(NameError):\n    verify(0, key) => key = 1|del key|with raises(NameError):|verify(0, key)",
+            "key: int\nwith raises(NameError):\n    verify(0, key) => key: int|with raises(NameError):|verify(0, key)",
+            "ok = 0 and (key := 1)\nwith raises(NameError):\n    verify(0, key) => ok = 0 and (key := 1)|with raises(NameError):|verify(0, key)",
+            "key = 1\ntry:\n    run()\nexcept ValueError as key:\n    pass\nwith raises(NameError):\n    verify(0, key) => key = 1|try:|run()|except ValueError as key:|pass|with raises(NameError):|verify(0, key)",
+            "for key in ROWS:\n    with self.subTest():\n        verify(0, key) => for key in ROWS:|with self.subTest():|assert total(0) == False; assert key",
+            "with raises(NameError):\n    verify(0, late)\nlate = 1 => with raises(NameError):|verify(0, late)|late = 1",
+        ],
+    )
 }
 
 #[test]
@@ -669,28 +548,18 @@ fn helpers_that_multiply_stop_at_the_line_limit() -> Result<(), String> {
 
 #[test]
 fn several_statements_need_a_line_of_plain_statements() -> Result<(), String> {
-    check(&[
-        (
-            TWICE,
-            "def test_total():\n    if READY: verify(5)\n",
-            "if READY: verify(5)",
-        ),
-        (
-            PLAIN,
-            "def test_total():\n    if READY: verify(5, 1)\n",
-            "if READY: assert total(5) == 1",
-        ),
-        (
-            TWICE,
-            "def test_total():\n    verify(5); run()\n",
-            "out = total(5); assert out; assert out == 1; run()",
-        ),
-        (
-            TWICE,
-            "def test_total():\n    verify(5); run(\n        1)\n",
-            "verify(5); run(|1)",
-        ),
-    ])?;
+    check_calls(
+        TWICE,
+        &[
+            "if READY: verify(5) => if READY: verify(5)",
+            "verify(5); run() => out = total(5); assert out; assert out == 1; run()",
+            "verify(5); run(\n    1) => verify(5); run(|1)",
+        ],
+    )?;
+    check_calls(
+        PLAIN,
+        &["if READY: verify(5, 1) => if READY: assert total(5) == 1"],
+    )?;
     for def in ["def", "async def"] {
         let source = module(TWICE, &format!("{def} test_total(): verify(5)\n"));
         let tests = extract_tests(Path::new("tests/test_core.py"), &source);

@@ -55,38 +55,22 @@ fn a_boundary_call_whose_result_is_discarded_does_not_activate_the_boundary() ->
 
 #[test]
 fn statements_joined_on_one_line_read_as_on_their_own_lines() -> Result<(), String> {
-    for (body, class) in [
+    let weak = [
         // The strong assertion beside the call observes another call (#21506).
-        (
-            "        self.assertEqual([], cache.expire(1, 3)); cache.expire(3, 3)\n",
-            ExposureClass::WeaklyExposed,
-        ),
-        (
-            "        self.assertEqual([], cache.expire(1, 3)); self.assertIsNotNone(cache.expire(3, 3))\n",
-            ExposureClass::WeaklyExposed,
-        ),
+        "        self.assertEqual([], cache.expire(1, 3)); cache.expire(3, 3)\n",
+        "        self.assertEqual([], cache.expire(1, 3)); self.assertIsNotNone(cache.expire(3, 3))\n",
         // One assertion spelled inside the other statement.
-        (
-            "        assert cache.expire(1, 3) == []; assert cache.expire(1, 3) == [] or cache.expire(3, 3)\n",
-            ExposureClass::WeaklyExposed,
-        ),
-        (
-            "        x = cache.expire(3, 3); y = cache.expire(1, 3); self.assertEqual([], y)\n",
-            ExposureClass::WeaklyExposed,
-        ),
-        (
-            "        cache.expire(3, 3); self.assertEqual([], cache.expire(3, 3))\n",
-            ExposureClass::Exposed,
-        ),
-        (
-            "        x = 1; (self.assertEqual([], cache.expire(3, 3)))\n",
-            ExposureClass::Exposed,
-        ),
-        (
-            "        x = cache.expire(3, 3); self.assertEqual([], x)\n",
-            ExposureClass::Exposed,
-        ),
-    ] {
+        "        assert cache.expire(1, 3) == []; assert cache.expire(1, 3) == [] or cache.expire(3, 3)\n",
+        "        x = cache.expire(3, 3); y = cache.expire(1, 3); self.assertEqual([], y)\n",
+    ];
+    let exposed = [
+        "        cache.expire(3, 3); self.assertEqual([], cache.expire(3, 3))\n",
+        "        x = 1; (self.assertEqual([], cache.expire(3, 3)))\n",
+        "        x = cache.expire(3, 3); self.assertEqual([], x)\n",
+    ];
+    let weak = weak.map(|body| (body, ExposureClass::WeaklyExposed));
+    let exposed = exposed.map(|body| (body, ExposureClass::Exposed));
+    for (body, class) in weak.into_iter().chain(exposed) {
         let finding = classify(body)?;
         assert_eq!(finding.class, class, "{body}: {finding:?}");
         let apart = classify(&body.replace("; ", "\n        "))?;

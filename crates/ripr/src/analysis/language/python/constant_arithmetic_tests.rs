@@ -150,28 +150,20 @@ fn a_helper_another_test_file_may_call_keeps_the_credit() -> Result<(), String> 
     let first = "from src.lib import months\n\n\ndef verify(days, want):\n    assert months(days) == want\n\n\ndef test_months():\n    verify(31, 1)\n";
     let new_source = MONTHS.replace("30.5", "30.4");
     let owners = extract_owners(Path::new("src/lib.py"), &new_source);
-    let rows = [
-        ("from tests.test_lib import verify", ExposureClass::Exposed),
-        ("from .test_lib import verify", ExposureClass::Exposed),
-        ("from tests import test_lib", ExposureClass::Exposed),
-        ("import tests.test_lib as lib", ExposureClass::Exposed),
-        ("from test_lib import verify", ExposureClass::Exposed),
-        ("from tests.util import verify", ExposureClass::Exposed),
-        (
-            "from shared.checks import verify",
-            ExposureClass::WeaklyExposed,
-        ),
-        (
-            "try:\n    from .test_lib import verify\nexcept ImportError:\n    pass",
-            ExposureClass::Exposed,
-        ),
-        (
-            "def run():\n    from tests.test_lib import verify\n    verify(137, 5)",
-            ExposureClass::Exposed,
-        ),
-        ("import json", ExposureClass::WeaklyExposed),
+    let reach = [
+        "from tests.test_lib import verify",
+        "from .test_lib import verify",
+        "from tests import test_lib",
+        "import tests.test_lib as lib",
+        "from test_lib import verify",
+        "from tests.util import verify",
+        "try:\n    from .test_lib import verify\nexcept ImportError:\n    pass",
+        "def run():\n    from tests.test_lib import verify\n    verify(137, 5)",
     ];
-    for (import, want) in rows {
+    let apart = ["from shared.checks import verify", "import json"];
+    let reach = reach.map(|import| (import, ExposureClass::Exposed));
+    let apart = apart.map(|import| (import, ExposureClass::WeaklyExposed));
+    for (import, want) in reach.into_iter().chain(apart) {
         let second = format!("{import}\n\n\ndef test_other():\n    verify(137, 5)\n");
         let mut tests = extract_tests(Path::new("tests/test_lib.py"), first);
         tests.extend(extract_tests(Path::new("tests/test_more.py"), &second));
