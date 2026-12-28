@@ -212,6 +212,14 @@ fn a_strictness_edit_needs_an_input_only_one_equality_accepts() -> Result<(), St
             "{signature}: {old} to {new}"
         );
     }
+    // An operand with a space inside it has no base name to follow.
+    let spaced = read(
+        "d?: { x?: unknown }",
+        "d ?.x == null",
+        "d ?.x === null",
+        &["expect(isBlank({ x: null })).toBe(1);"],
+    )?;
+    assert_eq!(spaced, weak(None));
     // Only one version passes these.
     for (signature, old, new, check) in [
         (

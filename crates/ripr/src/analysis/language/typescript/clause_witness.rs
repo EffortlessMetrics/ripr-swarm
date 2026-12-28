@@ -1009,6 +1009,11 @@ pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldV
 /// `signature_first` skips the first copy (the owner's own parameter); a
 /// global such as `Number` passes `false`, so every copy is read.
 fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
+    // `d ?.kind` reads as an operand without a base name. An empty name is
+    // found everywhere, and the search below would not move past it.
+    if name.is_empty() {
+        return true;
+    }
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let bytes = source.as_bytes();
     let mut from = 0usize;
