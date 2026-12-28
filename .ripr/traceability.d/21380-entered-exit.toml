@@ -1,0 +1,21 @@
+# A changed exit of an owner with text is read by running both versions (#21380).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/entered_exit_credit.rs::an_exit_the_pinned_call_takes_is_credited_and_no_other_is",
+  "crates/ripr/tests/entered_exit_credit.rs::a_workspace_to_string_method_leaves_the_exit_unread",
+  "crates/ripr/tests/entered_exit_credit.rs::a_grouped_comparison_keeps_the_gap_it_had",
+  "crates/ripr/tests/entered_exit_credit.rs::a_name_the_owner_takes_from_elsewhere_leaves_the_exit_unread",
+  "crates/ripr/tests/entered_exit_credit.rs::a_rebound_format_macro_leaves_the_exit_unread",
+  "crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs::a_grouped_comparison_is_read_by_the_grouped_reader_alone",
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::a_body_of_guards_and_a_tail_runs_on_literal_arguments",
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::what_the_reader_cannot_run_has_no_answer",
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::format_reads_plain_placeholders_only",
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::a_pin_must_separate_the_two_versions",
+  "crates/ripr/tests/entered_exit_credit.rs::an_import_from_elsewhere_leaves_a_number_to_string_unread",
+  "crates/ripr/tests/entered_exit_credit.rs::a_name_the_diff_gives_back_its_meaning_leaves_the_exit_unread",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit/standard_names.rs",
+]
