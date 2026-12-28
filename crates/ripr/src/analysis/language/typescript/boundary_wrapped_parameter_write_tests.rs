@@ -98,6 +98,16 @@ fn a_wrapped_write_before_the_operator_boundary_withholds_exposed() -> Result<()
             "  (<any>d)++;",
             "  expect(isBlank(3)).toBe(1);",
         ),
+        (
+            "destructure-paren-target",
+            "  ([(d)] = [9]);",
+            "  expect(isBlank(3)).toBe(1);",
+        ),
+        (
+            "destructure-cast-paren-target",
+            "  ([(d as number)] = [9]);",
+            "  expect(isBlank(3)).toBe(1);",
+        ),
     ] {
         let source = guard_source(body, added);
         let finding = run_edits(label, 3, removed, added, &source, assertion)?;
@@ -119,6 +129,12 @@ fn wrapped_read_or_later_write_keeps_operator_boundary_exposed() -> Result<(), S
             "read-cast-binding",
             3,
             guard_source("  const y = (d as any);", added),
+            "  expect(isBlank(3)).toBe(1);",
+        ),
+        (
+            "read-paren-in-array-literal",
+            3,
+            guard_source("  const arr = [(d)];", added),
             "  expect(isBlank(3)).toBe(1);",
         ),
         (

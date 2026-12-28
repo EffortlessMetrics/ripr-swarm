@@ -4,7 +4,8 @@
 /// `true` when the identifier ending just before `before` / at the start of
 /// `rest` is written through grouping or a TypeScript wrapper: `(name) = x`,
 /// `(name)++`, `++(name)`, `name! = x`, `(name as T) = x`, `(name satisfies T)
-/// = x` and `for ((name) of xs)`. Fail-closed: the identifier counts as written
+/// = x`, `[(name)] = xs`, and `for ((name) of xs)`. Fail-closed: the identifier
+/// counts as written
 /// when closing parentheses, a non-null `!` or an `as`/`satisfies` clause (its
 /// own parentheses balanced) stand between it and an assignment operator,
 /// update or loop keyword.
@@ -45,6 +46,8 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
                 Some(close) => rest = &trimmed[close..],
                 None => return false,
             }
+        } else if matches!(trimmed.as_bytes().first(), Some(b']' | b'}')) {
+            rest = &trimmed[1..];
         } else {
             break;
         }
@@ -79,4 +82,20 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
             })
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrapped_identifier_write;
+
+    #[test]
+    fn destructuring_array_with_parenthesized_target_is_a_write() {
+        assert!(wrapped_identifier_write("[(", ")] = [9];"));
+        assert!(wrapped_identifier_write("[(", " as number)] = [9];"));
+    }
+
+    #[test]
+    fn parenthesized_identifier_in_array_literal_is_not_a_write() {
+        assert!(!wrapped_identifier_write("[(", ")];"));
+    }
 }
