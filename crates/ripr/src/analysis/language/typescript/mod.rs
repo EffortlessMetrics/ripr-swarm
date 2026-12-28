@@ -84,6 +84,7 @@ mod boundary_input_tests;
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
+mod build_output;
 mod bun_bridge;
 mod call_argument_field;
 mod call_lexer;
@@ -165,11 +166,13 @@ mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
+mod strictness_edit;
 mod tap;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
@@ -558,6 +561,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
 }
 
@@ -575,6 +579,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        untied_build_loads,
         math_patched_elsewhere,
     } = reach_limits;
     let mut context = owner_line_context(
@@ -602,6 +607,8 @@ fn changed_owner_line_context<'a>(
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
     }
+    context.untied_build_output =
+        untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -1636,6 +1643,23 @@ impl TypeScriptAdapter {
                 sources.iter().copied(),
             )
         };
+        // #21707: tests of build output ripr could not tie to its source.
+        let untied_build_loads = {
+            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| {
+                    let module = strip_typescript_module_extension(&normalized_path(file));
+                    (module, (file.as_path(), source.as_str()))
+                })
+                .collect();
+            build_output::UntiedBuildLoads::build(
+                &options.root,
+                all_tests
+                    .iter()
+                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
+                |module| by_module.get(module).copied(),
+            )
+        };
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
@@ -2226,6 +2250,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
                                 },
                                 &module_graph,
@@ -2242,6 +2267,11 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.removed_lines_keep_names =
+                                throw_reach::removed_lines_keep_names(
+                                    &owner.name,
+                                    &changed.removed_lines,
+                                );
                             context.several_owner_lines_changed = rewritten_owner::rewritten_body(
                                 owner,
                                 changed
@@ -2403,6 +2433,12 @@ impl TypeScriptAdapter {
                     // lockfile, …) omit the limitation rather than contradict
                     // the detected name. Do not invent a second limitation
                     // code for the no-related-test case (#7646).
+                    // #21707: a test of build output runs the last build, where
+                    // the repaired test can fail and a wrong one pass.
+                    let runs_build = best_test
+                        .as_ref()
+                        .is_some_and(|(file, _)| untied_build_loads.loads_build(file));
+                    let verify_discovery = verify_discovery.filter(|_| !runs_build);
                     let inferred_cmd = match verify_discovery {
                         Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
                             verify_command_for_test_file(discovery, file, || {
@@ -2441,16 +2477,23 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
-                    } else if extension_blocked {
-                        finding.evidence.push(format!(
-                            "typescript_package_limitation: {}",
-                            package::NODE_TEST_EXTENSION_UNLOADABLE
-                        ));
+                    } else if runs_build || extension_blocked {
+                        if extension_blocked {
+                            finding.evidence.push(format!(
+                                "typescript_package_limitation: {}",
+                                package::NODE_TEST_EXTENSION_UNLOADABLE
+                            ));
+                        }
                         // Name the one missing field the user can act on in
                         // place of the generic packet-contract reason.
                         const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+                        let why = if runs_build {
+                            "it loads build output, so it checks the last build and not the source as edited; rebuild the project, then run it"
+                        } else {
+                            "a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check"
+                        };
                         let reason = format!(
-                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
+                            "no verify command is printed for `{}`: {why}",
                             best_test
                                 .as_ref()
                                 .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
@@ -2458,7 +2501,9 @@ impl TypeScriptAdapter {
                         );
                         for ev in &mut finding.evidence {
                             if ev == GENERIC {
-                                ev.clone_from(&reason);
+                                *ev = format!("why_not_actionable: {reason}");
+                            } else if runs_build && ev.starts_with("why_not_actionable: ") {
+                                ev.push_str(&format!("; {reason}"));
                             }
                         }
                     } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
@@ -2550,6 +2595,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
                             },
                             &module_graph,
