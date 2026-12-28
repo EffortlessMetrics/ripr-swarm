@@ -690,7 +690,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         tests: Vec::new(),
         fixtures: Vec::new(),
         fixture_side_effects: super::fixtures::FixtureSideEffects::default(),
-        substitution_scope: super::fixture_substitution::SubstitutionScope::default(),
+        substitution_scope: super::fixture_substitution::SubstitutionScope::unparsed(),
         helper_module: super::helper_assertions::PythonHelperModule::default(),
         conftest_implicit_setup: false,
         conftest_declares_fixture_or_hook: false,
@@ -818,6 +818,17 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.literal_setattr_callback =
             owner.qualified_name == owner.name && callbacks.contains(&owner.name);
     }
+    // #18358: a name dispatch is read only where `getattr` is the builtin.
+    if snapshot
+        .owners
+        .iter()
+        .any(|owner| !owner.same_class_dispatch.is_empty())
+        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+    {
+        for owner in &mut snapshot.owners {
+            owner.same_class_dispatch.clear();
+        }
+    }
     let value_tables: std::collections::HashMap<String, Vec<String>> =
         super::module_callees::module_value_tables(&module.body)
             .into_iter()
@@ -870,6 +881,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             }
         }
     }
+    // The enclosing class's routes into a nested class's methods (#20581).
+    super::same_class_callees::nested_class::apply_nested_class_entries(
+        &module.body,
+        snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+        &mut snapshot.owners,
+    );
     super::blueprint_prefix::apply_blueprint_prefixes(
         &module.body,
         &module_rebound_names,
@@ -1041,7 +1058,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 .map(std::sync::Arc::new);
         let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
         let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
+        let route_clients = std::sync::Arc::new(super::route_client::module_route_clients(
+            source,
+            &module.body,
+        ));
         for test in &mut snapshot.tests {
+            test.constant_rebinding.module_route_clients = route_clients.clone();
             test.constant_rebinding.helper_names = helper_names.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;
             test.constant_rebinding.implicit_reach |= setup_reach;

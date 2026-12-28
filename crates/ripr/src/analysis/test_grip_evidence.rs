@@ -42,6 +42,7 @@ mod whole_body_match;
 
 pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
@@ -55,15 +56,16 @@ pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
     ReceiverDiscriminants, ReceiverReadings, SEPARATION_WIDE_GRID,
     asserted_operand_collapses_change, asserted_operand_separates_change,
-    change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
+    change_is_invisible_at_receiver, change_is_invisible_through_wrapper,
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
     return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
+pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
@@ -86,9 +88,9 @@ use super::classify::{
     calls_only_a_module_function, direct_collection_mutation_receiver, free_function_call_text,
     is_ignored, observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
     predicate_line_bool_guards, qualified_owner_calls_resolve,
-    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
-    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument, whole_signature_parameters,
+    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -1276,11 +1278,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values). All three kinds read a value another indexed function also
-/// produces, so an assertion on that function says nothing about the owner's
-/// branch.
+/// values, #7894 fields of a returned record). Every kind reads a value
+/// another indexed function also produces, so an assertion on that function
+/// says nothing about the owner's branch.
 ///
-/// A predicate boundary or returned value refuses only when some related test
+/// A field counts only when the owner's return value is the record that holds
+/// it: a record the owner stores can be read back through another function.
+///
+/// A predicate boundary, returned value or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1291,13 +1296,19 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 fn refuses_other_function_oracle(
     seam: &RepoSeam,
     relations: impl IntoIterator<Item = RelationReason>,
-    owner_is_function: bool,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
 ) -> bool {
+    let mut reached = relations
+        .into_iter()
+        .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => relations
-            .into_iter()
-            .any(|reason| reason.establishes_reach(owner_is_function)),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue => reached.any(|reaches| reaches),
+        SeamKind::FieldConstruction => {
+            reached.any(|reaches| reaches)
+                && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
+        }
         _ => false,
     }
 }
@@ -1343,7 +1354,8 @@ fn credited_related_tests<'a>(
                                direct_kind: Option<SeamKind>| {
         owner_reach.as_ref().is_some_and(|(_, reach)| {
             context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
-                if let Some(kind) = direct_kind {
+                if let Some(kind) = direct_kind.filter(|kind| *kind != SeamKind::FieldConstruction)
+                {
                     let family = match kind {
                         SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
                         SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
@@ -1371,6 +1383,8 @@ fn credited_related_tests<'a>(
                     owner,
                 );
                 reach.assertion_pins_other_function(owner, test, oracle, &text)
+                    && (direct_kind != Some(SeamKind::FieldConstruction)
+                        || !reach.asserted_value_may_derive_from_owner(test, oracle))
             })
         })
     };
@@ -1404,7 +1418,9 @@ fn credited_related_tests<'a>(
             let direct = *reason == RelationReason::DirectOwnerCall
                 && matches!(
                     seam_kind,
-                    SeamKind::PredicateBoundary | SeamKind::ReturnValue
+                    SeamKind::PredicateBoundary
+                        | SeamKind::ReturnValue
+                        | SeamKind::FieldConstruction
                 );
             if let Some((owner, _)) = owner_reach.as_ref()
                 && (direct
@@ -1578,7 +1594,8 @@ fn evidence_for_seam_with_context<'a>(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -1668,6 +1685,12 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
     ) {
+        missing_discriminators.push(fact);
+    }
+    if reach.state == StageState::No
+        && missing_discriminators.is_empty()
+        && let Some(fact) = uncalled_owner_value_discriminator(seam, owner_fn, context.index)
+    {
         missing_discriminators.push(fact);
     }
 
@@ -1783,6 +1806,109 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// arm only for a started repair (`agent_seam_packets`).
 pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
+
+const UNCALLED_OWNER_START_REASON: &str =
+    "nothing in the workspace calls the changed function, so no test asserts this changed value";
+
+/// Words that end the function without a value wherever they stand in a tail.
+/// Matched as whole words, whatever path, macro spelling or block they sit in,
+/// so a tail that only names one (a field called `exit`) loses its start
+/// rather than an unpinnable tail gaining one.
+const NO_VALUE_WORDS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "unreachable_unchecked",
+    "panic_any",
+    "exit",
+    "abort",
+];
+
+/// Whether the changed return expression hands back a value a new test can
+/// pin. A bare `return`, or a tail that can panic or exit on purpose, may
+/// return none, and a tail that builds an `Err` is an error-variant change,
+/// which `check` refuses for an uncalled function. An enum's own `Err` variant
+/// (`Reply::Err(..)`) is read the same way and withheld too.
+fn returns_a_pinnable_value(expression: &str) -> bool {
+    let mut words = expression
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if words.peek() == Some(&"return") {
+        words.next();
+    }
+    words.peek().is_some() && words.all(|word| word != "Err" && !NO_VALUE_WORDS.contains(&word))
+}
+
+/// Whether a new test can call `owner` by name and read back a value: written
+/// at item level, with a declared return value.
+fn is_item_level_and_returns_a_value(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    super::rust_index::find_file_facts(index, &owner.file).is_some_and(|facts| {
+        crate::analysis::syntax::item_level_fn_returns_a_value(
+            &facts.source,
+            &owner.body,
+            owner.start_line,
+            &owner.name,
+        )
+    })
+}
+
+/// The value fact for a changed return value of a function nothing in the
+/// workspace names (#20755). No test can call such an owner, so the repair is
+/// a new test that pins the value, the same start a changed boundary of such
+/// an owner already gets. Fail-closed on
+/// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
+/// something names (a caller, an alias, a doc) or that carries a non-inert
+/// attribute emits nothing, and the caller's reach `No` already excludes a
+/// std trait method the language dispatches. A function in a build script or
+/// under `bin/` is left out, as `check` leaves it out of its unreferenced
+/// reading. Return values only: a match
+/// arm or an error variant of such an owner is refused later for its own
+/// reasons, so a fact for them would claim a start that never comes.
+fn uncalled_owner_value_discriminator(
+    seam: &RepoSeam,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<MissingDiscriminatorFact> {
+    let owner_fn = owner_fn?;
+    let super::seams::RequiredDiscriminator::ReturnValue { description } =
+        seam.required_discriminator()
+    else {
+        return None;
+    };
+    if seam.kind() != SeamKind::ReturnValue
+        || description.trim().is_empty()
+        || !returns_a_pinnable_value(seam.expression())
+        || crate::analysis::classify::file_is_a_program_entry(seam.file())
+        || is_struct_literal_expression(seam.expression())
+        || names_non_plain_drop_type(owner_fn, seam.expression(), index)
+        // A few-file index cannot rule out a caller elsewhere: its caller's
+        // workspace-wide reading must agree.
+        || index.uncalled_owner_vouch == Some(false)
+        || !crate::analysis::classify::owner_unreferenced_in_workspace(owner_fn, index)
+        || !is_item_level_and_returns_a_value(owner_fn, index)
+    {
+        return None;
+    }
+    Some(MissingDiscriminatorFact {
+        value: description.clone(),
+        reason: UNCALLED_OWNER_START_REASON.to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    })
+}
+
+impl TestGripEvidence {
+    /// Whether this seam carries the fact above: over the index it was read
+    /// from, nothing calls the changed function.
+    pub(crate) fn owner_is_uncalled_value(&self) -> bool {
+        self.missing_discriminators
+            .iter()
+            .any(|fact| fact.reason == UNCALLED_OWNER_START_REASON)
+    }
+}
 
 /// The related tests of one seam, aligned by position: each test's grip, its
 /// summary, and whether it passes the changed arm's literal as the matched
@@ -1967,6 +2093,20 @@ thread_local! {
     static PIN_DECISIONS_COMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Every indexed source with comments and strings masked, built once per
+/// index.
+pub(in crate::analysis) fn masked_index_sources(index: &RustIndex) -> &[String] {
+    index.call_identity_memos.masked_sources(|| {
+        #[cfg(test)]
+        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+        index
+            .files()
+            .iter()
+            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
+            .collect()
+    })
+}
+
 /// Whether the owner's signature or the changed expression may name a type
 /// with a non-plain `Drop` impl. Fails closed: `Self` is read as the impl's
 /// self type (withheld when not established); a type alias withholds; a
@@ -1986,18 +2126,11 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
         return true;
     }
     // Masked once per index, read once per type name.
-    let masked = index.call_identity_memos.masked_sources(|| {
-        #[cfg(test)]
-        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-        index
-            .files()
-            .iter()
-            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
-            .collect()
-    });
+    let masked = masked_index_sources(index);
     let uppercase_words = |text: &str| -> Vec<String> {
         text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .filter(|word| word.starts_with(|ch: char| ch.is_ascii_uppercase()))
+            // A type name outside ASCII (`Ärger`, `Δ`) is a type name too.
+            .filter(|word| word.starts_with(|ch: char| ch.is_uppercase() || !ch.is_ascii()))
             .map(str::to_string)
             .collect()
     };
@@ -2103,6 +2236,38 @@ fn returns_generic_or_opaque_type(
     })
 }
 
+/// Whether `name` may be a generic parameter in scope at `owner` (#18010): a
+/// generic of the function's own signature or of any `impl`/`trait` header
+/// before it in its file (over-read). Unreadable generics count as shadowing,
+/// so a caller that types a receiver by a bare type name fails closed.
+pub(crate) fn generic_parameter_may_shadow(
+    owner: &FunctionSummary,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let masked = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+    let own_fn = format!("fn {}", owner.name);
+    if let Some(fn_at) = masked.find(&own_fn) {
+        let rest = masked[fn_at + own_fn.len()..].trim_start();
+        if rest.starts_with('<') {
+            match generic_parameter_names(rest) {
+                Some((params, _)) if params.iter().any(|param| param == name) => return true,
+                Some(_) => {}
+                None => return true,
+            }
+        }
+    } else if masked
+        .split(|ch: char| !word(ch))
+        .any(|token| token == name)
+    {
+        // The signature is not readable; any mention of the name withholds.
+        return true;
+    }
+    enclosing_header_generics(owner, index)
+        .is_none_or(|names| names.iter().any(|param| param == name))
+}
+
 /// The generic parameter names of every `impl`/`trait` header before the owner
 /// in its file, or `None` when unreadable (withhold). Over-reads: a preceding
 /// header need not enclose the owner.
@@ -2203,6 +2368,7 @@ fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String
                 return None;
             }
             let param = param.strip_prefix("const ").unwrap_or(param).trim_start();
+            let param = param.strip_prefix("r#").unwrap_or(param);
             if param.starts_with('\'') {
                 return None;
             }
@@ -3417,7 +3583,8 @@ pub(crate) fn compact_evidence_for_seam(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -3634,9 +3801,17 @@ fn reach_evidence(
         .iter()
         .any(|(_, reason)| relation_establishes_reach(*reason, owner_fn.is_some()));
     if !reaches {
-        let shared = classify_reach_evidence(related, owner_fn, || {
-            owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner))
-        });
+        // #20861: a literal built-in or listed test macro is transparent
+        // only where the workspace does not rebind it.
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let shared = crate::analysis::classify::reach_evidence_reading_macros(
+            related,
+            owner_fn,
+            None,
+            crate::analysis::classify::ProximityMacros(&rebound),
+            || owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner)),
+        );
         if shared.state != StageState::No {
             return shared;
         }
@@ -3754,6 +3929,15 @@ fn activate_evidence(
     // boundary is unresolved here, as in `check`, never credited from rows
     // that miss a guard and never an actionable missing value.
     let boundary = owner_fn.and_then(|owner_fn| predicate_boundary_operand(seam, owner_fn));
+    // Whether the rows above already stand for the boundary value, so that
+    // no missing value is asked for.
+    let boundary_row_credited = boundary_equality_observed
+        || boundary.as_ref().is_some_and(|boundary| {
+            let value = comparable_value(boundary.local_value().unwrap_or(&boundary.token));
+            observed
+                .iter()
+                .any(|fact| comparable_value(&fact.value) == value)
+        });
     let boundary_guard_unheld = owner_fn.and_then(|owner_fn| {
         guarded_boundary_unheld(
             seam,
@@ -3762,6 +3946,7 @@ fn activate_evidence(
             boundary.as_ref(),
             boundary_constant.as_ref(),
             &activation_credited,
+            boundary_row_credited,
         )
     });
     let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
@@ -4670,6 +4855,7 @@ pub(in crate::analysis) fn boundary_input_unresolved_for_uncalled_owner(
         boundary.as_ref(),
         constant.as_ref(),
         &[],
+        false,
     )
     .is_some()
     {
@@ -5351,6 +5537,7 @@ fn guarded_boundary_unheld(
     boundary: Option<&PredicateBoundaryOperand>,
     constant: Option<&BoundaryConstantOperand>,
     tests: &[&CompactTest<'_>],
+    boundary_row_credited: bool,
 ) -> Option<String> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
@@ -5358,8 +5545,52 @@ fn guarded_boundary_unheld(
     let line = seam.display_line();
     let source = index.files().get(&owner_fn.file)?;
     let line_text = source.data().source.lines().nth(line.checked_sub(1)?)?;
-    let (guards, rebound) =
-        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)?;
+    let Some((guards, rebound)) =
+        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)
+    else {
+        // #20231: a comparison joined by `||` to bool parameters is on its
+        // boundary only for a call that makes every other operand false.
+        // Read under the same whole-workspace conditions as `check`, and
+        // like it only in place of a boundary row of the related tests: a
+        // suite with no such row keeps its missing boundary value,
+        // whatever a comment, a string, a helper the rows do not read,
+        // production code or another crate's same-named function passes.
+        if !boundary_row_credited {
+            return None;
+        }
+        let related_arguments = |at: usize| {
+            tests
+                .iter()
+                .flat_map(|indexed| indexed.test.calls.iter().map(move |call| (indexed, call)))
+                .filter_map(|(indexed, call)| {
+                    // The same identity the `&&` reading below asks for.
+                    if call.name != owner_fn.name
+                        || !super::classify::qualified_owner_calls_resolve(
+                            index,
+                            owner_fn,
+                            indexed.test,
+                            &call.text,
+                            call.line,
+                        )
+                    {
+                        return None;
+                    }
+                    let code = crate::analysis::extract::mask_comments_and_strings(&call.text);
+                    call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?
+                        .get(at)
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        return super::classify::seam_boundary_no_call_decides(
+            line_text,
+            seam.expression(),
+            line,
+            owner_fn,
+            index,
+            &related_arguments,
+        );
+    };
     let describe = guards
         .iter()
         .map(|(guard, value)| format!("`{guard} = {value}`"))
@@ -6639,35 +6870,6 @@ pub(in crate::analysis) fn test_has_contradicted_assertion(
     })
 }
 
-/// Whether the whole-test contradiction has an established reading. The
-/// fold's premise is the written assertion's plain macro semantics, so a
-/// row the owner pin's reading refuses (a binding that may rebind the
-/// macro, a guard that may keep it from running) leaves the
-/// baseline-failing claim unestablished and the caller must not withhold
-/// on it (#5431, RIPR-SPEC-0240): the same refusal authority the outcome's
-/// named-limit projection consults, not a second rule. An equality-family
-/// row the pin admits reads established; non-equality rows (the #8610
-/// direct boolean assertions) carry their own fail-closed shape guards in
-/// [`value_contradiction::boolean_assertion_verdict_for_test`].
-pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
-    test: &TestSummary,
-    owner_fn: &FunctionSummary,
-    probe: &crate::domain::Probe,
-    pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
-    index: &RustIndex,
-) -> bool {
-    test.assertions.iter().all(|assertion| {
-        let contradicted = matches!(
-            assertion_verdict_for_test(Some(owner_fn), &assertion.text, test, index),
-            ExactValueVerdict::Contradicted { .. }
-        );
-        !contradicted
-            || pin_syntax
-                .equality_assertion_refusal(probe, Some(owner_fn), test, assertion, index)
-                .is_none()
-    })
-}
-
 /// Returns true when `oracle` is a discriminating match for `seam`.
 ///
 /// For most non-ErrorVariant seams this is identical to
@@ -6739,9 +6941,16 @@ fn oracle_discriminates_seam_in_test(
         return false;
     }
     if seam.kind() == SeamKind::FieldConstruction
-        && whole_value_field_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax))
+        && let Some(pin) = whole_value_field_pin
     {
-        return true;
+        if pin.admits(test, oracle, index, pin_syntax) {
+            return true;
+        }
+        // #7894: the field token path below reads names, not values, so a
+        // whole-value pin the current owner fails keeps no credit there.
+        if pin.contradicts(test, oracle, index, pin_syntax) {
+            return false;
+        }
     }
     if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
         let Some(owner) = owner else { return false };
@@ -6804,6 +7013,22 @@ fn branch_gate_withholds(
                     index,
                     false,
                     crate::analysis::classify::UnreadItems::Refuse,
+                )
+            })
+            // #20682: the same call spelled through the package's own library
+            // path (`pkg::owner(..)`), under the authority `check` uses.
+            .or_else(|| {
+                value_contradiction::seam_branch_reached_by_qualified_call(
+                    owner,
+                    seam.expression(),
+                    seam.display_line(),
+                    &oracle.text,
+                    test,
+                    || {
+                        crate::analysis::classify::own_crate_qualified_owner_path(
+                            index, test, owner,
+                        )
+                    },
                 )
             }) == Some(false)
         })

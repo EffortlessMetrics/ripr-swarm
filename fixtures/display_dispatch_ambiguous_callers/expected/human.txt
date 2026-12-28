@@ -21,7 +21,7 @@ Start here:
     observes the changed behavior so an assertion can notice if it is wrong
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach no: No static test path found for the changed owner
+    - reach no: No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused
     - infection unknown: No reachable tests were found, so infection cannot be established
     - 4 more detail line(s) in --format human-full
 

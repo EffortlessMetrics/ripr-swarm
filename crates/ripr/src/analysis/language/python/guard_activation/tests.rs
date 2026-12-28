@@ -875,16 +875,16 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
     let source = "def quote(x):\n    if x > 0:\n        first = 1\n        a = 1; b = 2\n        next = 2\n        return first\n        late = 3\n";
     let owner = quote_owner(source)?;
     let guard = Some(vec![(1, "x > 0".to_owned())]);
-    assert_eq!(entered_if_conditions(&owner, source, 3), guard);
-    assert_eq!(entered_if_conditions(&owner, source, 4), None);
-    assert_eq!(entered_if_conditions(&owner, source, 5), guard);
-    assert_eq!(entered_if_conditions(&owner, source, 7), None);
+    assert_eq!(entered_if_conditions(&owner, source, 3, false), guard);
+    assert_eq!(entered_if_conditions(&owner, source, 4, false), None);
+    assert_eq!(entered_if_conditions(&owner, source, 5, false), guard);
+    assert_eq!(entered_if_conditions(&owner, source, 7, false), None);
     let broken = format!("{source}    '''unterminated\n");
     assert!(
         rustpython_parser::lexer::lex(&broken, rustpython_parser::Mode::Module)
             .any(|token| token.is_err())
     );
-    assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
+    assert_eq!(entered_if_conditions(&owner, &broken, 3, false), guard);
     Ok(())
 }
 
