@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: when a changed comparison such as `digit >= b'9'` reads a character of a text parameter, and an asserted call already passes a text with that character there (`digits("192a")`), `ripr check` no longer says that a boundary input is missing. It names the text and says that it does not follow which characters reach the comparison. Such a finding reads unknown, not a gap (#5305).

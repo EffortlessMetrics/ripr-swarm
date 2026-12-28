@@ -1,3 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript: a changed argument of a callback (`cb(n * 2, "x")` to `cb(n * 3, "x")`) is no longer credited to a check that cannot see it: a check of another argument of the mock, a captured value that is not the changed one, a call that has nothing to do with the callback, or an input such as `0` that gives both versions the same value. Those checks pass on both versions (#21920, #21921).
-- TypeScript: `expect(spy).toHaveBeenCalledWith(6, "x")` now counts when the mock has another name than the parameter it is passed for, or when the function first asks `if (cb)`, as long as ripr can show that the test's input makes the old and new call differ, or that the call is new. ripr used to report a gap that the test already closed (#21918).
