@@ -80,6 +80,11 @@ fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
             "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -{start},3 +{start},3 @@\n {last}\n-  if ({old}) {{\n+  if ({new}) {{\n     {action}\n"
         ),
     )?;
+    run_check(root, format)
+}
+
+/// `ripr check` output for `change.diff` in the project at `root`.
+fn run_check(root: &Path, format: &str) -> Result<String, String> {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", format, "--root"])
@@ -100,8 +105,13 @@ fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
 
 /// The class, whether the packet is complete, and the packet's shape.
 fn reading(case: &Case<'_>) -> Result<(String, bool, Option<String>), String> {
+    first_finding(&check(case, "json")?)
+}
+
+/// [`reading`] of a report that is already rendered as JSON.
+fn first_finding(report: &str) -> Result<(String, bool, Option<String>), String> {
     let report: serde_json::Value =
-        serde_json::from_str(&check(case, "json")?).map_err(|error| error.to_string())?;
+        serde_json::from_str(report).map_err(|error| error.to_string())?;
     let finding = &report["findings"][0];
     let class = finding["classification"]
         .as_str()
@@ -544,6 +554,105 @@ fn a_structural_check_stays_structural_in_the_shape() -> Result<(), String> {
     ] {
         let test = vitest(body);
         let (class, ready, shape) = reading(&vitest_case(ASYNC, &test))?;
+        assert_eq!((class.as_str(), ready), ("weakly_exposed", true), "{body}");
+        assert_eq!(shape.as_deref(), Some(wanted), "{body}");
+    }
+    Ok(())
+}
+
+/// A synchronous owner gets a structural check too when its test reads the
+/// result as a structure (#20864).
+#[test]
+fn a_synchronous_structure_is_compared_as_one() -> Result<(), String> {
+    for (body, wanted) in [
+        (
+            "expect(load(60)).toEqual({ id: 1 });",
+            "expect(load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(60)).toMatchObject({ id: 1 });",
+            "expect(load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(60)).toHaveLength(2);",
+            "expect(load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(60)).toEqual('big');",
+            "expect(load(50)).toBe(expected)",
+        ),
+    ] {
+        let test = vitest(body);
+        let (class, ready, shape) = reading(&vitest_case(SYNC, &test))?;
+        assert_eq!((class.as_str(), ready), ("weakly_exposed", true), "{body}");
+        assert_eq!(shape.as_deref(), Some(wanted), "{body}");
+    }
+    Ok(())
+}
+
+/// A changed `return` that builds an array or object gets a structural check
+/// whatever the test compares; one that builds a number keeps `toBe` (#20864).
+#[test]
+fn a_changed_return_that_builds_a_structure_is_compared_as_one() -> Result<(), String> {
+    for (old, new, body, wanted) in [
+        (
+            "[n, n + 1]",
+            "[n, n + 2]",
+            "expect(load(1)).toBeInstanceOf(Array);",
+            "expect(load(1)).toEqual(expected)",
+        ),
+        (
+            "{ id: n + 1 }",
+            "{ id: n + 2 }",
+            "expect(load(1)).toBeInstanceOf(Object);",
+            "expect(load(1)).toEqual(expected)",
+        ),
+        (
+            "[n, n + 1]",
+            "[n, n + 2]",
+            "const made = load(1); expect(made).toBeInstanceOf(Array);",
+            "expect(made).toEqual(expected)",
+        ),
+        (
+            "n + 1",
+            "n + 2",
+            "const made = load(1); expect(made).toBeGreaterThan(0);",
+            "expect(made).toBe(expected)",
+        ),
+        (
+            "n + 1",
+            "n + 2",
+            "expect(load(1)).toBeGreaterThan(0);",
+            "expect(load(1)).toBe(expected)",
+        ),
+    ] {
+        let workspace = Workspace(std::env::temp_dir().join(format!(
+            "ripr-built-return-{}-{}",
+            std::process::id(),
+            old.len()
+        )));
+        let root = &workspace.0;
+        let open = "export function load(n: number) {";
+        write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+        write_file(
+            root,
+            "package.json",
+            "{\"name\":\"demo\",\"scripts\":{\"test\":\"vitest\"},\"devDependencies\":{\"vitest\":\"*\"}}\n",
+        )?;
+        write_file(
+            root,
+            "src/lib.ts",
+            &format!("{open}\n  return {new};\n}}\n"),
+        )?;
+        write_file(root, "tests/lib.test.ts", &vitest(body))?;
+        write_file(
+            root,
+            "change.diff",
+            &format!(
+                "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,3 +1,3 @@\n {open}\n-  return {old};\n+  return {new};\n }}\n"
+            ),
+        )?;
+        let (class, ready, shape) = first_finding(&run_check(root, "json")?)?;
         assert_eq!((class.as_str(), ready), ("weakly_exposed", true), "{body}");
         assert_eq!(shape.as_deref(), Some(wanted), "{body}");
     }

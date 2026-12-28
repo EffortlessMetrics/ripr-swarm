@@ -351,6 +351,7 @@ fn find_subprocess_accepts_library_owner_in_binary_package() -> Result<(), Strin
         &index,
         Path::new("src/lib.rs"),
         mentions.subprocess_package_filter(Path::new("src/lib.rs")),
+        || mentions.always_built(&index),
     );
     assert!(limit.is_some());
     let _ = std::fs::remove_dir_all(root);
@@ -490,6 +491,7 @@ fn find_subprocess_accepts_src_bin_autodiscovered_binary() -> Result<(), String>
         &index,
         Path::new("src/lib.rs"),
         mentions.subprocess_package_filter(Path::new("src/lib.rs")),
+        || mentions.always_built(&index),
     );
     assert!(limit.is_some());
     let _ = std::fs::remove_dir_all(root);
@@ -560,6 +562,7 @@ fn library_only_member_does_not_inherit_sibling_cli_subprocess_limit() -> Result
         &index,
         Path::new("libcrate/src/lib.rs"),
         mentions.subprocess_package_filter(Path::new("libcrate/src/lib.rs")),
+        || mentions.always_built(&index),
     );
     assert!(limit.is_none());
     let _ = std::fs::remove_dir_all(root);

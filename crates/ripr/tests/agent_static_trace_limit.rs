@@ -125,14 +125,18 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     // action. Pin the action itself, not the pre-reconciliation field.
     // #18998: the reaching test lives in the owner's own file, so the action
     // names the direct-test route instead of saying tests cannot close it.
-    let action = "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test";
+    // #21363: it names the test and claims a match by name only: this test
+    // calls `flat::order_discount`, which never runs `is_bulk`.
+    let action = "No test is seen calling `is_bulk` directly, but `src/lib.rs` uses `order_discount`, and ripr matched calls from `order_discount` to `is_bulk` by name only. ripr cannot tell whether that test would notice this change. Read `discount_boundary` (line ";
+    let route = "If it would not fail when this line is wrong, add a test that would. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test";
+    let shows = |text: &str| text.contains(action) && text.contains(route);
 
     let human = render_check(&output, &OutputFormat::Human)?;
-    assert!(flowed(&human).contains(action), "{human}");
+    assert!(shows(&flowed(&human)), "{human}");
     let human_full = render_check(&output, &OutputFormat::HumanFull)?;
-    assert!(flowed(&human_full).contains(action), "{human_full}");
+    assert!(shows(&flowed(&human_full)), "{human_full}");
     let agent = render_check(&output, &OutputFormat::Agent)?;
-    assert!(agent.contains(action), "{agent}");
+    assert!(shows(&agent), "{agent}");
     assert!(
         agent.contains("missing test; static advisory, not runtime proof"),
         "{agent}"
@@ -143,7 +147,7 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     );
 
     let explain = explain_finding_with_input(input.clone(), &finding.id)?;
-    assert!(flowed(&explain).contains(action), "{explain}");
+    assert!(shows(&flowed(&explain)), "{explain}");
 
     let root = workspace.0.display().to_string();
     let diff = workspace.0.join("diff.patch").display().to_string();
@@ -170,7 +174,7 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
         agent_explain.starts_with("#ripr explain agent static-advisory class=infection_unknown"),
         "{agent_explain}"
     );
-    assert!(agent_explain.contains(action), "{agent_explain}");
+    assert!(shows(&agent_explain), "{agent_explain}");
     assert!(
         agent_explain.contains("missing test; static advisory, not runtime proof"),
         "{agent_explain}"
@@ -259,5 +263,60 @@ mod tests {{
             == "limitation_direct_test_route: `is_bulk` is declared in src/lib.rs, where the test `unrelated_sum` already lives"),
         "{evidence:#?}"
     );
+    Ok(())
+}
+
+/// #21363: a test does call `is_bulk`, on a value ripr cannot type, so the step
+/// says only what ripr sees. `order_discount` calls it on such a value too, so
+/// that link is a match by name only.
+#[test]
+fn a_direct_call_ripr_cannot_type_is_not_denied() -> Result<(), String> {
+    let source = r#"pub struct Order(pub u32);
+
+impl Order {
+    pub fn is_bulk(&self) -> bool {
+        10 < self.0
+    }
+}
+
+pub struct Crate(pub u32);
+
+impl Crate {
+    pub fn is_bulk(&self) -> bool {
+        self.0 > 1
+    }
+}
+
+pub fn order_discount(qty: u32) -> u32 {
+    let orders = vec![Order(qty)];
+    if orders[0].is_bulk() { 5 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discounts() {
+        assert_eq!(order_discount(20), 5);
+    }
+
+    #[test]
+    fn direct() {
+        let orders = vec![Order(20)];
+        assert!(orders[0].is_bulk());
+    }
+}
+"#;
+    let workspace = Workspace::with_source(source)?;
+    workspace.write(
+        "diff.patch",
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,1 +5,1 @@\n-        self.0 >= 10\n+        10 < self.0\n",
+    )?;
+    let output = check_workspace(workspace.input())?;
+    let human = flowed(&render_check(&output, &OutputFormat::HumanFull)?);
+    let step = "No test is seen calling `is_bulk` directly, but `src/lib.rs` uses `order_discount`";
+    assert!(human.contains(step), "{human}");
+    assert!(!human.contains("No test calls"), "{human}");
     Ok(())
 }

@@ -367,6 +367,7 @@ mod message_pin;
 mod module_entry;
 mod module_value;
 mod overload_stub;
+mod private_rename;
 mod range_activation;
 mod returned_function;
 mod test_local_literal;
@@ -412,6 +413,7 @@ mod mixin_run_hooks;
 mod module_constants;
 mod module_parse;
 mod nested_result;
+mod new_error_test;
 mod no_behavior;
 mod operand_activation;
 mod oracles;
@@ -764,6 +766,11 @@ struct PythonOwner {
     /// Only filled for the functions of a changed file.
     #[serde(default)]
     used_otherwise: bool,
+    /// [`Self::used_otherwise`], except that a call `raises(Error, f, ...)` of
+    /// a test is no such use. Only for a rule that also refuses every test
+    /// file it does not read (`owner_calls_all_read`, #21846).
+    #[serde(default)]
+    used_beyond_raises: bool,
     /// Module-scope literal constants visible in a function/method owner
     /// (not shadowed locally). Empty for class and module owners. Used only
     /// to resolve named predicate boundary operands (`boundary.rs`, #4227).
@@ -774,6 +781,11 @@ struct PythonOwner {
     /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
+    /// Same-class `getattr(self, "prefix%s" % kind)` name dispatches whose
+    /// result this method calls: a method whose name fits one may be the one
+    /// it runs. Read only by the same-class caller relation (#18358).
+    #[serde(default)]
+    same_class_dispatch: Vec<same_class_callees::DispatchPattern>,
     /// Names this function/method body calls as bare `name(` calls, minus
     /// parameters and names it rebinds. Used only to relate a test that calls
     /// a same-module caller of a changed helper (`helper_owner_call`, #4568).
@@ -2717,6 +2729,7 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let unnamed_uses = new_error_test::UnnamedUses::default();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
@@ -2859,6 +2872,14 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
+            // #20251: a private name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                &options.root,
+                changed,
+                &counterparts,
+                &workspace_read,
+                old_source.as_deref(),
+            );
             let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
                 workspace_read
                     .sources
@@ -3017,7 +3038,10 @@ impl PythonAdapter {
                 // the same added run are (#4216 for Rust). An added import is
                 // not a behavior probe of its own either (the Rust adapter
                 // ignores `use` lines).
-                if covered[added_index] || is_added_import(added) {
+                if covered[added_index]
+                    || is_added_import(added)
+                    || renamed_lines.contains(&added.line)
+                {
                     continue;
                 }
                 let old_line_text = old_line.map(|removed| removed.text.as_str());
@@ -3113,6 +3137,28 @@ impl PythonAdapter {
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),
+                    in_added_function: owner_for_changed_line(
+                        &changed.path,
+                        added.line,
+                        &all_owners,
+                    )
+                    .is_some_and(|owner| {
+                        let is_def = |text: &str| {
+                            let text = text.trim_start();
+                            (text.starts_with("def ") || text.starts_with("async def "))
+                                && mentions_python_name(text, &owner.name)
+                        };
+                        changed
+                            .added_lines
+                            .iter()
+                            .filter(|other| (owner.start_line..=added.line).contains(&other.line))
+                            .any(|other| is_def(&other.text))
+                            // An old `def` of that name means it was there.
+                            && !changed
+                                .removed_lines
+                                .iter()
+                                .any(|removed| is_def(&removed.text))
+                    }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry
@@ -3242,6 +3288,28 @@ impl PythonAdapter {
                     &changed_test_files,
                     &doctest_prompts,
                 );
+                let index = changed
+                    .added_lines
+                    .partition_point(|added| added.line < line);
+                if let Some(added) = changed.added_lines.get(index)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                {
+                    new_error_test::place_beside_related_test(
+                        &mut finding,
+                        &new_error_test::ChangedRaise {
+                            line,
+                            text: &added.text,
+                            old_text: counterparts.get(&line).map(|removed| removed.text.as_str()),
+                            changed: changed_files,
+                            owner,
+                            tests: &all_tests,
+                            sources: &workspace_read.sources,
+                            root: &options.root,
+                            unnamed_uses: &unnamed_uses,
+                            workspace_incomplete,
+                        },
+                    );
+                }
                 publish_production_finding(&mut findings, finding);
             }
             classify::number_colliding_candidates(
@@ -3424,6 +3492,10 @@ mod parse_budget_limitation_tests;
 
 #[cfg(test)]
 mod property_assertion_tests;
+
+mod raising_calls;
+#[cfg(test)]
+mod raising_calls_tests;
 
 #[cfg(test)]
 mod unreachable_assertion_tests;

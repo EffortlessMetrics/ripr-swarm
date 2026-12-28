@@ -6,7 +6,8 @@
 //! of the test mentions, or read only by a weaker assertion
 //! (`assertIsNotNone(cache.expire(3, 3))`) places the boundary input without
 //! observing what the owner returns there, so it must not activate the
-//! boundary for the exact assertion on another call.
+//! boundary for the exact assertion on another call. The same holds for a call
+//! in an assertion's failure message (#20517).
 //!
 //! The reading is syntactic. It reads only statements of the test body
 //! itself (a call nested in a `with pytest.raises(...)`, a loop or any other
@@ -21,10 +22,13 @@
 use super::super::admission::mentions_word;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::source_facts::parse_module_result;
-use super::super::{PythonAssertion, PythonTest};
-use super::{CallRow, PARAMETRIZE_ROW_MARKER};
+use super::super::{PythonAssertion, PythonOwner, PythonTest};
+use super::{CallRow, PARAMETRIZE_ROW_MARKER, owner_call_names};
 use crate::domain::{OracleKind, OracleStrength};
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{
+    BoolOp, CmpOp, Constant, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
+};
+use std::ops::Range;
 use std::path::Path;
 
 pub(in crate::analysis::language::python) mod weak_read;
@@ -68,9 +72,442 @@ fn discards(
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
         .is_some_and(|test| {
-            !nested_in_a_block(test, row.line)
-                && statement_discards_result(test, row.line, statement, returns)
+            in_a_failure_message(test, row)
+                || !nested_in_a_block(test, row.line)
+                    && statement_discards_result(test, row.line, statement, returns)
         })
+}
+
+/// Whether a strong assertion is known to read the result of the call in
+/// `row`: it is that assertion's only owner call, the call's result is bound to
+/// a name the assertion mentions, or the test makes no other owner call. This
+/// is stricter than `!result_is_discarded`, which keeps every unclear call.
+pub(super) fn strong_assertion_reads(
+    row: &CallRow,
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    if result_is_discarded(row, related_candidates) {
+        return false;
+    }
+    let statement = row
+        .text
+        .split(PARAMETRIZE_ROW_MARKER)
+        .next()
+        .unwrap_or(row.text.as_str());
+    let first_line = |text: &str| code_of(text.lines().next().unwrap_or(text)).to_string();
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
+        .is_some_and(|test| {
+            // A dotted spelling ends in the owner's name or its alias.
+            let mut names = owner_call_names(owner, test, false);
+            for name in &mut names {
+                if let Some((_, last)) = name.rsplit_once('.') {
+                    *name = last.to_string();
+                }
+            }
+            names.sort();
+            names.dedup();
+            let calls = |text: &str| count_calls(text, &names);
+            let holds_the_row = |assertion: &PythonAssertion| {
+                let lines = assertion.text.lines().count().max(1);
+                assertion.line == row.line && first_line(&assertion.text) == first_line(statement)
+                    || (assertion.line..assertion.line + lines).contains(&row.line)
+                        && assertion.text.contains(statement.trim())
+            };
+            let body = test.body_text.split_once(':').map_or("", |(_, body)| body);
+            let bound = statement
+                .split_once('=')
+                .map(|(target, _)| target.trim())
+                .filter(|target| {
+                    crate::analysis::language::python::static_limits::is_simple_python_identifier(
+                        target,
+                    )
+                });
+            calls(body) <= 1
+                || each_statement_checks_its_calls(test, row.line, statement, &names, calls)
+                || test
+                    .assertions
+                    .iter()
+                    .filter(|assertion| is_strong(assertion))
+                    .any(|assertion| {
+                        if holds_the_row(assertion) {
+                            let tested = without_message(&assertion.text);
+                            calls(tested) == 1 || compares_every_operand(&assertion.text, &names)
+                        } else {
+                            calls(statement) == 1
+                                && bound.is_some_and(|name| {
+                                    let tested = without_message(&assertion.text);
+                                    if calls(tested) == 0 {
+                                        mentions_word(tested, name)
+                                    } else {
+                                        assertion.line > row.line
+                                            && binds_only_the_call(statement, name, &names)
+                                            && mentioned_twice(test, name)
+                                            && compares_name(&assertion.text, name)
+                                    }
+                                })
+                        }
+                    })
+        })
+}
+
+/// How many times the text writes a call of one of `names`.
+fn count_calls(text: &str, names: &[String]) -> usize {
+    names
+        .iter()
+        .flat_map(|name| text.match_indices(name.as_str()).map(move |at| (name, at)))
+        .filter(|(name, (at, _))| {
+            let before = text[..*at].chars().next_back();
+            !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                && text[at + name.len()..].trim_start().starts_with('(')
+        })
+        .count()
+}
+
+/// The one `assert` the text holds, or None.
+fn sole_assert(text: &str) -> Option<StmtAssert> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text) else {
+        return None;
+    };
+    match <[Stmt; 1]>::try_from(module.body) {
+        Ok([Stmt::Assert(assertion)]) => Some(assertion),
+        _ => None,
+    }
+}
+
+/// Where the assertion's text holds its failure message, and whether what it
+/// checks ends before that: for an `assert`, or a `self.assertEqual` and its
+/// siblings, where `msg=` may stand anywhere.
+fn message_range(text: &str) -> Option<(Range<usize>, bool)> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text) else {
+        return None;
+    };
+    let (message, checked_first) = match module.body.as_slice() {
+        [Stmt::Assert(assertion)] => (assertion.msg.as_deref()?, true),
+        [Stmt::Expr(expr)] => match expr.value.as_ref() {
+            Expr::Call(call) => {
+                let (first, second) = equality_arguments(call)?;
+                let message = call.args.get(2).or_else(|| keyword_argument(call, "msg"))?;
+                let start = message.range().start();
+                (
+                    message,
+                    first.range().end() <= start && second.range().end() <= start,
+                )
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let range = message.range();
+    Some((
+        usize::from(range.start())..usize::from(range.end()),
+        checked_first,
+    ))
+}
+
+/// The assertion's text up to its failure message, or the whole text when a
+/// compared value follows the message.
+fn without_message(text: &str) -> &str {
+    let text = text.trim();
+    message_range(text)
+        .filter(|(_, checked_first)| *checked_first)
+        .and_then(|(message, _)| text.get(..message.start))
+        .unwrap_or(text)
+}
+
+fn keyword_argument<'a>(call: &'a ExprCall, name: &str) -> Option<&'a Expr> {
+    call.keywords
+        .iter()
+        .find(|keyword| keyword.arg.as_deref() == Some(name))
+        .map(|keyword| &keyword.value)
+}
+
+/// The two values a `self.assertEqual`-like call compares, by position or as
+/// `first=` and `second=`.
+fn equality_arguments(call: &ExprCall) -> Option<(&Expr, &Expr)> {
+    const EQUALITY: [&str; 9] = [
+        "assertEqual",
+        "assertIs",
+        "assertListEqual",
+        "assertTupleEqual",
+        "assertDictEqual",
+        "assertSetEqual",
+        "assertMultiLineEqual",
+        "assertSequenceEqual",
+        "assertCountEqual",
+    ];
+    let Expr::Attribute(method) = call.func.as_ref() else {
+        return None;
+    };
+    if !is_unittest_assertion(&call.func) || !EQUALITY.contains(&method.attr.as_str()) {
+        return None;
+    }
+    let value = |at: usize, name: &str| call.args.get(at).or_else(|| keyword_argument(call, name));
+    Some((value(0, "first")?, value(1, "second")?))
+}
+
+/// Whether the call is made only by an assertion's failure message.
+fn in_a_failure_message(test: &PythonTest, row: &CallRow) -> bool {
+    let Some(call) = row.call_start else {
+        return false;
+    };
+    test.assertions.iter().any(|assertion| {
+        assertion.source_range.is_some_and(|range| {
+            let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+            (start..end).contains(&call)
+                && test
+                    .body_text
+                    .get(start..end)
+                    .and_then(message_range)
+                    .is_some_and(|(message, _)| message.contains(&(call - start)))
+        })
+    })
+}
+
+/// Whether the statement is `name = pick(...)` and nothing else.
+fn binds_only_the_call(statement: &str, name: &str, owner_names: &[String]) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-row>"), statement.trim())
+    else {
+        return false;
+    };
+    let [Stmt::Assign(assign)] = module.body.as_slice() else {
+        return false;
+    };
+    matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+        && is_owner_call(&assign.value, owner_names)
+}
+
+/// Whether the test's text holds `name` twice, where the call's result is bound
+/// and where the assertion compares it, so that nothing binds or changes it in
+/// between.
+fn mentioned_twice(test: &PythonTest, name: &str) -> bool {
+    test.body_text
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .filter(|word| *word == name)
+        .count()
+        == 2
+}
+
+fn and_operands(assertion: &StmtAssert) -> &[Expr] {
+    match assertion.test.as_ref() {
+        Expr::BoolOp(joined) if joined.op == BoolOp::And => &joined.values,
+        test => std::slice::from_ref(test),
+    }
+}
+
+/// Whether one `and` operand of the `assert` compares `name` itself with a
+/// constant for equality or identity.
+fn compares_name(text: &str, name: &str) -> bool {
+    let is_name = |side: &Expr| matches!(side, Expr::Name(found) if found.id.as_str() == name);
+    sole_assert(text.trim()).is_some_and(|assertion| {
+        and_operands(&assertion).iter().any(|operand| {
+            matches!(operand, Expr::Compare(comparison)
+            if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is])
+                && comparison.comparators.iter().any(|right| {
+                    is_name(&comparison.left) && matches!(right, Expr::Constant(_))
+                        || matches!(comparison.left.as_ref(), Expr::Constant(_)) && is_name(right)
+                }))
+        })
+    })
+}
+
+/// Whether the text is a `self.assertEqual`-like call, or an `assert` whose
+/// every `and` operand is an equality comparison, so that each call in it is
+/// compared (`assert (pick(9), pick(1)) == (...)`). A call in the failure
+/// message only repeats one.
+fn compares_every_operand(text: &str, owner_names: &[String]) -> bool {
+    let text = text.trim();
+    let written =
+        |side: &Expr| text.get(usize::from(side.range().start())..usize::from(side.range().end()));
+    if let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text)
+        && let [Stmt::Expr(expr)] = module.body.as_slice()
+        && let Expr::Call(call) = expr.value.as_ref()
+    {
+        // These two ignore the order, so results that trade places still pass.
+        let ordered = !matches!(call.func.as_ref(), Expr::Attribute(method)
+            if matches!(method.attr.as_str(), "assertCountEqual" | "assertSetEqual"));
+        return ordered
+            && matches!(equality_arguments(call), Some((left, right))
+                if written(left) != written(right)
+                    && keeps_calls_apart(left, right, text, owner_names));
+    }
+    sole_assert(text).is_some_and(|assertion| {
+        and_operands(&assertion).iter().all(|operand| {
+            let Expr::Compare(comparison) = operand else {
+                return false;
+            };
+            // `f(5) == f(5)` holds whatever the owner returns.
+            match (comparison.ops.as_slice(), comparison.comparators.as_slice()) {
+                ([CmpOp::Eq | CmpOp::Is], [right]) => {
+                    let left = comparison.left.as_ref();
+                    written(left) != written(right)
+                        && keeps_calls_apart(left, right, text, owner_names)
+                }
+                _ => chain_pins_each_call(comparison, owner_names),
+            }
+        })
+    })
+}
+
+/// Whether an equality checks each owner call it holds: one side makes them all
+/// and keeps their results apart, so that they are not compared with each other
+/// (`f(9) == -f(3)`).
+fn keeps_calls_apart(left: &Expr, right: &Expr, text: &str, owner_names: &[String]) -> bool {
+    let calls = |side: &Expr| owner_calls_in(side, text, owner_names);
+    calls(right) == 0 && keeps_each_call(left, text, owner_names)
+        || calls(left) == 0 && keeps_each_call(right, text, owner_names)
+}
+
+/// Whether one side of an equality keeps the result of each owner call apart,
+/// so that two results that trade places are noticed: the side makes one call,
+/// or is a tuple, list or dict that holds each call as a whole item.
+/// `f(9) + f(3) == 5` does not, nor does `[*f(9), *f(3)] == [1]`.
+fn keeps_each_call(side: &Expr, text: &str, owner_names: &[String]) -> bool {
+    owner_calls_in(side, text, owner_names) <= 1 || holds_whole_calls(side, text, owner_names)
+}
+
+fn holds_whole_calls(item: &Expr, text: &str, owner_names: &[String]) -> bool {
+    let calls = |expr: &Expr| owner_calls_in(expr, text, owner_names);
+    let holds = |item: &Expr| holds_whole_calls(item, text, owner_names);
+    match item {
+        item if calls(item) == 0 => true,
+        Expr::Tuple(tuple) => tuple.elts.iter().all(holds),
+        Expr::List(list) => list.elts.iter().all(holds),
+        // Two equal values under swapped keys are the same dict, `**f(9)` has
+        // no key, and a repeated key drops the first value.
+        Expr::Dict(dict) => {
+            let mut seen = std::collections::BTreeSet::new();
+            dict.keys.iter().all(|key| {
+                matches!(key, Some(Expr::Constant(key))
+                    if matches!(&key.value, Constant::Str(text) if seen.insert(text.as_str())))
+            }) && dict.values.iter().all(holds)
+        }
+        item => calls(item) == 1 && is_owner_call(item, owner_names),
+    }
+}
+
+/// How many times the expression's text calls the owner. A written value that
+/// spells the owner's name (`"pick(9)"`) calls nothing.
+fn owner_calls_in(expr: &Expr, text: &str, owner_names: &[String]) -> usize {
+    if is_written_value(expr) {
+        return 0;
+    }
+    let range = expr.range();
+    text.get(usize::from(range.start())..usize::from(range.end()))
+        .map_or(0, |text| count_calls(text, owner_names))
+}
+
+/// `f(9) == f(8) == "big"`: every side is a call of the owner or a written
+/// value, and one is a value. Without a value (`f(9) == f(8) == f(7)`) the
+/// calls are compared only with each other.
+fn chain_pins_each_call(comparison: &ExprCompare, owner_names: &[String]) -> bool {
+    let sides = || std::iter::once(comparison.left.as_ref()).chain(&comparison.comparators);
+    comparison.ops.iter().all(|op| matches!(op, CmpOp::Eq))
+        && sides().all(|side| is_written_value(side) || is_owner_call(side, owner_names))
+        && sides().any(is_written_value)
+}
+
+/// Whether every statement on the call's line is a strong assertion that
+/// checks each owner call it holds directly: `assert f(9) == "a"; assert f(3)
+/// == "b"`, or the same with `self.assertEqual`. A statement that makes no
+/// owner call may stand beside them.
+fn each_statement_checks_its_calls(
+    test: &PythonTest,
+    line: usize,
+    statement: &str,
+    owner_names: &[String],
+    calls: impl Fn(&str) -> usize,
+) -> bool {
+    let statement = statement.trim();
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-row>"), statement) else {
+        return false;
+    };
+    let beside: Vec<_> = test
+        .assertions
+        .iter()
+        .filter(|assertion| assertion.line == line && calls(&assertion.text) > 0)
+        .collect();
+    let direct = |sides: &mut dyn Iterator<Item = &Expr>| {
+        sides
+            .filter(|side| is_owner_call(side, owner_names))
+            .count()
+    };
+    let making_calls: Vec<_> = module
+        .body
+        .iter()
+        .filter(|part| {
+            let range = part.range();
+            statement
+                .get(usize::from(range.start())..usize::from(range.end()))
+                .is_none_or(|text| calls(text) > 0)
+        })
+        .collect();
+    module.body.len() > 1
+        && beside.len() == making_calls.len()
+        && beside.iter().all(|assertion| is_strong(assertion))
+        && making_calls.iter().all(|part| {
+            let checked = match part {
+                Stmt::Assert(assertion) => match assertion.test.as_ref() {
+                    Expr::Compare(comparison)
+                        if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is]) =>
+                    {
+                        direct(
+                            &mut std::iter::once(comparison.left.as_ref())
+                                .chain(&comparison.comparators),
+                        )
+                    }
+                    _ => return false,
+                },
+                Stmt::Expr(expr) => match expr.value.as_ref() {
+                    Expr::Call(call) => match equality_arguments(call) {
+                        Some((first, second)) => direct(&mut [first, second].into_iter()),
+                        None => return false,
+                    },
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            let range = part.range();
+            checked == 1
+                && statement
+                    .get(usize::from(range.start())..usize::from(range.end()))
+                    .is_some_and(|text| calls(without_message(text)) == 1)
+        })
+}
+
+/// A call whose callee is the owner, by name or through a module or object.
+fn is_owner_call(expr: &Expr, owner_names: &[String]) -> bool {
+    let Expr::Call(call) = expr else {
+        return false;
+    };
+    let is_owner = |found: &str| owner_names.iter().any(|name| name == found);
+    match call.func.as_ref() {
+        Expr::Name(name) => is_owner(name.id.as_str()),
+        Expr::Attribute(attribute) => is_owner(attribute.attr.as_str()),
+        _ => false,
+    }
+}
+
+/// A value written in full: a constant, a negative number, or a tuple, list or
+/// dict of them.
+fn is_written_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) => true,
+        Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_written_value),
+        Expr::List(list) => list.elts.iter().all(is_written_value),
+        Expr::Dict(dict) => {
+            dict.keys.iter().flatten().all(is_written_value)
+                && dict.values.iter().all(is_written_value)
+        }
+        _ => false,
+    }
 }
 
 /// Whether the line sits deeper than the test body's own statements: inside

@@ -24,6 +24,8 @@ mod javascript_strict_value_witnesses;
 mod typescript_added_alternative;
 #[path = "typescript_added_fallback.rs"]
 mod typescript_added_fallback;
+#[path = "typescript_added_guard.rs"]
+mod typescript_added_guard;
 #[path = "typescript_added_term_early_exit.rs"]
 mod typescript_added_term_early_exit;
 #[path = "typescript_alias_scan_nesting_budget.rs"]
@@ -42,6 +44,8 @@ mod typescript_block_comment_line_structure;
 mod typescript_bom_source;
 #[path = "typescript_boolean_projection.rs"]
 mod typescript_boolean_projection;
+#[path = "typescript_callback_argument.rs"]
+mod typescript_callback_argument;
 #[path = "typescript_class_source_prototype_writes.rs"]
 mod typescript_class_source_prototype_writes;
 #[path = "typescript_clause_boundary_witness.rs"]
@@ -56,6 +60,8 @@ mod typescript_collapsed_ternary;
 mod typescript_default_applied;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
+#[path = "typescript_default_spy_note.rs"]
+mod typescript_default_spy_note;
 #[path = "typescript_default_static_method.rs"]
 mod typescript_default_static_method;
 #[path = "typescript_destructured_class_shadow.rs"]
@@ -122,6 +128,8 @@ mod typescript_node_test_member_registration;
 mod typescript_object_method_replacement;
 #[path = "typescript_offpath_mocks.rs"]
 mod typescript_offpath_mocks;
+#[path = "typescript_one_line_method.rs"]
+mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
@@ -140,6 +148,8 @@ mod typescript_push_argument_observation;
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
+#[path = "typescript_ref_write_later_read.rs"]
+mod typescript_ref_write_later_read;
 #[path = "typescript_related_test_discovery.rs"]
 mod typescript_related_test_discovery;
 #[path = "typescript_related_test_one_selection.rs"]

@@ -1854,7 +1854,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
    name) binds no receiver, so the assertion is not credited `direct`
-   through this branch, #19072), through `changed_sink_token` as today, or
+   through this branch, #19072; any string of the module, other than one
+   that is a whole statement (a docstring), spells it for such a write, except that when every writer the module names spells its
+   target as a plain literal (`setattr(x, "name", v)`,
+   `setattr("path", v)`, the same `delattr` forms, `patch("path")`,
+   `patch(target="path")`, `patch.object(x, "name")`; a `patch=`
+   keyword label and a compared `.patch` field are no writers) or only reads `sys.modules[key].attribute`, a
+   string that merely mentions the name does not: the name, or a dotted
+   path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
+   (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
+   all-lower-case word on its line (`"Cls is frozen"`), #22161), through
+   `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
@@ -1933,8 +1943,56 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    most 16), is parsed like the test body, and every definition of a twice
    defined name counts. The method-result credit
    (`strong_oracle_observes_owner_method_result`) uses the same reading
-   (#19495). A helper imported from another module is not followed, and a
-   fixture's own replacement is decided by the fixture rules. A test body that cannot
+   (#19495). A helper imported from another module that the test body calls is
+   not followed. A `patch(...)` or `mock.patch(...)` whose target, or a
+   `patch.object(...)` whose name, is not spelled out may write the method;
+   `client.patch(url)` is no such call. A write under `__class__`, `__code__` or `__getattribute__`
+   counts as a write of every method.
+   Code of the test's own file outside its tests is read by the same rules, for
+   both credits, for the operator and built-in calls that run a dunder
+   method, and for an assertion that repeats a word of the changed line, which
+   a stand-in can return too (#22176). Whether a given hook, helper or context manager runs before
+   the test is not decided: a write anywhere outside the tests (module level,
+   class bodies, hooks, helpers, autouse fixtures) counts for every test of the
+   file. Three things do not count: a write in a method on its own first
+   parameter (`self.record = 3`, `self.__dict__.update(kw)`), unless the method
+   binds that name again; a fixture that runs on request or a module-level
+   helper (`teardown_module` and `teardown_function` included), when neither
+   the test nor code outside the tests spells its name; and a function that is
+   named like a test (`test...`) and is no fixture. A function of another test
+   file is not read; handing it the owner's class withholds: bare, under an alias, in a literal container,
+   through a parameter of a helper in the file or, in a call that is a whole
+   statement, `with` item or decorator, named in a string
+   (`install(Stats, record=fake)`, `with swapped(Stats):`). A call whose name
+   starts with `assert` does not count, nor one inside an expression whose name
+   starts with a capital (`CLIENT = Client(Stats)`). A module counts as another
+   test file when it is imported relative to the test or a word of its dotted
+   path, the imported name included, starts like test support (`test`,
+   `helper`, `fixture`, `support`, `stub`, `fake`, `mock`, `double`, or a
+   top-level `util...`) and it is not a known library (`unittest`, `pytest`,
+   `django`, ...); so does a function a fixture or helper receives as a
+   parameter. When a helper of the file hands its own parameter on like this,
+   every call that may run a function of the file counts as doing so (a bare
+   name it does not import, or a method it defines or an attribute it sets
+   with a plain assignment). Not read: a helper of the file that another function runs
+   (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`), a parameter
+   default of a fixture or helper that nothing names
+   (`def _x(v=install(Stats))`) or a decorator argument of such a fixture, a method
+   the test class inherits from another file (`self.swap(Stats)`), what a file
+   replaces for a test it inherits from a class of another file, a fixture
+   or helper of the file that only another file names (a `conftest.py` fixture
+   that asks for the fixture this file overrides, `usefixtures` in
+   `pytest.ini`), a helper called under a computed name (`globals()[name]()`),
+   what a helper called by the test body itself hands to another file, a
+   function of another file that is not handed the class (`install("src.stats", record=fake)` names only the
+   module), a test support module without such a name, an object of another
+   file kept in a variable (`kit = Kit(); kit.install(Stats)`), a class that
+   reaches the call through a helper object or an expression
+   (`install(type(Stats(1)))`), a fixture of a `conftest.py` that replaces the method through a local alias, and what
+   another test's body or decorators leave behind. The credit for a field the
+   changed line stores (`stats.record(3); assert stats.total == 4`) does not
+   use this reading (#22236). Other fixture replacements are decided
+   by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
@@ -2788,7 +2846,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     collected and credited; an existing binding that cannot be resolved, such
     as a computed, destructured, `match`-arm or conditional one, withholds
     credit because collection is uncertain), a `conftest.py` `collect_ignore` or
-    `collect_ignore_glob` entry that covers the file, and the pytest options
+    `collect_ignore_glob` entry that covers the file (the list may carry an
+    annotation, #21505), and the pytest options
     `python_files`, `python_classes` (pytest-style classes),
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
