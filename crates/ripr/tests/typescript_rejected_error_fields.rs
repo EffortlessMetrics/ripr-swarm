@@ -937,6 +937,7 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         r#"new HttpError("no " + user.name)"#,
     );
     let plain = r#"new HttpError("no user")"#;
+    let more = r#"new HttpError("no " + user.name + user?.id)"#;
     let needless = [
         under("!user.ok", guard, bare),
         under("user && !user.ok", guard, bare),
@@ -949,6 +950,7 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         under("LEVEL > 4 && user.ok === false", guard, bare),
         under("LEVEL > 4 && !allowed(user.id)", guard, bare),
         under("\"name\" in user?.data", guard, bare),
+        under("\"ok\" in (user ?? {})", guard, bare),
         under(
             "LEVEL < 4 || user.ok) {\n    return 0;\n  } else if (true",
             guard,
@@ -972,6 +974,9 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         under("LEVEL > 4 || \"name\" in user", guard, bare),
         under("LEVEL > 4 || user.ok", guard, bare),
         under("!(LEVEL > 4 && user.ok)", guard, bare),
+        // A default says nothing about `user`, and the edit reads more.
+        under("!(\"id\" in (user ?? {}))", guard, more),
+        under("(user?.age ?? 0) < 18", guard, more),
         under("!user", plain, bare),
         under("user) {\n    return 0;\n  } else if (true", guard, bare),
         // The value the test read is gone at the throw.

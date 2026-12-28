@@ -212,11 +212,12 @@ impl<'t> Reads<'t> {
     /// value that may be missing where the `old` argument did not throw.
     pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
         let new_in = self.asks_new_in(old);
+        let only_old_reads = self.members.iter().all(|read| old.reads(read));
         !self.calls
-            && self
-                .members
-                .iter()
-                .all(|read| (old.reads(read) || !new_in) && old.shows_safe(read, proof))
+            && self.members.iter().all(|read| {
+                (old.shows_there(read, &proof.beside) && (old.reads(read) || !new_in))
+                    || (only_old_reads && old.gives_no_sign(read, proof))
+            })
     }
 
     fn reads(&self, read: &MemberRead<'_>) -> bool {
@@ -241,23 +242,26 @@ impl<'t> Reads<'t> {
         self.guards.is_empty() && self.functions == 0 && self.skippable == 0
     }
 
-    fn shows_safe(&self, read: &MemberRead<'_>, proof: &Proof) -> bool {
-        let known = read.known.or(about(&proof.beside, &read.object));
-        if read.safe || known.is_present() {
-            return true;
-        }
-        let mut same_object = self
-            .members
-            .iter()
-            .filter(|known| !known.safe && known.object == read.object)
-            .peekable();
-        if !self.reads(read) {
-            // A read the old argument did not have. The tests around the
-            // throw do not vouch for it: `user.session` can be cleared
-            // between `if (user.session.expired)` and the throw.
-            return same_object.any(|known| known.always);
-        }
-        let known = known.or(about(&proof.around, &read.object));
+    /// Whether the value of `read` is known to be there.
+    fn shows_there(&self, read: &MemberRead<'_>, beside: &[Condition]) -> bool {
+        read.safe
+            || read.known.or(about(beside, &read.object)).is_present()
+            || self
+                .members
+                .iter()
+                .any(|known| known.always && !known.safe && known.object == read.object)
+    }
+
+    /// Whether nothing shows that the edit dropped a guard which `read` needs.
+    /// That is no proof that it is safe, so it counts only for an edit that
+    /// reads no new member at all.
+    fn gives_no_sign(&self, read: &MemberRead<'_>, proof: &Proof) -> bool {
+        // The tests around the throw count only here, because `user.session` can
+        // be cleared between `if (user.session.expired)` and the throw.
+        let known = read
+            .known
+            .or(about(&proof.beside, &read.object))
+            .or(about(&proof.around, &read.object));
         // `user ? user.name : team.name` to `team ? team.name : user.name`:
         // the old argument already needed one of the two.
         if known.is_present()
@@ -267,6 +271,11 @@ impl<'t> Reads<'t> {
         {
             return true;
         }
+        let mut same_object = self
+            .members
+            .iter()
+            .filter(|known| !known.safe && known.object == read.object)
+            .peekable();
         if read.deferred || same_object.peek().is_none() {
             return true;
         }

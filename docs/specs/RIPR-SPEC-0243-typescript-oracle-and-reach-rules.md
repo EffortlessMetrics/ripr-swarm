@@ -1275,17 +1275,19 @@ call of the owner. A name the file binds itself (`import { SyntaxError } from
 the old one read only behind a guard (`user ? user.name : "?"` to `user.name`)
 can throw an error of its own, and the payload keeps the ladder's reading too.
 The guard must be about the value the member is read of: a truthy value, a
-comparison, `typeof` or `instanceof`. A dropped guard about something else
-(`debug ? user.name : "?"`) and a guard that still asks for the value in another
-way leave the read as safe as it was. So does a value that is there anyway:
-another argument of the old call always reads it, or the test of an `if` around
-the throw read a member of it or asked for it on the way to the throw. ripr does not follow statements before the throw
-(`if (!user) return`), so a guard they made needless still counts. A member the
-old argument did not read is safe only with `?.`, of `this`, and of a value
-that the arguments themselves show to be neither `null` nor `undefined`: a test
-around the throw is no proof for it, because the value can change in between.
-A new `"name" in user` in the arguments makes such a read unsafe unless `user` is
-known to be an object, because `in` throws for anything else (amended 2026-12-28, #22004).
+comparison, `typeof` or `instanceof`. The payload loses exact credit when each
+member the new argument reads is safe: with `?.`, of `this`, or of a value that
+the arguments show to be neither `null` nor `undefined`, by a guard or because
+the old call always read a member of it. A new `"name" in user` in the
+arguments makes a new read unsafe unless `user` is known to be an object,
+because `in` throws for anything else. An edit that reads only members the old
+argument read too also loses exact credit when nothing shows that it dropped a
+needed guard: the dropped guard was about something else
+(`debug ? user.name : "?"`), the new one still asks for the value in another
+way, or the test of an `if` around the throw read a member of the value or
+asked for it. ripr does not follow `switch`, loops and statements before the
+throw (`if (!user) return`), so a guard they made needless still counts
+(amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
