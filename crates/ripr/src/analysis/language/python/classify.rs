@@ -278,6 +278,7 @@ impl PythonNoBehaviorContext<'_> {
             arm: self.inserted_guard.then_some(line),
             wrapped: self.wrapped_guard.then_some(line),
             all_new: self.inserted_guard || self.in_added_function,
+            changed_header: Some(line),
         }
     }
 
@@ -1952,6 +1953,7 @@ fn classify_change_for_owner_inner<'a>(
                 owner_source,
                 &related_candidates,
                 &focus,
+                Some(line),
             )
         })
         // A wrapped chain (#21863) is read only when no other path to the owner

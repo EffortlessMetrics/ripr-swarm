@@ -416,6 +416,8 @@ pub(super) struct AddedCode<'a> {
     /// The diff adds the arm or the whole function, so the condition stands in
     /// front of no old code (#21998).
     pub(super) all_new: bool,
+    /// The 1-based line of the changed predicate or guard header (#22358).
+    pub(super) changed_header: Option<usize>,
 }
 
 /// Boundary evidence for a changed Predicate line that contains a relational
@@ -1123,6 +1125,7 @@ fn boundary_evidence_from_test_calls(
             super::operand_activation::boundary_raising_guard_witness_rows(
                 owner,
                 source,
+                added.changed_header,
                 old,
                 line_text,
                 related_candidates,

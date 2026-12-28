@@ -31,6 +31,7 @@ mod raising_guard_calls;
 pub(super) fn boundary_raising_guard_witness_rows(
     owner: &PythonOwner,
     owner_source: &str,
+    changed_line: Option<usize>,
     old_line: &str,
     new_line: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -39,6 +40,7 @@ pub(super) fn boundary_raising_guard_witness_rows(
     raising_guard_calls::raising_guard_witness_rows_for_change(
         owner,
         owner_source,
+        changed_line,
         old_line,
         new_line,
         related_candidates,
@@ -199,6 +201,7 @@ pub(super) fn python_operand_evidence(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    changed_line: Option<usize>,
 ) -> Option<PythonOperandEvidence> {
     if !matches!(
         owner.owner_kind,
@@ -227,10 +230,11 @@ pub(super) fn python_operand_evidence(
     if rows.is_empty() {
         return None;
     }
-    if let Some(source) = owner_source
+    if let (Some(source), Some(line)) = (owner_source, changed_line)
         && let Some(extra) = raising_guard_calls::raising_guard_call_values_for_edit(
             owner,
             source,
+            line,
             old_line,
             new_line,
             &edit,

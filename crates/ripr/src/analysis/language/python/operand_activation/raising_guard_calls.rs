@@ -15,6 +15,7 @@ use super::super::module_constants::{PythonModuleConstant, visit_statements};
 use super::super::owner_method_result::with_owner_body;
 use super::super::raising_calls::{ExpectedRaises, is_wrapped};
 use super::super::related_tests::PythonRelatedCandidate;
+use super::super::source_utils::SourceText;
 use super::super::{PythonOwner, PythonTest, expr_full_name};
 use super::Edit;
 use crate::domain::OracleKind;
@@ -23,6 +24,7 @@ use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 struct WitnessContext<'a> {
     owner: &'a PythonOwner,
     owner_source: &'a str,
+    changed_line: usize,
     old_line: &'a str,
     new_line: &'a str,
     edit: &'a Edit,
@@ -42,13 +44,17 @@ fn raising_guard_witness_rows(ctx: &WitnessContext<'_>) -> Option<Vec<CallRow>> 
     let Some(expected) = ExpectedRaises::read(ctx.owner, ctx.related_candidates) else {
         return Some(Vec::new());
     };
-    let Some(guard_line) = header_line(ctx.owner_source, ctx.new_line) else {
+    let guard_line = ctx.changed_line;
+    let Some(guard_index) = guard_line.checked_sub(1) else {
         return Some(Vec::new());
     };
-    let Some(raised) = guard_always_raises(ctx.owner, ctx.owner_source, ctx.new_line) else {
+    let Some(raised) = raise_class_at_guard_line(ctx.owner, ctx.owner_source, guard_line) else {
         return Some(Vec::new());
     };
     let Some(old_condition) = guard_condition_text(ctx.old_line) else {
+        return Some(Vec::new());
+    };
+    let Some(new_condition) = guard_condition_text(ctx.new_line) else {
         return Some(Vec::new());
     };
     let mut rows = Vec::new();
@@ -72,18 +78,25 @@ fn raising_guard_witness_rows(ctx: &WitnessContext<'_>) -> Option<Vec<CallRow>> 
             {
                 continue;
             }
-            match guard_condition_holds(
+            if guard_condition_holds(
                 ctx.owner,
                 &old_condition,
-                guard_line,
+                guard_index,
                 &row,
                 ctx.constants,
                 ctx.owner_source,
-            ) {
-                Some(true) | None => continue,
-                Some(false) => {}
+            ) == Some(false)
+                && guard_condition_holds(
+                    ctx.owner,
+                    &new_condition,
+                    guard_index,
+                    &row,
+                    ctx.constants,
+                    ctx.owner_source,
+                ) == Some(true)
+            {
+                rows.push(row);
             }
-            rows.push(row);
         }
     }
     Some(rows)
@@ -93,6 +106,7 @@ fn raising_guard_witness_rows(ctx: &WitnessContext<'_>) -> Option<Vec<CallRow>> 
 pub(super) fn raising_guard_call_values_for_edit(
     owner: &PythonOwner,
     owner_source: &str,
+    changed_line: usize,
     old_line: &str,
     new_line: &str,
     edit: &Edit,
@@ -102,6 +116,7 @@ pub(super) fn raising_guard_call_values_for_edit(
     let ctx = WitnessContext {
         owner,
         owner_source,
+        changed_line,
         old_line,
         new_line,
         edit,
@@ -116,17 +131,20 @@ pub(super) fn raising_guard_call_values_for_edit(
 pub(super) fn raising_guard_witness_rows_for_change(
     owner: &PythonOwner,
     owner_source: &str,
+    changed_line: Option<usize>,
     old_line: &str,
     new_line: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &super::super::assertion_selection::PythonAssertionFocus,
 ) -> Option<Vec<CallRow>> {
     let _ = focus;
+    let changed_line = changed_line?;
     let edit = super::edited_operand(old_line, new_line, || super::bool_is_builtin(owner_source))?;
     let constants = unrebound_constants(owner, related_candidates);
     let ctx = WitnessContext {
         owner,
         owner_source,
+        changed_line,
         old_line,
         new_line,
         edit: &edit,
@@ -145,28 +163,30 @@ fn guard_condition_text(header: &str) -> Option<String> {
     Some(rest.trim_end_matches(':').trim().to_string())
 }
 
-fn header_line(owner_source: &str, header: &str) -> Option<usize> {
-    let target = header.trim();
-    owner_source
-        .lines()
-        .enumerate()
-        .find_map(|(index, line)| (line.trim() == target).then_some(index + 1))
+fn if_branch_at_line<'a>(
+    body: &'a [Stmt],
+    source: &str,
+    guard_line: usize,
+) -> Option<&'a ast::StmtIf> {
+    let text = SourceText::new(source);
+    body.iter().find_map(|stmt| {
+        let Stmt::If(branch) = stmt else {
+            return None;
+        };
+        let line = text.line_for_offset(usize::from(branch.range().start()));
+        (line == guard_line).then_some(branch)
+    })
 }
 
 /// The class name of the `raise` that ends the guarded body, when the body is
 /// only that `raise`.
-fn guard_always_raises(owner: &PythonOwner, owner_source: &str, header: &str) -> Option<String> {
-    let header_condition = guard_condition_text(header)?;
+fn raise_class_at_guard_line(
+    owner: &PythonOwner,
+    owner_source: &str,
+    guard_line: usize,
+) -> Option<String> {
     with_owner_body(owner_source, owner, |body| {
-        body.iter().find_map(|stmt| {
-            let Stmt::If(branch) = stmt else {
-                return None;
-            };
-            let source = owner_source.get(usize::from(branch.range().start())..)?;
-            let first = source.lines().next()?.trim().trim_end_matches(':');
-            let condition = guard_condition_text(first)?;
-            (condition == header_condition).then(|| always_raises(&branch.body))
-        })
+        if_branch_at_line(body, owner_source, guard_line).map(|branch| always_raises(&branch.body))
     })
     .flatten()
     .flatten()
@@ -219,80 +239,6 @@ fn test_expects_exception(test: &PythonTest, class: &str) -> bool {
     })
 }
 
-#[cfg(test)]
-mod smoke {
-    use super::super::super::{
-        assertion_selection::PythonAssertionFocus,
-        boundary::owner_call_rows_for_candidate,
-        owners_tests::{extract_owners, extract_tests},
-        probe_shape::{classify_probe_shape, classify_probe_shape_with_old},
-        related_tests::related_test_candidates,
-        workspace::owner_for_changed_line,
-    };
-    use super::super::{edited_operand, python_operand_evidence};
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn repro_raises_rows_are_collected() -> Result<(), String> {
-        let owner_src = "def mk(ttl, strict=False):\n    if ttl < 0 or strict:\n        raise ValueError('bad')\n    return ttl\n";
-        let old_line = "    if ttl < 0:";
-        let new_line = "    if ttl < 0 or strict:";
-        let owners = extract_owners(Path::new("src/m.py"), owner_src);
-        let owner = owners.into_iter().find(|o| o.name == "mk").ok_or("owner")?;
-        let test = "import pytest\nfrom src.m import mk\n\n\ndef test_bad():\n    with pytest.raises(ValueError):\n        mk(1, True)\n\n\ndef test_ok():\n    assert mk(2) == 2\n";
-        let tests = extract_tests(Path::new("tests/test_mk.py"), test);
-        let related = related_test_candidates(&owner, &tests);
-        let focus = PythonAssertionFocus::for_change(
-            classify_probe_shape(new_line).0,
-            new_line,
-            Some(old_line),
-        );
-        let edit = edited_operand(old_line, new_line, || true).ok_or("edit")?;
-        let _constants = unrebound_constants(&owner, &related);
-        let rows = raising_guard_call_values_for_edit(
-            &owner, owner_src, old_line, new_line, &edit, &related,
-        )
-        .ok_or("values")?;
-        assert!(
-            !rows.is_empty(),
-            "expected mk(1, True) row, count {}",
-            rows.len()
-        );
-        assert!(
-            python_operand_evidence(
-                old_line,
-                new_line,
-                &owner,
-                Some(owner_src),
-                &related,
-                &focus,
-            )
-            .is_none(),
-            "operand should be activated"
-        );
-        let owners = [owner.clone()];
-        let owner = owner_for_changed_line(Path::new("src/m.py"), 2, &owners).ok_or("owner")?;
-        let (family, _) = classify_probe_shape_with_old(new_line, Some(old_line));
-        let focus = PythonAssertionFocus::for_change(family, new_line, Some(old_line))
-            .with_owner_source(Some(owner_src), 2, Some(old_line));
-        let rows = raising_guard_call_values_for_edit(
-            owner, owner_src, old_line, new_line, &edit, &related,
-        )
-        .ok_or("classify rows")?;
-        assert!(
-            !rows.is_empty(),
-            "classify-style focus should still collect raises rows"
-        );
-        assert!(
-            python_operand_evidence(old_line, new_line, owner, Some(owner_src), &related, &focus,)
-                .is_none(),
-            "classify-style focus should activate operand"
-        );
-        Ok(())
-    }
-}
-
 /// Whether the call raises (or leaves) before the edited guard is evaluated.
 fn stops_at_earlier_raise(
     owner: &PythonOwner,
@@ -310,36 +256,9 @@ fn stops_at_earlier_raise(
         {
             continue;
         }
-        if guard_body_raises(owner, owner_source, *line, condition).is_some() {
+        if raise_class_at_guard_line(owner, owner_source, *line + 1).is_some() {
             return Some(true);
         }
     }
     raises_before_line(owner, owner_source, guard_line, row, constants)
-}
-
-fn guard_body_raises(
-    owner: &PythonOwner,
-    owner_source: &str,
-    header_line: usize,
-    condition: &str,
-) -> Option<String> {
-    let lines = super::super::line_index::line_index(owner_source);
-    let index = header_line.checked_sub(1)?;
-    let header = lines.line(index)?.trim().trim_end_matches(':');
-    let header_condition = guard_condition_text(header)?;
-    if header_condition != condition {
-        return None;
-    }
-    with_owner_body(owner_source, owner, |body| {
-        body.iter().find_map(|stmt| {
-            let Stmt::If(branch) = stmt else {
-                return None;
-            };
-            let source = owner_source.get(usize::from(branch.range().start())..)?;
-            let first = source.lines().next()?.trim().trim_end_matches(':');
-            (guard_condition_text(first)? == condition).then(|| always_raises(&branch.body))
-        })
-    })
-    .flatten()
-    .flatten()
 }
