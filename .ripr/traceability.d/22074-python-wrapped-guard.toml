@@ -3,6 +3,11 @@
 id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_wrapped_guard.rs::the_old_body_decides_whether_the_bound_is_enough",
+  "crates/ripr/tests/python_wrapped_guard.rs::an_explicit_else_or_the_end_of_a_chain_can_give_the_old_result",
+  "crates/ripr/tests/python_wrapped_guard.rs::a_preceding_edit_in_the_same_hunk_is_not_part_of_the_body",
+  "crates/ripr/tests/python_wrapped_guard.rs::the_entire_old_else_body_must_survive",
+  "crates/ripr/tests/python_wrapped_guard.rs::an_unread_route_cannot_supply_a_concrete_input",
+  "crates/ripr/tests/python_wrapped_guard.rs::the_request_can_use_a_later_call_that_reaches_the_guard",
   "crates/ripr/tests/python_wrapped_guard.rs::both_operand_orders_need_the_bound_and_a_call_that_skips_the_old_body",
   "crates/ripr/tests/python_wrapped_guard.rs::the_other_call_must_reach_the_header_and_be_observed",
   "crates/ripr/tests/python_wrapped_guard.rs::one_request_names_both_inputs_and_only_the_complete_edit_closes",

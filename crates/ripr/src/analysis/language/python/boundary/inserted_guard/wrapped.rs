@@ -14,17 +14,58 @@ use crate::analysis::language::python::admission::mentions_word;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
 use crate::domain::OracleStrength;
 use rustpython_parser::text_size::TextRange;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Statement boundaries in the base file. A replacement run can include
+/// another edit just above the code that moved into the new arm.
+#[derive(Default)]
+pub(super) struct Previous<'a> {
+    ends: BTreeMap<usize, usize>,
+    alternatives: BTreeMap<usize, &'a str>,
+}
+
+impl<'a> Previous<'a> {
+    pub(super) fn read(old: &'a str, changed: &ChangedFile) -> Option<Self> {
+        let module = parse_module_shared(&changed.path, old).ok()?;
+        let Mod::Module(module) = module.as_ref() else {
+            return None;
+        };
+        let text = SourceText::new(old);
+        let mut prior = Self::default();
+        visit_statements(&module.body, &mut |stmt| {
+            let first = text.line_for_offset(start_of(stmt));
+            prior.ends.insert(first, text.line_for_offset(end_of(stmt)));
+            let Stmt::If(found) = stmt else { return };
+            let (Some(last), Some(start), Some(end)) =
+                (found.body.last(), found.orelse.first(), found.orelse.last())
+            else {
+                return;
+            };
+            let gap = end_of(last)..start_of(start);
+            if let Some(offset) = old[gap.clone()]
+                .lines()
+                .position(|s| strip_trailing_comment(s).trim() == "else:")
+            {
+                prior.alternatives.insert(
+                    text.line_for_offset(gap.start) + offset,
+                    &old[start_of(start)..end_of(end)],
+                );
+            }
+        });
+        Some(prior)
+    }
+}
 
 /// An added header alone says nothing about the old behavior. Require the
 /// code removed at this very edit to be the arm's body, indented one level
 /// deeper, or an `else:` that became an `elif` over the retained body.
-pub(super) fn old_body(
+pub(super) fn old_body<'a>(
     arm: &ast::StmtIf,
     source: &SourceText<'_>,
     changed: &ChangedFile,
     added: &BTreeSet<usize>,
     line: usize,
+    previous: impl FnOnce() -> Option<&'a Previous<'a>>,
 ) -> bool {
     let Expr::Compare(test) = arm.test.as_ref() else {
         return false;
@@ -47,40 +88,62 @@ pub(super) fn old_body(
     let (Some(first), Some(last)) = (arm.body.first(), arm.body.last()) else {
         return false;
     };
-    let first_line = source.line_for_offset(start_of(first));
+    let Some(prior) = previous() else {
+        return false;
+    };
     let mut start = line;
     while start > 1 && added.contains(&(start - 1)) {
         start -= 1;
     }
-    let mut removed = changed
+    let mut removed: Vec<_> = changed
         .removed_lines
         .iter()
         .filter(|old| old.new_side_line == start)
-        .map(|old| strip_trailing_comment(&old.text).trim_end())
-        .filter(|old| !old.is_empty());
-    let Some(old) = removed.next() else {
-        return false;
-    };
+        .map(|old| (old.line, strip_trailing_comment(&old.text).trim_end()))
+        .filter(|(_, old)| !old.is_empty())
+        .collect();
     let indent = source[..start_of(arm)]
         .rsplit('\n')
         .next()
         .unwrap_or_default();
-    if old.strip_prefix(indent) != Some(old.trim_start()) {
-        return false;
-    }
-    if old.trim_start() == "else:" {
+    let aligned = |old: &str| old.strip_prefix(indent) == Some(old.trim_start());
+    if let Some(&(at, old)) = removed.last()
+        && old.trim_start() == "else:"
+    {
+        // The first retained line alone cannot rule out an edit later in
+        // the old else suite, possibly in a different replacement run.
         return source[start_of(arm)..].starts_with("elif")
-            && !added.contains(&first_line)
-            && removed.next().is_none();
+            && aligned(old)
+            && prior.alternatives.get(&at).copied()
+                == Some(&source[start_of(first)..end_of(last)]);
     }
-    let body = &source[start_of(first)..end_of(last)];
-    std::iter::once(old)
-        .chain(removed)
-        .map(str::trim_start)
-        .eq(body
+    // Walk complete statements backwards from the edit. A prior return
+    // changed in the same run may precede the moved statement, but cannot
+    // supply any part of its text.
+    for stmt in arm.body.iter().rev() {
+        let Some(&(end, _)) = removed.last() else {
+            return false;
+        };
+        let mut beginning = None;
+        for code in source[span(stmt)]
             .lines()
-            .map(|line| strip_trailing_comment(line).trim())
-            .filter(|line| !line.is_empty()))
+            .rev()
+            .map(|s| strip_trailing_comment(s).trim())
+            .filter(|s| !s.is_empty())
+        {
+            let Some((at, old)) = removed.pop() else {
+                return false;
+            };
+            if old.trim_start() != code {
+                return false;
+            }
+            beginning = Some((at, old));
+        }
+        if !beginning.is_some_and(|(at, old)| aligned(old) && prior.ends.get(&at) == Some(&end)) {
+            return false;
+        }
+    }
+    removed.len() <= line - start && removed.iter().all(|(_, s)| s.starts_with(indent))
 }
 
 /// A line can include both a strong assertion and an unrelated call. Use
@@ -259,6 +322,7 @@ impl<'a> Wrapper<'a> {
         let mut at_bound = false;
         let mut skipped = false;
         let mut witnesses = Vec::new();
+        let mut reachable = Vec::new();
         let operator = if self.outside.up { ">" } else { "<" };
         for row in calls.rows {
             if !observed(row, owner, calls.related) {
@@ -268,8 +332,12 @@ impl<'a> Wrapper<'a> {
                 unread = true;
                 continue;
             };
+            let reach = arm.reached(owner, row, calls);
+            if reach == Some(true) {
+                reachable.push(*row);
+            }
             match (
-                arm.reached(owner, row, calls),
+                reach,
                 compare(&value, "==", &self.bound),
                 compare(&value, operator, &self.bound),
             ) {
@@ -287,15 +355,9 @@ impl<'a> Wrapper<'a> {
                 _ => unread = true,
             }
         }
-        // Vary a call known to reach the header first. An earlier row
-        // can be turned away solely because of another argument.
-        let like = witnesses
-            .first()
-            .map(|(row, _)| *row)
-            .or_else(|| calls.rows.first().copied());
         let complete = at_bound && skipped;
         if complete {
-            for (row, value) in witnesses {
+            for (row, value) in &witnesses {
                 record_observed(row);
                 observed_values.push(ValueFact {
                     file: Some(row.file.clone()),
@@ -316,9 +378,18 @@ impl<'a> Wrapper<'a> {
                 ),
             )
         } else {
-            let ask = like
-                .filter(|_| !unread && (shown.result || !shown.attributes.is_empty()))
-                .and_then(|like| self.ask(arm, owner, calls, like, at_bound, skipped));
+            // A different argument can block the first row. Prefer a
+            // witness, then vary the other calls known to reach the header.
+            let ask = if !unread && (shown.result || !shown.attributes.is_empty()) {
+                witnesses
+                    .iter()
+                    .map(|(row, _)| *row)
+                    .chain(reachable)
+                    .chain(calls.rows.first().copied())
+                    .find_map(|like| self.ask(arm, owner, calls, like, at_bound, skipped))
+            } else {
+                None
+            };
             (
                 BoundaryActivation::Missing,
                 ask,

@@ -6,7 +6,7 @@
 //! This names an input that enters it (`v == -1`) and credits only a call that
 //! has one.
 //!
-//! The reading engages when the arm is all new (`guard_lines`). At the
+//! The reading engages when the arm is all new (`inserted_guard_lines`). At the
 //! boundary of a guard wrapped around old code, or of one that spells out an
 //! old conditional expression, the new version may skip code that used to run.
 //! An inclusive comparison (`<=`, `>=`) keeps the equality rule for a new arm.
@@ -59,15 +59,20 @@ fn span(node: &impl Ranged) -> std::ops::Range<usize> {
     start_of(node)..end_of(node)
 }
 
-/// One-line `if` and `elif` headers. The first set adds the entire arm,
-/// the second puts an inclusive condition around the old body.
-pub(in crate::analysis::language::python) fn guard_lines(
+/// One-line `if` and `elif` headers, separated by what ran before the edit.
+#[derive(Default)]
+pub(in crate::analysis::language::python) struct InsertedGuards {
+    pub whole: BTreeSet<usize>,
+    pub wrapped: BTreeSet<usize>,
+}
+
+pub(in crate::analysis::language::python) fn inserted_guard_lines(
     source: Option<&str>,
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,
-) -> (BTreeSet<usize>, BTreeSet<usize>) {
-    let mut whole = BTreeSet::new();
-    let mut wrapped = BTreeSet::new();
+    old_source: Option<&str>,
+) -> InsertedGuards {
+    let mut found = InsertedGuards::default();
     let header = |text: &str| {
         let text = text.trim_start();
         ["if ", "if(", "elif ", "elif("]
@@ -77,14 +82,15 @@ pub(in crate::analysis::language::python) fn guard_lines(
     };
     let Some(source) = source.filter(|_| changed.added_lines.iter().any(|line| header(&line.text)))
     else {
-        return (whole, wrapped);
+        return found;
     };
     let Ok(module) = parse_module_shared(&changed.path, source) else {
-        return (whole, wrapped);
+        return found;
     };
     let Mod::Module(module) = module.as_ref() else {
-        return (whole, wrapped);
+        return found;
     };
+    let prior = std::cell::LazyCell::new(|| wrapped::Previous::read(old_source?, changed));
     let text = SourceText::new(source);
     let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
     let added_line = |line: usize| added.contains(&line);
@@ -138,8 +144,8 @@ pub(in crate::analysis::language::python) fn guard_lines(
         if start != test_end || !added_line(start) {
             return;
         }
-        if wrapped::old_body(arm, &text, changed, &added, start) {
-            wrapped.insert(start);
+        if wrapped::old_body(arm, &text, changed, &added, start, || prior.as_ref()) {
+            found.wrapped.insert(start);
             return;
         }
         if !new(start)
@@ -196,10 +202,10 @@ pub(in crate::analysis::language::python) fn guard_lines(
             stood_here || moved || compared
         });
         if !replaced {
-            whole.insert(start);
+            found.whole.insert(start);
         }
     });
-    (whole, wrapped)
+    found
 }
 
 /// Whether the rest of a chain is `elif` arms with no closing `else`, so a
@@ -291,7 +297,9 @@ struct Arm<'a> {
     source: &'a str,
     function: &'a ast::StmtFunctionDef,
     found: &'a ast::StmtIf,
-    /// The statement a call that skips the arm runs next, in the same block.
+    /// A wrapped arm requires positive reach for both requested inputs.
+    wrapped: bool,
+    /// The statement a call that skips the arm runs next.
     next: Option<&'a Stmt>,
     /// What a call that falls out of the arm goes on with, block by block.
     after: Vec<flow::After<'a>>,
@@ -415,11 +423,32 @@ fn only_raises(body: &[Stmt]) -> bool {
 }
 
 impl<'a> Arm<'a> {
-    fn of(module: &'a [Stmt], source: &'a str, owner: &PythonOwner, line: usize) -> Option<Self> {
+    fn of(
+        module: &'a [Stmt],
+        source: &'a str,
+        owner: &PythonOwner,
+        line: usize,
+        wrapped: bool,
+    ) -> Option<Self> {
         let function = owner_function(module, source, owner)?;
         let text = SourceText::new(source);
         let mut after = Vec::new();
         let (found, next) = find_arm(&function.body, line, &text, &mut after)?;
+        // A skipped wrapper runs its else suite or continues after the
+        // chain. Follow empty enclosing blocks, stopping at try/finally.
+        let next = if wrapped && next.is_none() {
+            found.orelse.first().or_else(|| {
+                after
+                    .iter()
+                    .map_while(|step| match step {
+                        flow::After::Block(rest) => Some(*rest),
+                        _ => None,
+                    })
+                    .find_map(|rest| rest.first())
+            })
+        } else {
+            next
+        };
         let mut path = Vec::new();
         let start = start_of(found.test.as_ref());
         let reached = steps_to(&function.body, start, &mut path).is_some();
@@ -427,6 +456,7 @@ impl<'a> Arm<'a> {
             source,
             function,
             found,
+            wrapped,
             next,
             after,
             path: reached.then_some(path),
@@ -749,7 +779,7 @@ impl<'a> EnteringLength<'a> {
         let Mod::Module(module) = module else {
             return None;
         };
-        let arm = Arm::of(&module.body, source, owner, line)?;
+        let arm = Arm::of(&module.body, source, owner, line, false)?;
         arm.strict()?;
         let shown = arm.shown();
         Some(Self { arm, shown })
@@ -894,13 +924,17 @@ fn nearest(
     for value in entering.values() {
         let mut tried = like.clone();
         let Some(binding) = tried.bindings.get_mut(entering.variable) else {
+            if arm.wrapped {
+                break;
+            }
             found.value = Some(value);
             found.holds = matches!(arm.found.test.as_ref(), Expr::Compare(_));
             break;
         };
         binding.value = value.to_string();
         let held = holds(arm, strict, owner, &tried, calls.constants);
-        if held == Some(false) || arm.reached(owner, &tried, calls) == Some(false) {
+        let reach = arm.reached(owner, &tried, calls);
+        if held == Some(false) || reach == Some(false) || (arm.wrapped && reach.is_none()) {
             continue;
         }
         if arm.tells(owner, &tried) == Some(false) {
@@ -932,7 +966,7 @@ pub(in crate::analysis::language::python) fn asked_input(
     let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let arm = Arm::of(&module.body, source, owner, line)?;
+    let arm = Arm::of(&module.body, source, owner, line, wrapped)?;
     let constants = super::unrebound_constants(owner, related);
     let wrapper = wrapped
         .then(|| wrapped::Wrapper::read(&arm, &constants))
@@ -1009,7 +1043,7 @@ pub(super) fn evidence(
     let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let arm = Arm::of(&module.body, source, owner, line)?;
+    let arm = Arm::of(&module.body, source, owner, line, wrapped)?;
     if wrapped {
         let guard = wrapped::Wrapper::read(&arm, calls.constants)?;
         return Some(guard.evidence(&arm, owner, calls, observed_values, record_observed));

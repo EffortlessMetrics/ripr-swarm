@@ -2472,11 +2472,17 @@ For an inclusive comparison around old code, equality enters the arm and
 runs that code as before (#22074). A single-line `if` or `elif` comparing
 a parameter with a numeric bound using `<=` or `>=`, in either order, needs
 an observed call at the bound and a second one that skips the body. The
-change must move the code removed at this edit into the arm, or replace
-`else:` with `elif` over the retained body. Both calls must reach the header.
+change must move whole statements removed at this edit into the arm, or
+replace `else:` with `elif` over the entire retained suite. A preceding
+edit can share the same diff block. A later edit to the old `else` body
+means the suite changed. Both calls must reach the header.
 An earlier branch can take the nearest input outside the bound. The same
-search as for a new strict arm then looks farther, skipping inputs known
-to give the same result. A discarded result supplies neither input. A call
+search as for a new strict arm then looks farther. A wrapped guard needs
+positive evidence that the requested input reaches it. A later call can
+supply the other arguments when an earlier call misses the header. A
+simple return in an explicit `else` or after the final `elif` can give
+the old result. Skip those inputs too. A discarded result supplies neither
+input. A call
 in an assertion message, such as `pick(6)` in `assert pick(5) == "a", pick(6)`,
 is evaluated only if the assertion fails and supplies no input either.
 A unittest comparison reads its operands, even when its message includes

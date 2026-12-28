@@ -157,6 +157,111 @@ fn the_old_body_decides_whether_the_bound_is_enough() -> Result<()> {
 }
 
 #[test]
+fn an_explicit_else_or_the_end_of_a_chain_can_give_the_old_result() -> Result<()> {
+    let prior = "def pick(n):\n    if n == 0:\n        return 'z'\n";
+    let narrowed = format!("{prior}    elif n <= 5:\n        return n\n");
+    let old = format!("{prior}    else:\n        return n\n");
+    let otherwise = "    else:\n        return 6\n";
+    for (before, new, line) in [
+        (
+            "def pick(n):\n    return n\n",
+            format!("def pick(n):\n    if n <= 5:\n        return n\n{otherwise}"),
+            2,
+        ),
+        (&old, format!("{narrowed}    return 6\n"), 4),
+        (&old, format!("{narrowed}{otherwise}"), 4),
+    ] {
+        let bound = "assert pick(5) == 5";
+        for assertions in [bound.to_string(), format!("{bound}\nassert pick(6) == 6")] {
+            check(before, &new, line, &assertions, "weakly_exposed", "n == 7")?;
+        }
+        check(
+            before,
+            &new,
+            line,
+            &format!("{bound}\nassert pick(7) == 6"),
+            "exposed",
+            "",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_preceding_edit_in_the_same_hunk_is_not_part_of_the_body() -> Result<()> {
+    let prior = "def pick(n):\n    if n == 0:\n        return 'x'\n    return 'a'\n";
+    let after = "def pick(n):\n    if n == 0:\n        return 'z'\n    if n <= 5:\n        return 'a'\n    return 'c'\n";
+    check(prior, after, 4, BOUND, "weakly_exposed", "n == 6")?;
+    check(&prior.replace("'a'", "'c'"), after, 4, BOUND, "exposed", "")?;
+    let before = "def pick(n):\n    bonus = 0\n    y = 'a'\n    return y\n";
+    let new =
+        "def pick(n):\n    bonus = 1\n    y = 'c'\n    if n <= 5:\n        y = 'a'\n    return y\n";
+    check(before, new, 4, BOUND, "weakly_exposed", "n == 6")
+}
+
+#[test]
+fn the_entire_old_else_body_must_survive() -> Result<()> {
+    let prior = "def pick(n):\n    if n == 0:\n        return 'z'\n";
+    let old = format!("{prior}    else:\n        result = 'a'\n        return result\n");
+    let new = format!(
+        "{prior}    elif n <= 5:\n        result = 'a'\n        return result\n    return 'c'\n"
+    );
+    check(&old, &new, 4, BOUND, "weakly_exposed", "n == 6")?;
+    let add = "result += 'b'\n        return result";
+    for changed in ["return result + 'b'", add] {
+        check(
+            &old.replace("return result", changed),
+            &new,
+            4,
+            BOUND,
+            "exposed",
+            "",
+        )?;
+    }
+    check(
+        &old,
+        &new.replace("return result", add),
+        4,
+        "assert pick(5) == 'ab'",
+        "exposed",
+        "",
+    )
+}
+
+#[test]
+fn an_unread_route_cannot_supply_a_concrete_input() -> Result<()> {
+    for (test, asked) in [("n > 5", ""), ("n == 6", "n == 7")] {
+        let start = format!(
+            "from math import isclose as skip\n\ndef pick(n):\n    if {test} and skip(n, 6):\n        return 'a'\n"
+        );
+        let prior = format!("{start}    return 'a'\n");
+        let after = format!("{start}    if n <= 5:\n        return 'a'\n    return 'c'\n");
+        check(&prior, &after, 6, BOUND, "weakly_exposed", asked)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_request_can_use_a_later_call_that_reaches_the_guard() -> Result<()> {
+    let start = "def pick(n, skip):\n    if skip:\n        return 'z'\n";
+    let prior = format!("{start}    return 'a'\n");
+    let after = format!("{start}    if n <= 5:\n        return 'a'\n    return 'c'\n");
+    let early = "assert pick(4, True) == 'z'";
+    let inside = "assert pick(4, False) == 'a'";
+    for calls in [format!("{early}\n{inside}"), format!("{inside}\n{early}")] {
+        check(
+            &prior,
+            &after,
+            4,
+            &calls,
+            "weakly_exposed",
+            "n == 5 and 6, one assertion each",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn both_operand_orders_need_the_bound_and_a_call_that_skips_the_old_body() -> Result<()> {
     for (condition, outside, far) in [
         ("n <= 5", 6, 10),
