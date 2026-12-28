@@ -42,6 +42,18 @@ fn relational_one_line_methods_read_like_multi_line_equivalents() {
             "  @audited ok(a: number) {\n    return a <= b;\n  }",
             "  @audited ok(a: number) { return a <= b; }",
         ),
+        (
+            "  ok(a: number, b: number) {\n    return a <= b;\n  }",
+            "  ok(a: number, b: number) { return a<=b; }",
+        ),
+        (
+            "  @audit.log() ok(a: number, b: number) {\n    return a <= b;\n  }",
+            "  @audit.log() ok(a: number, b: number) { return a <= b; }",
+        ),
+        (
+            "  ok(a: number): ReturnType<() => boolean> {\n    return a <= b;\n  }",
+            "  ok(a: number): ReturnType<() => boolean> { return a <= b; }",
+        ),
     ] {
         assert!(
             reads_returned_predicate(one_line),

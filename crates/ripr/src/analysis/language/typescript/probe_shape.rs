@@ -43,7 +43,7 @@ fn closing_angle_bracket(text: &str) -> Option<usize> {
     let mut idx = 0usize;
     while idx < text.len() {
         if let Some(opener) = quote {
-            let ch = text[idx..].chars().next()?;
+            let ch = text.get(idx..)?.chars().next()?;
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
@@ -54,7 +54,7 @@ fn closing_angle_bracket(text: &str) -> Option<usize> {
             idx += ch.len_utf8();
             continue;
         }
-        let ch = text[idx..].chars().next()?;
+        let ch = text.get(idx..)?.chars().next()?;
         match ch {
             '"' | '\'' | '`' => {
                 quote = Some(ch);
@@ -101,15 +101,28 @@ fn one_line_method_suffix_allowed(rest: &str) -> bool {
     false
 }
 
-/// Drop leading `@name` / `@name(...)` decorators before a one-line method head.
+/// Drop leading `@name` / `@ns.name(...)` decorators before a one-line method head.
 fn strip_leading_decorators(text: &str) -> &str {
     let mut text = text.trim_start();
-    while text.starts_with('@') {
-        let rest = text.get(1..).unwrap_or_default();
-        let name_end = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
-            .unwrap_or(rest.len());
-        text = rest.get(name_end..).unwrap_or_default().trim_start();
+    while let Some(rest) = text.strip_prefix('@') {
+        let rest = rest.trim_start();
+        let mut consumed = 0usize;
+        loop {
+            let slice = rest.get(consumed..).unwrap_or_default();
+            let ident_end = slice
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                .unwrap_or(slice.len());
+            if ident_end == 0 {
+                return text;
+            }
+            consumed = consumed.saturating_add(ident_end);
+            if rest.get(consumed..).unwrap_or_default().starts_with('.') {
+                consumed += 1;
+                continue;
+            }
+            break;
+        }
+        text = rest.get(consumed..).unwrap_or_default().trim_start();
         if text.starts_with('(')
             && let Some(end) = closing_delimiter(text, '(', ')')
         {
@@ -133,6 +146,7 @@ fn method_body_after_params(after_params: &str) -> Option<&str> {
 
 /// Byte offset in `annotated` (text after `:`) where the method body `{` starts.
 fn type_annotation_then_body(annotated: &str) -> Option<usize> {
+    let bytes = annotated.as_bytes();
     let mut angle = 0usize;
     let mut round = 0usize;
     let mut curly = 0usize;
@@ -142,7 +156,7 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
     let mut idx = 0usize;
     while idx < annotated.len() {
         if let Some(opener) = quote {
-            let ch = annotated[idx..].chars().next()?;
+            let ch = annotated.get(idx..)?.chars().next()?;
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
@@ -153,7 +167,7 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
             idx += ch.len_utf8();
             continue;
         }
-        let ch = annotated[idx..].chars().next()?;
+        let ch = annotated.get(idx..)?.chars().next()?;
         match ch {
             '"' | '\'' | '`' => {
                 quote = Some(ch);
@@ -162,6 +176,9 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
             '<' => {
                 angle += 1;
                 idx += 1;
+            }
+            '=' if angle > 0 && bytes.get(idx + 1) == Some(&b'>') => {
+                idx += 2;
             }
             '>' => {
                 angle = angle.checked_sub(1)?;
@@ -188,7 +205,7 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
                     && round == 0
                     && square == 0
                     && curly == 0
-                    && one_line_method_body_starts_here(&annotated[idx..])
+                    && one_line_method_body_starts_here(annotated.get(idx..)?)
                 {
                     return Some(idx);
                 }
@@ -1094,10 +1111,50 @@ fn return_relational_comparison(leading: &str) -> Option<&str> {
     {
         return None;
     }
-    let normalized = expression.split_whitespace().collect::<Vec<_>>().join(" ");
-    let comparison = format!("{left} {operator} {right}");
-    let comparison = comparison.split_whitespace().collect::<Vec<_>>().join(" ");
-    (normalized == comparison).then_some(expression)
+    sole_relational_comparison(expression, start, start + operator.len(), &left, &right)
+        .then_some(expression)
+}
+
+/// `expression` is only `left`, the relational operator at `operator_start`, and `right`.
+/// Spacing around the operator may be omitted (`a<=b`).
+fn sole_relational_comparison(
+    expression: &str,
+    operator_start: usize,
+    operator_end: usize,
+    left: &str,
+    right: &str,
+) -> bool {
+    let Some(left_raw) = expression.get(..operator_start).map(str::trim_end) else {
+        return false;
+    };
+    left_raw == left
+        && relational_comparison_suffix_is_operand_only(expression, operator_end, right)
+}
+
+fn relational_comparison_suffix_is_operand_only(
+    expression: &str,
+    operator_end: usize,
+    right: &str,
+) -> bool {
+    let mut slice = expression.get(operator_end..).unwrap_or_default();
+    slice = slice.trim_start();
+    let unsigned = unsigned_operand(right);
+    if let Some(unsigned_right) = right.strip_prefix('-') {
+        if slice.starts_with('-') {
+            slice = slice.get(1..).unwrap_or_default().trim_start();
+        }
+        slice = match slice.strip_prefix(unsigned_right) {
+            Some(rest) => rest,
+            None => return false,
+        };
+    } else if let Some(rest) = slice.strip_prefix(right) {
+        slice = rest;
+    } else if let Some(rest) = slice.strip_prefix(unsigned) {
+        slice = rest;
+    } else {
+        return false;
+    }
+    slice.trim().trim_end_matches(';').trim().is_empty()
 }
 
 /// The condition of a returned conditional: `return <condition> ? <a> : <b>`,
