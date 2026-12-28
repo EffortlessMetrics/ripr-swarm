@@ -331,10 +331,10 @@ fn a_finding_keeps_the_id_of_its_object() -> Result<(), String> {
             .map(str::to_string)
             .ok_or_else(|| format!("no id: {finding}"))
     };
-    let untested = id("max", "expect(max.keyword).toBe('maximum');")?;
+    let uncalled = id("max", "expect(max.keyword).toBe('maximum');")?;
     let tested = id("max", "expect(max.code(1, 3)).toBe(true);")?;
     let other = id("min", "expect(min.code(1, 3)).toBe(true);")?;
-    assert_eq!(untested, tested);
+    assert_eq!(uncalled, tested);
     assert_ne!(tested, other);
 
     // Of two equal lines in one object, the first keeps the plain id.
