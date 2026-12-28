@@ -2511,17 +2511,22 @@ When a guard that does not leave holds for a call (`if n is None: n = LIMIT`),
 when no call is known to get there and one may, or when the edit's two comparisons agree
 where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
 A call that gets there and gives the two comparisons different results with
-unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)
-is a witness too when a strong assertion reads it: the call is the only owner
-call of that assertion or of the test, the assertion is an `assert` whose every
-`and` operand is one `==` or `is` comparison of two different texts, or the call's result is bound to a
-name the assertion mentions. When the assertion also calls the owner, that name
-must be compared with a constant by `==`, be bound to exactly the call and
-appear nowhere else in the test. A call inside an `assert` statement's failure message is not read. When the
-edit rewrites an operand, a call with the new operands equal is no witness if
-the old comparison, read with the module constants as they are now, gives it the
-same result. A header that is one comparison and keeps its operands
-keeps the limitation for such a call.
+unequal numbers or strings (`n < 5` to `n >= 5`, also as the whole header
+(#22123) or when the edit rewrites an operand) is a witness too when a strong
+assertion reads it: the call is the only owner call of that assertion or of the
+test, the assertion is an `assert` whose every `and` operand is one `==` or `is`
+comparison of two different texts or an `==` chain of owner calls and at least
+one literal, the assertion is `self.assertEqual`, `self.assertIs` or a typed
+sibling on two different texts, or the call's result is bound to a name the
+assertion mentions. When the assertion also calls the owner, that name must be
+compared with a constant by `==`, be bound to exactly the call and appear nowhere
+else in the test. When several statements share the call's line, each must be a
+strong assertion that compares one owner call directly. A call inside the failure
+message of an `assert` or of such a `self.assert*` call is not read. When the edit
+rewrites an operand, a call with the new operands equal is no witness if the old
+comparison, read with the module constants as they are now, gives it the same
+result. A withheld repair quotes an assertion that calls the owner on the
+boundary, or where a moved bound gives the two versions different results.
 Beside a call the reader cannot see, a call on the boundary counts only when a
 strong assertion reads it in that sense.
 

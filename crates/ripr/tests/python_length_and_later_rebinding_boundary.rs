@@ -1251,3 +1251,112 @@ fn a_dotted_import_that_rebinds_a_parameter_places_no_call() -> Result<(), Strin
     assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
     Ok(())
 }
+
+/// `value < 5` -> `value >= 5` as the whole header (#22123).
+#[test]
+fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> Result<(), String> {
+    let table = "@pytest.mark.parametrize(\"args, expected\", [((9,), \"big\"), ((3,), \"small\")])\ndef test_table(args, expected):\n    assert pick(*args) == expected\n\n\n";
+    let text = |second: &str| format!("def test_pick():\n    {second}\n\n");
+    let unittest = |body: &str| {
+        format!(
+            "import unittest\n\n\nclass PickTest(unittest.TestCase):\n    def test_pick(self):\n        {body}\n\n"
+        )
+    };
+    for guard in ["", "    if value is None:\n        return \"none\"\n"] {
+        let source = format!(
+            "def pick(value):\n{guard}    if value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+        );
+        let class_of = |tests: &str| {
+            finding(&source, "    if value < 5:", "    if value >= 5:", tests)
+                .map(|found| class(&found).to_string())
+        };
+        assert_eq!(class_of(table)?, "exposed", "{guard}");
+        for noticed in [
+            "assert pick(9) == \"big\"",
+            "assert pick(9) == \"big\"; assert pick(3) == \"small\"",
+            "assert pick(9) == pick(8) == \"big\"",
+            "self.assertEqual(pick(9), \"big\"); self.assertEqual(pick(3), \"small\")",
+            "self.assertEqual(pick(9), \"big\", \"pick(9) is big\")\n        self.assertEqual(pick(3), \"small\")",
+            "self.assertEqual(pick(9), \"big\", msg=f\"{pick(9)}\")\n        self.assertEqual(pick(3), \"small\")",
+            "self.assertEqual(pick(9) + pick(3), \"bigsmall\")",
+        ] {
+            let tests = if noticed.starts_with("self.") {
+                unittest(noticed)
+            } else {
+                text(noticed)
+            };
+            assert_eq!(class_of(&tests)?, "exposed", "{guard}{noticed}");
+        }
+        if guard.is_empty() {
+            continue;
+        }
+        let message = "self.assertEqual(1, 1, pick(9)); self.assertEqual(pick(None), \"none\")";
+        assert_eq!(class_of(&unittest(message))?, "weakly_exposed", "{message}");
+        for unread in [
+            "pick(9)\n    assert pick(None) == \"none\"",
+            "assert pick(9); assert pick(None) == \"none\"",
+            "assert pick(None) == \"none\"; assert pick(9)",
+            "assert pick(9) == pick(8) == pick(7)\n    assert pick(None) == \"none\"",
+            "assert (pick(9) == pick(8)) == True == True\n    assert pick(None) == \"none\"",
+            "assert len([pick(9)]) == 1; assert pick(None) == \"none\"",
+        ] {
+            assert_eq!(
+                class_of(&text(unread))?,
+                "weakly_exposed",
+                "{guard}{unread}"
+            );
+        }
+    }
+    // A digit separator does not hide the bound.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 1_000:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let found = finding(
+        source,
+        "    if value < 1_000:",
+        "    if value >= 1_000:",
+        &text("assert pick(5_000) == \"big\""),
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // Strings are ordered too.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= \"m\":\n        value = \"\"\n        return \"big\"\n    return \"small\"\n";
+    for (check, expected) in [
+        ("assert pick(\"z\") == \"big\"", "exposed"),
+        (
+            "pick(\"z\")\n    assert pick(None) == \"none\"",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = finding(
+            source,
+            "    if value < \"m\":",
+            "    if value >= \"m\":",
+            &text(check),
+        )?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+/// An inexact assertion on the boundary withholds the repair and is the one
+/// quoted, not one beside it that calls away from the boundary (#22123).
+#[test]
+fn the_withheld_repair_quotes_the_assertion_on_the_boundary() -> Result<(), String> {
+    for (before, after) in [
+        ("    if value < 5:", "    if value >= 5:"),
+        ("    if flag and value < 5:", "    if flag and value >= 5:"),
+    ] {
+        let source = format!(
+            "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n{after}\n        value = 0\n        return True\n    return False\n"
+        );
+        let tests = "def test_none():\n    assert pick(None) == \"none\"\n\n\ndef test_pick():\n    assert pick(9)\n    assert pick(5)\n\n";
+        let text = finding(&source, before, after, tests)?.to_string();
+        assert!(
+            text.contains("on the changed boundary in `assert pick(5)`"),
+            "{after}: {text}"
+        );
+        assert!(
+            !text.contains("missing_discriminator: value == 5"),
+            "{after}: {text}"
+        );
+    }
+    Ok(())
+}
