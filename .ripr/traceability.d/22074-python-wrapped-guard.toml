@@ -1,0 +1,9 @@
+# An inclusive guard around the old body needs a call on each side (#22074).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_wrapped_guard.rs::the_old_body_decides_whether_the_bound_is_enough",
+  "crates/ripr/tests/python_wrapped_guard.rs::both_operand_orders_need_the_bound_and_a_call_that_skips_the_old_body",
+  "crates/ripr/tests/python_wrapped_guard.rs::the_other_call_must_reach_the_header_and_be_observed",
+  "crates/ripr/tests/python_wrapped_guard.rs::one_request_names_both_inputs_and_only_the_complete_edit_closes",
+]

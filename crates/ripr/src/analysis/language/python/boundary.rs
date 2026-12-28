@@ -312,12 +312,14 @@ impl PythonBoundaryEvidence {
 /// `==`) or a changed same-operator inequality (`!=` -> `!=`). Returns None
 /// when the line has no such comparison (for example `if flag:`, an added
 /// `if x != 5:`, or `if x is None:`), leaving the caller's
-/// existing classification untouched. `relational_operators` still skips
+/// existing classification untouched. `wrapped_guard` is the 1-based line
+/// of an inclusive comparison newly placed around an existing body.
+/// `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
 /// `inserted_guard` is the 1-based line of the changed header when the diff
 /// inserts its whole arm (`inserted_guard.rs`).
 pub(super) fn python_boundary_evidence(
-    line_text: &str,
+    (line_text, wrapped_guard): (&str, Option<usize>),
     old_line_text: Option<&str>,
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -331,7 +333,7 @@ pub(super) fn python_boundary_evidence(
         owner_source.is_some_and(|source| !inserted_guard::hides_a_binding(source, owner, *line))
     });
     let mut evidence = boundary_evidence_from_test_calls(
-        line_text,
+        (line_text, wrapped_guard),
         old_line_text,
         owner,
         owner_source,
@@ -389,7 +391,7 @@ fn passes_table_rows(
 }
 
 fn boundary_evidence_from_test_calls(
-    line_text: &str,
+    (line_text, wrapped_guard): (&str, Option<usize>),
     old_line_text: Option<&str>,
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -640,6 +642,9 @@ fn boundary_evidence_from_test_calls(
                 return Some(PythonBoundaryEvidence {
                     activation: if unread_inputs || negated {
                         BoundaryActivation::UnreadInput
+                    } else if wrapped_guard.is_some() {
+                        // The input cannot show both sides of the new guard.
+                        BoundaryActivation::UnplacedOperand
                     } else {
                         BoundaryActivation::Unresolved
                     },
@@ -705,7 +710,8 @@ fn boundary_evidence_from_test_calls(
     };
     // A changed `!=` comparison is judged on every recognized call, including
     // one that passes nothing and takes the parameter's literal default.
-    if observed_values.is_empty() && (!negated || rows.is_empty()) {
+    // A literal default can supply either input to a wrapped guard.
+    if observed_values.is_empty() && ((!negated && wrapped_guard.is_none()) || rows.is_empty()) {
         // A recognized strong call whose arguments went unread (a `*` unpack,
         // a bare name it could not bind) is test-side input the analysis could
         // not see (#15287). A recognized call whose argument is not a literal
@@ -1025,12 +1031,13 @@ fn boundary_evidence_from_test_calls(
             reason,
         });
     }
-    // The boundary of a strict comparison does not enter the arm it guards, so
-    // for an arm the change inserts it runs the old code (#21929).
-    if let (Some(line), Some(source)) = (inserted_guard, owner_source)
+    // Equality skips a new strict arm (#21929) but enters an old body
+    // behind a new inclusive guard (#22074). Both run the old code there.
+    if let (Some(line), Some(source)) = (inserted_guard.or(wrapped_guard), owner_source)
         && !equality_gate
         && let Some(verdict) = inserted_guard::evidence(
             line,
+            wrapped_guard.is_some(),
             source,
             owner,
             &inserted_guard::Calls {

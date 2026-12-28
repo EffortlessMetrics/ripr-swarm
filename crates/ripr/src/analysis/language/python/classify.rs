@@ -203,6 +203,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
     /// reconstruct the old module and keeps the abstention.
     pub(super) sole_line_replacement: bool,
+    /// An inclusive comparison placed over the old body (#22074).
+    pub(super) wrapped_guard: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
     /// The changed line is the header of an `if` / `elif` arm the diff
@@ -2048,7 +2050,7 @@ fn classify_change_for_owner_inner<'a>(
             }
             let read = |candidates: &[PythonRelatedCandidate<'_>]| {
                 python_boundary_evidence(
-                    line_text,
+                    (line_text, no_behavior.wrapped_guard.then_some(line)),
                     old_line_text,
                     owner,
                     owner_source,
@@ -3901,7 +3903,7 @@ fn classify_change_for_owner_inner<'a>(
         && matches!(family, ProbeFamily::Predicate))
     .then(|| {
         super::uncredited_bool_boundary::uncredited_bool_assertion_at_boundary(
-            line_text,
+            (line_text, no_behavior.wrapped_guard.then_some(line)),
             old_line_text,
             owner,
             owner_source,
@@ -4254,26 +4256,33 @@ fn classify_change_for_owner_inner<'a>(
             // or a boundary; `missing` already asks for the exception (#20284).
             Vec::new()
         } else if let Some(asked) = owner_source
-            .filter(|_| no_behavior.inserted_guard && matches!(family, ProbeFamily::Predicate))
+            .filter(|_| {
+                (no_behavior.inserted_guard || no_behavior.wrapped_guard)
+                    && matches!(family, ProbeFamily::Predicate)
+            })
             .and_then(|source| {
                 super::boundary::inserted_guard::asked_input(
                     line,
+                    no_behavior.wrapped_guard,
                     source,
                     owner,
                     &related_candidates,
                 )
             })
         {
-            // The boundary of an inserted strict guard does not enter it
-            // (#21929). Nothing is asked for when no result shows its body.
+            // A strict new arm needs an entering call. A wrapped inclusive
+            // guard needs both the bound and a call that skips the body.
             let ask = |asked: String| {
-                MissingDiscriminatorFact::equality_spelled(
-                    asked,
+                let reason = if no_behavior.wrapped_guard {
+                    format!(
+                        "The new condition at line {line} runs the old body at equality. Check the bound and an input that skips the body"
+                    )
+                } else {
                     format!(
                         "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
-                    ),
-                    flow_sink.clone(),
-                )
+                    )
+                };
+                MissingDiscriminatorFact::equality_spelled(asked, reason, flow_sink.clone())
             };
             Some(asked)
                 .filter(|asked| !asked.is_empty())

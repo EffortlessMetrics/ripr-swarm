@@ -2864,7 +2864,7 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
-            let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
+            let (inserted_guards, wrapped_guards) = boundary::inserted_guard::guard_lines(
                 workspace_read
                     .sources
                     .get(&changed.path)
@@ -3115,6 +3115,7 @@ impl PythonAdapter {
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
+                    wrapped_guard: wrapped_guards.contains(&added.line),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),

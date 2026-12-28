@@ -6,10 +6,11 @@
 //! This names an input that enters it (`v == -1`) and credits only a call that
 //! has one.
 //!
-//! The reading engages when the arm is all new (`inserted_guard_lines`). At the
+//! The reading engages when the arm is all new (`guard_lines`). At the
 //! boundary of a guard wrapped around old code, or of one that spells out an
 //! old conditional expression, the new version may skip code that used to run.
-//! An inclusive comparison (`<=`, `>=`) keeps the equality rule.
+//! An inclusive comparison (`<=`, `>=`) keeps the equality rule for a new arm.
+//! For an old body it also needs a call that skips that body (`wrapped`).
 //!
 //! A call is a witness when the whole condition holds for its arguments, every
 //! condition decided before the header lets it get there, the body can show in
@@ -17,6 +18,7 @@
 //! old code returned. RIPR-SPEC-0028 states the rule and its limits.
 
 mod flow;
+mod wrapped;
 
 use super::super::guard_activation::name_rebound_in_owner;
 use super::guarded_rebinding::owner_function;
@@ -57,14 +59,15 @@ fn span(node: &impl Ranged) -> std::ops::Range<usize> {
     start_of(node)..end_of(node)
 }
 
-/// The added lines of `changed` that are the one-line header of an `if` or
-/// `elif` arm the diff inserts whole.
-pub(in crate::analysis::language::python) fn inserted_guard_lines(
+/// One-line `if` and `elif` headers. The first set adds the entire arm,
+/// the second puts an inclusive condition around the old body.
+pub(in crate::analysis::language::python) fn guard_lines(
     source: Option<&str>,
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,
-) -> BTreeSet<usize> {
-    let mut found = BTreeSet::new();
+) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let mut whole = BTreeSet::new();
+    let mut wrapped = BTreeSet::new();
     let header = |text: &str| {
         let text = text.trim_start();
         ["if ", "if(", "elif ", "elif("]
@@ -74,13 +77,13 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
     };
     let Some(source) = source.filter(|_| changed.added_lines.iter().any(|line| header(&line.text)))
     else {
-        return found;
+        return (whole, wrapped);
     };
     let Ok(module) = parse_module_shared(&changed.path, source) else {
-        return found;
+        return (whole, wrapped);
     };
     let Mod::Module(module) = module.as_ref() else {
-        return found;
+        return (whole, wrapped);
     };
     let text = SourceText::new(source);
     let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
@@ -132,8 +135,14 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
         let test_end = text.line_for_offset(end_of(arm.test.as_ref()));
         let end = text.line_for_offset(end_of(closing));
         let chain_end = text.line_for_offset(end_of(arm));
-        if start != test_end
-            || !new(start)
+        if start != test_end || !added_line(start) {
+            return;
+        }
+        if wrapped::old_body(arm, &text, changed, &added, start) {
+            wrapped.insert(start);
+            return;
+        }
+        if !new(start)
             || !(start + 1..=end).all(|line| new(line) || code(line).is_none())
             || ((end + 1..=chain_end).any(added_line)
                 && !(new_chain(&arm.orelse)
@@ -187,10 +196,10 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
             stood_here || moved || compared
         });
         if !replaced {
-            found.insert(start);
+            whole.insert(start);
         }
     });
-    found
+    (whole, wrapped)
 }
 
 /// Whether the rest of a chain is `elif` arms with no closing `else`, so a
@@ -910,11 +919,11 @@ fn nearest(
     found
 }
 
-/// The input to ask for when no test call was read: the condition of the
-/// inserted arm on `line` with its nearest entering value (`v == -1`), or the
-/// condition itself. None when the arm is not read or not strict.
+/// The inputs to ask for when no strong test call was read. A new strict
+/// arm needs one entering value. A wrapper needs a call on each side.
 pub(in crate::analysis::language::python) fn asked_input(
     line: usize,
+    wrapped: bool,
     source: &str,
     owner: &PythonOwner,
     related: &[PythonRelatedCandidate<'_>],
@@ -924,7 +933,15 @@ pub(in crate::analysis::language::python) fn asked_input(
         return None;
     };
     let arm = Arm::of(&module.body, source, owner, line)?;
-    let strict = arm.strict()?;
+    let constants = super::unrebound_constants(owner, related);
+    let wrapper = wrapped
+        .then(|| wrapped::Wrapper::read(&arm, &constants))
+        .flatten();
+    let strict = if let Some(wrapper) = &wrapper {
+        &wrapper.skip
+    } else {
+        &arm.strict()?
+    };
     if hides_a_binding(source, owner, line) {
         return None;
     }
@@ -932,7 +949,6 @@ pub(in crate::analysis::language::python) fn asked_input(
     if !shown.result && shown.attributes.is_empty() {
         return Some(String::new());
     }
-    let constants = super::unrebound_constants(owner, related);
     let condition = arm.text(&arm.found.test).to_string();
     let Some(entering) = strict.entering(&constants) else {
         return Some(condition);
@@ -964,16 +980,24 @@ pub(in crate::analysis::language::python) fn asked_input(
         constants: &constants,
         related: &[],
     };
-    let found = nearest(&arm, &strict, &entering, owner, &like, &calls);
+    if let Some(wrapper) = &wrapper {
+        return Some(
+            wrapper
+                .ask(&arm, owner, &calls, &like, false, false)
+                .unwrap_or_default(),
+        );
+    }
+    let found = nearest(&arm, strict, &entering, owner, &like, &calls);
     Some(found.value.map_or(condition, |value| {
         format!("{} == {value}", entering.variable)
     }))
 }
 
-/// Boundary evidence for the strict comparison of an inserted guard on the
-/// 1-based `line` of `source`, or None when the arm is not read.
+/// Boundary evidence for a new guard on the 1-based `line` of `source`,
+/// or None when the arm is not read.
 pub(super) fn evidence(
     line: usize,
+    wrapped: bool,
     source: &str,
     owner: &PythonOwner,
     calls: &Calls<'_>,
@@ -985,6 +1009,10 @@ pub(super) fn evidence(
         return None;
     };
     let arm = Arm::of(&module.body, source, owner, line)?;
+    if wrapped {
+        let guard = wrapped::Wrapper::read(&arm, calls.constants)?;
+        return Some(guard.evidence(&arm, owner, calls, observed_values, record_observed));
+    }
     let test = arm.found.test.as_ref();
     let strict = arm.strict()?;
     let condition = arm.text(test);

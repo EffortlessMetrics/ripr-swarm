@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 /// `(test name, assertion text)`, or None when no such assertion exists or
 /// the boundary rule cannot place it.
 pub(super) fn uncredited_bool_assertion_at_boundary(
-    line_text: &str,
+    header: (&str, Option<usize>),
     old_line_text: Option<&str>,
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -123,7 +123,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         })
         .collect();
     let evidence = python_boundary_evidence(
-        line_text,
+        header,
         old_line_text,
         owner,
         owner_source,
