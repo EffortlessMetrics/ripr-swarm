@@ -1617,10 +1617,13 @@ can lose frame names. A profile strip setting or an explicit
 `CARGO_PROFILE_TEST_DEBUG` or `CARGO_PROFILE_TEST_STRIP` takes precedence.
 The option leaves the CLI, library tests and coverage workflow alone.
 
-Hosted gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo,
-matching the test profile. Dev artifacts lose file/line debug metadata; assertions,
-overflow checks, features, commands and scratch execution remain unchanged.
-The environment-key change can make initial qualification cold.
+Hosted Rust gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo.
+The Docs Gate and VS Code end-to-end jobs use both `CARGO_PROFILE_DEV_DEBUG=0`
+and `CARGO_PROFILE_DEV_STRIP=symbols` to match the workspace test profile.
+Their dev builds lose debug metadata and backtrace symbol names. Changing these
+settings can cause a cold cache. Cargo can reuse compatible dependencies across
+profiles and still rebuilds crates with different feature sets. The Markdown
+contracts, full precommit, packaged server and genuine editor fixture still run.
 
 Test programs are linked without symbol names (`[profile.test] strip = "symbols"`
 in the workspace `Cargo.toml`). About 380 of them link the whole library, and
@@ -2622,7 +2625,8 @@ spot with its missing check, and the `ripr agent repair` start when it is a plai
 A changed line RIPR has no test to suggest for (a card whose `gap_state` is
 present and not `actionable`) is not one of those spots: the summary and the
 pull request summary comment count such lines apart, name the first, and do not
-call the result clean. On a PR with readable guidance, the front page shows the gate status, analysis
+call the result clean. When no test was found to reach the line, they ask for a
+first test that runs the function. On a PR with readable guidance, the front page shows the gate status, analysis
 limits and available report paths in the `ripr-reports` artifact. Open
 `ripr/reports/index.md` there to navigate the complete packet. Missing guidance
 and non-PR runs retain the detailed diagnostic sections. To preview those

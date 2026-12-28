@@ -171,6 +171,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #21971: the whole body of an owner this diff adds, when it only reads
+    /// fields and the probe is that body.
+    pub added_field_read_tail: Option<super::FieldReadTail>,
     /// #20644: the probe changes the owner's whole body, a tail alone
     /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
     /// the diff removes lines inside the owner without the tail line being
@@ -189,6 +192,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// ([`super::attributes_inert`]), so a float literal the owner returns
     /// is the value a call returns in both versions.
     pub owner_file_attributes_inert: bool,
+    /// #21301: `exposed` would rest on a test that ripr linked to the owner by
+    /// a name alone, so the evidence says that it cannot tell.
+    pub credit_rests_on_a_name: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -252,9 +258,11 @@ impl<'a> ProbeContext<'a> {
             owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            added_field_read_tail: None,
             whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
+            credit_rests_on_a_name: false,
         }
     }
 

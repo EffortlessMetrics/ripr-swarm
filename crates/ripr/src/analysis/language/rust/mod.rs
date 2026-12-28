@@ -2908,10 +2908,17 @@ fn apply_rust_transitive_reach_limit(
     finding
         .evidence
         .push(classify::transitive_reach_witness_pointer(witness));
+    let failing_edge = finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|owner| transitive_reach.first_failing_edge(owner, &witness.entry_symbol));
     finding
         .evidence
         .extend(classify::transitive_reach_limitation_detail_lines(
-            witness, owner_name,
+            witness,
+            owner_name,
+            failing_edge.as_deref(),
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
@@ -3219,6 +3226,16 @@ impl<'a> GeneratedRustSources<'a> {
         self.is_convention_excluded(path) || self.has_stronger_exclusion(path)
     }
 
+    /// Whether discovery leaves this path out as generated code: by naming
+    /// convention, a configured pattern or a generator header. Unlike
+    /// [`Self::contains`] a vendored crate does not count: it is third-party
+    /// code, not a module of this workspace (#20863).
+    pub(crate) fn is_generated_source(&self, path: &Path) -> bool {
+        self.is_convention_excluded(path)
+            || self.is_configured_pattern_exclusion(path)
+            || (route(path) == Some(LanguageId::Rust) && self.has_generated_header(path))
+    }
+
     /// Whether the repository's own `[languages.rust] generated_file_patterns`
     /// excludes this path (#13894). That is scope the operator configured, as
     /// opposed to the built-in naming conventions, generator headers and
@@ -3394,6 +3411,7 @@ impl RustAdapter {
             // #18826: this entry cannot tell whether `changed_files` is the
             // whole diff, so it does not claim so (no rendering credit).
             false,
+            &|| None,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3414,6 +3432,9 @@ impl RustAdapter {
         changed_files: &[ChangedFile],
         single_file_patch: bool,
         diff_is_whole: bool,
+        // Every file of the diff, those the run sets aside included, or `None`
+        // when some Rust code in it is unread. Read for a changed constant only.
+        every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -3842,8 +3863,34 @@ impl RustAdapter {
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.
         let loaded_files = origin_sources(loaded_files, &index);
+        // #21287: a helper chain inside a package that is indexed whole does
+        // not need the rest of the workspace, only its declared names.
+        if index_files.len() != analyzable_rust_files.len()
+            && unreadable_unchanged_paths.is_empty()
+            && options.include_unchanged_tests
+            && !matches!(options.mode, AnalysisMode::Instant)
+        {
+            let indexed: BTreeSet<&PathBuf> = index_files.iter().collect();
+            index.package_scope = Some(std::sync::Arc::new(
+                crate::analysis::facts::PackageScope::new(
+                    &options.root,
+                    analyzable_rust_files
+                        .iter()
+                        .filter(|file| !indexed.contains(file))
+                        .cloned()
+                        .collect(),
+                ),
+            ));
+        }
         let property_macro_mentions =
             oracles::PropertyMacroMentionIndex::new(&index, &options.root);
+        // #21997: code appended after an edited function can take that
+        // function's unchanged end as its own in Git's diff. Every line-level
+        // reader below sees the function's end as unchanged instead.
+        let analyzable_changed_files = analyzable_changed_files
+            .iter()
+            .map(|changed| analysis_probes::realign_function_ends(changed, &index).into_owned())
+            .collect::<Vec<_>>();
         // #8387: tests this diff adds or changes lead their relation tier.
         // Ranking only; nothing is admitted or lifted.
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
@@ -4279,9 +4326,10 @@ impl RustAdapter {
                     diff_is_whole
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
-                .with_changed_consts(classify::ChangedConsts::from_changed_files(
-                    &analyzable_changed_files,
-                ))
+                .with_changed_consts(
+                    classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
+                        .with_old_build(&options.root, every_changed_file),
+                )
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
                 .with_base_may_rebind_trusted_macros(classify::base_side_may_rebind_trusted_macros(
@@ -4406,6 +4454,9 @@ impl RustAdapter {
                                 // it skips the scan.
                                 if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
                                     classify::prime_call_identity_shapes(&index);
+                                    related_test_candidate_index
+                                        .changed_consts()
+                                        .prime_old_build(&index);
                                 }
                             });
                         });
@@ -4427,6 +4478,13 @@ impl RustAdapter {
                 Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
+                    // The other scans above run when a probe first asks. This
+                    // one does not, and answers no until it has run.
+                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                        related_test_candidate_index
+                            .changed_consts()
+                            .prime_old_build(&index);
+                    }
                     seeded_probes.iter().map(classify_one).collect()
                 }
             }

@@ -1,5 +1,6 @@
 //! Oracle analysis for the TypeScript preview adapter.
 
+use super::one_value_check::single_value_matcher;
 use super::*;
 
 mod assertion_options;
@@ -1119,7 +1120,16 @@ fn collect_nested_callback_assertions(
                 context.bindings,
                 true,
             ) {
-                out.extend(assertions);
+                // The parameter holds the settled value, not the promise the
+                // substituted receiver text spells (rule 9c).
+                let settled = format!("({receiver})");
+                out.extend(assertions.into_iter().map(|mut assertion| {
+                    assertion.settles_subject |= assertion
+                        .observed_expression
+                        .as_deref()
+                        .is_some_and(|observed| observed.contains(&settled));
+                    assertion
+                }));
             }
         }
         // RIPR-SPEC-0243 rule 16: an awaited or returned Playwright
@@ -1840,6 +1850,29 @@ pub(crate) fn expect_assertion_from_expression(
             _ => expected_value_or_variant,
         };
 
+    // `toBeNull()` and `toBeUndefined()` name the one value they accept. Under
+    // `.rejects` that value is the reason, not the result.
+    let single_value = single_value_matcher(matcher, observed_expression.as_deref()).filter(|_| {
+        !negated
+            && async_modifier != Some("rejects")
+            && !bindings.registers_matchers
+            && outer_call.arguments.is_empty()
+            && matches!(oracle_kind, OracleKind::SmokeOnly)
+            && !has_spread_argument(expect_call)
+            && !expect_call
+                .arguments
+                .first()
+                .is_some_and(is_derived_property_observation)
+    });
+    let expected_value_or_variant = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            Some(expected.to_string())
+        }
+        None => expected_value_or_variant,
+    };
+
     // RIPR-SPEC-0243 rule 9b (#18871): a boolean projection compared with
     // `true` / `false` is not an exact check on the changed value.
     (oracle_kind, oracle_strength) = demote_boolean_projection(
@@ -1885,6 +1918,7 @@ pub(crate) fn expect_assertion_from_expression(
         rendered_call,
         loose_number_expected: false,
         loose_literal_pin: false,
+        settles_subject: async_modifier.is_some(),
         compares_reference_identity,
         expected_object_const,
     })
@@ -1901,6 +1935,13 @@ pub(super) fn inline_thrower_matches(thrower: &Argument<'_>, asynchronous: bool)
         }
         _ => false,
     }
+}
+
+/// `check(...values)`: the first argument is not one expression.
+fn has_spread_argument(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    call.arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::SpreadElement(_)))
 }
 
 /// Match an AVA / `node:test`-style assertion `<receiver>.method(actual, expected?)`
@@ -2027,6 +2068,26 @@ pub(crate) fn ava_assertion_from_expression(
         (oracle_kind, oracle_strength)
     };
 
+    // AVA's own `t.true` / `t.false` name the one value they accept. A second
+    // argument is the failure message.
+    let single_value = single_value_matcher(method, observed_expression.as_deref())
+        .filter(|_| ava_runner && !has_spread_argument(call));
+    let (oracle_kind, oracle_strength, expected_value_or_variant, has_dynamic_matcher_arg) =
+        match single_value {
+            Some(expected) => (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                Some(expected.to_string()),
+                false,
+            ),
+            None => (
+                oracle_kind,
+                oracle_strength,
+                expected_value_or_variant,
+                has_dynamic_matcher_arg,
+            ),
+        };
+
     // RIPR-SPEC-0243 rule 9b (#18871).
     let (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
@@ -2063,6 +2124,7 @@ pub(crate) fn ava_assertion_from_expression(
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: TypeScriptAssertion::ava_compares_reference_identity(method),
     })
 }
@@ -3071,6 +3133,18 @@ fn assert_call_assertion(
         }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
+    // chai `assert.isTrue(x)`, `isFalse`, `isNull` and `isUndefined` compare
+    // with `===`.
+    let single_value = single_value_matcher(method, observed_expression.as_deref())
+        .filter(|_| flavor == AssertFlavor::Chai && !has_spread_argument(call));
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            (Some(expected.to_string()), false)
+        }
+        None => (expected_value_or_variant, has_dynamic_matcher_arg),
+    };
     // RIPR-SPEC-0243 rule 9b (#18871).
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
@@ -3110,6 +3184,7 @@ fn assert_call_assertion(
         loose_number_expected,
         loose_literal_pin,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
             || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
@@ -3425,8 +3500,17 @@ pub(crate) fn chai_expect_assertion_from_expression(
     let expected_arg = terminal_call
         .and_then(|call| call.arguments.first())
         .filter(|_| takes_expected);
-    let (expected_value_or_variant, has_dynamic_matcher_arg) =
-        expected_argument_metadata(expected_arg, source);
+    // `.to.be.true`, `.false`, `.null` and `.undefined` compare with `===`.
+    let single_value = single_value_matcher(terminal, observed_expression.as_deref())
+        .filter(|_| terminal_call.is_none() && !negated && !has_spread_argument(expect_call));
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            (Some(expected.to_string()), false)
+        }
+        None => expected_argument_metadata(expected_arg, source),
+    };
     // The Jest builder's exact-value caps hold for a chai equality as well
     // (RIPR-SPEC-0243 rule 9 and the two partial-check caps beside it): a
     // self-comparing dynamic expected, a top-level asymmetric matcher, and an
@@ -3501,6 +3585,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     })
 }
@@ -4890,7 +4975,7 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 &test.file,
                 test.evidence_line(assertion),
             );
-            lines.extend(repair_callable_evidence(
+            let repair_lines = repair_callable_evidence(
                 assertion,
                 test,
                 owner,
@@ -4898,7 +4983,27 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 sources,
                 alias_map,
                 workspace_root,
-            ));
+            );
+            // RIPR-SPEC-0243 rule 9c (#21887): a repair shape that calls an
+            // `async` owner has to await the call. A value held in a local
+            // needs this even when no callable is established for the shape.
+            if let Some(result) = super::pending_promise_guard::owner_async_result(owner, sources) {
+                lines.push(format!(
+                    "typescript_repair_call_result: {}",
+                    result.evidence_value()
+                ));
+                if let Some(state) = super::pending_promise_guard::observed_value_state(
+                    candidate,
+                    assertion,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    lines.push(format!("typescript_repair_observed_result: {state}"));
+                }
+            }
+            lines.extend(repair_lines);
             if *probe_family == ProbeFamily::Predicate
                 && candidate.relation.uses_oracle()
                 && let Some(observed) = assertion.observed_expression.as_deref()
@@ -4937,6 +5042,18 @@ fn repair_callable_evidence(
     let Some(observed) = assertion.observed_expression.as_deref() else {
         return Vec::new();
     };
+    // Beside a check that names no thrown error, the repair calls the owner as
+    // if it returned its value. A test that waits for a promise says it may
+    // not, so an index import does not complete that repair. Nor does it in a
+    // test with a `return`, after which nothing runs.
+    let waits_or_returns = || {
+        let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+        ["await", ".resolves", ".rejects", ".then("]
+            .iter()
+            .any(|wait| body.contains(wait))
+            || super::throw_reach::holds_return(&body)
+    };
+    let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test
         .imports_in_file
         .iter()
@@ -4954,7 +5071,18 @@ fn repair_callable_evidence(
                         "default" => owner.exported_as_default && !owner.commonjs_whole_function,
                         _ => false,
                     })
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                    // The package's index file hands on the owner's own name.
+                    || import.imported.as_deref() == Some(owner.name.as_str())
+                        && index_import_completes
+                        && reexport_index.resolve_to_owner(
+                            test,
+                            &import.source,
+                            &owner.name,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        ))
         })
         .collect();
     let erased: std::collections::BTreeSet<_> = test
