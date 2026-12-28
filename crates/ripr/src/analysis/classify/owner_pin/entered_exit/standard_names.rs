@@ -13,7 +13,7 @@ use super::super::{
     source_keeps_integer_names, whole_word_offsets,
 };
 use crate::analysis::classify::ChangedRustFiles;
-use crate::analysis::diff::reconstruct_old_source;
+use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::{FunctionSummary, RustIndex, SourceRoleProvenanceEdgeKind};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
@@ -105,15 +105,16 @@ fn file_keeps_names<'a>(
 /// owner runs: `None` when one of them may have had another meaning there, else
 /// whether only the standard library was imported.
 ///
-/// A definition the diff removes is in no file the index reads. An import of a
-/// macro named `format` is a line that spells the name without its `!`.
+/// The index reads new files alone, so each changed file is read again in its
+/// old text: a definition can go with its line, or stay in a comment or a module
+/// the diff puts around it.
 pub(super) fn old_side(
     owner: &FunctionSummary,
     index: &RustIndex,
     changed: &ChangedRustFiles,
 ) -> Option<bool> {
     let memos = &index.call_identity_memos;
-    let changed = changed.losing_lines();
+    let changed = changed.changed();
     let old_text = |file: &Path| -> Option<SideText<'_>> {
         let Some(changed) = changed.iter().find(|changed| changed.path == file) else {
             return new_text(file, index);
@@ -127,15 +128,11 @@ pub(super) fn old_side(
             .iter()
             .filter(|file| file.path.extension().is_some_and(|kind| kind == "rs"))
             .any(|file| {
-                let removes = |test: fn(&str) -> bool| {
-                    let mut lines = file.removed_lines.iter();
-                    lines.any(|line| test(&line.text))
-                };
-                removes(may_bind_format)
-                    || removes(|line| CONVERSIONS.iter().any(|name| line.contains(name)))
-                        && old_text(&file.path).is_none_or(|(source, tree)| {
-                            macro_declares_conversion(&source, || Some(tree))
-                        })
+                old_text(&file.path).is_none_or(|(source, tree)| {
+                    may_bind_format(&source, &tree)
+                        || removes_macro_scope(file)
+                        || macro_declares_conversion(&source, || Some(tree))
+                })
             })
     };
     let file = &owner.file;
@@ -149,24 +146,52 @@ pub(super) fn old_side(
     })
 }
 
-/// Whether a line may define or import a macro named `format`.
-fn may_bind_format(line: &str) -> bool {
-    let binders = [
-        "macro_use",
-        "macro_rules",
-        "extern crate",
-        "no_implicit_prelude",
-    ];
-    if binders.iter().any(|binder| line.contains(binder)) {
-        return true;
-    }
-    if !line.contains("format") {
-        return false;
-    }
-    let masked = mask_comments_and_strings(line);
-    whole_word_offsets(&masked, "format")
-        .into_iter()
-        .any(|at| !masked[at + "format".len()..].trim_start().starts_with('!'))
+/// Whether the file defines or imports a macro named `format`: a definition,
+/// one that another macro writes or is handed the name for, or an import from
+/// outside the standard library.
+fn may_bind_format(source: &str, root: &SyntaxNode) -> bool {
+    let names_it = |text: &str| {
+        let masked = mask_comments_and_strings(text);
+        whole_word_offsets(&masked, "format")
+            .into_iter()
+            .any(|at| !masked[at + "format".len()..].trim_start().starts_with('!'))
+    };
+    // The macro itself, or one its body writes.
+    let defines_it = |text: &str| {
+        let masked = mask_comments_and_strings(text);
+        whole_word_offsets(&masked, "format").into_iter().any(|at| {
+            let before = masked[..at].trim_end().trim_end_matches("r#").trim_end();
+            before.ends_with('!') || before.ends_with("macro")
+        })
+    };
+    names_it(source)
+        && (item_macro_calls(root).any(|call| names_it(&call.text().to_string()))
+            || root.descendants().any(|node| {
+                let definition =
+                    ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind());
+                let import = ast::Use::cast(node.clone())
+                    .and_then(|item| item.use_tree())
+                    .map(|tree| tree.syntax().text().to_string());
+                definition && defines_it(&node.text().to_string())
+                    || import.is_some_and(|path| !is_standard(&path) && names_it(&path))
+            }))
+}
+
+/// Whether the diff takes out a line that let macros of another crate or module
+/// into scope by no name of theirs.
+fn removes_macro_scope(file: &ChangedFile) -> bool {
+    file.removed_lines.iter().any(|line| {
+        ["macro_use", "extern crate", "no_implicit_prelude"]
+            .iter()
+            .any(|opener| line.text.contains(opener))
+    })
+}
+
+fn is_standard(path: &str) -> bool {
+    let path = path.trim_start_matches("::");
+    ["std::", "core::", "alloc::"]
+        .iter()
+        .any(|root| path.starts_with(root))
 }
 
 /// Whether the owner's file, and each file a root `use super::*` opens, imports
@@ -211,10 +236,7 @@ fn file_imports_are_standard<'a>(
                     .syntax()
                     .parent()
                     .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
-            } else if !["std::", "core::", "alloc::"]
-                .iter()
-                .any(|root| path.trim_start_matches("::").starts_with(root))
-            {
+            } else if !is_standard(&path) {
                 return false;
             }
         }

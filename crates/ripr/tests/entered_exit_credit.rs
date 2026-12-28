@@ -307,15 +307,23 @@ fn classes(
     rows: &[Row<'_>],
     beside: &str,
 ) -> Result<BTreeMap<String, Vec<ExposureClass>>, String> {
-    classes_removing(name, rows, beside, None)
+    classes_editing(name, rows, beside, None)
 }
 
-/// [`classes`] of a diff that also removes a line from the top of a file.
-fn classes_removing(
+/// A further hunk at the top of a file, and how many lines it takes out.
+#[derive(Clone, Copy)]
+struct Edit<'a> {
+    file: &'a str,
+    hunk: &'a str,
+    removes: usize,
+}
+
+/// [`classes`] of a diff that also makes `edit`.
+fn classes_editing(
     name: &str,
     rows: &[Row<'_>],
     beside: &str,
-    removed: Option<(&str, &str)>,
+    edit: Option<Edit<'_>>,
 ) -> Result<BTreeMap<String, Vec<ExposureClass>>, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("entered_exit_credit")
@@ -329,11 +337,9 @@ fn classes_removing(
     for row in rows {
         let (old, new, line) = versions(row.source)?;
         let at = line + 1;
-        let first = removed.filter(|(file, _)| *file == row.name);
-        let hunk = first.map_or_else(String::new, |(_, gone)| {
-            format!("@@ -1,1 +0,0 @@\n-{gone}\n")
-        });
-        let old_at = at + usize::from(first.is_some());
+        let first = edit.filter(|edit| edit.file == row.name);
+        let hunk = first.map_or("", |edit| edit.hunk);
+        let old_at = at + first.map_or(0, |edit| edit.removes);
         let text = |version: &str| {
             version
                 .lines()
@@ -357,9 +363,10 @@ fn classes_removing(
             ),
         ));
     }
-    if let Some((_, gone)) = removed.filter(|(file, _)| *file == "lib") {
+    if let Some(edit) = edit.filter(|edit| edit.file == "lib") {
         diff.push_str(&format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +0,0 @@\n-{gone}\n"
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{}",
+            edit.hunk
         ));
     }
     files.push(("src/lib.rs".to_string(), library));
@@ -688,7 +695,20 @@ pub fn own(x: i64, s: &str) -> String {
     ];
     for (name, file, gone, read, conversion) in [
         ("module", "lib", "mod gone;", true, true),
-        ("std_import", "guarded", "use std::fmt::Debug;", true, true),
+        (
+            "std_import",
+            "guarded",
+            "use std::fmt::{Debug, format};",
+            true,
+            true,
+        ),
+        (
+            "value",
+            "lib",
+            "fn gone(format: u8) -> u8 { format }",
+            true,
+            true,
+        ),
         (
             "call",
             "lib",
@@ -721,7 +741,12 @@ pub fn own(x: i64, s: &str) -> String {
         // A `&str` has no rival conversion, a number may.
         ("import", "converted", "use other::Shown;", true, false),
     ] {
-        let classes = classes_removing(&format!("gone_{name}"), &rows, "", Some((file, gone)))?;
+        let edit = Edit {
+            file,
+            hunk: &format!("@@ -1,1 +0,0 @@\n-{gone}\n"),
+            removes: 1,
+        };
+        let classes = classes_editing(&format!("gone_{name}"), &rows, "", Some(edit))?;
         for (row, credited) in [("guarded", read), ("converted", conversion)] {
             let found = classes.get(row).ok_or("no finding")?;
             assert_eq!(
@@ -731,5 +756,15 @@ pub fn own(x: i64, s: &str) -> String {
             );
         }
     }
+    // The definition keeps its line, inside a comment the diff adds.
+    let edit = Edit {
+        file: "lib",
+        hunk: "@@ -0,0 +1,1 @@\n+/*\n@@ -1,0 +3,1 @@\n+*/\n",
+        removes: 0,
+    };
+    let beside = "/*\nmacro_rules! format { ($($t:tt)*) => { String::new() } }\n*/\n";
+    let classes = classes_editing("commented_out", &rows, beside, Some(edit))?;
+    let found = classes.get("guarded").ok_or("no finding")?;
+    assert!(!found.contains(&ExposureClass::Exposed), "{found:?}");
     Ok(())
 }

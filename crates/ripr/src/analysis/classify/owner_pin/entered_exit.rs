@@ -137,6 +137,12 @@ impl EnteredExit {
         .then_some(change)
     }
 
+    /// Whether `sole_change`, the old text of the owner's one changed line, is
+    /// the old line this reader ran.
+    fn is_the_sole_change(&self, sole_change: Option<&str>) -> bool {
+        sole_change.is_some_and(|old| old.trim() == self.old_line.trim())
+    }
+
     /// Settles the old version against the diff: `sole_change`, the old text of
     /// the owner's one changed line, is the old line this reader ran, and the
     /// names it uses had their standard meaning before the diff too. `changed`
@@ -148,7 +154,7 @@ impl EnteredExit {
         index: &RustIndex,
         changed: Option<&ChangedRustFiles>,
     ) -> bool {
-        if sole_change.is_none_or(|old| old.trim() != self.old_line.trim()) {
+        if !self.is_the_sole_change(sole_change) {
             return false;
         }
         let Some(standard) =
