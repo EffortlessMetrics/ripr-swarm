@@ -135,6 +135,45 @@ fn a_one_line_method_reads_like_the_same_method_over_several_lines() -> Result<(
         let far = class_of(&source, &call(receiver, "2, 5", "true"))?;
         assert_eq!(far, "weakly_exposed", "{method}");
     }
+    for (method, boundary_args, far_args) in [
+        ("  ok(n: number) { return n <= -1; }", "-1", "0"),
+        (
+            "  ok(n: number, max: number) { return (n <= max); }",
+            "5, 5",
+            "2, 5",
+        ),
+        (
+            "  ok(a: number, b: number) { return a <= b; };",
+            "5, 5",
+            "2, 5",
+        ),
+        (
+            "  ok(a: number, b: number) { return a <= b; } // boundary",
+            "5, 5",
+            "2, 5",
+        ),
+        (
+            "  ok(a: number, b: number): { ok: boolean } { return a <= b; }",
+            "5, 5",
+            "2, 5",
+        ),
+        (
+            "  ok<T = (x: number) => void>(a: number, b: number) { return a <= b; }",
+            "5, 5",
+            "2, 5",
+        ),
+        (
+            "  @audited ok(a: number, b: number) { return a <= b; }",
+            "5, 5",
+            "2, 5",
+        ),
+    ] {
+        let source = module(method);
+        let at_boundary = class_of(&source, &call("new N()", boundary_args, "true"))?;
+        assert_eq!(at_boundary, "exposed", "{method}");
+        let far = class_of(&source, &call("new N()", far_args, "true"))?;
+        assert_eq!(far, "weakly_exposed", "{method}");
+    }
     Ok(())
 }
 

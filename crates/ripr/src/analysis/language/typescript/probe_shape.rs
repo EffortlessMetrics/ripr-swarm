@@ -30,6 +30,187 @@ impl TypeScriptProbeShape {
     }
 }
 
+/// Index of the `>` that closes a leading `<` type-parameter list, treating
+/// `=>` as one token so a conditional or mapped type does not end early.
+fn closing_angle_bracket(text: &str) -> Option<usize> {
+    if !text.starts_with('<') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let bytes = text.as_bytes();
+    let mut idx = 0usize;
+    while idx < text.len() {
+        if let Some(opener) = quote {
+            let ch = text[idx..].chars().next()?;
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == opener {
+                quote = None;
+            }
+            idx += ch.len_utf8();
+            continue;
+        }
+        let ch = text[idx..].chars().next()?;
+        match ch {
+            '"' | '\'' | '`' => {
+                quote = Some(ch);
+                idx += 1;
+            }
+            '<' => {
+                depth += 1;
+                idx += 1;
+            }
+            '=' if depth > 0 && bytes.get(idx + 1) == Some(&b'>') => {
+                idx += 2;
+            }
+            '>' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+                idx += 1;
+            }
+            _ => idx += ch.len_utf8(),
+        }
+    }
+    None
+}
+
+/// Text that may follow a one-line method body's closing `}`: `;`, `,`, or an
+/// end-of-line comment only.
+fn one_line_method_suffix_allowed(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(after) = rest.strip_prefix(';') {
+        return one_line_method_suffix_allowed(after);
+    }
+    if let Some(comment) = rest.strip_prefix("//") {
+        return !comment.contains(['\n', '\r']);
+    }
+    if let Some(comment) = rest.strip_prefix("/*") {
+        return comment
+            .strip_suffix("*/")
+            .is_some_and(|body| !body.contains("*/"));
+    }
+    false
+}
+
+/// Drop leading `@name` / `@name(...)` decorators before a one-line method head.
+fn strip_leading_decorators(text: &str) -> &str {
+    let mut text = text.trim_start();
+    while text.starts_with('@') {
+        let rest = text.get(1..).unwrap_or_default();
+        let name_end = rest
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+            .unwrap_or(rest.len());
+        text = rest.get(name_end..).unwrap_or_default().trim_start();
+        if text.starts_with('(')
+            && let Some(end) = closing_delimiter(text, '(', ')')
+        {
+            text = text.get(end + 1..).unwrap_or_default().trim_start();
+        }
+    }
+    text
+}
+
+/// Where a method's `{` body starts after an optional return-type annotation.
+/// A return type may itself use braces (`: { ok: boolean } { return ... }`).
+fn method_body_after_params(after_params: &str) -> Option<&str> {
+    let mut rest = after_params.trim_start();
+    if let Some(annotated) = rest.strip_prefix(':') {
+        let annotated = annotated.trim_start();
+        let body_start = type_annotation_then_body(annotated)?;
+        rest = annotated.get(body_start..)?.trim_start();
+    }
+    rest.strip_prefix('{').map(|_| rest)
+}
+
+/// Byte offset in `annotated` (text after `:`) where the method body `{` starts.
+fn type_annotation_then_body(annotated: &str) -> Option<usize> {
+    let mut angle = 0usize;
+    let mut round = 0usize;
+    let mut curly = 0usize;
+    let mut square = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut idx = 0usize;
+    while idx < annotated.len() {
+        if let Some(opener) = quote {
+            let ch = annotated[idx..].chars().next()?;
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == opener {
+                quote = None;
+            }
+            idx += ch.len_utf8();
+            continue;
+        }
+        let ch = annotated[idx..].chars().next()?;
+        match ch {
+            '"' | '\'' | '`' => {
+                quote = Some(ch);
+                idx += 1;
+            }
+            '<' => {
+                angle += 1;
+                idx += 1;
+            }
+            '>' => {
+                angle = angle.checked_sub(1)?;
+                idx += 1;
+            }
+            '(' => {
+                round += 1;
+                idx += 1;
+            }
+            ')' => {
+                round = round.checked_sub(1)?;
+                idx += 1;
+            }
+            '[' => {
+                square += 1;
+                idx += 1;
+            }
+            ']' => {
+                square = square.checked_sub(1)?;
+                idx += 1;
+            }
+            '{' => {
+                if angle == 0
+                    && round == 0
+                    && square == 0
+                    && curly == 0
+                    && one_line_method_body_starts_here(&annotated[idx..])
+                {
+                    return Some(idx);
+                }
+                curly += 1;
+                idx += 1;
+            }
+            '}' => {
+                curly = curly.checked_sub(1)?;
+                idx += 1;
+            }
+            _ => idx += ch.len_utf8(),
+        }
+    }
+    None
+}
+
+fn one_line_method_body_starts_here(block: &str) -> bool {
+    block
+        .strip_prefix('{')
+        .is_some_and(|inner| inner.trim_start().starts_with("return "))
+}
+
 /// Index of the delimiter that closes the `open` delimiter `text` starts with,
 /// skipping quoted strings. `None` when it never closes.
 fn closing_delimiter(text: &str, open: char, close: char) -> Option<usize> {
@@ -151,7 +332,11 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
 /// result that both versions give (`if (a >= 3) { return 3 } return a`).
 fn one_line_method_body(line_text: &str) -> Option<&str> {
     let text = line_text.trim();
-    let text = text.strip_suffix(',').map_or(text, str::trim_end);
+    let text = text
+        .strip_suffix(',')
+        .or_else(|| text.strip_suffix(';'))
+        .map_or(text, str::trim_end);
+    let text = strip_leading_decorators(text);
     // `return total(a) { ...` and `if (a) { ... }` are not method heads: every
     // word before the name is a modifier, and the name is not a keyword.
     let open = text.find(['(', '<'])?;
@@ -169,51 +354,40 @@ fn one_line_method_body(line_text: &str) -> Option<&str> {
             "if" | "for" | "while" | "switch" | "catch" | "with" | "function" | "super" | "return"
         )
         || !words.all(|word| {
-            matches!(
-                word,
-                "public"
-                    | "private"
-                    | "protected"
-                    | "static"
-                    | "override"
-                    | "readonly"
-                    | "async"
-                    | "get"
-                    | "set"
-                    | "*"
-            )
+            word.starts_with('@')
+                || matches!(
+                    word,
+                    "public"
+                        | "private"
+                        | "protected"
+                        | "static"
+                        | "override"
+                        | "readonly"
+                        | "async"
+                        | "get"
+                        | "set"
+                        | "*"
+                )
         })
     {
         return None;
     }
     let mut params = text.get(open..)?;
     if params.starts_with('<') {
-        let end = closing_delimiter(params, '<', '>')?;
+        let end = closing_angle_bracket(params)?;
         params = params.get(end + 1..)?.trim_start();
     }
     if !params.starts_with('(') {
         return None;
     }
-    let after = params
-        .get(closing_delimiter(params, '(', ')')? + 1..)?
-        .trim_start();
-    // A return type that is itself written with braces is left unread.
-    let block = match after.strip_prefix(':') {
-        Some(annotated) => {
-            let brace = annotated.find('{')?;
-            if annotated.get(..brace)?.trim().is_empty() {
-                return None;
-            }
-            annotated.get(brace..)?
-        }
-        None => after,
-    };
-    if !block.starts_with('{') || closing_delimiter(block, '{', '}')? + 1 != block.len() {
+    let after = params.get(closing_delimiter(params, '(', ')')? + 1..)?;
+    let block = method_body_after_params(after)?;
+    let close = closing_delimiter(block, '{', '}')?;
+    if !one_line_method_suffix_allowed(block.get(close + 1..)?) {
         return None;
     }
-    let body = block.get(1..)?.trim();
-    let statements = body.strip_suffix('}')?.trim_end();
-    return_relational_comparison(statements).map(|_| body)
+    let inner = block.get(1..close)?.trim();
+    return_relational_comparison(inner).and_then(|_| block.get(1..close))
 }
 
 /// Syntax-first probe-family classifier for a changed line of TypeScript
@@ -909,14 +1083,21 @@ fn return_relational_comparison(leading: &str) -> Option<&str> {
         .trim()
         .trim_end_matches(';')
         .trim();
-    let (start, len) = ["<=", ">=", "<", ">"]
+    let expression = return_grouping::ungrouped_return_expression(expression);
+    let (start, operator) = ["<=", ">=", "<", ">"]
         .into_iter()
-        .find_map(|operator| expression.find(operator).map(|idx| (idx, operator.len())))?;
-    let left = expression.get(..start)?.trim();
-    let right = expression.get(start + len..)?.trim();
-    (is_simple_typescript_discriminator_operand(left)
-        && is_simple_typescript_discriminator_operand(right))
-    .then_some(expression)
+        .find_map(|operator| expression.find(operator).map(|idx| (idx, operator)))?;
+    let left = comparison_operand_before(expression, start)?;
+    let right = comparison_operand_after(expression, start + operator.len())?;
+    if !is_simple_typescript_discriminator_operand(unsigned_operand(&left))
+        || !is_simple_typescript_discriminator_operand(unsigned_operand(&right))
+    {
+        return None;
+    }
+    let normalized = expression.split_whitespace().collect::<Vec<_>>().join(" ");
+    let comparison = format!("{left} {operator} {right}");
+    let comparison = comparison.split_whitespace().collect::<Vec<_>>().join(" ");
+    (normalized == comparison).then_some(expression)
 }
 
 /// The condition of a returned conditional: `return <condition> ? <a> : <b>`,

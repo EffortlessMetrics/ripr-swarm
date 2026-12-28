@@ -7207,6 +7207,27 @@ fn a_one_line_method_is_read_by_its_statement() {
         ),
         ("get #big() { return this.n > 1; }", "return this.n > 1;"),
         ("functional(a) { return a > 1; }", "return a > 1;"),
+        ("ok(n: number) { return n <= -1; }", "return n <= -1;"),
+        (
+            "ok(a: number, b: number) { return (a <= b); }",
+            "return (a <= b);",
+        ),
+        (
+            "ok(a: number, b: number) { return a <= b; };",
+            "return a <= b;",
+        ),
+        (
+            "ok(a: number): { ok: boolean } { return a <= b; }",
+            "return a <= b;",
+        ),
+        (
+            "ok<T = (x: number) => void>(a: number) { return a > 1; }",
+            "return a > 1;",
+        ),
+        (
+            "@audited ok(a: number) { return a <= b; }",
+            "return a <= b;",
+        ),
     ] {
         assert_eq!(first(line), statement, "{line}");
     }
