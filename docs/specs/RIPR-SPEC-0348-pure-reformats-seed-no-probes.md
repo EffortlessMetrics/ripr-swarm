@@ -191,16 +191,19 @@ itself counts as a use.
   or `NAME = value` (annotated or not) whose old and new names both start with
   exactly one underscore.
   - The name is never an attribute, a parameter, a keyword argument, part of
-    an import, or in a string's text (`f"{_x=}"`; an ordinary `f"{_x}"` is a
-    read).
+    an import, or in a string's text (`f"{_x=}"`, or `'_' 'x'` once joined; an
+    ordinary `f"{_x}"` is a read). Under `from __future__ import annotations`
+    it is in no annotation either: Python keeps that text.
   - No other Python file ripr reads spells either name: one that spells the
     new name may patch it (`mod._new = stub`). No `.pyi` beside the file and
     no `pyproject.toml` or `setup.cfg` above it spells the old name. A file
-    ripr tried and failed to read keeps the lines.
+    ripr tried and failed to read keeps the lines, and so does a symlink in
+    place of one of these.
   - The file has no star import, and nothing that reads names at run time:
     `globals`, `locals`, `vars`, `dir`, `eval`, `exec`, `inspect`,
     `__dict__`, `sys.modules`, frame access, `.__name__`, or a `getattr`
-    whose name is not a plain string.
+    whose name is not a plain string. It has no non-ASCII identifier, which
+    Python may normalize to another spelling.
 - TypeScript and JavaScript (`language/typescript/private_rename.rs`): an
   unexported top-level `const`, `let` or `function` of a file that imports or
   exports something.
@@ -209,7 +212,7 @@ itself counts as a use.
     JSX text or regular expression.
   - No function or class is assigned to it later, it does not hold a class,
     it is not a name compiled JSX refers to (`React`, `h`), and the file does
-    not call `eval`.
+    not call `eval` or write an identifier with an escape (`N\u0045W`).
 - In both, a renamed function is only ever called. Passed as a value it
   carries its own `__name__` or `.name`.
 

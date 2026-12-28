@@ -39,6 +39,7 @@ fn lines_under(
         sources,
         limits,
         io_failures: Vec::new(),
+        consumed: Default::default(),
     };
     let old = reconstruct_old_source(after, &changed);
     assert!(old.is_some(), "{before}");
@@ -107,6 +108,36 @@ fn annotated_constants_and_operators_are_rename_only() {
         renamed(before, "_old", "_new", &[]),
         BTreeSet::from([1, 2, 3])
     );
+}
+
+/// The import alone hides nothing: only an annotation keeps its text.
+#[test]
+fn reads_beside_postponed_annotations_are_rename_only() {
+    let before = "\
+from __future__ import annotations
+_old = 1
+def use(v: int = _old) -> int:
+    return v + _old
+";
+    assert_eq!(
+        renamed(before, "_old", "_new", &[]),
+        BTreeSet::from([2, 3, 4])
+    );
+}
+
+/// The link may lead to a pipe or a device, so it is not opened.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_stub_stays_probed_unread() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let plain = root.path().join("other.pyi");
+    std::fs::write(&plain, "x: int\n").map_err(|error| error.to_string())?;
+    let file = Path::new("mod.py");
+    assert!(!named_beside_the_code(root.path(), file, "_old"));
+    std::os::unix::fs::symlink(&plain, root.path().join("mod.pyi"))
+        .map_err(|error| error.to_string())?;
+    assert!(named_beside_the_code(root.path(), file, "_old"));
+    Ok(())
 }
 
 /// An installed script or a stub names the function outside any `.py` file.
@@ -205,6 +236,30 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
             "def _old():\n    return 1\n\n\nx = _old()\ny = f'{h.__name__}'\n",
         ),
         ("a string", "_old = 1\n__all__ = ['_old']\nx = _old\n"),
+        (
+            "strings that join into the name",
+            "_old = 1\n__all__ = ['_' 'old']\nx = _old\n",
+        ),
+        (
+            "a postponed parameter annotation",
+            "from __future__ import annotations\n_old = int\n\n\ndef use(v: _old):\n    return _old(v)\n",
+        ),
+        (
+            "a postponed return annotation",
+            "from __future__ import annotations\n_old = int\n\n\nasync def use(v) -> list[_old]:\n    return _old(v)\n",
+        ),
+        (
+            "a postponed star annotation",
+            "from __future__ import annotations\n_old = int\n\n\ndef use(*v: _old):\n    return _old(v)\n",
+        ),
+        (
+            "a postponed field annotation",
+            "from __future__ import annotations\n_old = int\n\n\nclass Row:\n    v: _old = _old(1)\n",
+        ),
+        (
+            "an identifier Python normalizes",
+            "_old = 1\nx = _old\ny = _\u{fb01}x\n",
+        ),
         ("an f-string", "_old = 1\nx = f'{_old=}'\n"),
         ("an f-string after a word", "_old = 1\nx = f'v{_old=}'\n"),
         ("a joined f-string", "_old = 1\nx = 'a' f'{_old=}' 'b'\n"),

@@ -439,11 +439,18 @@ fn declares(view: &SourceView<'_>, line: usize, name: &str) -> bool {
 }
 
 /// Whether every block around 1-based `line` is a `mod name {`. A header
-/// this scan cuts short (`impl Shape for [u8; 4] {`) is no `mod`, so it
-/// never makes a method look free.
+/// this scan cuts short (`impl Shape for [u8; 4] {`) is no `mod`, nor is a
+/// type named `r#mod`, so neither makes a method look free.
 fn at_module_level(view: &SourceView<'_>, line: usize) -> bool {
-    view.line_range(line)
-        .is_some_and(|(at, _)| !open_blocks(view, at, |header| !header.contains(&"mod")))
+    view.line_range(line).is_some_and(|(at, _)| {
+        !open_blocks(view, at, |header| {
+            let module = matches!(header, [.., "mod", _])
+                && !["impl", "trait", "fn"]
+                    .iter()
+                    .any(|word| header.contains(word));
+            !module
+        })
+    })
 }
 
 /// Whether byte `at` sits inside an `extern "ABI" { .. }` block, whose

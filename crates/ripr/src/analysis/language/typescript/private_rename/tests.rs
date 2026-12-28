@@ -146,6 +146,10 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
             "a regular expression",
             "const OLD = 1;\nexport const x = [OLD, /OLD/];\n",
         ),
+        (
+            "an escaped use of the new name",
+            "const OLD = parseInt;\nexport const x = OLD('3');\nexport const y = N\\u0045W('3.5');\n",
+        ),
         ("a broken file", "const OLD = 1;\nexport const x = OLD +;\n"),
     ];
     let quiet = cases

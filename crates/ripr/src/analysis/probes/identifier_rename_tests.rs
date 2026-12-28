@@ -331,6 +331,15 @@ fn a_method_of_an_array_or_const_argument_impl_stays_probed() -> Result<(), Stri
         let probes = git_probes(&before, &after)?;
         assert!(probed(&probes, 4), "{header}: {:?}", probe_lines(&probes));
     }
+    // `r#mod` is a type or a path here, not a module.
+    for header in ["impl r#mod {", "impl r#mod::Row {"] {
+        let before = format!(
+            "{header}\n    fn area(&self) -> u8 {{\n        9\n    }}\n}}\n\npub fn cover(a: &Row) -> u8 {{\n    a.area()\n}}\n"
+        );
+        let after = before.replace("fn area", "fn size");
+        let probes = git_probes(&before, &after)?;
+        assert!(probed(&probes, 2), "{header}: {:?}", probe_lines(&probes));
+    }
     // A free function in an inline module is still free.
     let before = "mod inner {\n    pub fn old(v: u8) -> u8 {\n        v.old() + 1\n    }\n}\n";
     let after = before.replace("fn old", "fn new");

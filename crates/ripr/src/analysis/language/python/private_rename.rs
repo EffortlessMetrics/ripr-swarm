@@ -17,17 +17,20 @@
 //!   of an import or inside a string's text (`f"{_x=}"` prints it), where the
 //!   spelling itself is read at run time. A renamed function is only ever
 //!   called: passed as a value, its `__name__` travels with it;
+//! - no annotation spells it under `from __future__ import annotations`,
+//!   which keeps the annotation's text (`inspect.signature`);
 //! - neither file has a star import, which may bind the new name;
 //! - neither file reads names at run time (`globals()`, `eval`,
-//!   `.__name__`, frame inspection, `getattr` with a computed name).
+//!   `.__name__`, frame inspection, `getattr` with a computed name), or has
+//!   a non-ASCII identifier, which Python may normalize to another spelling.
 //!
 //! Anything else stays probed. Not covered: a traceback or a log format that
 //! prints the function's name (`%(funcName)s`), a notebook, and another file that builds the
 //! private name from parts.
 
 use super::super::private_rename::{around_name, rename_only_lines, spells, times_spelled};
-use super::bounded_read::CappedWorkspaceSources;
-use super::module_constants::{visit_exprs_in_statements, walk_expr};
+use super::bounded_read::{CappedWorkspaceSources, read_source_capped};
+use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::source_facts::parse_module_result;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
@@ -128,7 +131,8 @@ fn declares(line: &str, name: &str) -> bool {
 }
 
 /// Whether the stub of `file` or a packaging file in a directory above it
-/// spells `name`, or cannot be read.
+/// spells `name`, or cannot be read. A symlink is not followed: it may lead
+/// to a pipe or a device that never ends.
 fn named_beside_the_code(root: &Path, file: &Path, name: &str) -> bool {
     let packaging = file.ancestors().skip(1).flat_map(|directory| {
         PACKAGING_FILES
@@ -139,9 +143,9 @@ fn named_beside_the_code(root: &Path, file: &Path, name: &str) -> bool {
         .chain(packaging)
         .any(|relative| {
             let path = root.join(relative);
-            match std::fs::metadata(&path) {
-                Ok(found) if found.len() > MAX_PACKAGING_BYTES => true,
-                Ok(_) => std::fs::read_to_string(&path).map_or(true, |text| spells(&text, name)),
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => read_source_capped(&path, MAX_PACKAGING_BYTES, None)
+                    .map_or(true, |text| spells(&text, name)),
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             }
         })
@@ -185,19 +189,64 @@ fn renamed_binding(path: &Path, source: &str, name: &str, line: usize) -> Option
         };
         bound.filter(|_| line_at(usize::from(statement.range().start())) == line)
     })?;
+    if a_postponed_annotation_spells(&module.body, name) {
+        return None;
+    }
     let interpolated = interpolated_uses(&module.body, name, binding)?;
     uses_hide_the_spelling(source, name, binding, interpolated).then_some(binding)
 }
 
+/// Whether an annotation that Python keeps as text spells `name`.
+fn a_postponed_annotation_spells(body: &[Stmt], name: &str) -> bool {
+    let postponed = body.iter().any(|statement| {
+        matches!(statement, Stmt::ImportFrom(import)
+            if import.module.as_deref() == Some("__future__")
+                && import.names.iter().any(|alias| alias.name.as_str() == "annotations"))
+    });
+    let mut spelled = false;
+    let mut read = |annotation: Option<&Expr>| {
+        if let Some(annotation) = annotation {
+            walk_expr(annotation, &mut |expr| {
+                spelled |= matches!(expr, Expr::Name(read) if read.id.as_str() == name);
+            });
+        }
+    };
+    if postponed {
+        visit_statements(body, &mut |statement| {
+            let (args, returns) = match statement {
+                Stmt::FunctionDef(def) => (&def.args, &def.returns),
+                Stmt::AsyncFunctionDef(def) => (&def.args, &def.returns),
+                Stmt::AnnAssign(assign) => return read(Some(&assign.annotation)),
+                _ => return,
+            };
+            read(returns.as_deref());
+            let plain = args.posonlyargs.iter().chain(&args.args);
+            for arg in plain.chain(&args.kwonlyargs) {
+                read(arg.def.annotation.as_deref());
+            }
+            for arg in args.vararg.iter().chain(&args.kwarg) {
+                read(arg.annotation.as_deref());
+            }
+        });
+    }
+    spelled
+}
+
 /// How often an f-string's `{..}` reads `name`, or `None` when an f-string
-/// prints the spelling or passes a renamed function along as a value.
+/// prints the spelling or passes a renamed function along as a value, or when
+/// adjacent strings join into the spelling (`'_' 'old'`).
 fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usize> {
     let mut printed = false;
     let mut reads = BTreeSet::new();
     let mut callees = BTreeSet::new();
     visit_exprs_in_statements(body, &mut |outer| {
-        let Expr::JoinedStr(joined) = outer else {
-            return;
+        let joined = match outer {
+            Expr::JoinedStr(joined) => joined,
+            Expr::Constant(constant) => {
+                printed |= matches!(&constant.value, Constant::Str(text) if spells(text, name));
+                return;
+            }
+            _ => return,
         };
         for value in &joined.values {
             walk_expr(value, &mut |expr| match expr {
@@ -281,7 +330,10 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 let previous = at.checked_sub(1).map(|before| &tokens[before]);
                 let next = tokens.get(at + 1);
                 let member = matches!(previous, Some(Tok::Dot));
-                if NAME_READERS.contains(&found.as_str()) || (member && found == "__name__") {
+                if !found.is_ascii()
+                    || NAME_READERS.contains(&found.as_str())
+                    || (member && found == "__name__")
+                {
                     return false;
                 }
                 if ATTRIBUTE_READERS.contains(&found.as_str())

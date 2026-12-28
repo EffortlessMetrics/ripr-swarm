@@ -180,6 +180,13 @@ impl Uses<'_> {
     fn is_named(&self, target: &AssignmentTarget<'_>) -> bool {
         matches!(target, AssignmentTarget::AssignmentTargetIdentifier(it) if it.name.as_str() == self.name)
     }
+    /// `N\u0045W` is a use of `NEW` that a search of the text cannot see.
+    fn escaped(&mut self, start: u32, name: &str) {
+        self.observed |= self
+            .source
+            .get(start as usize..)
+            .is_none_or(|text| !text.starts_with(name));
+    }
     fn text(&mut self, start: u32, end: u32) {
         self.observed |= self
             .source
@@ -191,9 +198,11 @@ impl Uses<'_> {
 impl<'a> Visit<'a> for Uses<'_> {
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
         self.bindings += usize::from(it.name.as_str() == self.name);
+        self.escaped(it.span.start, it.name.as_str());
     }
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.references += usize::from(it.name.as_str() == self.name);
+        self.escaped(it.span.start, it.name.as_str());
         self.observed |= it.name.as_str() == "eval";
     }
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
