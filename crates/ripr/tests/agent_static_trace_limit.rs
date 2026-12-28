@@ -267,7 +267,8 @@ mod tests {{
 }
 
 /// #21363: a test does call `is_bulk`, on a value ripr cannot type, so the step
-/// says only what ripr sees.
+/// says only what ripr sees. `order_discount` calls it on such a value too, so
+/// that link is a match by name only.
 #[test]
 fn a_direct_call_ripr_cannot_type_is_not_denied() -> Result<(), String> {
     let source = r#"pub struct Order(pub u32);
@@ -287,7 +288,8 @@ impl Crate {
 }
 
 pub fn order_discount(qty: u32) -> u32 {
-    if Order(qty).is_bulk() { 5 } else { 0 }
+    let orders = vec![Order(qty)];
+    if orders[0].is_bulk() { 5 } else { 0 }
 }
 
 #[cfg(test)]
