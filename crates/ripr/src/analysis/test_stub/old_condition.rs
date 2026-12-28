@@ -77,7 +77,7 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
     let before = match before.as_slice() {
         [] => {
             let name = owner.name()?.text().to_string();
-            return is_new_function(&name, &new, &old, diff).then_some(OldSide::NoOldCode);
+            return is_new_function(&name, &new, &old, change, diff).then_some(OldSide::NoOldCode);
         }
         [before] => before,
         _ => return None,
@@ -110,13 +110,15 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
         old: Names::of(&old),
         owner: place.first()?,
     };
+    let compared = format!("{was} {}", target.text());
     let names = edit
         .new
         .iter()
         .chain(&edit.old)
-        .map(|token| token.text.as_str());
+        .flat_map(|token| identifiers(&token.text))
+        .map(|name| (name.to_string(), compared.contains(&format!("{name}("))));
     constants
-        .unchanged(names.flat_map(identifiers).map(str::to_string).collect())
+        .unchanged(names.collect())
         .then_some(OldSide::Was(was))
 }
 
@@ -215,11 +217,12 @@ fn functions_at(file: &SourceFile, place: &[String]) -> Vec<ast::Fn> {
 
 /// Whether the function `name` has no old form: every function of the old
 /// file is still at its place, so none was renamed or moved here, and no Rust
-/// file in the diff lost a function of that name.
+/// file in the diff lost a function.
 fn is_new_function(
     name: &str,
     new: &SourceFile,
     old: &SourceFile,
+    change: ConditionChange<'_>,
     diff: &ChangedLineIndex,
 ) -> bool {
     let places = |file: &SourceFile| {
@@ -229,15 +232,32 @@ fn is_new_function(
             .map(|function| place_of(&function))
             .collect::<BTreeSet<_>>()
     };
-    let removed = diff.removed_lines().any(|(_, text)| {
-        identifiers(text)
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|pair| pair == ["fn", name])
+    // A function removed under this name moved here. So may one of another
+    // name that its own file no longer has.
+    let removed = diff.changed_files().any(|(path, _)| {
+        let gone = diff
+            .removed_lines_of(path)
+            .iter()
+            .flat_map(|(_, text)| functions_named(text))
+            .collect::<BTreeSet<_>>();
+        gone.contains(name)
+            || !gone.is_empty() && {
+                let text = std::fs::read(change.root.join(path)).unwrap_or_default();
+                let text = rust_source_text(&text);
+                let kept = functions_named(text.text.as_ref()).collect::<BTreeSet<_>>();
+                !gone.is_subset(&kept)
+            }
     });
     // The index holds no lines of a deleted file, which may be the old home.
     let deleted = diff.deleted_files().any(|path| path.ends_with(".rs"));
     places(old).is_subset(&places(new)) && !removed && !deleted
+}
+
+/// The names after `fn` in `text`.
+fn functions_named(text: &str) -> impl Iterator<Item = &str> {
+    identifiers(text)
+        .zip(identifiers(text).skip(1))
+        .filter_map(|(word, name)| (word == "fn").then_some(name))
 }
 
 /// What the names a function reads stood for before and after the change.
@@ -255,12 +275,16 @@ struct Constants<'a> {
 impl Constants<'_> {
     /// Whether every constant in `names`, and every one those are made of,
     /// is the same before and after, other than the one the finding is about.
-    fn unchanged(&self, names: BTreeSet<String>) -> bool {
+    /// A name's flag says that the condition calls it, as a `const fn` may be.
+    fn unchanged(&self, names: BTreeSet<(String, bool)>) -> bool {
         let reported = self.change.constant.map(|(name, _)| name);
-        let mut seen = BTreeSet::from([self.owner.to_string()]);
+        let mut seen = BTreeSet::new();
         let mut queue = names.into_iter().collect::<Vec<_>>();
-        while let Some(name) = queue.pop() {
-            if Some(name.as_str()) == reported || !seen.insert(name.clone()) {
+        while let Some((name, called)) = queue.pop() {
+            if Some(name.as_str()) == reported
+                || name == self.owner
+                || !seen.insert((name.clone(), called))
+            {
                 continue;
             }
             let here = self.new.declarations(&name);
@@ -280,16 +304,16 @@ impl Constants<'_> {
             if read.iter().any(|word| Some(word.as_str()) == reported) {
                 return false;
             }
-            queue.extend(read);
+            queue.extend(read.into_iter().map(|name| (name, true)));
             let constant = name
                 .trim_start_matches('_')
                 .starts_with(|c: char| c.is_ascii_uppercase())
                 && !name.contains(|c: char| c.is_ascii_lowercase());
-            if constant && here.is_empty() {
-                let Some(elsewhere) = self.elsewhere(&name) else {
+            if (constant || called) && here.is_empty() {
+                let Some(elsewhere) = self.elsewhere(&name, constant) else {
                     return false;
                 };
-                queue.extend(elsewhere);
+                queue.extend(elsewhere.into_iter().map(|name| (name, true)));
             }
         }
         true
@@ -297,9 +321,9 @@ impl Constants<'_> {
 
     /// The names that the declarations of `name` in the diff's other files
     /// read. `None` when the diff changes one of those declarations, or may.
-    fn elsewhere(&self, name: &str) -> Option<Vec<String>> {
+    fn elsewhere(&self, name: &str, constant: bool) -> Option<Vec<String>> {
         // The index holds no lines of a deleted file, which may have held it.
-        if self.diff.deleted_files().any(|path| path.ends_with(".rs")) {
+        if constant && self.diff.deleted_files().any(|path| path.ends_with(".rs")) {
             return None;
         }
         let mut read = Vec::new();
@@ -310,7 +334,12 @@ impl Constants<'_> {
             let text = std::fs::read(self.change.root.join(path)).unwrap_or_default();
             let new = rust_source_text(&text);
             let old = old_file(new.text.as_ref(), added, self.diff.removed_lines_of(path));
-            if !new.text.contains(name) && !old.contains(name) {
+            // Any other name matters only as a `const fn`.
+            let read_as = match constant {
+                true => name.to_string(),
+                false => format!("const fn {name}"),
+            };
+            if !new.text.contains(&read_as) && !old.contains(&read_as) {
                 continue;
             }
             let new = Names::of(&parse_clean_source_file(new.text.as_ref())?.tree());

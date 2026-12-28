@@ -3372,3 +3372,16 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
 }
+
+/// #21814: the row carries the old condition, so it also needs the form that
+/// PowerShell reads.
+#[cfg(not(windows))]
+#[test]
+fn a_listed_test_id_spells_its_old_condition_for_both_shells() {
+    assert_eq!(test_id_lines("ab12", None), "      Test id: ab12\n");
+    let plain = test_id_lines("ab12", Some("n > 9"));
+    assert_eq!(plain, "      Test id: ab12 --was 'n > 9'\n");
+    let quoted = test_id_lines("ab12", Some("c == 'x'"));
+    let powershell = "(PowerShell) Test id: ab12 --was 'c == ''x'''\n";
+    assert!(quoted.ends_with(powershell), "{quoted}");
+}

@@ -1317,11 +1317,7 @@ pub(crate) fn render_human_triage(
                         // One command template below serves every listed row;
                         // only the row's id repeats here, with the old
                         // condition when this row's test depends on it.
-                        let was = crate::app::stub_was_args(was.as_deref());
-                        row.push_str(&format!(
-                            "      Test id: {seam_id}{}\n",
-                            crate::terminal_text::single_line(&was)
-                        ));
+                        row.push_str(&test_id_lines(seam_id, was.as_deref()));
                         stub_template = Some(navigation.stub_seam_command("TEST_ID", None));
                     }
                     _ => {}
@@ -1998,6 +1994,19 @@ fn push_ambiguous_stub_choices(
         out.push_str(&format!("{child}{command}\n"));
         super::push_powershell_variant(out, &child, &command);
     }
+}
+
+/// The `Test id` line of a listed row, with the old condition when the row's
+/// test depends on it. The command template is shared, so its PowerShell line
+/// cannot carry a condition that PowerShell quotes another way.
+fn test_id_lines(seam_id: &str, was: Option<&str>) -> String {
+    let was = crate::terminal_text::single_line(&crate::app::stub_was_args(was));
+    let mut lines = format!("      Test id: {seam_id}{was}\n");
+    if let Some(form) = crate::output::markdown::powershell_text_variant(&format!("ripr{was}")) {
+        let form = form.strip_prefix("ripr").unwrap_or(&form);
+        lines.push_str(&format!("      (PowerShell) Test id: {seam_id}{form}\n"));
+    }
+    lines
 }
 
 fn hidden_finding_reason(finding: &Finding) -> String {

@@ -698,8 +698,8 @@ the function, token for token:
 Every other constant the function reads must be unchanged as well, through the
 constants and `const fn`s it is made of, its imports and the diff's other files.
 When one of them is declared outside the function's file, the diff must also
-delete no Rust file. A `const fn` that a function calls from another file is
-not followed.
+delete no Rust file. A `const fn` that came from a deleted file is not
+noticed.
 Otherwise the old condition is unknown: a rewrite such as swapped branches or
 a clamp turned into a guard can give the same result at the value the
 conditions alone would suggest.
@@ -710,7 +710,7 @@ does, and the printed command names the old condition with
 choice and in the JSON `stub_command`. When the boundary does separate them,
 the command stays as it was. A wholly new function keeps its boundary value; a renamed or
 moved one is not new, and none is taken for new when the diff deletes a Rust
-file.
+file or takes a function out of one.
 When the diff does not settle the old condition, the line is omitted, because
 the boundary value may pass on both versions.
 
