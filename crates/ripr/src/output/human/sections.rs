@@ -553,7 +553,7 @@ fn render_finding_digest_block(
             test.line,
             test.name
         ));
-        // #21212: an unknown the reader can settle with one test run.
+        // #21212: an unknown the reader can settle by running one test.
         if test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) {
             out.push_str(SETTLE_STEP);
         }

@@ -13,7 +13,7 @@ fn digest(miss: Option<RelatedTestMiss>) -> String {
     render_finding_digest_with_config(&finding, &RiprConfig::default(), Path::new("."), &[])
 }
 
-/// Every other miss is a finding about the test, so one run would not change
+/// Every other miss is a finding about the test, so running it would not change
 /// what the reader has to do.
 #[test]
 fn only_an_unconfirmed_observation_prints_the_settling_step() {
