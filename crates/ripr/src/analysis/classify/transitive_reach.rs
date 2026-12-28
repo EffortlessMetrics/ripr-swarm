@@ -21,6 +21,7 @@
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
 mod isolated_calls;
+mod macro_hop;
 mod reach_kind;
 
 use crate::analysis::classify::call_identity::{
@@ -160,10 +161,10 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
     /// [`OwnerDispatch`] by owner name.
-    dispatch: Mutex<HashMap<String, DispatchSlot>>,
+    dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
 }
 
-type DispatchSlot = Arc<OnceLock<Arc<OwnerDispatch>>>;
+type DispatchSlot<'a> = Arc<OnceLock<Arc<OwnerDispatch<'a>>>>;
 
 /// One owner name's memoized reverse walk: filled once, shared by every seam
 /// of that owner.
@@ -265,6 +266,9 @@ struct ReachGraph<'a> {
     /// would find them. Built in one pass over every source, instead of one
     /// pass per owner and invoked macro name.
     macro_definitions: HashMap<&'a str, Vec<Option<&'a str>>>,
+    /// Built when an owner a macro body may reach is first asked about; see
+    /// [`Self::macro_hops`].
+    macro_index: OnceLock<macro_hop::MacroIndex<'a>>,
     /// Invocations of same-file `macro_rules!` generators whose body emits a
     /// `#[test]`. The generated tests are not in `all_tests`, so without
     /// these a test written through a generator has no witness.
@@ -381,6 +385,11 @@ fn called_with_method_syntax(text: &str, name: &str) -> bool {
 
 /// The admission rule of a consumer without one: every witness counts.
 fn admit_any(_test_file: &Path, _entry_symbol: &str) -> bool {
+    true
+}
+
+/// The test-name rule of a consumer without one.
+fn any_name(_test_name: &str) -> bool {
     true
 }
 
@@ -606,6 +615,7 @@ impl<'a> ReachGraph<'a> {
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
+            macro_index: OnceLock::new(),
             generated_tests,
             derive_entries,
             file_derives: Mutex::default(),
@@ -1563,7 +1573,7 @@ impl OwnerCallers<'_> {
 
 /// What an owner's name walk says about paths that leave no call fact, the
 /// same for every probe of one owner.
-struct OwnerDispatch {
+struct OwnerDispatch<'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
@@ -1581,9 +1591,14 @@ struct OwnerDispatch {
     trait_dispatch_reachable: bool,
     /// The name walk is blind to the path: some `macro_rules!` body names
     /// the owner (a production function may reach it through a macro hop),
-    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
-    /// (#9167 review).
+    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it (#9167 review).
     path_untraced: bool,
+    /// The part of `path_untraced` no test can be told apart by: a chain past
+    /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
+    past_depth_bound: OnceLock<bool>,
+    /// The macro hops to the owner, built when `path_untraced` first leaves a
+    /// test's reach open (#21005).
+    macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
 }
 
 /// The reverse name walk from one owner, for asking whether a test may run
@@ -1593,7 +1608,7 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     graph: &'g ReachGraph<'a>,
     owner_name: String,
     reaching: Arc<HashSet<&'a str>>,
-    dispatch: Arc<OwnerDispatch>,
+    dispatch: Arc<OwnerDispatch<'a>>,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
@@ -2042,7 +2057,7 @@ impl OwnerReach<'_, '_> {
                         &Default::default(),
                     )
                 })
-                && (path != name || !super::reveal::test_body_shadows_owner(test, name))
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
         }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
             || !assertion_admitted())
     }
@@ -2158,10 +2173,22 @@ impl OwnerReach<'_, '_> {
     /// not name an inherent crate function. A call to another test function
     /// (also absent from the production index) keeps the allowance. Only constructors, indexed
     /// functions with no name path to the owner, and unindexed calls when no
-    /// trait method leads to the owner rule it out. Macro bodies are the
-    /// caller's concern.
+    /// trait method leads to the owner rule it out. A workspace macro body
+    /// that names the owner, or a name on the way to it, opens only the tests
+    /// with that macro on their own way to it (#21005). Macros outside the
+    /// workspace are the caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.dispatch.path_untraced {
+        if self.dispatch.path_untraced
+            && (*self.dispatch.past_depth_bound.get_or_init(|| {
+                self.graph
+                    .walk_past_bound(&self.owner_name, |_| Some(()))
+                    .is_some()
+            }) || self
+                .dispatch
+                .macro_hops
+                .get_or_init(|| self.graph.macro_hops(&self.owner_name))
+                .may_run_owner(test))
+        {
             return true;
         }
         if self.dispatch.implicit_dispatch && self.fmt_dispatch_may_run(test) {
@@ -2179,7 +2206,9 @@ impl OwnerReach<'_, '_> {
             );
             reach_kind::reach_kind_counts_for_may_reach(
                 kind,
-                self.dispatch.trait_dispatch_reachable,
+                // A macro body may declare the function or trait method an
+                // unindexed name calls, so the name stays open beside one.
+                self.dispatch.trait_dispatch_reachable || self.dispatch.path_untraced,
                 self.graph.is_test_name(name),
             )
         })
@@ -2567,7 +2596,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 if reaching.is_empty() {
                     return None;
                 }
-                self.witness_through(owner_name, &reaching, &admit_any)
+                self.witness_through(owner_name, &reaching, &admit_any, &any_name)
             })
     }
 
@@ -2600,7 +2629,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, &admit_any)
+        self.witness_through(owner_name, &reaching, &admit_any, &any_name)
     }
 
     /// Production functions that call `callee`, using path-aware resolution
@@ -2681,7 +2710,7 @@ impl<'a> TransitiveReachIndex<'a> {
         self.witnesses
             .get_or_compute(&self.witnesses.deep, owner_name, || {
                 self.graph().walk_past_bound(owner_name, |deeper| {
-                    self.witness_through(owner_name, deeper, &admit_any)
+                    self.witness_through(owner_name, deeper, &admit_any, &any_name)
                 })
             })
     }
@@ -2704,7 +2733,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, admit)
+        self.witness_through(owner_name, &reaching, admit, &any_name)
     }
 
     /// [`Self::deep_transitive_witness`] limited to witnesses `admit` accepts;
@@ -2718,7 +2747,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         self.graph().walk_past_bound(owner_name, |deeper| {
-            self.witness_through(owner_name, deeper, admit)
+            self.witness_through(owner_name, deeper, admit, &any_name)
         })
     }
 
@@ -2845,12 +2874,49 @@ impl<'a> TransitiveReachIndex<'a> {
         })
     }
 
+    /// [`Self::transitive_witness`] limited to tests whose name
+    /// `names_test` accepts. The rule is on the test alone, so a refused test
+    /// that ranks first cannot hide an accepted one (#11481). Not memoized:
+    /// callers ask only when the memoized witness is a refused test.
+    pub(in crate::analysis) fn transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        let reaching = self.names_reaching(owner_name);
+        if reaching.is_empty() {
+            return None;
+        }
+        self.witness_through(owner_name, &reaching, &admit_any, names_test)
+    }
+
+    /// [`Self::deep_transitive_witness`] with the rule of
+    /// [`Self::transitive_witness_named`]; a level whose tests are all refused
+    /// does not end the walk.
+    pub(in crate::analysis) fn deep_transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        self.graph().walk_past_bound(owner_name, |deeper| {
+            self.witness_through(owner_name, deeper, &admit_any, names_test)
+        })
+    }
+
     /// The best witnessing test among those calling a name in `reaching`.
+    /// A test `names_test` refuses is counted but never named.
     fn witness_through(
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
         admit: &dyn Fn(&Path, &str) -> bool,
+        names_test: &dyn Fn(&str) -> bool,
     ) -> Option<TransitiveWitness> {
         let graph = self.graph();
 
@@ -2982,6 +3048,9 @@ impl<'a> TransitiveReachIndex<'a> {
                 continue;
             };
             witness_count += 1;
+            if !names_test(&test.name) {
+                continue;
+            }
             if best.as_ref().is_none_or(|current| witness < *current) {
                 best = Some(witness);
             }
@@ -3177,7 +3246,11 @@ impl<'a> TransitiveReachIndex<'a> {
     /// immutable index and graph, and for an owner a `fmt` impl reaches it
     /// reads every indexed source, so the probes of one changed function
     /// share it.
-    fn owner_dispatch(&self, owner_name: &str, reaching: &HashSet<&'a str>) -> Arc<OwnerDispatch> {
+    fn owner_dispatch(
+        &self,
+        owner_name: &str,
+        reaching: &HashSet<&'a str>,
+    ) -> Arc<OwnerDispatch<'a>> {
         let slot = Arc::clone(
             self.dispatch
                 .lock()
@@ -3192,7 +3265,7 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
-    ) -> OwnerDispatch {
+    ) -> OwnerDispatch<'a> {
         let graph = self.graph();
         // A trait method the language calls without naming it (`format!`
         // calls `fmt`, `==` calls `eq`, `+` calls `add`, `for` calls `next`)
@@ -3252,6 +3325,8 @@ impl<'a> TransitiveReachIndex<'a> {
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
+            past_depth_bound: OnceLock::new(),
+            macro_hops: OnceLock::new(),
         }
     }
 
@@ -3345,6 +3420,36 @@ impl<'a> TransitiveReachIndex<'a> {
         ))
     }
 
+    /// The first edge the helper-chain resolver could not follow from the
+    /// owner toward `entry_name` (#18010): the callers of the lowest function
+    /// it resolved, with the resolver's own reason. `None` when the owner is
+    /// not indexed, the chain does reach the entry (a later gate declined, so
+    /// no edge failed here), or no stop is recorded. Display only; the
+    /// lexical candidate walk is unchanged.
+    pub(in crate::analysis) fn first_failing_edge(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        entry_name: &str,
+    ) -> Option<String> {
+        let owner = self
+            .index
+            .functions()
+            .iter()
+            .find(|function| &function.id == owner_id)?;
+        let chain = super::resolve_chain_for(owner, self.index, true, &[]);
+        if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
+            return None;
+        }
+        let lowest = chain
+            .hops
+            .last()
+            .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
+        let stop = chain.stop_above?;
+        Some(format!(
+            "helper chain from the owner stops at `{lowest}`: {stop}"
+        ))
+    }
+
     /// Every production function, for checks that scan impl owners.
     pub(in crate::analysis) fn production_functions(
         &self,
@@ -3415,6 +3520,16 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
     ) -> Option<MacroReachWitness> {
+        self.macro_reach_witness_named(owner_name, &any_name)
+    }
+
+    /// [`Self::macro_reach_witness`] limited to tests whose name `names_test`
+    /// accepts, as [`Self::transitive_witness_named`] is.
+    pub(in crate::analysis) fn macro_reach_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<MacroReachWitness> {
         if owner_name.is_empty() {
             return None;
         }
@@ -3423,7 +3538,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         let mut sweep = ReachSweep::new(graph, owner_name);
-        macro_reach_witness_with(graph, &mut sweep, owner_name)
+        macro_reach_witness_with(graph, &mut sweep, owner_name, names_test)
     }
 
     /// Like [`Self::macro_reach_witness`], scoped to `owner` when rivals
@@ -3446,6 +3561,7 @@ fn macro_reach_witness_with(
     graph: &ReachGraph<'_>,
     sweep: &mut ReachSweep<'_, '_>,
     owner_name: &str,
+    names_test: &dyn Fn(&str) -> bool,
 ) -> Option<MacroReachWitness> {
     // Existence follows the reverse-walk candidate set, not every test.
     // Witnesses sort by test first, and each test yields at most one, so
@@ -3462,6 +3578,7 @@ fn macro_reach_witness_with(
             graph
                 .all_tests
                 .get(index)
+                .filter(|test| names_test(&test.name))
                 .map(|test| (test_key(test), index))
         })
         .min()
@@ -3523,7 +3640,9 @@ fn macro_reach_witness_with(
         // Only when no indexed test has a macro edge: a generated test is
         // a weaker witness than a test whose body ripr can read.
         for site in &graph.generated_tests {
-            if graph.macro_definition_mentions_owner(&site.macro_name, owner_name) {
+            if names_test(&site.test_name)
+                && graph.macro_definition_mentions_owner(&site.macro_name, owner_name)
+            {
                 witnesses.push(MacroWitnessCandidate {
                     test_file: site.file.to_path_buf(),
                     test_line: site.invocation_line,
@@ -3675,6 +3794,7 @@ pub(in crate::analysis) fn transitive_reach_witness_pointer(witness: &Transitive
 pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
     witness: &TransitiveWitness,
     owner_name: &str,
+    failing_edge: Option<&str>,
 ) -> [String; 4] {
     let location = format!(
         "{}:{}",
@@ -3699,10 +3819,11 @@ pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
             ),
         },
         format!(
-            "{}entry `{}` -> owner `{}` through a transitive Rust helper path",
+            "{}entry `{}` -> owner `{}` through a transitive Rust helper path{}",
             crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
             witness.entry_symbol,
-            owner_name
+            owner_name,
+            failing_edge.map_or_else(String::new, |edge| format!("; {edge}"))
         ),
         format!(
             "{}analysis/rust-public-api-transitive-reach",

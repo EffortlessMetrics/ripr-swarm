@@ -203,7 +203,7 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
 }
 
 /// The digest's one missing-evidence line as `(label, value)`.
-fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
+pub(super) fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list
     // would also show, so a one-line pointer never names an entry that
     // `--format human-full` dropped as a restatement of its Evidence block.
@@ -405,7 +405,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     out.push_str(&format!(
         "  File: {}:{}\n",
         crate::output::path::human_location_text(root, &finding.probe.location.file),
-        finding.probe.location.line
+        super::triage::finding_line_text(finding)
     ));
     if should_render_language_metadata(finding) {
         if let Some(language) = finding.language {

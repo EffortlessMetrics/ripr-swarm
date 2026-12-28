@@ -18,7 +18,7 @@ use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
-use observed_value::{ObservedOwnerValue, observed_owner_value};
+use observed_value::{ObservedOwnerValue, observed_owner_value, value_preserving_core};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, cell_state, state_establishes_capability,
 };
@@ -227,11 +227,56 @@ impl TypeScriptBoundaryParametersFact {
     }
 }
 
+/// The analysis-side fact that a keyword took the place of a literal that a
+/// read-only owner parameter is strictly compared with
+/// (`typescript_boundary_keyword: parameter=<p>;index=<i>;operand=null;replaced="a"`,
+/// #21888), as `(index, [operand, replaced])`.
+fn typescript_boundary_keyword_fact(finding: &Finding) -> Option<(usize, [&str; 2])> {
+    let line = single_evidence_line(finding, "typescript_boundary_keyword: ")?;
+    // The replaced text comes last because it may hold a `;`.
+    let mut fields = line.split_once(": ")?.1.splitn(4, ';');
+    fields.next()?.strip_prefix("parameter=")?;
+    let index = fields.next()?.strip_prefix("index=")?.parse().ok()?;
+    let keyword = fields.next()?.strip_prefix("operand=")?;
+    let replaced = fields.next()?.strip_prefix("replaced=")?;
+    Some((index, [keyword, replaced]))
+}
+
 fn typescript_boundary_parameters_fact(
     finding: &Finding,
 ) -> Option<TypeScriptBoundaryParametersFact> {
     single_evidence_line(finding, TYPESCRIPT_BOUNDARY_PARAMETERS_PREFIX)
         .and_then(TypeScriptBoundaryParametersFact::parse)
+}
+
+/// #20482: the owner computes the compared value itself, so a call argument
+/// that equals the boundary literal is not shown to hit it. A shape that would
+/// be ready becomes an unbound operand; a shape already refused keeps its own
+/// reason.
+fn refuse_boundary_on_local(
+    finding: &Finding,
+    shape: TargetAssertionShape,
+    observed: &str,
+    missing_discriminator: Option<&str>,
+    callable: Option<&str>,
+) -> TargetAssertionShape {
+    let Some(local) = evidence_value(finding, "typescript_boundary_local: ") else {
+        return shape;
+    };
+    let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
+        return shape;
+    };
+    if shape.packet_ineligibility_reason().is_some() {
+        return shape;
+    }
+    TargetAssertionShape::UnboundOperand {
+        shape: format!(
+            "expect({callable}(/* boundary input for {discriminator} */)).toBe(expected)"
+        ),
+        observed_call: observed.to_string(),
+        discriminator: discriminator.to_string(),
+        operand: local.to_string(),
+    }
 }
 
 /// The only evidence line with `prefix`; none or several is `None`.
@@ -1282,6 +1327,50 @@ fn is_parameter_shaped_operand(operand: &str) -> bool {
         && !VALUE_KEYWORDS.contains(&operand)
 }
 
+/// Whether the argument that the changed comparison reads is a literal that is
+/// strictly equal to none of `values`. A call that leaves the argument out,
+/// passes `undefined` (a default may replace it), spreads, or passes any other
+/// spelling (`NaN`, `1.0`, a template, an escape) is not decided.
+fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> bool {
+    if call
+        .args
+        .iter()
+        .take(index + 1)
+        .any(|argument| argument.trim_start().starts_with("..."))
+    {
+        return false;
+    }
+    // A comma in a regular expression (`/a,b/`), in type arguments
+    // (`x as Map<a, b>`) or in a nested template splits one argument in two,
+    // so behind such text the position is unknown.
+    if call.args.iter().take(index).any(|argument| {
+        argument.contains(['/', '<', '`']) && parse_static_literal(argument.trim()).is_none()
+    }) {
+        return false;
+    }
+    let Some(argument) = call.args.get(index).map(|argument| argument.trim()) else {
+        return false;
+    };
+    if let Some(argument) = parse_static_literal(argument) {
+        return values
+            .iter()
+            .all(|value| parse_static_literal(value).as_ref() != Some(&argument));
+    }
+    match argument {
+        "null" | "true" | "false" => !values.contains(&argument),
+        "{}" | "[]" => true,
+        // A fraction. `f64` also parses the names `nan` and `inf`.
+        _ => {
+            argument
+                .trim_start_matches('-')
+                .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                && argument
+                    .parse::<f64>()
+                    .is_ok_and(|value| value.is_finite() && value.fract() != 0.0)
+        }
+    }
+}
+
 fn apply_static_comparison(op: StaticComparisonOp, lhs: i64, rhs: i64) -> bool {
     match op {
         StaticComparisonOp::Equal => lhs == rhs,
@@ -1780,6 +1869,46 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
+    let target_shape = refuse_boundary_on_local(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+    );
+    // #21888: a complete packet would ask for `ser("a")` where the missing check
+    // is `value == null`, a call that both versions answer alike.
+    let target_shape = match (
+        target_shape,
+        typescript_boundary_keyword_fact(finding),
+        missing_discriminator.as_deref(),
+    ) {
+        (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
+            // The shape repeats the owner call inside `!ser("c")`,
+            // `ser("c") === false` or `ser("c") as T`, so judge that call.
+            let call = match observed_owner_value(observed, callable) {
+                ObservedOwnerValue::Text(text) => {
+                    value_preserving_core(&text).and_then(parse_static_call_expression)
+                }
+                ObservedOwnerValue::NotWholeOwnerCall => None,
+            };
+            match call.filter(|call| {
+                call_callee_is_owner(&call.callee, callable)
+                    && argument_equals_none(call, index, values)
+            }) {
+                Some(call) => TargetAssertionShape::Unreachable {
+                    shape: format!(
+                        "expect({}(/* boundary input for {discriminator} */)).toBe(expected)",
+                        call.callee
+                    ),
+                    observed_call: observed.to_string(),
+                    discriminator: discriminator.to_string(),
+                },
+                None => TargetAssertionShape::Observed { shape },
+            }
+        }
+        (shape, _, _) => shape,
+    };
     if unresolved_owner
         && !matches!(
             target_shape,
@@ -1821,13 +1950,40 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .oracle
         .as_deref()
         .is_some_and(assertion_style::is_rejection_assertion);
-    let assertion_shape = assertion_shape.map(|shape| {
-        if rejection {
-            assertion_style::respell_rejection(&shape, style)
-        } else {
-            assertion_style::respell(&shape, style)
-        }
+    // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
+    let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
+    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
+    let has_shape = assertion_shape.is_some();
+    let assertion_shape = assertion_shape.and_then(|shape| match call_result {
+        None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
+        None => Some(assertion_style::respell(&shape, style)),
+        Some("promise") => assertion_style::respell_awaited(
+            &shape,
+            style,
+            related_test.oracle.as_deref(),
+            |value| {
+                if parse_static_call_expression(value)
+                    .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
+                {
+                    return Some(true);
+                }
+                match observed_result {
+                    Some("pending") if is_plain_identifier(value) => Some(true),
+                    Some("settled") => Some(false),
+                    _ => None,
+                }
+            },
+        ),
+        // An async iterator is not settled by `await`.
+        Some(_) => None,
     });
+    let unawaitable = has_shape && assertion_shape.is_none();
+    // A value comparison cannot hold where the call rejects, and which of the
+    // two the boundary does is not decided.
+    let boundary_may_reject = call_result == Some("promise")
+        && evidence_value(finding, "typescript_repair_boundary_result: ") == Some("may_reject")
+        && assertion_style::is_value_comparison(target_shape.shape());
+    let assertion_shape = assertion_shape.filter(|_| !boundary_may_reject);
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -1835,6 +1991,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     ];
     if let Some(boundary_stop) = target_shape.boundary_stop_condition() {
         stop_conditions.push(boundary_stop);
+    }
+    if call_result == Some("promise")
+        && let Some(owner) = callable
+        && assertion_shape
+            .as_deref()
+            .is_some_and(|shape| shape.contains("await "))
+    {
+        stop_conditions.push(format!(
+            "`{owner}` is `async`, so the assertion awaits its promise. Stop if the test \
+             callback that would hold it cannot be `async`, or if the call rejects: then assert \
+             the rejection instead."
+        ));
     }
     if bare_variant.is_some() {
         stop_conditions.push(
@@ -1890,7 +2058,23 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape.packet_ineligibility_reason()
+        target_shape.packet_ineligibility_reason().or_else(|| {
+            let owner = callable.unwrap_or("the changed function");
+            if boundary_may_reject {
+                return Some(format!(
+                    "`{owner}` may reject at this boundary. If it does, assert the rejection; \
+                     ripr does not credit that check yet, so this finding can stay"
+                ));
+            }
+            unawaitable.then(|| {
+                format!(
+                    "write an assertion that waits for the result of `{}` before this repair can \
+                     be handed to an agent: its call is asynchronous, and ripr has no awaited \
+                     spelling for the related assertion's form",
+                    owner
+                )
+            })
+        })
     };
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the
