@@ -811,6 +811,10 @@ fn classify_with_owner(
     // #21971: refused beside a possible twin instead of joining the condition
     // above, which would also withdraw a witness another reader completes.
     context.added_field_read_tail = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+        // Establishing the pin reads the whole workspace: once, not per assertion.
+        let pin = std::cell::LazyCell::new(|| {
+            super::classify::OwnerReturnPin::establish(probe, owner, index)
+        });
         super::classify::added_field_read_tail(
             probe,
             owner,
@@ -819,7 +823,7 @@ fn classify_with_owner(
             index,
             &context.related_test_summaries(),
             |test, assertion| {
-                super::classify::OwnerReturnPin::establish(probe, owner, index).is_some_and(|pin| {
+                pin.as_ref().is_some_and(|pin| {
                     pin.admits(
                         test,
                         assertion,
