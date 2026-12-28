@@ -1,4 +1,4 @@
-#[cfg(any(feature = "lang-perl", feature = "lang-python"))]
+#[cfg(any(feature = "lang-perl", feature = "lang-python", feature = "lang-go"))]
 use super::language::LanguageAdapter;
 #[cfg(feature = "lang-perl")]
 use super::language::PerlAdapter;
@@ -47,7 +47,11 @@ use std::path::PathBuf;
 fn is_preview_language(language: LanguageId) -> bool {
     matches!(
         language,
-        LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl
+        LanguageId::TypeScript
+            | LanguageId::JavaScript
+            | LanguageId::Python
+            | LanguageId::Perl
+            | LanguageId::Go
     )
 }
 
@@ -1812,6 +1816,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renamed_paths = parsed_diff.renamed_paths;
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -2123,6 +2128,20 @@ fn run_pipeline_for_diff_text_with_language_config(
             LanguageId::Perl => contain_adapter_panic(options, *language, || {
                 analyze_perl_diff(options, oracle_policy, preview_changed_files)
             }),
+            LanguageId::Go => contain_adapter_panic(options, *language, || {
+                let deleted: Vec<PathBuf> = deleted_paths
+                    .iter()
+                    .filter(|path| diff_scope.admits(path))
+                    .cloned()
+                    .collect();
+                analyze_go_diff(
+                    options,
+                    preview_changed_files,
+                    &deleted,
+                    &renamed_paths,
+                    &binary_paths,
+                )
+            }),
             LanguageId::Rust => {
                 continue;
             }
@@ -2159,9 +2178,12 @@ fn run_pipeline_for_diff_text_with_language_config(
                     LanguageId::JavaScript => LanguageId::TypeScript,
                     other => *other,
                 };
-                let diff_touches_language = preview_changed_files
-                    .iter()
-                    .any(|file| route(&file.path) == Some(adapter_language));
+                // The Go adapter reads nothing but what the diff names, which
+                // may be a deleted file or a `go.mod`.
+                let diff_touches_language = matches!(language, LanguageId::Go)
+                    || preview_changed_files
+                        .iter()
+                        .any(|file| route(&file.path) == Some(adapter_language));
                 let keeps_limitations =
                     reads_only_supplied_evidence || diff_touches_language || produced_findings;
                 // Unreadable (for example non-UTF-8) unchanged sources are
@@ -2193,9 +2215,12 @@ fn run_pipeline_for_diff_text_with_language_config(
                 // A changed file that cannot be read already reports its own
                 // path-bearing `language_scope_unsupported`; do not stack a
                 // pathless duplicate in front of it.
-                let already_disclosed = result.limitations.iter().any(|limitation| {
-                    limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported
-                });
+                // The Go adapter names every file it leaves out, with its own
+                // reason.
+                let already_disclosed = matches!(language, LanguageId::Go)
+                    || result.limitations.iter().any(|limitation| {
+                        limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported
+                    });
                 if unread_sources && keeps_limitations && !already_disclosed {
                     limitations.push(unread_sources_limitation(*language, result.skipped_files)?);
                 }
@@ -3178,6 +3203,9 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
             LanguageId::Perl => contain_adapter_panic(options, *language, || {
                 analyze_perl_repo(options, oracle_policy)
             }),
+            LanguageId::Go => contain_adapter_panic(options, *language, || {
+                analyze_go_repo(options, oracle_policy)
+            }),
             LanguageId::Rust => {
                 continue;
             }
@@ -3441,13 +3469,14 @@ const PREVIEW_LANGUAGE_ORDER: &[LanguageId] = &[
     LanguageId::JavaScript,
     LanguageId::Python,
     LanguageId::Perl,
+    LanguageId::Go,
 ];
 
 /// Build preview-language advisories by routing a stream of paths, regardless
 /// of whether the adapter is enabled.
 ///
 /// Each path is routed via `analysis::language::route`. Files that route to a
-/// compiled preview language (TypeScript/JavaScript, Python, or Perl) are
+/// compiled preview language (TypeScript/JavaScript, Python, Perl, or Go) are
 /// grouped by language. For each preview language with at least one file, one
 /// advisory is emitted. Perl is disclosed even when its optional adapter is
 /// not compiled in, because routing Perl files is required for the honesty
@@ -3593,7 +3622,7 @@ fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> 
             crate::config::is_detectable_generated_typescript_path(path)
         }
         LanguageId::Python => crate::config::is_detectable_generated_python_path(path),
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Go => false,
     }
 }
 
@@ -3601,9 +3630,11 @@ fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> 
 fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> bool {
     match language {
         LanguageId::Python => crate::config::is_detectable_generated_python_path(path),
-        LanguageId::Rust | LanguageId::Perl | LanguageId::TypeScript | LanguageId::JavaScript => {
-            false
-        }
+        LanguageId::Rust
+        | LanguageId::Perl
+        | LanguageId::Go
+        | LanguageId::TypeScript
+        | LanguageId::JavaScript => false,
     }
 }
 
@@ -3623,7 +3654,7 @@ fn preview_skip_configured_pattern(
                 path,
             )
         }
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Go => false,
     }
 }
 
@@ -3859,7 +3890,7 @@ fn is_excluded_from_preview_analysis(
                         path,
                     ))
         }
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Go => false,
     }
 }
 
@@ -3933,7 +3964,7 @@ pub(crate) fn is_excluded_from_diff_and_workspace_index(
         LanguageId::TypeScript | LanguageId::JavaScript => {
             is_excluded_from_typescript_workspace_index(path, language_config)
         }
-        LanguageId::Python | LanguageId::Rust | LanguageId::Perl => {
+        LanguageId::Python | LanguageId::Rust | LanguageId::Perl | LanguageId::Go => {
             is_excluded_from_preview_analysis(language, path, language_config)
         }
     }
@@ -4058,6 +4089,11 @@ fn adapter_run_status_for_err(reason: &str) -> LanguageRunStatus {
     if reason.starts_with(super::language::PERL_PRODUCER_FAILURE_REASON_PREFIX) {
         return LanguageRunStatus::Failed;
     }
+    // The Go toolchain ran and did not finish, which is not a missing one.
+    #[cfg(feature = "lang-go")]
+    if reason.starts_with(super::language::GO_FACTS_FAILURE_REASON_PREFIX) {
+        return LanguageRunStatus::Failed;
+    }
     // #11132: a contained adapter panic is a failed run, not an absent one.
     if reason.starts_with(ADAPTER_PANIC_REASON_PREFIX) {
         return LanguageRunStatus::Failed;
@@ -4103,10 +4139,55 @@ fn analyze_perl_repo(
     unavailable_language(LanguageId::Perl)
 }
 
+#[cfg(feature = "lang-go")]
+fn analyze_go_diff(
+    options: &AnalysisOptions,
+    changed_files: &[diff::ChangedFile],
+    deleted_paths: &[PathBuf],
+    renamed_paths: &[(PathBuf, PathBuf)],
+    binary_paths: &[PathBuf],
+) -> Result<LanguageDiffResult, String> {
+    super::language::GoAdapter.analyze(
+        options,
+        changed_files,
+        deleted_paths,
+        renamed_paths,
+        binary_paths,
+    )
+}
+
+#[cfg(not(feature = "lang-go"))]
+fn analyze_go_diff(
+    _options: &AnalysisOptions,
+    _changed_files: &[diff::ChangedFile],
+    _deleted_paths: &[PathBuf],
+    _renamed_paths: &[(PathBuf, PathBuf)],
+    _binary_paths: &[PathBuf],
+) -> Result<LanguageDiffResult, String> {
+    unavailable_language(LanguageId::Go)
+}
+
+#[cfg(feature = "lang-go")]
+fn analyze_go_repo(
+    options: &AnalysisOptions,
+    oracle_policy: &OraclePolicy,
+) -> Result<LanguageRepoResult, String> {
+    super::language::GoAdapter.analyze_repo(options, oracle_policy)
+}
+
+#[cfg(not(feature = "lang-go"))]
+fn analyze_go_repo(
+    _options: &AnalysisOptions,
+    _oracle_policy: &OraclePolicy,
+) -> Result<LanguageRepoResult, String> {
+    unavailable_language(LanguageId::Go)
+}
+
 #[cfg(any(
     not(feature = "lang-typescript"),
     not(feature = "lang-python"),
-    not(feature = "lang-perl")
+    not(feature = "lang-perl"),
+    not(feature = "lang-go")
 ))]
 fn unavailable_language<T>(language: LanguageId) -> Result<T, String> {
     Err(format!(

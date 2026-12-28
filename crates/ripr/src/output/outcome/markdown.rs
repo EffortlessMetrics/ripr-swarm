@@ -1,7 +1,7 @@
 use super::{
     SEAM_GRIP_CLASS_ORDER, TargetedTestOutcomeMovement, TargetedTestOutcomeReport,
     TargetedTestOutcomeSeam, outcome_owner_opt_outs_line, review,
-    targeted_test_outcome_gap_summary,
+    targeted_test_outcome_gap_summary, unlisted,
 };
 use crate::output::markdown::{code_span, inline_prose};
 use std::collections::BTreeMap;
@@ -30,6 +30,10 @@ pub(crate) fn render_targeted_test_outcome_md(report: &TargetedTestOutcomeReport
         out.push('\n');
         out.push_str(&line);
         out.push('\n');
+    }
+
+    for line in unlisted::lines(report) {
+        out.push_str(&format!("\n{}\n", inline_prose(&line)));
     }
 
     push_targeted_outcome_gap_summary_md(&mut out, report);

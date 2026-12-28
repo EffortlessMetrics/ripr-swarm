@@ -1,7 +1,7 @@
 use crate::domain::{Finding, MISSING_DISCRIMINATOR_VALUE_PREFIX};
 use crate::output::path::display_path;
 use crate::output::preview_actionability::{
-    is_preview_actionability_evidence_line, is_preview_actionability_missing_summary,
+    is_preview_actionability_evidence_line, is_preview_actionability_missing_summary, unlisted_gap,
 };
 
 /// #4320: the human evidence window shows at most this many related tests per
@@ -716,7 +716,9 @@ fn evidence_path<T>(
             finding
                 .evidence
                 .iter()
-                .filter(|line| !is_preview_actionability_evidence_line(line))
+                .filter(|line| {
+                    !is_preview_actionability_evidence_line(line) && unlisted_gap(line).is_none()
+                })
                 .map(|line| project(line.clone(), EvidenceSource::Literal(line))),
         );
     } else if let Some(line) = finding

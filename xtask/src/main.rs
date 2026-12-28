@@ -23407,6 +23407,11 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if path.starts_with("crates/ripr/src/analysis/language/go/facts/") && path.ends_with(".go") {
+        return Some(
+            "Go names, types and packages come from the Go standard library's own parser and type checker, which only Go code can call; ripr embeds this standard-library-only helper and builds it with the user's toolchain under the lang-go feature (ADR 0030).",
+        );
+    }
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",

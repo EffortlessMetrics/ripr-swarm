@@ -35,7 +35,7 @@ use crate::output::gap_decision_ledger::{
 };
 use crate::output::next_step::reconcile_next_step;
 use crate::output::preview_actionability::{
-    preview_actionability_for, preview_actionability_json_value,
+    preview_actionability_for, preview_actionability_json_value, public_evidence,
 };
 use crate::output::related_test_window::{
     MAX_RELATED_TESTS_WITH_EVIDENCE, bounded_evidence, headline_first_related_tests,
@@ -380,7 +380,7 @@ pub(super) fn add_canonical_group_data(
             // a finding with a hundred related tests would push the others out.
             let retained = headline_first_related_tests(finding);
             let (evidence, evidence_omitted) = bounded_evidence(
-                &finding.evidence,
+                &public_evidence(finding),
                 &finding.related_tests,
                 &retained[..retained.len().min(MAX_RELATED_TESTS_WITH_EVIDENCE)],
             );

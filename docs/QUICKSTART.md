@@ -985,6 +985,9 @@ that the change is safe.
 Perl needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter,
 so it is not usable from a released build/exporter combination.
 
+Go needs a build with the `lang-go` feature and an installed Go toolchain; see
+[`[languages]` for Go](CONFIGURATION.md#go).
+
 The CLI does not write the test for you (`ripr agent stub` prints, or with
 `--write` inserts, a Rust test skeleton whose expected values you fill in), apply
 production code edits, run mutants, or turn an empty

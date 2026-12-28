@@ -1711,13 +1711,22 @@ merge-safety, and its runner contract is in
 [PRODUCT_GATE_PLAN.md](ci/PRODUCT_GATE_PLAN.md) (#3825). The legacy workflow's
 `Perl and release proof` job runs on manual dispatch or a validated frozen-subject
 call selecting `run_release_proof`. It has no PR or main-push subscription and
-keeps the non-default `lang-perl` feature proof:
+keeps the proof of the non-default `lang-perl` and `lang-go` features:
 
 ```bash
 cargo check -p ripr --features lang-perl
 cargo test -p ripr --features lang-perl --lib analysis::language::perl
+cargo check -p ripr --features lang-go
+RIPR_REQUIRE_GO=1 RIPR_LIB_TEST_AREAS=analysis::language::go,output,analysis::pipeline \
+  cargo test -p ripr --features lang-go --lib -- analysis::language::go \
+  output::go_findings_tests analysis::pipeline::tests::go_ analysis::pipeline::tests::a_go_
+cargo test -p ripr-contract --features lang-go --lib analysis::router
 cargo test -p xtask --features perl-identity reports::sarif::identity_tests
 ```
+
+The Go tests need a Go toolchain and skip with a message when there is none;
+`RIPR_REQUIRE_GO=1` makes them fail instead. The job uses the Go already on the
+`ubuntu-latest` image. The required queue lane does not run them.
 
 That job and the `msrv` job add the test shards' 8 GiB swap file before they
 build. Both compile the `ripr` lib-test unit, and both have lost the 16 GiB

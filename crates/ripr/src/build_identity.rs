@@ -61,18 +61,24 @@ pub(crate) fn cache_identity() -> &'static str {
                 cfg!(feature = "lang-typescript"),
                 cfg!(feature = "lang-python"),
                 cfg!(feature = "lang-perl"),
+                cfg!(feature = "lang-go"),
             ],
         )
     })
 }
 
-fn with_analysis_features(identity: String, [rust, typescript, python, perl]: [bool; 4]) -> String {
+fn with_analysis_features(
+    identity: String,
+    [rust, typescript, python, perl, go]: [bool; 5],
+) -> String {
     format!(
-        "{identity}+languages:rust={},typescript={},python={},perl={}",
+        "{identity}+languages:rust={},typescript={},python={},perl={}{}",
         u8::from(rust),
         u8::from(typescript),
         u8::from(python),
         u8::from(perl),
+        // Named only when compiled in, so other builds keep their identity.
+        if go { ",go=1" } else { "" },
     )
 }
 

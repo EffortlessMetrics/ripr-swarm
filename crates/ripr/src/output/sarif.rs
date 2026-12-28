@@ -11,8 +11,8 @@ use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome, AnalysisOutco
 use crate::app::CheckOutput;
 use crate::config::{ConfigSeverity, RiprConfig};
 use crate::domain::{
-    ExposureClass, Finding, LanguageId, LanguageStatus, MissingDiscriminatorFact, RelatedTest,
-    StageEvidence, StageState,
+    ExposureClass, Finding, LanguageId, LanguageStatus, MissingDiscriminatorFact, OracleStrength,
+    RelatedTest, StageEvidence, StageState,
 };
 use crate::output::next_step::reconcile_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
@@ -339,7 +339,7 @@ pub(crate) fn render_findings_sarif_anchored(
     anchor: &CheckoutAnchor,
 ) -> String {
     let today = current_iso_date();
-    let rules = finding_rules();
+    let rules = finding_rules(&output.findings);
     // #5091: count what the candidate-actionable filter drops so an
     // all-omitted complete run is not indistinguishable from a clean run.
     // This is the SARIF sibling of the GitHub annotation denominator (#4393).
@@ -2127,7 +2127,17 @@ fn seam_rule_id(class: SeamGripClass) -> String {
     format!("ripr.seam.{}", class.as_str())
 }
 
-fn finding_rules() -> Vec<Value> {
+fn finding_rules(findings: &[Finding]) -> Vec<Value> {
+    // One rule speaks for every result of its class, so a single finding
+    // without a strong oracle takes the claim of one out of the title.
+    let title = |class: &ExposureClass| {
+        findings
+            .iter()
+            .filter(|finding| finding.class == *class)
+            .map(finding_title)
+            .find(|title| *title != finding_class_title(class))
+            .unwrap_or(finding_class_title(class))
+    };
     all_exposure_classes()
         .iter()
         .map(|class| {
@@ -2135,7 +2145,7 @@ fn finding_rules() -> Vec<Value> {
             rule(
                 finding_rule_id(class),
                 format!("ripr {}", class.as_str()),
-                finding_class_title(class).to_string(),
+                title(class).to_string(),
                 full_description,
                 help,
                 STATIC_EXPOSURE_MODEL_URI,
@@ -2161,11 +2171,25 @@ fn seam_rules() -> Vec<Value> {
         .collect()
 }
 
+/// The title of one finding: the title of its class, without the claim of a
+/// strong oracle when related tests are listed and none of them has one.
+pub(crate) fn finding_title(finding: &Finding) -> &'static str {
+    let tests = &finding.related_tests;
+    let weak = !tests.is_empty()
+        && tests
+            .iter()
+            .all(|test| test.oracle_strength != OracleStrength::Strong);
+    if finding.class == ExposureClass::Exposed && weak {
+        return "Changed behavior appears to be noticed by a test";
+    }
+    finding_class_title(&finding.class)
+}
+
 /// Author-facing alert titles (#11219): what the Security tab lists. They say
 /// what the static evidence suggests and avoid runtime verdicts.
 /// The author-facing title of a finding class, shared with the GitHub
 /// annotation titles (#11219, #17913).
-pub(crate) fn finding_class_title(class: &ExposureClass) -> &'static str {
+fn finding_class_title(class: &ExposureClass) -> &'static str {
     match class {
         ExposureClass::Exposed => "Changed behavior appears covered by a strong test oracle",
         ExposureClass::WeaklyExposed => "Changed behavior may not be caught by the current tests",

@@ -4081,8 +4081,9 @@ fn cache_size_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
 fn unanalyzed_scan_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
     let root = unique_command_test_dir("unanalyzed-budget");
     std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    let (extension, _) = crate::analysis::language::UNREAD_LANGUAGE_FOR_TESTS;
     for index in 0..6 {
-        std::fs::write(root.join(format!("M{index}.go")), "package main\n")
+        std::fs::write(root.join(format!("M{index}.{extension}")), "package main\n")
             .map_err(|err| format!("write: {err}"))?;
     }
     let (complete, complete_partial) =
@@ -4535,6 +4536,48 @@ fn enabled_language_still_probes_primary_runtime_when_other_tool_is_detected() {
             ("typescript", "node", "install Node.js"),
         ]
     );
+}
+
+/// An enabled Go project needs `go` for the analysis itself, so doctor says
+/// when it is missing. A project without Go gets no such line.
+#[test]
+fn enabled_go_reports_a_missing_toolchain() -> Result<(), String> {
+    let root = unique_command_test_dir("go-toolchain");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|err| format!("mkdir: {err}"))?;
+    let (status, evidence) = go_toolchain_probe(&root, &bin);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail);
+    assert_eq!(evidence, "no `go` command on PATH");
+    let mut probe = output::doctor::DoctorRuntimeProbe {
+        language: "go".to_string(),
+        tool: "go".to_string(),
+        status,
+        evidence,
+        required: false,
+        hint: "install Go".to_string(),
+        elapsed_ms: None,
+    };
+    assert!(primary_runtime_probe(&probe), "shown on the compact screen");
+    let line = language_runtime_probe_display_line(&probe);
+    assert_eq!(
+        line,
+        "! go toolchain: no `go` command on PATH — `ripr check` cannot read Go files without it; install Go"
+    );
+    probe.status = output::doctor::DoctorStatus::Pass;
+    probe.evidence = "/usr/bin/go".to_string();
+    assert_eq!(
+        language_runtime_probe_display_line(&probe),
+        "✓ go toolchain: /usr/bin/go"
+    );
+
+    let probes = |enabled: &[LanguageId]| {
+        language_runtime_probes_for(&root, &[], enabled)
+            .iter()
+            .any(|(language, _, _)| *language == "go")
+    };
+    assert!(probes(&[LanguageId::Go]));
+    assert!(!probes(&[LanguageId::Rust, LanguageId::Python]));
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))
 }
 
 /// #4378: `ripr doctor` on Windows suggested `apt install python3` and

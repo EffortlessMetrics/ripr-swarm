@@ -3,7 +3,11 @@ use super::*;
 #[test]
 fn unanalyzed_source_language_names_code_no_adapter_reads() {
     let cases = [
-        ("pkg/calc.go", Some("Go")),
+        // Go belongs to its adapter only in a build that has it.
+        (
+            "pkg/calc.go",
+            (!LanguageId::Go.is_available()).then_some("Go"),
+        ),
         ("src/main/java/ex/Calc.java", Some("Java")),
         ("calc.c", Some("C")),
         ("include/calc.h", Some("C")),
@@ -51,6 +55,14 @@ fn script_languages_are_the_shell_and_powershell_entries() {
             "{language}"
         );
     }
+}
+
+#[test]
+fn go_routes_to_its_adapter_only_when_the_build_has_it() {
+    let expected = LanguageId::Go.is_available().then_some(LanguageId::Go);
+    assert_eq!(route(Path::new("pkg/calc.go")), expected);
+    assert_eq!(route(Path::new("pkg/calc_test.go")), expected);
+    assert_eq!(route(Path::new("go.mod")), None);
 }
 
 #[test]

@@ -134,6 +134,17 @@ jobs:
         run: cargo check -p ripr --features lang-perl
       - name: Test Perl language analysis
         run: cargo test -p ripr --features lang-perl --lib analysis::language::perl
+      # The Go tests build the embedded helper with the runner image's own Go.
+      # RIPR_REQUIRE_GO turns their skip on a machine without Go into a failure.
+      - name: Check Go feature adapter
+        run: cargo check -p ripr --features lang-go
+      - name: Test Go language analysis
+        env:
+          RIPR_REQUIRE_GO: "1"
+          RIPR_LIB_TEST_AREAS: analysis::language::go,output,analysis::pipeline
+        run: cargo test -p ripr --features lang-go --lib -- analysis::language::go output::go_findings_tests analysis::pipeline::tests::go_ analysis::pipeline::tests::a_go_
+      - name: Test Go file routing
+        run: cargo test -p ripr-contract --features lang-go --lib analysis::router
       - name: Test SARIF identity producer-to-policy controls
         run: cargo test -p xtask --features perl-identity reports::sarif::identity_tests
 

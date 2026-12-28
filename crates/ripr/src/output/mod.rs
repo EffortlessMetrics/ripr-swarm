@@ -62,6 +62,8 @@ pub use mutation_calibration::{
 };
 pub(crate) mod bun_cross_language_registered_edge;
 pub(crate) mod check_findings;
+#[cfg(test)]
+mod go_findings_tests;
 pub(crate) mod next_action;
 pub(crate) mod next_step;
 mod not_enabled_reason;

@@ -13,6 +13,7 @@ Linked authorities:
 
 - [RIPR-SPEC-0026](RIPR-SPEC-0026-language-adapter-contract.md) language adapter contract
 - [ADR 0025](../adr/0025-go-parser-substrate.md) Go parser substrate
+- [ADR 0030](../adr/0030-go-toolchain-typed-facts.md) Go facts from the installed toolchain
 - [ADR 0019](../adr/0019-language-adapters-reuse-shared-packet-contract.md) shared packet contract
 - [#5526](https://github.com/EffortlessMetrics/ripr-swarm/issues/5526) multi-language architecture, including
   [#5531](https://github.com/EffortlessMetrics/ripr-swarm/issues/5531) capability manifest,
@@ -41,9 +42,115 @@ Initial Go support is preview and advisory only. The spec grants no gate,
 badge, baseline, RIPR Zero, default-feature, repair-loop or publication
 authority.
 
-Baseline analysis needs no Go toolchain. Optional toolchain enrichment
-(`go list -json -test -e`) is a separate bounded producer (#5554) and may add
-package facts only; it never upgrades a limitation to a pass by itself.
+The first implementation needs an installed Go toolchain (ADR 0030). `ripr`
+builds a small embedded helper with the user's `go`, and the helper reads
+packages and types from it. It downloads nothing and executes no code from the
+analyzed repository. When `go` is missing or fails, the Go part of the run fails
+with a reason; it is never an empty clean result.
+
+### First slice: test cases against one change
+
+The first slice answers one question for each changed place in non-test Go code:
+would an assertion that an existing test makes fail if this place still behaved
+the old way?
+
+| Answer | Class | Leads the report |
+| --- | --- | --- |
+| An assertion would fail | `exposed` | No |
+| An assertion would fail, but no test uses the exact limit of an integer comparison | `weakly_exposed` | Yes |
+| Tests reach the place, but every input gives the same result as before | `weakly_exposed` | Yes |
+| A test sees a different result and no assertion checks it | `reachable_unrevealed` | Yes |
+| Tests call the function, but none reaches the place | `weakly_exposed` | Yes |
+| No test calls the function | `no_static_path` | Yes |
+| Any step was not followed exactly | `static_unknown` | No |
+
+Rules for the slice:
+
+- At most two gaps lead, at most one per function. The remaining gaps and the
+  undecided places are counted in one `static_unknown` finding, so the
+  denominator is never lost. That finding also carries the canonical gap ids of
+  both in `unlisted_gaps`, so `ripr outcome` does not report one of them as new,
+  removed or closed when it enters or leaves the list.
+- A gap names the input that is missing, or the result that is not checked. It
+  names an existing test when one is related. A suggested name for a new test is
+  one that the package does not use yet; when the names in use are not known, the
+  verify command has `medium` confidence.
+- A change to message wording only never leads.
+- A comparison whose two sides give the same result at the limit, as in a
+  clamp or in `if n < 0 { return -n }`, is not a gap. When that cannot be worked
+  out the place is undecided.
+- Fuzz targets and property tests are not table rows and are not credited as
+  exact input cases.
+- The before and after findings for one place share one `canonical_gap`, so a
+  recheck can show that the gap closed.
+- Go findings carry no repair packet and no gate authority.
+- A run is partial when work was not done: a changed file was not read
+  (generated, cgo, left out by the build context, outside a module, missing from
+  the worktree), a changed line in a read file has no evaluated change
+  (`go_change_not_evaluated`), or a place stayed undecided because a test that
+  reaches it is left out of the build (`tests_left_out_of_build`), is in another
+  module of the repository (`tests_in_another_module`), needs a module that is
+  not in the module cache (`go_dependency_missing`), has saved fuzz inputs that
+  are not read (`fuzz_corpus_not_read`), uses a Go feature that is not followed
+  (`unsupported_feature`), or was stopped by a time or step limit. When several
+  reasons keep one place undecided, these come first. Places are grouped by
+  reason; each group is one limitation with their number and the first few of
+  them by file and line. A place that was followed to the end and stayed undecided is an ordinary
+  `static_unknown`: it keeps the run complete, and it still rules out any
+  statement that every changed behavior is noticed.
+- A change that no single expression shows is `go_change_not_evaluated` too:
+  `switch` cases in another order when both could match, another import path or
+  package name, struct fields in another order, package variables whose
+  initialisers run code in another order, and entries of a literal that no
+  answer covers. Entries that only changed places are one change of the whole
+  literal, and a removed entry never offsets an added one. A constant that takes
+  its value from its place in the list (`iota`) is named when another line moves
+  it. A constant of another type is a change even when its value is the
+  same. New types and constants, `interface{}` written as `any`, regrouped
+  declarations and a renamed parameter change nothing and are not reported.
+- Code that looks new because the code around it changed, but has no line that
+  the diff added, gets no answer of its own (`change_not_evaluated`).
+- When changes are put back one at a time and all together with different
+  answers, they are undecided (`changes_act_together`). A check of a sum notices
+  each of two numbers that balance, but not both.
+- `exposed` names the test that notices the change, with its table row or
+  subtest when that is known. Without a test the place is undecided.
+- A test that fails with the new code cannot vouch for it (`test_fails_now`),
+  and neither can one that `TestMain` or a skip may stop before it runs, or whose
+  failure `TestMain` does not pass on (`test_may_not_run`). Both leave the place undecided.
+- Output that a test captures by assigning `os.Stdout` is not followed; the place
+  is undecided.
+- A test whose package does not type-check cannot run, so it notices nothing
+  (`go_package_does_not_type_check`). The same holds for a package that `go list`
+  reports as broken, for example over an embed pattern without files or an
+  internal import, also when only its tests have the error. Packages that import
+  each other have a reason of their own (`go_import_cycle`). An error in a changed file is named at its own line and is not
+  counted as a changed place. Errors that only `go vet` finds are not checked. A
+  module that is missing from the module cache is a separate reason (`go_dependency_missing`).
+- Not compared, each group a limitation: deleted non-test Go files; Go files
+  renamed into another directory, to or from a `_test.go` name, to or from a
+  name that Go ignores, or to another `_GOOS` or `_GOARCH` ending; changed, deleted or renamed `go.mod`, `go.work` and
+  assembly files in a module; and files that a `//go:embed` pattern in non-test
+  code names, whether text, binary or Go source. Code that moved out of a deleted
+  file is compared as new code.
+- When the analysis of one module fails, the results of the others are kept and
+  the failure is a limitation with the module and its changed files. When every
+  module fails, the Go part of the run fails.
+- Each module is read on its own, also inside a `go.work` workspace. Tests of
+  another module are never run through; when they may call the changed code, no
+  gap is claimed.
+- A related test is a direct call only when its own body calls the changed
+  function. The check that fails sets the oracle kind of the
+  [Oracle model](#oracle-model); an unnamed check is `unknown`.
+- The slice reads one build context, the host's `GOOS` and `GOARCH` with cgo off
+  and no tags. Configured contexts, and the rules below that depend on them, are
+  not implemented yet.
+
+The slice follows calls by their resolved target, with concrete values, within
+step and time limits. The two-call-edge bound in [Related-test reach](#related-test-reach)
+and the shape table in [Oracle model](#oracle-model) apply to a syntax-only
+producer, which has no values to follow. A call or assertion that cannot be
+followed exactly is undecided in both.
 
 ### Soundness invariant
 
@@ -149,7 +256,7 @@ benchmark or `TestMain` is recorded in the spec-level `test_kind` field, not in
 the shared `owner_kind` vocabulary.
 
 Every owner and probe carries an exact byte span plus line and column from the
-first implementation (ADR 0025). Probe families:
+first implementation. Probe families:
 
 - `predicate` (`if`, `for` condition, `switch` case guards, boolean expressions);
 - `return_value` (`return` expressions, named results);
@@ -235,8 +342,7 @@ that display, never to the typed argv.
   as a typed target plus `go_test_runner_unavailable`; it cannot support an
   execution claim.
 
-Ordinary static and fixture analysis remains toolchain-free and never executes
-this command. Caller-produced JSON event/result admission fixtures are owned by
+Ordinary static analysis never executes this command. Caller-produced JSON event/result admission fixtures are owned by
 #16572; installed runtime journeys remain with #5521/#5555. Neither those
 runtime journeys nor optional mutation evaluation is a prerequisite for the
 ordinary static-facts contract.
@@ -665,9 +771,12 @@ limitation and a partial result. It never yields a clean empty result.
 wire bytes, description predicates and strict rejection of aliases.
 `crates/ripr/src/lsp/gap_artifacts/tests.rs` exercises strict artifact reading.
 
-Planned producer proof:
-
-- `crates/ripr/src/analysis/language/go/tests.rs` pins each acceptance example;
+- `crates/ripr/src/analysis/language/go/tests.rs` runs the real helper on small
+  modules for the first slice; the other acceptance examples follow;
+- `crates/ripr/src/analysis/language/go/projection_tests.rs` feeds hand-written
+  packets to the projection and needs no Go;
+- `crates/ripr/src/output/go_findings_tests.rs` checks what the human, agent and
+  JSON output say about such packets;
 - `fixtures/go-preview-static-facts/` golden check output (#5536);
 - `cargo xtask check-fixture-contracts` and `cargo xtask goldens check` once
   adapter code exists.
@@ -677,10 +786,9 @@ Planned producer proof:
 `crates/ripr-contract/src/domain/language.rs` owns the public limitation
 vocabulary and descriptions.
 
-Planned production paths:
-
-- `crates/ripr/src/analysis/language/go/` for fact extraction (#5535, #5537-#5540);
-- `crates/ripr/src/config/` for `[languages]` and build contexts;
+- `crates/ripr/src/analysis/language/go/` starts the helper and projects findings;
+- `crates/ripr/src/analysis/language/go/facts/` is the embedded helper;
+- `crates/ripr/src/config.rs` for `[languages]`; build contexts are planned;
 - shared renderers consume language metadata only; no Go fork.
 
 ## Metrics

@@ -21,8 +21,15 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+/// Evidence lines for other programs: the id of a gap that a finding counts
+/// without listing it, and of a changed place that stayed undecided. The check
+/// JSON shows them as `unlisted_gaps`, and no renderer prints the lines.
+pub(crate) const COUNTED_GAP_PREFIX: &str = "unlisted_gap_counted: ";
+pub(crate) const UNDECIDED_GAP_PREFIX: &str = "unlisted_gap_undecided: ";
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;
+#[cfg(feature = "lang-go")]
+mod go;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
@@ -59,6 +66,10 @@ pub(crate) use adapter::{
 };
 #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
+#[cfg(all(test, feature = "lang-go"))]
+pub(crate) use go::project_packet as project_go_packet;
+#[cfg(feature = "lang-go")]
+pub(crate) use go::{GO_FACTS_FAILURE_REASON_PREFIX, GoAdapter};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{
@@ -80,6 +91,15 @@ pub(crate) use python::{
 };
 #[cfg(test)]
 pub(crate) use router::UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS;
+
+/// A source extension no adapter in this build reads, and its language name:
+/// Go, or Java when `lang-go` reads Go.
+#[cfg(test)]
+pub(crate) const UNREAD_LANGUAGE_FOR_TESTS: (&str, &str) = if cfg!(feature = "lang-go") {
+    ("java", "Java")
+} else {
+    ("go", "Go")
+};
 pub(crate) use router::{
     JAVASCRIPT_SOURCE_EXTENSIONS, TYPESCRIPT_SOURCE_EXTENSIONS, TsJsSourceKind, is_script_language,
     is_ts_js_source_extension, route, snapshot_input, ts_js_source_kind,

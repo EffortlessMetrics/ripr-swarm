@@ -1963,7 +1963,7 @@ fn parse_json(text: &str) -> Result<Value, String> {
 /// the message is bounded and leads with the missing check.
 #[test]
 fn rule_titles_are_author_facing_and_messages_are_bounded() -> Result<(), String> {
-    for rule in finding_rules().iter().chain(seam_rules().iter()) {
+    for rule in finding_rules(&[]).iter().chain(seam_rules().iter()) {
         let id = rule["id"].as_str().unwrap_or_default();
         let title = rule["shortDescription"]["text"]
             .as_str()
@@ -2187,7 +2187,7 @@ fn finding_message_carries_no_analyzer_route() -> Result<(), String> {
 
 #[test]
 fn rules_carry_per_class_help_and_meaningful_help_uri() -> Result<(), String> {
-    let finding = finding_rules();
+    let finding = finding_rules(&[]);
     assert_eq!(finding.len(), 7);
     let seam = seam_rules();
     assert_eq!(seam.len(), 11);
@@ -2240,7 +2240,7 @@ fn rules_carry_per_class_help_and_meaningful_help_uri() -> Result<(), String> {
     // Spot anchors: the finding rules point at the exposure class table,
     // the seam rules at the seam inventory spec.
     assert!(
-        finding_rules()[0]["helpUri"]
+        finding_rules(&[])[0]["helpUri"]
             .as_str()
             .is_some_and(|uri| uri.contains("STATIC_EXPOSURE_MODEL.md#exposure-classes"))
     );

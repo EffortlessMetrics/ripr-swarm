@@ -64,7 +64,7 @@
   },
   "$defs": {
     "language": {
-      "enum": ["rust", "typescript", "javascript", "python", "perl"]
+      "enum": ["rust", "typescript", "javascript", "python", "perl", "go"]
     },
     "support_state": {
       "enum": [

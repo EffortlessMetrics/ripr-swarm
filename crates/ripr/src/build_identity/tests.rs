@@ -103,10 +103,16 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
         render_cache_identity("0.11.0", None, false, Some("00000000000000aa")),
     ] {
         let mut identities = std::collections::BTreeSet::new();
-        for bits in 0u8..16 {
+        for bits in 0u8..32 {
             let identity = with_analysis_features(
                 source.clone(),
-                [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0],
+                [
+                    bits & 1 != 0,
+                    bits & 2 != 0,
+                    bits & 4 != 0,
+                    bits & 8 != 0,
+                    bits & 16 != 0,
+                ],
             );
             assert_ne!(
                 identity, source,
@@ -117,15 +123,15 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
                 "feature set {bits} aliases another"
             );
         }
-        assert_eq!(identities.len(), 16);
+        assert_eq!(identities.len(), 32);
     }
     assert_eq!(
-        with_analysis_features("same-source".to_owned(), [true, true, true, false]),
+        with_analysis_features("same-source".to_owned(), [true, true, true, false, false]),
         "same-source+languages:rust=1,typescript=1,python=1,perl=0"
     );
     assert_eq!(
-        with_analysis_features("same-source".to_owned(), [true, true, true, true]),
-        "same-source+languages:rust=1,typescript=1,python=1,perl=1"
+        with_analysis_features("same-source".to_owned(), [true, true, true, true, true]),
+        "same-source+languages:rust=1,typescript=1,python=1,perl=1,go=1"
     );
 }
 
@@ -141,6 +147,7 @@ fn live_cache_identity_records_the_compiled_analysis_features() {
         ),
         (cfg!(feature = "lang-python"), "python=1", "python=0"),
         (cfg!(feature = "lang-perl"), "perl=1", "perl=0"),
+        (cfg!(feature = "lang-go"), "go=1", "perl="),
     ] {
         assert!(
             identity.contains(if enabled { present } else { absent }),

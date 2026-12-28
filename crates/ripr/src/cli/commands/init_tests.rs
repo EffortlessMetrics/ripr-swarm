@@ -334,17 +334,21 @@ fn check_ignores_init_config_warning_stays_quiet_for_a_standalone_crate() -> Res
 }
 
 #[test]
-fn unanalyzed_root_warning_names_go_only_repositories() -> Result<(), String> {
-    let root = temp_root("go-only")?;
-    std::fs::write(root.join("main.go"), "package main\n")
-        .map_err(|err| format!("write main.go: {err}"))?;
+fn unanalyzed_root_warning_names_the_language_no_adapter_reads() -> Result<(), String> {
+    let (extension, name) = crate::analysis::language::UNREAD_LANGUAGE_FOR_TESTS;
+    let root = temp_root("unread-only")?;
+    std::fs::write(root.join(format!("main.{extension}")), "package main\n")
+        .map_err(|err| format!("write main.{extension}: {err}"))?;
     let warning = unanalyzed_root_warning(&root).unwrap_or_default();
-    assert!(warning.contains("Go (1 file(s))"), "{warning}");
+    assert!(
+        warning.contains(&format!("{name} (1 file(s))")),
+        "{warning}"
+    );
     assert!(
         warning.contains("report their changes as not analyzed"),
         "{warning}"
     );
-    // Negative control: Rust source beside the Go file is analyzable.
+    // Negative control: Rust source beside that file is analyzable.
     std::fs::create_dir_all(root.join("src")).map_err(|err| format!("mkdir: {err}"))?;
     std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
         .map_err(|err| format!("write lib.rs: {err}"))?;
@@ -355,7 +359,8 @@ fn unanalyzed_root_warning_names_go_only_repositories() -> Result<(), String> {
 
 /// A root with nothing ripr can read (a brand-new repository holding only
 /// a README) is told so; a bare Cargo.toml, Rust source or Python source
-/// each keep init quiet, and a Go-only root keeps its own wording.
+/// each keep init quiet, and a root in a language this build does not read keeps
+/// its own wording.
 #[test]
 fn unanalyzed_root_warning_names_a_root_with_no_source() -> Result<(), String> {
     // Exercise a root whose rendered path contains a language name.
@@ -382,12 +387,17 @@ fn unanalyzed_root_warning_names_a_root_with_no_source() -> Result<(), String> {
     // no claim about which languages the configuration enables.
     assert!(!message.contains("Rust"), "{warning}");
 
-    std::fs::write(root.join("main.go"), "package main\n")
-        .map_err(|err| format!("write main.go: {err}"))?;
-    let go = unanalyzed_root_warning(&root).unwrap_or_default();
-    assert!(go.contains("Go (1 file(s))"), "{go}");
-    assert!(!go.contains("no source file ripr reads yet"), "{go}");
-    std::fs::remove_file(root.join("main.go")).map_err(|err| format!("rm: {err}"))?;
+    let (extension, name) = crate::analysis::language::UNREAD_LANGUAGE_FOR_TESTS;
+    let unread_file = root.join(format!("main.{extension}"));
+    std::fs::write(&unread_file, "package main\n")
+        .map_err(|err| format!("write main.{extension}: {err}"))?;
+    let unread = unanalyzed_root_warning(&root).unwrap_or_default();
+    assert!(unread.contains(&format!("{name} (1 file(s))")), "{unread}");
+    assert!(
+        !unread.contains("no source file ripr reads yet"),
+        "{unread}"
+    );
+    std::fs::remove_file(&unread_file).map_err(|err| format!("rm: {err}"))?;
 
     std::fs::write(root.join("app.py"), "def f():\n    return 1\n")
         .map_err(|err| format!("write app.py: {err}"))?;

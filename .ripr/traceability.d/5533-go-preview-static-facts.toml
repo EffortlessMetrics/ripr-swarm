@@ -7,10 +7,20 @@ tests = [
   "crates/ripr-contract/src/static_limit_wire_tests.rs::static_limit_serde_preserves_the_wire_bytes",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::static_limit_validation_accepts_go_wire_values_and_rejects_aliases",
   "crates/ripr/src/lsp/hover/top_limitation_parity_tests.rs::one_limitation_reads_the_same_on_mcp_hover_and_cli",
+  "crates/ripr/src/analysis/language/go/tests.rs",
+  "crates/ripr/src/analysis/language/go/projection_tests.rs",
+  "crates/ripr/src/output/go_findings_tests.rs",
   "xtask/src/fixture_contracts/go_judged.rs",
 ]
 fixtures = ["fixtures/go-judged-corpus/manifest.json", "fixtures/go-judged-corpus/SPEC.md"]
-code = ["crates/ripr-contract/src/domain/language.rs"]
+code = [
+  "crates/ripr-contract/src/domain/language.rs",
+  "crates/ripr/src/analysis/language/go/mod.rs",
+  "crates/ripr/src/analysis/language/go/toolchain.rs",
+  "crates/ripr/src/analysis/language/go/packet.rs",
+  "crates/ripr/src/analysis/language/go/findings.rs",
+  "crates/ripr/src/analysis/language/go/completeness.rs",
+]
 outputs = [
   "docs/specs/RIPR-SPEC-0414-go-preview-static-facts.md",
   "docs/spec-index.d/RIPR-SPEC-0414.md",

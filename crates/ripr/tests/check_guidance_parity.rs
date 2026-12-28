@@ -20,6 +20,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A source extension no adapter in this build reads, and its language id:
+/// Go, or Java when `lang-go` reads Go.
+const UNREAD_LANGUAGE: (&str, &str) = if cfg!(feature = "lang-go") {
+    ("java", "java")
+} else {
+    ("go", "go")
+};
+
 const COMMENTS_JSON: &str = "target/ripr/review/comments.json";
 const GATE_JSON: &str = "target/ripr/reports/gate-decision.json";
 const GATE_MD: &str = "target/ripr/reports/gate-decision.md";
@@ -47,6 +55,10 @@ mod tests {
 
 /// Line of the `uncalled_rounding` predicate in [`BASE_SOURCE`].
 const UNCALLED_LINE: u64 = 6;
+
+fn unread_file(stem: &str) -> String {
+    format!("{stem}.{}", UNREAD_LANGUAGE.0)
+}
 
 struct Fixture(PathBuf);
 
@@ -934,7 +946,7 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
         let rows = check["language_completeness"]["languages"]
             .as_array()
             .ok_or("missing check language rows")?;
-        let go = rows.iter().find(|row| row["language"] == "go");
+        let go = rows.iter().find(|row| row["language"] == UNREAD_LANGUAGE.1);
         let decision = read_json(&root.join(GATE_JSON))?;
         let gate_markdown =
             std::fs::read_to_string(root.join(GATE_MD)).map_err(|e| e.to_string())?;
@@ -953,10 +965,13 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             (expect_rust && expect_go).then(|| count_row(1, 0)).as_ref()
         );
         assert_eq!(
-            counts.get("go"),
+            counts.get(UNREAD_LANGUAGE.1),
             expect_go.then(|| count_row(0, 2)).as_ref()
         );
-        assert_eq!(gate_markdown.contains("| `go` | 0 | 2 |"), expect_go);
+        assert_eq!(
+            gate_markdown.contains(&format!("| `{}` | 0 | 2 |", UNREAD_LANGUAGE.1)),
+            expect_go
+        );
         let excluded = guidance["analysis_scope"].get("excluded_languages");
         if expect_go {
             let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
@@ -972,7 +987,10 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             assert!(excluded.is_none());
         }
         assert_eq!(
-            markdown.contains("excluded language: go (unsupported)"),
+            markdown.contains(&format!(
+                "excluded language: {} (unsupported)",
+                UNREAD_LANGUAGE.1
+            )),
             expect_go
         );
         Ok(guidance)
@@ -981,12 +999,16 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
     let rust = capture("HEAD^", false, true)?;
     assert_eq!(rust["summary"]["comments"], 2);
     std::fs::write(
-        root.join("check.go"),
+        root.join(unread_file("check")),
         "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
     )
     .map_err(|err| err.to_string())?;
-    std::fs::write(root.join("check_test.go"), "package edge\n").map_err(|e| e.to_string())?;
-    fixture_git_ok(root, &["add", "check.go", "check_test.go"])?;
+    std::fs::write(root.join(unread_file("check_test")), "package edge\n")
+        .map_err(|e| e.to_string())?;
+    fixture_git_ok(
+        root,
+        &["add", &unread_file("check"), &unread_file("check_test")],
+    )?;
     commit(root, "add Go source")?;
 
     let go = capture("HEAD^", true, false)?;
@@ -1021,11 +1043,11 @@ fn unsupported_language_recovery_names_another_check_not_a_failure() -> Result<(
     )?;
     let root = &fixture.0;
     std::fs::write(
-        root.join("check.go"),
+        root.join(unread_file("check")),
         "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
     )
     .map_err(|err| err.to_string())?;
-    fixture_git_ok(root, &["add", "check.go"])?;
+    fixture_git_ok(root, &["add", &unread_file("check")])?;
     commit(root, "add Go source")?;
 
     let json = check_output(root, "json")?;
@@ -1040,7 +1062,7 @@ fn unsupported_language_recovery_names_another_check_not_a_failure() -> Result<(
         .find(|limitation| {
             limitation["bounded_detail"]
                 .as_str()
-                .is_some_and(|detail| detail.contains("check.go"))
+                .is_some_and(|detail| detail.contains(&unread_file("check")))
         })
         .ok_or_else(|| format!("no limitation names check.go: {limitations:#?}"))?;
     assert_eq!(go["kind"], "language_scope_unsupported", "{go:#}");
@@ -1049,7 +1071,7 @@ fn unsupported_language_recovery_names_another_check_not_a_failure() -> Result<(
     let human = check_output(root, "human")?;
     let line = human
         .lines()
-        .find(|line| line.contains("Limitation:") && line.contains("check.go"))
+        .find(|line| line.contains("Limitation:") && line.contains(&unread_file("check")))
         .ok_or_else(|| format!("human output has no limitation line for check.go:\n{human}"))?;
     assert!(
         line.contains("recovery: check these changes another way"),
@@ -1608,9 +1630,9 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     let excluded_warning = |zero: &Value| {
         zero["warnings"].as_array().is_some_and(|warnings| {
             warnings.iter().any(|warning| {
-                warning
-                    .as_str()
-                    .is_some_and(|text| text.contains("excluded from analysis (go)"))
+                warning.as_str().is_some_and(|text| {
+                    text.contains(&format!("excluded from analysis ({})", UNREAD_LANGUAGE.1))
+                })
             })
         })
     };
@@ -1622,11 +1644,11 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     assert!(!excluded_warning(&rust), "{rust:#}");
 
     std::fs::write(
-        root.join("check.go"),
+        root.join(unread_file("check")),
         "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
     )
     .map_err(|err| err.to_string())?;
-    fixture_git_ok(root, &["add", "check.go"])?;
+    fixture_git_ok(root, &["add", &unread_file("check")])?;
     commit(root, "add Go source")?;
 
     // Go only: nothing analyzed, so zero findings is not a zero claim.

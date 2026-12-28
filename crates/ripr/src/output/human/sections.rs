@@ -545,7 +545,8 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         } else {
             out.push_str(&format!(
                 "  Verify command: {} ({})\n",
-                placement.verify_command, placement.verify_confidence
+                verify_display(finding, root, &placement),
+                placement.verify_confidence
             ));
         }
     }
@@ -1211,6 +1212,14 @@ fn render_finding_block(
             {
                 continue;
             }
+            // The Go adapter reports what it left open in one finding, whose
+            // own next step says what to do about the places it lists.
+            if *reason == crate::domain::StopReason::StaticProbeUnknown
+                && finding.language == Some(crate::domain::LanguageId::Go)
+                && finding.recommended_next_step.is_some()
+            {
+                continue;
+            }
             out.push_str(&format!("    Next: {}\n", reason.next_step()));
         }
     }
@@ -1324,7 +1333,8 @@ fn render_finding_block(
         } else {
             out.push_str(&format!(
                 "  verify: {} ({})\n",
-                placement.verify_command, placement.verify_confidence
+                verify_display(finding, root, &placement),
+                placement.verify_confidence
             ));
         }
     }
@@ -2213,6 +2223,20 @@ fn repair_placement_from_evidence(finding: &Finding) -> Option<RepairPlacement<'
         verify_command: evidence_value(finding, "suggested_verify_command: ")?,
         verify_confidence: evidence_value(finding, "suggested_verify_command_confidence: ")?,
     })
+}
+
+/// The verify command as a reader pastes it. A Go command is written relative
+/// to its module, so a nested module's command enters that directory first.
+/// JSON keeps the command and `verify_cwd` apart, and MCP joins them itself.
+fn verify_display(finding: &Finding, root: &Path, placement: &RepairPlacement<'_>) -> String {
+    if finding.language != Some(LanguageId::Go) {
+        return placement.verify_command.to_string();
+    }
+    crate::output::python_repair_card::human_verify_display(
+        root,
+        crate::output::python_repair_card::python_nested_verify_cwd(finding).as_deref(),
+        placement.verify_command,
+    )
 }
 
 fn evidence_value<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {

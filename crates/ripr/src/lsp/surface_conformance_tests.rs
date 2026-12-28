@@ -512,7 +512,7 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 let title = format!(
                     "title={}::",
                     crate::output::workflow_escape::escape_property(
-                        &crate::output::github::finding_annotation_title(&finding.class)
+                        &crate::output::github::finding_annotation_title(finding)
                     )
                 );
                 let annotations: Vec<_> = github

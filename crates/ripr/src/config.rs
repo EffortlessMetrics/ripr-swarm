@@ -249,12 +249,14 @@ path = ".ripr/suppressions.toml"
 # `lang-python` feature cannot analyze that language.)
 # ripr reads only ripr.toml; `[tool.ripr]` in pyproject.toml and a "ripr" key in
 # package.json are ignored.
-# Valid values: rust, typescript, javascript (alias for typescript), python, perl.
+# Valid values: rust, typescript, javascript (alias for typescript), python,
+# perl, go.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
 # packet, or configure a managed [perl].producer and make its exporter
 # available. Without a packet or available exporter, Perl analysis is
-# unavailable.)
+# unavailable. `go` needs a ripr built with its `lang-go` feature and the Go
+# toolchain on PATH; it is never added automatically.)
 enabled = ["rust"]
 # Optional additive Rust generated-source globs. Built-in generated names and
 # directories remain excluded unless declared in handwritten_files. A pattern without `/` matches any filename;
@@ -1081,7 +1083,7 @@ fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
                     && !is_typescript_non_product_path(&path)
                     && !dirs().any(is_typescript_excluded_dir_everywhere);
             }
-            LanguageId::Rust | LanguageId::Perl => {}
+            LanguageId::Rust | LanguageId::Perl | LanguageId::Go => {}
         }
     }
     let mut present = Vec::new();
@@ -1949,14 +1951,15 @@ fn parse_languages_enabled(
             "javascript" => LanguageId::TypeScript,
             "python" => LanguageId::Python,
             "perl" => LanguageId::Perl,
+            "go" => LanguageId::Go,
             other => {
                 return Err(format!(
-                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
+                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer), go (Go needs the Go toolchain on PATH){}",
                     suggest::language_abbreviation(other)
                         .map(|name| format!(" ({})", suggest::suggestion_line(name)))
                         .unwrap_or_else(|| near_value_hint(
                             other,
-                            &["rust", "typescript", "javascript", "python", "perl"]
+                            &["rust", "typescript", "javascript", "python", "perl", "go"]
                         ))
                 ));
             }

@@ -3432,6 +3432,10 @@ The evidence-first fields are additive in schema `0.2`:
   construction (they seed from the current tree). Beyond the
   `is_candidate_actionable` filters, gate and actionability policy follow in
   the #3212 projection slice.
+- `unlisted_gaps` is an additive optional array on the Go finding that counts
+  what the report does not list. Each entry has a `canonical_gap_id` and a
+  `state`: `gap` for a gap that is counted but not listed, `undecided` for a
+  changed place that stayed undecided. `ripr outcome` reads it.
 - `repair_placement` is an additive optional object for preview-language
   findings that can statically name a bounded test location and command before
   full repair-card projection. It currently appears for direct weak Python
@@ -4182,7 +4186,8 @@ JSON fields:
   `<module>` as the owner segment.
 - `language` is the per-finding source language reported by the language
   adapter that produced it (see [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md)).
-  Values are `rust`, `typescript`, `javascript`, `python`, or `perl`. Omitted
+  Values are `rust`, `typescript`, `javascript`, `python`, `perl`, or, in builds
+  with `lang-go`, `go`. Omitted
   when no adapter populated it. Rust findings always carry `language: "rust"`;
   preview adapters set the preview-language value when configured.
 - `language_status` is the per-finding adapter status. Values are `stable`
@@ -5021,7 +5026,8 @@ The fields are reserved by the shared `Finding.confidence_basis` shape and are
 populated by the TypeScript/JavaScript classifier (#10700 part 2) and the
 Python classifier (#12419). TypeScript/JavaScript and Python preview findings
 carry a per-class constant `confidence` that is not on the same scale as
-Rust's. `confidence_basis` is a non-empty list
+Rust's. Go findings carry at most the one evidence reason that applies
+(RIPR-SPEC-0026). `confidence_basis` is a non-empty list
 of `{code, summary}` objects naming why the score is capped (codes:
 `preview_stages_not_modeled`, `syntax_first_no_type_resolution`,
 `infection_not_established`, `propagation_not_established`, `no_related_test`, `heuristic_related_test_only`, `oracle_below_strong`, `boundary_input_not_matched`,
@@ -10951,6 +10957,15 @@ files with different format numbers (ripr 0.10 wrote `0.3` and no version), the
 markdown Inputs list, `reviewer_may_believe` and stderr say that the movement
 may come from the ripr change and not from a test change. The comparison still
 runs.
+
+A check-output snapshot can count gaps or undecided places that it does not
+list as findings (`unlisted_gaps`). When either snapshot does, the report adds
+an `unlisted_gaps` array of `seam_id`, `before` and `after`. The two states are
+a grip class, `gap_not_listed`, `undecided` or `absent`. These gaps are in no
+movement bucket, so a gap that only entered or left the list is not reported as
+new or removed. `after_run_partial: true` is added when the after snapshot has
+`analysis_outcome.analysis_complete` false: a gap missing from it may be
+undecided instead of closed. Both appear in the review receipt too.
 
 For check-output snapshots, `seam_id` is the canonical gap ID. A Python or
 TypeScript preview gap that moves from `weakly_exposed` to `exposed` is rendered as
@@ -23551,7 +23566,8 @@ commit-less build has no source digest, `process:<pid>:<nanos>` replaces
 `src:<digest>` so persisted entries are not reused across processes.
 Every form ends with
 `+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>`, in that order,
-where each bit is exactly `0` or `1`. These are the analyzer's compiled Cargo
+where each bit is exactly `0` or `1`. A build with `lang-go` adds `,go=1` at the
+end; other builds name no `go`. These are the analyzer's compiled Cargo
 features; `cfg_features_hash` separately identifies the analyzed workspace's
 feature configuration. Different source or language-feature identities report
 `input_changed:analyzer_version` against each other's receipts, even when the

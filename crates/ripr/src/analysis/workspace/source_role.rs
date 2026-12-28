@@ -198,6 +198,7 @@ pub(crate) fn is_test_surface_path(path: &str) -> bool {
         || file_name.ends_with("_tests.rs")
         || file_name.ends_with("_test.py")
         || file_name.ends_with("_tests.py")
+        || file_name.ends_with("_test.go")
     {
         return true;
     }

@@ -346,6 +346,14 @@ mod root_anchored_ledger_outputs;
 // needs the raw `Output` (commit identity probes, failure-shape asserts).
 use common::fixture_git::fixture_git_ok as run_git;
 
+/// A source extension no adapter in this build reads, and its language name:
+/// Go, or Java when `lang-go` reads Go.
+const UNREAD_LANGUAGE: (&str, &str) = if cfg!(feature = "lang-go") {
+    ("java", "Java")
+} else {
+    ("go", "Go")
+};
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn run_ripr(args: &[&str]) -> Output {
@@ -16590,6 +16598,7 @@ fn doctor_environment_fact_root(label: &str) -> Result<PathBuf, String> {
     for dir in ["src", "lib", "t"] {
         std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("create {dir}: {err}"))?;
     }
+    let unread_file = format!("tool.{}", UNREAD_LANGUAGE.0);
     for (path, text) in [
         (
             "Cargo.toml",
@@ -16617,7 +16626,7 @@ fn doctor_environment_fact_root(label: &str) -> Result<PathBuf, String> {
             "t/pricing.t",
             "use Test::More;\nok(1, 'placeholder');\ndone_testing();\n",
         ),
-        ("tool.go", "package main\n\nfunc main() {}\n"),
+        (&unread_file, "package main\n\nfunc main() {}\n"),
     ] {
         std::fs::write(root.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
     }
@@ -16705,14 +16714,22 @@ fn doctor_json_carries_every_environment_fact_the_human_screen_prints() -> Resul
         let unanalyzed = json_array(&report, "unanalyzed_source_languages")?;
         let go = unanalyzed
             .iter()
-            .find(|entry| entry["language"] == "Go")
-            .ok_or_else(|| format!("unanalyzed_source_languages must name Go: {unanalyzed:?}"))?;
+            .find(|entry| entry["language"] == UNREAD_LANGUAGE.1)
+            .ok_or_else(|| {
+                format!(
+                    "unanalyzed_source_languages must name {}: {unanalyzed:?}",
+                    UNREAD_LANGUAGE.1
+                )
+            })?;
         let count = go["file_count"].as_u64().unwrap_or(0);
         if count < 1 {
             return Err(format!("Go must carry its file count: {go}"));
         }
         assert!(
-            human.contains(&format!("~ Unanalyzed languages: Go ({count} file(s))")),
+            human.contains(&format!(
+                "~ Unanalyzed languages: {} ({count} file(s))",
+                UNREAD_LANGUAGE.1
+            )),
             "the screen must print the same Go count the JSON carries: {human}"
         );
         // Preview enablement gap. A gap is suggested only for a preview
@@ -17899,8 +17916,11 @@ fn doctor_combined_ordinary_path_with_enablement_tip_fits_one_screen() -> Result
         .map_err(|e| format!("write js: {e}"))?;
     std::fs::write(workspace.join("calc.py"), "def a():\n    return 1\n")
         .map_err(|e| format!("write py: {e}"))?;
-    std::fs::write(workspace.join("main.go"), "package main\n")
-        .map_err(|e| format!("write go: {e}"))?;
+    std::fs::write(
+        workspace.join(format!("main.{}", UNREAD_LANGUAGE.0)),
+        "package main\n",
+    )
+    .map_err(|e| format!("write unread source: {e}"))?;
     std::fs::create_dir_all(workspace.join(".github/workflows"))
         .map_err(|e| format!("mkdir workflow: {e}"))?;
     std::fs::write(
@@ -17945,7 +17965,7 @@ fn doctor_combined_ordinary_path_with_enablement_tip_fits_one_screen() -> Result
     assert!(stdout.contains("Config: loaded ripr.toml"), "{stdout}");
     assert!(stdout.contains("Analysis mode default: deep"), "{stdout}");
     assert!(
-        stdout.contains("Unanalyzed languages:") && stdout.contains("Go"),
+        stdout.contains("Unanalyzed languages:") && stdout.contains(UNREAD_LANGUAGE.1),
         "{stdout}"
     );
 

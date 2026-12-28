@@ -182,7 +182,7 @@ A test keeps this table, the schema, and the parser's accepted keys identical.
 | `lsp.diagnostic_profile` | one of `actionable`, `full` | Editor diagnostic profile. |
 | `reports.max_related_tests` | integer, at least 1 | Default related-test cap for context packets. |
 | `suppressions.path` | string | Repository-relative, slash-separated suppressions file. |
-| `languages.enabled` | array of `rust`, `typescript`, `javascript`, `python`, `perl` | Enabled languages. |
+| `languages.enabled` | array of `rust`, `typescript`, `javascript`, `python`, `perl`, `go` | Enabled languages. `perl` and `go` need a build with their feature. |
 | `languages.rust.generated_file_patterns` | array of string | Additive generated-source globs. |
 | `languages.rust.handwritten_files` | array of string | Exact paths exempt from generated-name conventions. |
 | `languages.python.handwritten_files` | array of string | Exact handwritten paths. |
@@ -1719,6 +1719,37 @@ instead of publishing phantom preview diagnostics.
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `resolve_tsconfig_paths` | boolean | `true` | Resolve TypeScript path aliases from `tsconfig.json` or `jsconfig.json` during owner-to-test discovery; set `false` to leave aliased imports unresolved (they then stay `no_static_path` with the `typescript_path_alias_unresolved` disclosure). Imports of an in-workspace package by its own name (`@scope/pkg/sub`) resolve through that package's `package.json` without this setting. |
+
+### Go
+
+Go has no table of its own. It needs a ripr binary built with Cargo feature
+`lang-go` (default builds report Go files as not analyzed) and Go 1.22 or newer
+on `PATH`:
+
+```toml
+[languages]
+enabled = ["go"]
+```
+
+`ripr check` then builds a small helper with your own `go`, reads the changed
+modules and prints at most two gaps, each naming a test and the missing input or
+check. Everything it could not decide is counted in one more finding. It runs no
+code from your repository and downloads nothing, so run `go mod download` first
+if dependencies are missing. cgo, `GOFLAGS` and custom build tags are not used.
+Each module is read on its own: when no test here notices a change but tests of
+another module in the repository may call the code, ripr says so and does not
+claim a gap. A test that may be skipped, or that fails with the new code, does
+not count as noticing the change.
+ripr does not run `go vet`, whose errors also stop `go test`.
+
+These make the run partial: changed Go files that could not be read, changed
+lines that were not compared, a change that stays undecided because tests were
+not read or use something ripr does not support, Go files that were deleted or
+moved out of their package or its build, and changes to `go.mod`, `go.work`,
+assembly or files named by `//go:embed`. Each reason gives the number of places
+and names the first few.
+Repo mode has no Go findings. The findings are advisory and carry no repair
+packet.
 
 ### `[perl]`
 

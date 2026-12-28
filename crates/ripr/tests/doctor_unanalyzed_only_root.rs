@@ -6,7 +6,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A source extension no adapter in this build reads, and its language name:
+/// Go, or Java when `lang-go` reads Go.
+const UNREAD_LANGUAGE: (&str, &str) = if cfg!(feature = "lang-go") {
+    ("java", "Java")
+} else {
+    ("go", "Go")
+};
+
 const ONLY_UNANALYZED_MARK: &str = "it holds only source ripr does not analyze";
+
+fn unread_file() -> String {
+    format!("demo.{}", UNREAD_LANGUAGE.0)
+}
 
 fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
     let path = root.join(relative);
@@ -74,7 +86,7 @@ fn doctor_on_a_go_only_root_skips_rust_checks_and_recommends_no_command() -> Res
         &[
             ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
             (
-                "demo.go",
+                &unread_file(),
                 "package demo\n\nfunc Max(a, b int) int {\n\tif a > b {\n\t\treturn a\n\t}\n\treturn b\n}\n",
             ),
         ],
@@ -86,7 +98,10 @@ fn doctor_on_a_go_only_root_skips_rust_checks_and_recommends_no_command() -> Res
         "a Go root is not a Rust project missing its manifest:\n{stdout}"
     );
     assert!(
-        stdout.contains("it holds only source ripr does not analyze: Go (1 file(s))"),
+        stdout.contains(&format!(
+            "{ONLY_UNANALYZED_MARK}: {} (1 file(s))",
+            UNREAD_LANGUAGE.1
+        )),
         "the skip reason must name the unanalyzed source:\n{stdout}"
     );
     assert!(
@@ -131,7 +146,7 @@ fn doctor_keeps_rust_checks_when_rust_source_sits_below_the_shallow_markers() ->
         "go-and-deep-rust",
         &[
             ("go.mod", "module example.com/demo\n"),
-            ("demo.go", GO_SOURCE),
+            (&unread_file(), GO_SOURCE),
             (
                 "services/api/src/lib.rs",
                 "pub fn max(a: i32, b: i32) -> i32 {\n    if a > b { a } else { b }\n}\n",
@@ -154,7 +169,7 @@ fn doctor_keeps_the_cargo_requirement_when_ripr_toml_enables_rust() -> Result<()
         "go-with-explicit-rust",
         &[
             ("go.mod", "module example.com/demo\n"),
-            ("demo.go", GO_SOURCE),
+            (&unread_file(), GO_SOURCE),
             ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n"),
         ],
     )?;

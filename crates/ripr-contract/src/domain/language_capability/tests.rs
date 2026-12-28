@@ -107,7 +107,7 @@ fn current_table_is_consistent() {
 #[test]
 fn table_matches_the_documented_support_statement() {
     const FALLBACK: &str = "supported_with_required_fallback";
-    let expected: [(&str, &str, &str); 16] = [
+    let expected: [(&str, &str, &str); 19] = [
         ("rust/any/diff/static_facts", FALLBACK, "usable_alpha"),
         ("rust/any/repo/static_facts", FALLBACK, "usable_alpha"),
         ("rust/any/diff/repair_routing", FALLBACK, "usable_alpha"),
@@ -132,6 +132,9 @@ fn table_matches_the_documented_support_statement() {
         ("perl/any/diff/static_facts", "not_proven", "preview"),
         ("perl/any/repo/static_facts", "not_proven", "preview"),
         ("perl/any/diff/repair_routing", "not_proven", "preview"),
+        ("go/any/diff/static_facts", "not_proven", "preview"),
+        ("go/any/repo/static_facts", "not_proven", "preview"),
+        ("go/any/diff/repair_routing", "not_proven", "preview"),
     ];
     let mut actual: Vec<(String, &str, &str)> = CAPABILITY_CELLS
         .iter()

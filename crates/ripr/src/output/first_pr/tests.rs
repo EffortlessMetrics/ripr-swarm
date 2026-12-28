@@ -1275,7 +1275,8 @@ fn missing_root_writes_recovery_packet_without_creating_root() -> Result<(), Str
 
 #[test]
 fn unsupported_language_root_is_no_action_not_wrong_root() -> Result<(), String> {
-    // A Go repository is the right root: sending it to `--root` and
+    // A repository in a language this build does not read (Go, by default)
+    // is the right root: sending it to `--root` and
     // doctor was a loop with no exit.
     let repo = temp_repo("first-pr-go-root")?;
     let go_root = repo.join("go-service");
@@ -1283,8 +1284,12 @@ fn unsupported_language_root_is_no_action_not_wrong_root() -> Result<(), String>
         .map_err(|err| format!("mkdir {}: {err}", go_root.display()))?;
     fs::write(go_root.join("go.mod"), "module example.com/svc\n")
         .map_err(|err| format!("write go.mod: {err}"))?;
-    fs::write(go_root.join("pkg/calc.go"), "package pkg\n")
-        .map_err(|err| format!("write calc.go: {err}"))?;
+    let (extension, name) = crate::analysis::language::UNREAD_LANGUAGE_FOR_TESTS;
+    fs::write(
+        go_root.join(format!("pkg/calc.{extension}")),
+        "package pkg\n",
+    )
+    .map_err(|err| format!("write calc.{extension}: {err}"))?;
     let options = FirstPrOptions {
         root: "go-service".to_string(),
         ..FirstPrOptions::default()
@@ -1297,7 +1302,7 @@ fn unsupported_language_root_is_no_action_not_wrong_root() -> Result<(), String>
         "{packet}"
     );
     let text = packet.to_string();
-    assert!(text.contains("Go (1 file(s))"), "{text}");
+    assert!(text.contains(&format!("{name} (1 file(s))")), "{text}");
     assert!(!text.contains("Pass the repository root"), "{text}");
     check_first_pr(&repo, &options)?;
 

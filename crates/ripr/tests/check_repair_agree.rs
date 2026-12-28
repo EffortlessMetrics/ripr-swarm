@@ -3758,7 +3758,12 @@ fn a_line_break_name_in_a_listed_limitation_stays_on_one_check_line() -> Result<
 fn a_line_break_name_in_an_unanalyzed_language_listing_stays_on_one_check_line()
 -> Result<(), String> {
     let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
-    let name = "src/y\n```\necho forged\n.go";
+    // Go, or Java in a build whose `lang-go` adapter reads Go.
+    let name = if cfg!(feature = "lang-go") {
+        "src/y\n```\necho forged\n.java"
+    } else {
+        "src/y\n```\necho forged\n.go"
+    };
     repo.write(name, "package y\n")?;
     repo.git(&["add", "--", name])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "go"])?;
@@ -3767,8 +3772,8 @@ fn a_line_break_name_in_an_unanalyzed_language_listing_stays_on_one_check_line()
     assert!(
         check
             .lines()
-            .any(|line| line.contains("src/y\\n```\\necho forged\\n.go")),
-        "check must name the unanalyzed Go file escaped on one line:\n{check}"
+            .any(|line| line.contains(&name.replace('\n', "\\n"))),
+        "check must name the unanalyzed file escaped on one line:\n{check}"
     );
     assert!(
         !check.lines().any(|line| line.trim() == "echo forged"),
