@@ -46,6 +46,7 @@ Linked issues:
 - #18939 (registration loops over literal tables read through their rows;
   rule 21b)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
+- #22263 (static method replaced by a loaded module or a setup file; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
@@ -2938,9 +2939,28 @@ file cannot change a committed-history result. The member name joins the
 test file's replacement names, so the method-replacement guard refuses the
 relation as it does for a write in the test file itself; the method keeps
 its relations to tests of files that do not load the writer. A patch that
-still calls the original withholds too. Not read: a static write
-(`Cart.total = ...`) from another module, a computed key, a bare, aliased or
-computed specifier, and a writer only a runner setup file loads.
+still calls the original withholds too.
+
+A static method is replaced on the class itself, so the same forms on an
+imported class (`Cart.total = ...`, `Object.assign(Cart, { ... })`) withhold
+the relation to a static method (#22263). Any imported object can be written
+that way (`state.total = 0`), so the write counts only when the exported name
+it was made on is the owner's class, or when the module does not show that
+name (a default import or a whole-module `require`). `Object.defineProperties`,
+`Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
+member as a string, and a binding from `await import('...')` are read for
+prototypes and static members alike.
+
+A runner setup file counts as loaded by every test file under its config, by
+the same configs, bounds and hops as the setup-file mocks (#22263).
+
+In the test file itself, `Reflect.set(target, 'total', ...)` and
+`Object.defineProperty(target, 'total', ...)` name the member in a hook or at
+the top level as well as in the test body (#22263).
+
+Not read: a computed key, a spread source, a bare, aliased or computed
+specifier, a local name that aliases the class (`const D = Cart`), and a class
+a barrel exports under another name when the writer imports that name.
 
 ### Observation guard
 
@@ -5976,6 +5996,9 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
+- #22263 (rule 29, static method replaced by a loaded module, a setup file or
+  `Reflect.set`): `crates/ripr/tests/typescript_loaded_static_member_write.rs`
+  runs `ripr check` on each form and on writes that cannot reach the call.
 - #18873 (rule 29, prototype write in a loaded module):
   `crates/ripr/tests/typescript_loaded_module_prototype_write.rs` runs
   `ripr check` on a class whose method a plugin module patches, loaded by a

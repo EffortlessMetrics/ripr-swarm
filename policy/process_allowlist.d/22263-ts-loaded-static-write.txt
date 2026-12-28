@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_loaded_static_member_write.rs|Command::new|1|typescript-preview|#22263: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a static method replaced by a loaded module, a setup file or Reflect.set relates to no test of that file; no shell, network, or user-repository mutation.
