@@ -94,7 +94,6 @@ pub(in crate::analysis) fn added_field_read_tail(
     })?;
     let counts = counts?;
     (adds_owner(owner, changed, counts)
-        && !counts.may_remove_function("deref")
         && !index.functions().iter().any(|function| {
             (function.name == owner.name && belongs_to_a_trait(function))
                 || (function.name == "deref" && may_share_the_type(function, owner))
@@ -108,7 +107,7 @@ pub(in crate::analysis) fn added_field_read_tail(
 }
 
 /// Whether the diff adds every line of `owner`, and removes no function of
-/// that name from any file.
+/// that name, or `deref`, from any file.
 pub(in crate::analysis) fn adds_owner(
     owner: &FunctionSummary,
     changed: &ChangedFile,
@@ -120,6 +119,7 @@ pub(in crate::analysis) fn adds_owner(
             .iter()
             .any(|line| line.new_side_line == at)
     }) && !counts.may_remove_function(&owner.name)
+        && !counts.may_remove_function("deref")
 }
 
 /// Whether the index holds another function a call of `owner` may have named

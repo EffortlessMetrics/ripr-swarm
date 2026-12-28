@@ -214,6 +214,14 @@ impl std::ops::Deref for Wrapper {
     }
 }
 ";
+const WRAPPER_WITHOUT_DEREF: &str = "pub struct Inner;
+impl Inner {
+    pub fn read(&self) -> u64 {
+        7
+    }
+}
+pub struct Wrapper(pub Inner);
+";
 const WRAPPER_CONSTANT: &str = "use crate::wrap::Wrapper;
 impl Wrapper {
     pub fn read(&self) -> u64 {
@@ -403,6 +411,16 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
                 root: ("pub mod wrap;\n", "pub mod wrap;\nmod item;\n"),
                 files: &[
                     ("src/wrap.rs", WRAPPER, WRAPPER),
+                    (ITEM_FILE, "", WRAPPER_CONSTANT),
+                ],
+                module: "wrap",
+                test: "assert_eq!(Wrapper(Inner).read(), 7);",
+            },
+            Row {
+                name: "method replacing the one a removed deref reached",
+                root: ("pub mod wrap;\n", "pub mod wrap;\nmod item;\n"),
+                files: &[
+                    ("src/wrap.rs", WRAPPER, WRAPPER_WITHOUT_DEREF),
                     (ITEM_FILE, "", WRAPPER_CONSTANT),
                 ],
                 module: "wrap",

@@ -4603,7 +4603,8 @@ swapped the owner, which left a new constant, bare name or field read
 `diff::added_owner_may_be_swapped` instead, which does not count an added
 out-of-line `mod name;` that carries no attribute, when:
 
-- the diff adds every line of the owner, and no removed `fn` line had its name;
+- the diff adds every line of the owner, and no removed `fn` line had its name
+  or the name `deref`;
 - the index holds no other function a call of the owner may have named: another
   free function of its name, or for a method another of its name on a type of
   the same name, or a `deref` of that type. A re-export, a glob, a macro or an
@@ -4623,9 +4624,10 @@ diff and that the index does not hold under the owner's name. That is a
 function of a dependency (in draft mode also of another workspace package), of
 a file discovery skips (`src/generated.rs`, `// @generated`) or of a macro
 body, one re-exported from another name (`use old as seven`), a `const` or
-`static` that holds a function, or a method on a type that was renamed on
-import. A new function in an existing file has the same limit. This is a
-recorded limit. The rows are in `crates/ripr/tests/added_module_owner.rs`.
+`static` that holds a function, a method on a type that was renamed on import,
+or a method reached through a derived `Deref`. A new function in an existing
+file has the same limit. This is a recorded limit. The rows are in
+`crates/ripr/tests/added_module_owner.rs`.
 
 ## Required Evidence
 
