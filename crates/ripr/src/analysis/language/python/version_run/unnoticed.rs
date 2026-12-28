@@ -46,7 +46,7 @@ const MAX_RUNS: usize = 256;
 const MAX_CALLS: usize = 64;
 /// Steps of all tests together, shared by the lines of an edit: each of them
 /// runs the tests again.
-const MAX_STEPS: usize = 4_000_000;
+const MAX_STEPS: usize = 2_000_000;
 /// The longest value a message shows.
 const SHOWN: usize = 60;
 
