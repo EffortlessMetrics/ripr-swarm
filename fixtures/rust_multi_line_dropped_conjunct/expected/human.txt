@@ -46,8 +46,7 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/rust_multi_line_dropped_conjunct/input --diff <cwd>/fixtures/rust_multi_line_dropped_conjunct/diff.patch --mode fast --at probe:src_lib.rs:predicate:7cf3f167
   no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
 Write a test for it:
-  Inputs from the changed code: points = 100
-  ripr agent stub --root <cwd>/fixtures/rust_multi_line_dropped_conjunct/input --at src/lib.rs:3 --kind predicate
+  ripr agent stub --root <cwd>/fixtures/rust_multi_line_dropped_conjunct/input --at src/lib.rs:3 --kind predicate --was 'other > 0 && 100 <= points'
 
 More:
   Full evidence: rerun with --format human-full

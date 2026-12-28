@@ -187,6 +187,17 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
     .flatten()
 }
 
+/// Whether nothing in `source` gives the name `Boolean` another meaning.
+pub(super) fn keeps_builtin_boolean(path: &Path, source: &str) -> bool {
+    parse_on_worker(path, source, |path, source, allocator| {
+        let program = parsed(path, source, allocator)?;
+        Some(!facts::FileFacts::read(program, &[]).replaces_boolean())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 /// One version of the owner's file, ready to run.
 struct Version<'a> {
     run: Run<'a>,
@@ -208,7 +219,8 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
-        let names = steady_names(&program.body, &facts);
+        let mut names = steady_names(&program.body, &facts);
+        facts.hide_replaced_boolean(&mut names);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
