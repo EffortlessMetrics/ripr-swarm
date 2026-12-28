@@ -5,8 +5,8 @@
 
 use super::*;
 use oxc_ast::ast::{
-    BinaryOperator, CallExpression, ChainElement, LogicalOperator, PropertyKind, UnaryOperator,
-    VariableDeclarationKind,
+    BinaryOperator, CallExpression, ChainElement, LogicalOperator, PropertyKind, TSType,
+    UnaryOperator, VariableDeclarationKind,
 };
 use oxc_ast_visit::Visit;
 
@@ -91,13 +91,29 @@ pub(crate) fn demote_boolean_projection(
     let read = initializer(actual, statements);
     let held_in_local = !std::ptr::eq(read, actual);
     match want.and_then(|want| projection(read, want, 0)) {
-        Some(Projection::Joined) if held_in_local || !boolean_reads_as_builtin(source) => {
+        Some(Projection::Joined)
+            if held_in_local || names_a_type(actual) || !boolean_reads_as_builtin(source) =>
+        {
             (OracleKind::SmokeOnly, OracleStrength::Smoke)
         }
         Some(Projection::Truthiness) => (OracleKind::SmokeOnly, OracleStrength::Smoke),
         Some(Projection::Relational) => (OracleKind::RelationalCheck, OracleStrength::Weak),
         Some(Projection::Preserve | Projection::Joined) | None => grade,
     }
+}
+
+/// Whether a cast or a type argument stands in `expr`. The rule that reads the
+/// owner's calls out of the text cannot tell a type's name from a local.
+fn names_a_type(expr: &Expression<'_>) -> bool {
+    struct FindsType(bool);
+    impl<'a> Visit<'a> for FindsType {
+        fn visit_ts_type(&mut self, _: &TSType<'a>) {
+            self.0 = true;
+        }
+    }
+    let mut finds = FindsType(false);
+    finds.visit_expression(expr);
+    finds.0
 }
 
 /// Whether the file mentions `Boolean` only as `Boolean(..)` or

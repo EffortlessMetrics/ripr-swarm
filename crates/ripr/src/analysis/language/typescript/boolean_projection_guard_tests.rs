@@ -25,6 +25,7 @@ fn read_in(observed: &str, expected: &str, file: &str) -> (OracleKind, OracleStr
         &[],
         "toBe",
         false,
+        file,
     )
 }
 
@@ -145,16 +146,17 @@ fn only_a_boolean_literal_expected_and_an_exact_grade_are_demoted() {
             expected.as_ref().ok(),
             &[],
             "toBe",
-            false
+            false,
+            ""
         ),
         RELATIONAL
     );
     assert_eq!(
-        demote_boolean_projection(EXACT, None, expected.as_ref().ok(), &[], "toBe", false),
+        demote_boolean_projection(EXACT, None, expected.as_ref().ok(), &[], "toBe", false, ""),
         EXACT
     );
     assert_eq!(
-        demote_boolean_projection(EXACT, actual.as_ref().ok(), None, &[], "toBe", false),
+        demote_boolean_projection(EXACT, actual.as_ref().ok(), None, &[], "toBe", false, ""),
         EXACT
     );
 }
@@ -334,6 +336,11 @@ fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
         // Another function may be one that no reader follows.
         ("Boolean(get(1) === 2 && xs.indexOf(2) === 1)", "true"),
         ("Boolean(api.get(1) === 2 && api.put(2) === 3)", "true"),
+        // The names of types.
+        ("Boolean((get(1) as any) === 2 && get(2) === 3)", "true"),
+        ("Boolean((get(1) === 2 && get(2) === 3) as boolean)", "true"),
+        ("Boolean(get<number>(1) === 2 && get(2) === 3)", "true"),
+        ("Boolean(get(1 as const) === 2 && get(2) === 3)", "true"),
         ("Boolean(1 === 1 && get(1) === 2)", "true"),
     ] {
         assert_ne!(read(observed, expected), EXACT, "{observed}");
