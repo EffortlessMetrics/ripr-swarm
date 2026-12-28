@@ -207,3 +207,87 @@ fn an_unreadable_inner_guard_stays_weak() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_later_nested_return_inside_the_same_block_stays_weak() -> Result<(), String> {
+    let body = "  if (enabled) { if (skip) return 9; if (stop) return 8; }";
+    let signature = "d: any, enabled: any, skip: any, stop: any";
+    assert_eq!(
+        analyze(
+            signature,
+            body,
+            "  expect(f(undefined, true, false, true)).toBe(2);"
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_nested_return_before_the_comparison_inside_the_same_arm_stays_weak() -> Result<(), String> {
+    let source = format!(
+        "export function f({SIG}): any {{\n  if (enabled) {{ if (skip) return 9;\n  if (d === null) return 1;\n  }}\n  return 2;\n}}\n"
+    );
+    let root = ts_unique_tempdir("strictness-inner-arm")?;
+    let line = source
+        .lines()
+        .position(|line| line.contains("d === null"))
+        .map(|index| index + 1)
+        .ok_or("line")?;
+    ts_write_file(&root.join("src/m.ts"), &source)?;
+    ts_write_file(
+        &root.join("test/m.test.ts"),
+        "import { expect, it } from 'vitest';\nimport { f } from '../src/m';\nit('reads', () => {\n  expect(f(undefined, true, true)).toBe(2);\n});\n",
+    )?;
+    let changed = ChangedFile {
+        path: PathBuf::from("src/m.ts"),
+        added_lines: vec![ChangedLine {
+            line,
+            text: "  if (d === null) return 1;".to_string(),
+            new_side_line: line,
+        }],
+        removed_lines: vec![ChangedLine {
+            line,
+            text: "  if (d == null) return 1;".to_string(),
+            new_side_line: line,
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == line)
+        .ok_or("finding")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_write_before_the_outer_guard_stays_weak() -> Result<(), String> {
+    let body = "  (skip)++; if (enabled) { if (skip) return 9; }";
+    assert_eq!(
+        analyze(SIG, body, "  expect(f(undefined, true, 0)).toBe(2);")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn an_untaken_else_exit_does_not_block_credit() -> Result<(), String> {
+    let body = "  if (enabled) { if (skip) return 9; } else { if (stop) return 8; }";
+    let signature = "d: any, enabled: any, skip: any, stop: any";
+    assert_eq!(
+        analyze(
+            signature,
+            body,
+            "  expect(f(undefined, true, false, true)).toBe(2);"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

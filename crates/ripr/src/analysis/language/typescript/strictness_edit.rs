@@ -87,10 +87,13 @@ impl StrictnessEdit {
         let comparison_path = source
             .filter(|_| !subject_written)
             .and_then(|_| path_to_comparison(owner, line, line_text, boundary_text, &subject))
-            .filter(|(conditions, _)| {
+            .filter(|(conditions, exit_paths)| {
                 writes.as_ref().is_some_and(|writes| {
                     !writes.iter().any(|write| {
-                        write.wrapped && write.name != base && read(&write.name, conditions)
+                        write.wrapped
+                            && write.name != base
+                            && (read(&write.name, conditions)
+                                || exit_paths.iter().any(|path| read(&write.name, path)))
                     })
                 })
             });
@@ -697,7 +700,7 @@ impl PathReader<'_> {
     ) -> Option<()> {
         for statement in statements {
             if holds(statement.span(), self.at) {
-                return self.enter(statement, needed);
+                return self.enter(statement, needed, exit_paths);
             }
             self.pass(statement, needed, exit_paths)?;
         }
@@ -705,12 +708,14 @@ impl PathReader<'_> {
     }
 
     /// The statement that holds the comparison.
-    fn enter(&self, statement: &Statement<'_>, needed: &mut Vec<GuardCondition>) -> Option<()> {
+    fn enter(
+        &self,
+        statement: &Statement<'_>,
+        needed: &mut Vec<GuardCondition>,
+        exit_paths: &mut Vec<Vec<GuardCondition>>,
+    ) -> Option<()> {
         match statement {
-            Statement::BlockStatement(block) => {
-                let mut discarded = Vec::new();
-                self.reach(&block.body, needed, &mut discarded)
-            }
+            Statement::BlockStatement(block) => self.reach(&block.body, needed, exit_paths),
             Statement::IfStatement(branch) => {
                 if holds(branch.test.span(), self.at) {
                     return self.in_expression(branch.test.span());
@@ -718,9 +723,9 @@ impl PathReader<'_> {
                 let taken = holds(branch.consequent.span(), self.at);
                 needed.push(GuardCondition::needed(self.text(branch.test.span()), taken));
                 if taken {
-                    self.enter(&branch.consequent, needed)
+                    self.enter(&branch.consequent, needed, exit_paths)
                 } else {
-                    self.enter(branch.alternate.as_ref()?, needed)
+                    self.enter(branch.alternate.as_ref()?, needed, exit_paths)
                 }
             }
             Statement::ReturnStatement(statement) => self.in_expression(statement.span),
@@ -780,11 +785,13 @@ impl PathReader<'_> {
         }
         let when_true = [GuardCondition::needed(test.clone(), true)];
         match self.exit_paths_in_arm(&branch.consequent, &when_true) {
-            Some(paths) => {
+            Some(mut paths) => {
+                if let Some(alternate) = otherwise {
+                    let when_false = [GuardCondition::needed(test.clone(), false)];
+                    paths.extend(self.exit_paths_in_arm(alternate, &when_false)?);
+                }
                 exit_paths.extend(paths);
-                otherwise.map_or(Some(()), |otherwise| {
-                    self.pass(otherwise, needed, exit_paths)
-                })
+                Some(())
             }
             None => {
                 needed.push(GuardCondition::needed(test, false));
@@ -907,7 +914,7 @@ impl PathReader<'_> {
             Statement::IfStatement(branch) => {
                 let consequent_falls = self.arm_can_fall_through(&branch.consequent);
                 match &branch.alternate {
-                    None => consequent_falls,
+                    None => true,
                     Some(alternate) => consequent_falls || self.arm_can_fall_through(alternate),
                 }
             }
