@@ -2397,7 +2397,21 @@ not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
 the class body binds again only to literals keeps its place among the
 inputs with an unknown default: a build that passes it is read, and one
-that leaves it out is an unread input (#19864 option 2). One rebinding is read
+that leaves it out is an unread input (#19864 option 2). A store in `__init__`
+that the body never reads does not make the inputs unreadable: when the
+changed line compares parameters, or fields stored unchanged from a
+parameter before anything reads them, with no call, subscript, `in` or local
+computed in the body, the call's own arguments are read whether `self.ttl = ttl` stands before the
+check or after it, and beside `self.items = []`. A body that reads any other
+stored field as `self.<name>` (`if self.strict: ...`), and a check that holds
+one of those forms, still fail closed (#21868). So does a body where some
+comparison is not by itself the whole test of a top-level `if` or `while`
+(`if strict and ttl < 0`, `"a" if ttl < 0 else "b"`, a check inside another
+block or an `elif`), since the call on the boundary may not run it or the test
+may not look at what it decides; an edit whose old line was not such a check by
+itself (`strict and ttl < 0`, `not ttl == 0`, an `elif`) or read a stored field
+the new line does not (`self.n == 1` to `ttl == 1`); and a body that
+returns or defines a function. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
