@@ -371,3 +371,27 @@ fn a_promise_check_of_a_plain_value_earns_nothing() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Marks of code inside a compared text are text, and a comment may go on below.
+#[test]
+fn a_line_with_marks_in_its_texts_is_still_one_comparison() -> Result<(), String> {
+    for (old, new, arguments, class_there) in [
+        ("s === ';'", "s === ','", "','", "exposed"),
+        ("s === 'a?b'", "s === 'a{b'", "'a{b'", "exposed"),
+        ("s === '}'", "s === ']'", "'x'", "weakly_exposed"),
+        ("s.length * 2 > 4", "s.length * 2 >= 4", "'ab'", "exposed"),
+    ] {
+        let source = |condition: &str| {
+            format!(
+                "export function ok(s: string): number {{\n  if ({condition}) {{ return 1; }} /* the limit,\n  see above */\n  return 2;\n}}\n"
+            )
+        };
+        let expected = if class_there == "exposed" { "1" } else { "2" };
+        assert_eq!(
+            class(&source(old), &source(new), arguments, expected)?,
+            class_there,
+            "{new} at {arguments}"
+        );
+    }
+    Ok(())
+}

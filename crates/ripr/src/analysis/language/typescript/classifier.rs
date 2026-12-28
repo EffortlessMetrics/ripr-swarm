@@ -3442,14 +3442,12 @@ fn edits_one_comparison(line: usize, old: &str, new: &str, owner: &TypeScriptOwn
     } else {
         line != owner.start_line
     };
-    let (Some(old_text), Some(new_text)) = (
-        super::committed_snapshot::blank_comments(old),
-        super::committed_snapshot::blank_comments(new),
-    ) else {
-        return false;
+    // A comment or a template that goes on below the line stays as written.
+    let text = |line: &str| {
+        super::committed_snapshot::blank_comments(line).unwrap_or_else(|| line.to_string())
     };
     signature_is_kept
-        && changes_one_comparison(&old_text, &new_text)
+        && changes_one_comparison(&text(old), &text(new))
         && changes_one_comparison(
             &ts_mask_literals_and_comments(old),
             &ts_mask_literals_and_comments(new),
@@ -3466,11 +3464,15 @@ fn changes_one_comparison(old: &str, new: &str) -> bool {
             .sum::<usize>()
     };
     let start = head(old, new);
+    // The marks of code are looked for outside the literals: `s === ';'`.
+    let code = [old, new].map(ts_mask_keeping_byte_offsets);
     let (old, new) = (&old[start..], &new[start..]);
     let backwards = |text: &str| text.chars().rev().collect::<String>();
     let kept = head(&backwards(old), &backwards(new));
-    [old, new].iter().all(|text| {
-        let changed = &text[..text.len() - kept];
+    code.iter().all(|code| {
+        let Some(changed) = code.get(start..code.len().saturating_sub(kept)) else {
+            return false;
+        };
         !changed.contains(['?', '{', '}', ';'])
             && (!changed.contains(['&', '|'])
                 || changed.chars().all(|ch| matches!(ch, '&' | '|' | ' ')))
