@@ -3760,8 +3760,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     else (a comprehension, an attribute, a `match=` pattern with special signs,
     a table with an `xfail` row), when the test file spells a built-in that was
     run anywhere outside its tests and so may bind it, when the edit is longer
-    than 40 lines, when a check fails on either version, and
-    in the cases listed above. The tests are
+    than 40 lines, when a check fails on either version, when the line is such a
+    rewrite that keeps a comparison on every integer, and in the cases listed
+    above. The tests are
     `crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs`.
 
 ### Verdict ladder

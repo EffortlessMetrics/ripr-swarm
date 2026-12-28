@@ -388,6 +388,12 @@ fn an_edit_no_input_tells_apart_keeps_the_credit() -> Result<(), String> {
         ),
     )?;
     assert_eq!(found.class, ExposureClass::Exposed);
+    // `2.5` tells these apart, but no whole number does (RIPR-SPEC-0028).
+    let old = "def fee(size):\n    if size >= 3:\n        return True\n    return False\n";
+    let new = old.replace(">= 3", "> 2");
+    let tests = "from src.m import fee\n\n\ndef test_low():\n    assert fee(2) == False\n\n\ndef test_high():\n    size = int(\"3\")\n    assert fee(3) == True\n    assert fee(size) == True\n";
+    let found = finding_on("size > 2", (old, &new), tests)?;
+    assert_eq!(found.class, ExposureClass::Exposed);
     Ok(())
 }
 

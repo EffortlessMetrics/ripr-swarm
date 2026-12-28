@@ -2813,6 +2813,9 @@ fn classify_change_for_owner_inner<'a>(
             || unvaried_table.is_some()
             || band_gap.is_some()
             || strongest_strength < OracleStrength::Strong.rank()
+            // `x >= 3` made `x > 2`: the boundary rule asks for the bound.
+            || old_line_text
+                .is_some_and(|old| super::boundary::integer_equivalent_rewrite(line_text, old))
         {
             return None;
         }
