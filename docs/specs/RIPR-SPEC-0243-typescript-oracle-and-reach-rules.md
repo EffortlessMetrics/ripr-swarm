@@ -75,6 +75,7 @@ Linked issues:
 
 - #17417 (an added input-conditional alternative needs a tested input that
   activates it)
+- #12459 (an exact test of an added string guard stays weak)
 
 Linked PRs:
 
@@ -2523,7 +2524,16 @@ global or a body-local object (`console`, `Date`, a fixture) is not the
 owner's module. A whole-object stub `stub(x)` or a member name that is not a
 plain string literal replaces every member of `x`. A default-exported owner
 is also named by `"default"`. The finding carries
-`typescript_spy_fabricated_observer`. `spy(x, "owner")`, a two-argument
+`typescript_spy_fabricated_observer`. That note leaves out a
+`"default"` target that is a namespace import (`import * as ns`) of another
+module which writes its own default function or class (#21730): inline, or as
+a name bound once to one. It stays when the test file imports the owner or a
+caller of it, since credit through that file is still withheld and the note
+says why. It also stays for a barrel, a namespace passed on as a value, a
+member of `ns`, a second binding of the name, a test file that loads or mocks
+modules any other way, and a project whose configuration can remap imports.
+The note also withholds a repair packet, so a finding that loses it can
+become ready for one. `spy(x, "owner")`, a two-argument
 `mock.method` with no `mockImplementation` in the file, a `mock.method` whose
 third argument is an options object literal (`{ times: 1 }`), a
 `defineProperty` whose descriptor literal supplies no `value`, `get` or `set`,
@@ -3772,6 +3782,39 @@ a replacement inside an installed package is not seen), or an expression the
 evaluator cannot read on the asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
 versions, stay `weakly_exposed`.
 
+**An exact assertion credits a guard the change adds when nothing else can
+give the asserted value (#12459).** `if (input.startsWith("data:")) { return
+input; }` compares nothing at a boundary, so the RIPR-SPEC-0027 witness cannot
+read it, and the finding stayed weak after a correct test was added. The
+finding is witnessed when, for one strict exact assertion (`toBe`, `toEqual`
+or `toStrictEqual`, not negated) on the whole result of an owner call:
+
+- the added `if` has no `else` and is a statement of the owner's body, the call
+  can reach no written `return` or `throw` before it, and its condition holds
+  for the arguments, which are literals or the test's own literal constants;
+- its block returns exactly the asserted literal;
+- no exit of the function before the change can give that literal;
+- no other exit of the changed function can give it either, so the assertion
+  would not hold with the guard deleted;
+- the assertion runs whenever its test runs: not under a condition, after a
+  possible early return, in a test whose code names `skip`, or inside a `try`,
+  and a `test.each` table read from a variable must be one whose rows ripr
+  reads.
+
+An error thrown by a function the owner calls is not read. A test that meets one
+fails on the changed code, so it does not hide a gap.
+
+An exit is ruled out by its exact value, by a literal beginning or end that the
+asserted string does not have, or by its type. For `return protocol + input`
+called with `("data:x", "https://")`, every result begins with `https://`, so
+`"data:x"` cannot come from it. With an empty protocol it can, and the finding
+stays `weakly_exposed`. The end of a body that can be reached gives
+`undefined`. One exit that cannot be ruled out grants nothing. The owner must be
+a synchronous, non-generator function or arrow function, declared once and
+not exported under another's name or reassigned. A parameter that is written or shadowed where an
+exit reads it is unknown, and a module that names `String.prototype` is not
+read. A guard with a parsed comparison (`length > 5`) keeps the boundary rules.
+
 **Rule 19. A same-file assertion helper called with literals is its asserts
 (2026-10-22, #9636).** Extends decision 19(b) for literal-argument call-site
 rewrites of helpers that decision 19's pass leaves untouched (multi-statement
@@ -4614,12 +4657,42 @@ that function on the inputs that the related assertions write. The finding reads
   value on both versions;
 - at least one of them calls the owner;
 - those test files call the owner nowhere else in a way that may be a check
-  ripr did not extract (`const verify = expect; verify(f("x"))`), and do not
-  hand it on under another name (`const g = f`);
+  ripr did not judge (`const verify = expect; verify(f("x"))`), and do not
+  hand it on under another name (`const g = f`). A call is judged by its place,
+  not its text. A call whose value a name holds (`r = f(3)`, `const run = (n) =>
+  f(n)`) is harmless only when nothing else takes it and each use of that name
+  in its block is judged. A value that a runner callback returns is dropped;
 - no other test file loads the owner's module, or a file that exports the owner
-  again, and names the owner or a name either file gives it (`export const h =
-  f`, `export { f as h }`), and none loads a file that discovery leaves out,
-  such as a build;
+  again or calls it, and names the owner, a name either file gives it (`export
+  const h = f`, `export { f as h }`), or a module-level declaration that calls
+  it (`function g(n) { return f(n) + 1; }`). Callers of callers are followed
+  through named, default and whole-module imports, and through packages and
+  path aliases of the workspace. A module that uses the owner in a statement
+  without a name (`app.get("/", () => f(1))`) counts for every test that loads
+  it. Those test files do not use such a name outside a judged expression
+  either. No test file loads a file that discovery leaves out, such as a
+  build, or a relative path that it completes as it runs
+  (`` import(`./${name}`) ``), or a `.vue`, `.svelte` or `.astro` component,
+  itself or through another module. Not followed is a path with no quoted start
+  (`require(file)`, `path.join(..)`). Not followed are an alias that only a
+  Vite or Vitest configuration gives, a directory whose `package.json` names an
+  entry other than its index file, a global set by a file no test loads by
+  path, and a whole module handed on by CommonJS (`module.exports =
+  require("./g")`, `exports.u = require("./g")`). Credit stays, wrongly at
+  times, for a caller that the test mocks, for a function of the same name that
+  the test takes from another module beside an export of the caller's, for `it.skip.each(..)` and tests
+  skipped on a condition, and where the callers are too many to follow. A test
+  file that only runs the caller (`g(5);`) and checks nothing it names does not count where no file that holds the owner or a caller can fail
+  on the value: none calls another function, reads a member or an index, takes
+  a value apart, uses `new`, `in` or a template, or throws. Neither does one that replaces the owner's module with a
+  mock made only of literals and mock functions (Vitest does not mock what a
+  source file loads by `require`). A relative path names the one file it leads to, also where others
+  share its name. What stands in `it.skip(..)`,
+  `describe.skip(..)`, `test.fixme(..)`, `xit(..)` and the like never runs and does not count,
+  unless the file gives such a word a meaning of its own. For rule 18, neither does a
+  test that starts by skipping itself (`t.skip("why")`), nor a test that runs the owner beside assertions that always pass
+  (`expect("a").toBe("a")`, #21629) and calls nothing else. Rule 18 asks this last question too, except beside a tested
+  caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without
   that argument or member is such an input. A rewrite that changes no result
@@ -5004,7 +5077,8 @@ rejected alternative. Any can be reversed later without touching the rest.
     assertion at each call site: the call must be its own statement ending in
     `;`, every argument a bare name or non-negative integer, every use of a
     parameter a plain argument or member base, and every mention of the helper
-    such a call; a helper free name declared more than once refuses. The
+    such a call; a helper free name bound more than once in the
+    file (declared, imported, destructured or a parameter) refuses. The
     renamed assertion then passes every ordinary gate (binding, oracle kind,
     pinned expected side, field-update rules). Rejected: helpers with more than
     one statement, defaults, async or generator helpers, aliases and exports,
@@ -7000,6 +7074,16 @@ keys); do not take the next number.
   concatenated and template loads as withheld, beside unrelated package and
   literal-load controls that stay `exposed`.
 
+- #12459 (added guard):
+  `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 22
+  credited guards and 40 withheld ones, one owner and one test each. The
+  withheld rows are tests that pass on both versions, fail on both, would pass
+  with the guard deleted, or state no exact value;
+  `fixtures/typescript_string_prefix_guard_entered` and
+  `fixtures/typescript_added_string_guard_same_old_result` pin the rendered
+  credited and withheld findings, both in the evidence-promotion-honesty
+  corpus.
+
 - #17417 (added input-conditional alternative):
   `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
   pins the reader (appended, leading and middle elements, literal regex,
@@ -7241,6 +7325,11 @@ keys); do not take the next number.
 - #21457: `crates/ripr/src/analysis/language/typescript/unseen_write.rs`,
   asked by `push_argument_guard.rs`.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
+- #12459: `crates/ripr/src/analysis/language/typescript/added_guard_witness.rs`
+  finds the assertion that holds only because of an added guard
+  (`ts_added_guard_observer_index`), over both versions of the changed file;
+  `added_guard_witness/exits.rs` reads what each exit can give and
+  `added_guard_witness/test_run.rs` whether the assertion always runs.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness
   (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
