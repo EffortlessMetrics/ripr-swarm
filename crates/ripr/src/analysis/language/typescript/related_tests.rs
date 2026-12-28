@@ -9984,8 +9984,7 @@ pub(crate) fn normalized_relative_import_module(
 }
 
 /// Where a module's `export ... from` points inside the workspace, as cached
-/// facts keep it for [`settled_export_target`]: the module, a NUL and the
-/// extension it was written with.
+/// facts keep it for [`settled_export_target`]: the module, a NUL and extension.
 pub(super) fn export_target_module(
     importer: &Path,
     source: &str,
@@ -9995,7 +9994,8 @@ pub(super) fn export_target_module(
     let resolved =
         normalized_relative_import_module_uncached(importer, source, alias_map, Some(root), false)?;
     let extension = &source[strip_typescript_module_extension(source).len()..];
-    Some(format!("{resolved}\0{extension}"))
+    let target = format!("{resolved}\0{extension}");
+    Some(target.trim_end_matches('\0').to_string())
 }
 
 /// The module `target` names now, build output tied to its source.
