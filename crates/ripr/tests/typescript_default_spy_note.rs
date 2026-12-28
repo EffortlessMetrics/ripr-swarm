@@ -247,6 +247,11 @@ fn a_module_that_may_hand_over_this_owner_keeps_the_note() -> Result<(), String>
             "jest.spyOn(used, 'default').mockReturnValue(17);\n  expect(lib.useFlag(true)).toBe(false);",
         ),
         (
+            m("import x from './useFlag';\nexport default class M {\n  static default = x;\n}\n"),
+            SPIES_ON_M,
+            "jest.spyOn(used.default, 'default').mockReturnValue(17);",
+        ),
+        (
             m("let useM = () => 1;\nuseM = require('./useFlag').default;\nexport default useM;\n"),
             SPIES_ON_M,
             SPY,

@@ -118,6 +118,10 @@ impl ReExportIndex {
         let Some(imports) = self.own_default_imports.get(&test.file) else {
             return false;
         };
+        // `raf.default` is the function itself, not the module.
+        if target.contains('.') {
+            return false;
+        }
         if super::super::function_replacement::root_identifier(target)
             .is_none_or(|local| !imports.namespaces.contains_key(local))
         {
