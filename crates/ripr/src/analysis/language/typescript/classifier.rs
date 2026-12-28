@@ -11949,6 +11949,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
     pub(crate) computed_module_load: Option<String>,
+    /// #21293: a test that uses something whose code leads to the owner, set
+    /// only when no test relates to it.
+    pub(crate) caller_reach: Option<super::caller_reach::CallerReach>,
     /// Test files load build output ripr could not tie to a source file
     /// (#21707): what a `no_static_path` finding says about it.
     pub(crate) untied_build_output: Option<super::build_output::UntiedBuildDisclosure>,
@@ -12059,6 +12062,7 @@ pub(crate) fn owner_line_context<'a>(
         tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
+        caller_reach: None,
         untied_build_output: None,
         changed_paths: Vec::new(),
         changed_module: None,
@@ -13857,6 +13861,19 @@ fn classify_resolved_owner_once(
             StageState::Unknown,
             vec![missing.clone()],
         )
+    } else if related.is_empty()
+        && alias_gap.is_none()
+        && let Some(reach) = &context.caller_reach
+    {
+        // #21293: a test uses something whose code leads to the owner. Which
+        // calls run is not followed, so this is unknown, not "no test found".
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![caller_reach_missing(owner, reach)],
+        )
     } else if related.is_empty() && context.unrecognized_runner.is_some() {
         // #16962: the manifest declares a test runner ripr does not
         // recognise, so an empty relation set may only mean its tests were
@@ -14231,6 +14248,16 @@ fn classify_resolved_owner_once(
         && side_effect_module_load.is_none()
         && related.is_empty()
         && context.computed_module_load.is_some();
+    // #21293: the arm for a test that uses a caller of the owner.
+    let caller_reach_unknown = ladder_unresolved_unknown
+        && !private_member_unknown
+        && named_object_site.is_none()
+        && !fan_in_limited_unknown
+        && side_effect_module_load.is_none()
+        && !computed_load_unknown
+        && related.is_empty()
+        && alias_gap.is_none()
+        && context.caller_reach.is_some();
     // #16962: the unrecognised-runner arm, the last empty-relation unknown.
     let unrecognized_runner_unknown = ladder_unresolved_unknown
         && !private_member_unknown
@@ -14238,12 +14265,14 @@ fn classify_resolved_owner_once(
         && !fan_in_limited_unknown
         && side_effect_module_load.is_none()
         && !computed_load_unknown
+        && !caller_reach_unknown
         && related.is_empty()
         && context.unrecognized_runner.is_some();
     let conditional_registration_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && !fan_in_limited_unknown
         && !computed_load_unknown
+        && !caller_reach_unknown
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
@@ -14806,11 +14835,13 @@ fn classify_resolved_owner_once(
     let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
         && (private_member_unknown
             || computed_load_unknown
+            || caller_reach_unknown
             || fan_in_limited_unknown
             || unrecognized_runner_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
         && !computed_load_unknown
+        && !caller_reach_unknown
         && !fan_in_limited_unknown
         && !unrecognized_runner_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
@@ -15231,6 +15262,8 @@ fn classify_resolved_owner_once(
         )
     } else if computed_load_unknown {
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if caller_reach_unknown {
+        "TypeScript preview adapter: tests reach the changed owner only through other functions ripr does not follow; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
         "TypeScript preview adapter: this package declares a test runner ripr does not recognise, so no related test was linked and reach is not established either way; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if callback_runner_unknown {
@@ -15430,6 +15463,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if computed_load_unknown => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if caller_reach_unknown => {
+            "TypeScript preview advisory: a test uses a function whose code leads to the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if unrecognized_runner_unknown => {
             "TypeScript preview advisory: this package declares a test runner ripr does not recognise, so no related test was linked and reach is not established; that evidence cannot show whether a new assertion is needed, so check the suite by hand. No repair packet is emitted.".to_string()
@@ -20785,6 +20821,29 @@ pub(crate) fn computed_module_load_missing(
         test_file.display().to_string().replace('\\', "/"),
         module.display().to_string().replace('\\', "/"),
         owner.class_name.as_deref().unwrap_or(&owner.name)
+    )
+}
+
+/// Why an owner no test calls by name may still be tested (#21293).
+fn caller_reach_missing(
+    owner: &TypeScriptOwner,
+    reach: &super::caller_reach::CallerReach,
+) -> String {
+    let test = normalized_path(&reach.test_file);
+    // `utils.toJSONObject(..)` through an object the owner is a member of.
+    if reach.caller.rsplit('.').next() == Some(owner.name.as_str()) {
+        return format!(
+            "`{test}` uses `{}` through an object ripr does not follow. ripr cannot tell whether that test would notice this change.",
+            owner.name,
+        );
+    }
+    let caller = match reach.caller.strip_prefix("the default export of ") {
+        Some(module) => format!("the default export of `{module}`"),
+        None => format!("`{}`", reach.caller),
+    };
+    format!(
+        "No test calls `{}` directly, but `{test}` uses {caller}, whose code leads to it. ripr cannot tell whether that test would notice this change.",
+        owner.name,
     )
 }
 
