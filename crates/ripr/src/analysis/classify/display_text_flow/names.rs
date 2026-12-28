@@ -20,20 +20,20 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Imports and aliases followed for one name.
-pub(super) const MAX_STEPS: usize = 12;
+pub(in crate::analysis::classify) const MAX_STEPS: usize = 12;
 
 /// Item lists read for one call. A name that needs more is unknown.
 const MAX_LOOKUPS: usize = 20_000;
 
 /// The two namespaces a path can end in here.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Namespace {
+pub(in crate::analysis::classify) enum Namespace {
     Type,
     Function,
 }
 
 /// One module of one crate, with the item list that holds its items.
-pub(super) struct Module {
+pub(in crate::analysis::classify) struct Module {
     root: PathBuf,
     /// The names from the crate root down.
     segments: Vec<String>,
@@ -113,9 +113,9 @@ impl Module {
 
 /// A declaration, and the module whose names it spells.
 #[derive(Clone)]
-pub(super) struct Declared {
-    pub(super) module: Rc<Module>,
-    pub(super) item: ast::Item,
+pub(in crate::analysis::classify) struct Declared {
+    pub(in crate::analysis::classify) module: Rc<Module>,
+    pub(in crate::analysis::classify) item: ast::Item,
 }
 
 impl PartialEq for Declared {
@@ -129,21 +129,21 @@ impl PartialEq for Declared {
 impl Declared {
     /// Whether the header of an `impl` ends in this type's own name. An `impl`
     /// of a renamed type is not read.
-    pub(super) fn is_spelled(&self, self_ty: &str) -> bool {
+    pub(in crate::analysis::classify) fn is_spelled(&self, self_ty: &str) -> bool {
         let last = self_ty.rsplit("::").next().unwrap_or(self_ty);
         declared_name(&self.item).is_some_and(|name| name == plain(last.trim()))
     }
 }
 
 #[derive(Clone)]
-pub(super) enum Target {
+pub(in crate::analysis::classify) enum Target {
     Module(Rc<Module>),
     Item(Declared),
     /// A path of the standard library, from its crate name down.
     Standard(Vec<String>),
 }
 
-pub(super) enum Lookup {
+pub(in crate::analysis::classify) enum Lookup {
     Found(Target),
     /// Nothing in the module binds the name.
     Absent,
@@ -161,12 +161,12 @@ impl Lookup {
 
 /// The builds of the tests seen so far, by crate root.
 #[derive(Default)]
-pub(super) struct Builds<'a>(BTreeMap<PathBuf, Rc<Names<'a>>>);
+pub(in crate::analysis::classify) struct Builds<'a>(BTreeMap<PathBuf, Rc<Names<'a>>>);
 
 impl<'a> Builds<'a> {
     /// The build that runs the tests of `test_file`; `None` when its crate is
     /// not established.
-    pub(super) fn of_test(
+    pub(in crate::analysis::classify) fn of_test(
         &mut self,
         index: &'a RustIndex,
         test_file: &Path,
@@ -211,7 +211,7 @@ impl<'a> Builds<'a> {
 type ModuleKey = (PathBuf, Vec<String>);
 
 /// Reads names for one build of tests.
-pub(super) struct Names<'a> {
+pub(in crate::analysis::classify) struct Names<'a> {
     index: &'a RustIndex,
     /// The root of the tests' crate, the only one built with `cfg(test)`.
     test_root: PathBuf,
@@ -233,7 +233,7 @@ type FunctionsByName = BTreeMap<String, Vec<(usize, ast::Fn)>>;
 
 impl Names<'_> {
     /// Allow the next call its own [`MAX_LOOKUPS`].
-    pub(super) fn restart(&self) {
+    pub(in crate::analysis::classify) fn restart(&self) {
         self.lookups.set(0);
     }
 
@@ -293,7 +293,11 @@ impl Names<'_> {
 
     /// The module whose item list is `items`, a node of `file`. `None` unless
     /// every `mod` from a crate root down to it is in the test's build.
-    pub(super) fn module_of(&self, file: &Path, items: &SyntaxNode) -> Option<Rc<Module>> {
+    pub(in crate::analysis::classify) fn module_of(
+        &self,
+        file: &Path,
+        items: &SyntaxNode,
+    ) -> Option<Rc<Module>> {
         let mut inline: Vec<String> = items
             .ancestors()
             .filter_map(ast::Module::cast)
@@ -437,11 +441,19 @@ impl Names<'_> {
 
     /// Whether `item` is in the build of the crate at `root` as it is written:
     /// no attribute may leave it out or rewrite it.
-    pub(super) fn is_built(&self, item: &impl HasAttrs, root: &Path) -> bool {
+    pub(in crate::analysis::classify) fn is_built(
+        &self,
+        item: &impl HasAttrs,
+        root: &Path,
+    ) -> bool {
         self.attributes_admit(item.syntax(), root)
     }
 
-    pub(super) fn is_built_in(&self, item: &impl HasAttrs, module: &Module) -> bool {
+    pub(in crate::analysis::classify) fn is_built_in(
+        &self,
+        item: &impl HasAttrs,
+        module: &Module,
+    ) -> bool {
         self.is_built(item, &module.root)
     }
 
@@ -457,7 +469,7 @@ impl Names<'_> {
     }
 
     /// What the path `segments` names in `module`.
-    pub(super) fn path(
+    pub(in crate::analysis::classify) fn path(
         &self,
         module: &Rc<Module>,
         segments: &[String],
@@ -596,7 +608,7 @@ impl Names<'_> {
     }
 
     /// What `name` means among the items of `module`, in that module.
-    pub(super) fn lookup(
+    pub(in crate::analysis::classify) fn lookup(
         &self,
         module: &Rc<Module>,
         name: &str,
@@ -829,7 +841,12 @@ impl Names<'_> {
     }
 
     /// Whether `item` implements the standard trait `path`, below `std` or `core`.
-    pub(super) fn is_standard(&self, item: &ast::Impl, module: &Rc<Module>, path: &[&str]) -> bool {
+    pub(in crate::analysis::classify) fn is_standard(
+        &self,
+        item: &ast::Impl,
+        module: &Rc<Module>,
+        path: &[&str],
+    ) -> bool {
         let named = item
             .trait_()
             .and_then(|ty| type_path(&ty))
@@ -840,7 +857,11 @@ impl Names<'_> {
     }
 
     /// The type the path `segments` names in `module`, through plain aliases.
-    pub(super) fn type_named(&self, module: &Rc<Module>, segments: &[String]) -> Option<Declared> {
+    pub(in crate::analysis::classify) fn type_named(
+        &self,
+        module: &Rc<Module>,
+        segments: &[String],
+    ) -> Option<Declared> {
         let mut module = Rc::clone(module);
         let mut segments = segments.to_vec();
         for _ in 0..MAX_STEPS {
@@ -895,7 +916,7 @@ fn attributes(node: &SyntaxNode) -> impl Iterator<Item = ast::Attr> {
 }
 
 /// The attribute without its brackets, blanks and comments.
-pub(super) fn spelled(attr: &ast::Attr) -> String {
+pub(in crate::analysis::classify) fn spelled(attr: &ast::Attr) -> String {
     let text: String = attr
         .syntax()
         .descendants_with_tokens()
@@ -912,7 +933,7 @@ pub(super) fn spelled(attr: &ast::Attr) -> String {
 
 /// Whether the attribute leaves its item as written. A plain `cfg` is inert
 /// here: the caller decides whether it holds.
-pub(super) fn is_inert(attr: &ast::Attr) -> bool {
+pub(in crate::analysis::classify) fn is_inert(attr: &ast::Attr) -> bool {
     let holder = attr.syntax().parent();
     // No attribute macro may sit on a variant or a field.
     if holder.as_ref().is_some_and(|node| {
@@ -973,7 +994,10 @@ fn names_attribute(meta: &ast::Meta, names: &[&str]) -> bool {
 }
 
 /// `pub`, or `pub(crate)` for another module of the same crate.
-pub(super) fn visible_outside(item: &impl HasVisibility, same_crate: bool) -> bool {
+pub(in crate::analysis::classify) fn visible_outside(
+    item: &impl HasVisibility,
+    same_crate: bool,
+) -> bool {
     item.visibility().is_some_and(|visibility| {
         let text: String = visibility
             .syntax()
@@ -986,12 +1010,16 @@ pub(super) fn visible_outside(item: &impl HasVisibility, same_crate: bool) -> bo
 }
 
 /// Whether `item` of `module` can be named from `from`.
-pub(super) fn visible_from(item: &impl HasVisibility, module: &Module, from: &Module) -> bool {
+pub(in crate::analysis::classify) fn visible_from(
+    item: &impl HasVisibility,
+    module: &Module,
+    from: &Module,
+) -> bool {
     module.holds(from) || visible_outside(item, module.root == from.root)
 }
 
 /// `r#name` and `name` are one name.
-pub(super) fn plain(name: impl AsRef<str>) -> String {
+pub(in crate::analysis::classify) fn plain(name: impl AsRef<str>) -> String {
     name.as_ref().trim_start_matches("r#").to_string()
 }
 
@@ -1092,7 +1120,7 @@ fn leaves(import: &ast::Use) -> Option<Vec<Leaf>> {
 }
 
 /// The plain names of a path without generic arguments. `::name` is refused.
-pub(super) fn segments(path: &ast::Path) -> Option<Vec<String>> {
+pub(in crate::analysis::classify) fn segments(path: &ast::Path) -> Option<Vec<String>> {
     let global = path
         .syntax()
         .descendants()
@@ -1115,7 +1143,7 @@ fn plain_segments(path: &ast::Path) -> Option<Vec<String>> {
 }
 
 /// The path of a type spelled without generic arguments.
-pub(super) fn type_path(ty: &ast::Type) -> Option<Vec<String>> {
+pub(in crate::analysis::classify) fn type_path(ty: &ast::Type) -> Option<Vec<String>> {
     match ty {
         ast::Type::PathType(path) => segments(&path.path()?),
         _ => None,
@@ -1123,7 +1151,7 @@ pub(super) fn type_path(ty: &ast::Type) -> Option<Vec<String>> {
 }
 
 /// The item list that holds `item` when it is a module's or a file's.
-pub(super) fn item_list(item: &SyntaxNode) -> Option<SyntaxNode> {
+pub(in crate::analysis::classify) fn item_list(item: &SyntaxNode) -> Option<SyntaxNode> {
     item.parent().filter(|parent| {
         ast::SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
     })
@@ -1131,7 +1159,7 @@ pub(super) fn item_list(item: &SyntaxNode) -> Option<SyntaxNode> {
 
 /// Whether a block of `function` may bind `name`: a pattern, an item, an import, or a call
 /// of a macro that is not a well-known one.
-pub(super) fn block_may_bind(function: &ast::Fn, name: &str) -> bool {
+pub(in crate::analysis::classify) fn block_may_bind(function: &ast::Fn, name: &str) -> bool {
     const KNOWN: [&str; 14] = [
         "assert",
         "assert_eq",

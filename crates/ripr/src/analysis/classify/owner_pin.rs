@@ -84,6 +84,7 @@ pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::ChangedLineCounts;
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
+use super::from_str_flow::{FromStrPin, FromStrPinKey};
 use super::related_tests::normalize_path;
 use super::reveal::{
     UsePath, assertion_comparison_operands, contains_as_whole_word,
@@ -703,6 +704,8 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #21357: whether a workspace file gives a std variant or `format!`
     /// another meaning, a whole-index scan computed once per run.
     std_names_rebound: OnceLock<bool>,
+    /// #5334: per `from_str` and test, what its assertions on that function read.
+    from_str_pins: SyncMemo<BTreeMap<FromStrPinKey, Option<Arc<Vec<FromStrPin>>>>>,
     /// The same closed-field premise without the array iteration restriction.
     field_projection_workspace_closed: OnceLock<bool>,
     /// RIPR-SPEC-0225 decision 9: the names a workspace macro may declare a
@@ -1099,6 +1102,21 @@ impl OwnerPinSyntax {
     /// #21357: the once-per-run answer of `arm_value_flow`'s name scan.
     pub(super) fn std_names_rebound(&self, compute: impl FnOnce() -> bool) -> bool {
         *self.std_names_rebound.get_or_init(compute)
+    }
+
+    /// #5334: the once-per-run reading of a test for one `from_str`, so a diff
+    /// with many changed arms reads each assertion once.
+    pub(super) fn pins_of_from_str(
+        &self,
+        key: FromStrPinKey,
+        compute: impl FnOnce() -> Option<Vec<FromStrPin>>,
+    ) -> Option<Arc<Vec<FromStrPin>>> {
+        if let Some(known) = self.from_str_pins.borrow().get(&key) {
+            return known.clone();
+        }
+        let pins = compute().map(Arc::new);
+        self.from_str_pins.borrow_mut().insert(key, pins.clone());
+        pins
     }
 
     /// #15277: the run's memo of [`closed_dispatch::sources_closed`].

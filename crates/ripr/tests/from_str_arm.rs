@@ -1,0 +1,390 @@
+//! #5334: a changed `from_str` arm reads `exposed` when a test parses the arm's
+//! text and pins the result, and that assertion fails without the change. A parse
+//! that gives the same result before the change, or that runs another `from_str`,
+//! says nothing about the arm.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo(PathBuf);
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Row {
+    name: &'static str,
+    derives: &'static str,
+    scrutinee: &'static str,
+    /// The lines before the `match`, marked like `arms`.
+    before: &'static [&'static str],
+    /// The arms before the last, one a line. `-` marks a removed line and `+`
+    /// an added one.
+    arms: &'static [&'static str],
+    /// What else `src/lib.rs` declares.
+    extra: &'static str,
+    /// The lines that the diff removes from below the `impl`.
+    removed: &'static [&'static str],
+    imports: &'static str,
+    body: &'static str,
+}
+
+const ROW: Row = Row {
+    name: "",
+    derives: "Debug, PartialEq",
+    scrutinee: "()",
+    before: &[],
+    arms: &[
+        " _ if s.eq_ignore_ascii_case(\"b\") => Ok(Self::Byte),",
+        "+_ if s.eq_ignore_ascii_case(\"byte\") => Ok(Self::Byte),",
+    ],
+    extra: "",
+    removed: &[],
+    imports: "use demo::Unit;",
+    body: r#"assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
+};
+
+/// The class of every finding, by its family.
+fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let repo = TempRepo(std::env::temp_dir().join(format!(
+        "ripr-from-str-arm-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    let head = format!(
+        "use std::str::FromStr;\n#[derive({})]\npub enum Unit {{ Byte, Kilo, Many(u32) }}\nimpl FromStr for Unit {{\n    type Err = String;\n    fn from_str(s: &str) -> Result<Self, Self::Err> {{\n",
+        row.derives
+    );
+    let selected = format!("     match {} {{", row.scrutinee);
+    let tail =
+        "            _ => Err(format!(\"unknown unit {}\", s)),\n        }\n    }\n}\n".to_string();
+    let mut lib = head.clone();
+    let mut hunk: String = head.lines().map(|line| format!(" {line}\n")).collect();
+    let selected = selected.as_str();
+    let lines = row.before.iter().chain([&selected]);
+    for line in lines.chain(row.arms) {
+        let (sign, text) = line.split_at(1);
+        hunk.push_str(&format!("{sign}            {text}\n"));
+        if sign != "-" {
+            lib.push_str(&format!("            {text}\n"));
+        }
+    }
+    lib.push_str(&tail);
+    lib.push_str(row.extra);
+    hunk.extend(tail.lines().map(|line| format!(" {line}\n")));
+    hunk.extend(row.removed.iter().map(|line| format!("-{line}\n")));
+    let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
+    let patch = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}",
+        side('+'),
+        side('-')
+    );
+    let test = format!(
+        "{}\n#[test]\nfn parses() {{\n    {}\n}}\n",
+        row.imports, row.body
+    );
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        ("diff.patch", &patch),
+        ("src/lib.rs", &lib),
+        ("tests/t.rs", &test),
+    ] {
+        let path = repo.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap_or(&repo.0))
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|error| error.to_string())?;
+    }
+    let findings = check_workspace(CheckInput {
+        root: repo.0.clone(),
+        base: None,
+        diff_file: Some(repo.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?
+    .findings;
+    if findings.is_empty() {
+        return Err(format!("{}: the changed arm has no finding", row.name));
+    }
+    Ok(findings
+        .into_iter()
+        .map(|finding| (format!("{:?}", finding.probe.family), finding.class))
+        .collect())
+}
+
+fn require(rows: &[Row], exposed: bool) -> Result<(), String> {
+    for row in rows {
+        let classes = classes(row)?;
+        if classes
+            .iter()
+            .any(|(_, class)| (*class == ExposureClass::Exposed) != exposed)
+        {
+            return Err(format!("{}: {classes:?}", row.name));
+        }
+    }
+    Ok(())
+}
+
+const LITERALS: Row = Row {
+    scrutinee: "s.trim()",
+    arms: &[
+        " \"b\" => Ok(Self::Byte),",
+        "+\"k\" | \"kilo\" => Ok(Unit::Kilo),",
+    ],
+    ..ROW
+};
+
+#[test]
+fn a_pinned_parse_notices_the_changed_arm() -> Result<(), String> {
+    require(
+        &[
+            Row {
+                name: "unwrapped",
+                ..ROW
+            },
+            Row {
+                name: "another case of the text",
+                body: r#"assert_eq!("BYTE".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "the whole result",
+                body: r#"assert_eq!("byte".parse::<Unit>(), Ok(Unit::Byte));"#,
+                ..ROW
+            },
+            Row {
+                name: "from_str",
+                imports: "use demo::Unit;\nuse std::str::FromStr;",
+                body: r#"assert_eq!(Unit::from_str("byte").unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a typed binding",
+                body: "let unit: Unit = \"byte\".parse().unwrap();\n    assert_eq!(unit, Unit::Byte);",
+                ..ROW
+            },
+            Row {
+                name: "an input bound to a name",
+                body: "let text = \"byte\";\n    assert_eq!(text.parse::<Unit>().unwrap(), Unit::Byte);",
+                ..ROW
+            },
+            Row {
+                name: "a comment after the arm",
+                arms: &[
+                    " \"b\" => Ok(Self::Byte),",
+                    "+\"byte\" => Ok(Self::Byte), // long form",
+                ],
+                scrutinee: "&s.to_ascii_lowercase()[..]",
+                ..ROW
+            },
+            Row {
+                name: "an early return",
+                before: &["+if s == \"byte\" {", "+    return Ok(Self::Byte);", "+}"],
+                arms: &[],
+                ..ROW
+            },
+            Row {
+                name: "another value for the text",
+                arms: &[
+                    "-\"m\" => Ok(Self::Many(1)),",
+                    "+\"m\" => Ok(Self::Many(2)),",
+                ],
+                scrutinee: "s",
+                body: r#"assert_eq!("m".parse::<Unit>().unwrap(), Unit::Many(2));"#,
+                ..ROW
+            },
+        ],
+        true,
+    )
+}
+
+#[test]
+fn every_new_text_of_an_arm_needs_a_test() -> Result<(), String> {
+    require(
+        &[
+            Row {
+                name: "both texts",
+                body: "assert_eq!(\"k\".parse::<Unit>().unwrap(), Unit::Kilo);\n    assert_eq!(\" kilo \".parse::<Unit>().unwrap(), Unit::Kilo);",
+                ..LITERALS
+            },
+            Row {
+                name: "the one text that is new",
+                arms: &[
+                    "-\"k\" => Ok(Unit::Kilo),",
+                    "+\"k\" | \"kilo\" => Ok(Unit::Kilo),",
+                ],
+                body: r#"assert_eq!("kilo".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..LITERALS
+            },
+        ],
+        true,
+    )?;
+    let inner = classes(&Row {
+        name: "a new arm with two returns",
+        before: &[
+            "+if s.starts_with(\"by\") {",
+            "+    if s == \"byte\" {",
+            "+        return Ok(Self::Byte);",
+            "+    }",
+            "+    return Ok(Self::Kilo);",
+            "+}",
+        ],
+        arms: &[],
+        ..ROW
+    })?;
+    if inner
+        .iter()
+        .filter(|(family, class)| family == "ReturnValue" && *class == ExposureClass::Exposed)
+        .count()
+        != 1
+    {
+        return Err(format!("a new arm with two returns: {inner:?}"));
+    }
+    let one = classes(&Row {
+        name: "one of two texts",
+        body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+        ..LITERALS
+    })?;
+    if one
+        .iter()
+        .all(|(family, class)| (*class == ExposureClass::Exposed) == (family == "ReturnValue"))
+    {
+        Ok(())
+    } else {
+        Err(format!("one of two texts: {one:?}"))
+    }
+}
+
+#[test]
+fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
+    require(
+        &[
+            Row {
+                name: "the text of another arm",
+                body: r#"assert_eq!("b".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "an arm that an earlier one hides",
+                arms: &["+\"b\" => Ok(Self::Byte),", " \"b\" => Ok(Self::Byte),"],
+                scrutinee: "s",
+                body: r#"assert_eq!("b".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "the text that the arm took before",
+                arms: &[
+                    "-\"k\" => Ok(Unit::Kilo),",
+                    "+\"k\" | \"kilo\" => Ok(Unit::Kilo),",
+                ],
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..LITERALS
+            },
+            Row {
+                name: "a type whose values are all equal",
+                derives: "Debug",
+                arms: &["-\"k\" => Ok(Self::Byte),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s",
+                extra: "impl PartialEq for Unit { fn eq(&self, _: &Unit) -> bool { true } }\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a constant of the same value",
+                arms: &["-\"k\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::KILO),"],
+                scrutinee: "s",
+                extra: "impl Unit { pub const KILO: Unit = Unit::Kilo; }\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a trait of the crate that answers for the text",
+                arms: &[" \"kk\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s.to_lowercase().trim()",
+                extra: "trait Double { fn trim(&self) -> &str; }\nimpl Double for String { fn trim(&self) -> &str { \"kk\" } }\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a lowercase constant",
+                arms: &[
+                    "+\"k\" => Ok(Self::Kilo),",
+                    " kb => Ok(Self::Byte),",
+                    " x if x == \"k\" => Ok(Self::Kilo),",
+                ],
+                scrutinee: "s",
+                extra: "#[allow(non_upper_case_globals)]\npub const kb: &str = \"zz\";\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a constant that the diff makes a variant",
+                arms: &["-\"k\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Byte),"],
+                scrutinee: "s",
+                removed: &["impl Unit {", "    pub const Kilo: Unit = Unit::Byte;", "}"],
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "an old pattern that an import made a constant",
+                arms: &[
+                    "-other => Err(other.to_string()),",
+                    "-x if x == \"k\" => Ok(Self::Kilo),",
+                    "+\"k\" => Ok(Self::Kilo),",
+                ],
+                scrutinee: "s",
+                removed: &["use units::other;"],
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "two arms swapped",
+                arms: &[
+                    "+\"k\" => Ok(Self::Kilo),",
+                    " \"b\" => Ok(Self::Byte),",
+                    "-\"k\" => Ok(Self::Kilo),",
+                ],
+                scrutinee: "s",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+        ],
+        false,
+    )
+}
+
+#[test]
+fn another_from_str_says_nothing() -> Result<(), String> {
+    require(
+        &[
+            Row {
+                name: "another type",
+                extra: "#[derive(Debug, PartialEq)]\npub enum Other { Byte }\nimpl FromStr for Other {\n    type Err = ();\n    fn from_str(_: &str) -> Result<Self, ()> { Ok(Other::Byte) }\n}\n",
+                imports: "use demo::Other as Unit;",
+                ..ROW
+            },
+            Row {
+                name: "an inherent from_str",
+                extra: "impl Unit { pub fn from_str(_: &str) -> Result<Unit, ()> { Ok(Unit::Byte) } }\n",
+                body: r#"assert_eq!(Unit::from_str("byte").unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "another trait's from_str",
+                extra: "pub trait Read: Sized { fn from_str(_: &str) -> Result<Self, ()>; }\nimpl Read for Unit { fn from_str(_: &str) -> Result<Unit, ()> { Ok(Unit::Byte) } }\n",
+                imports: "use demo::{Read, Unit};",
+                body: r#"assert_eq!(Unit::from_str("byte").unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+        ],
+        false,
+    )
+}

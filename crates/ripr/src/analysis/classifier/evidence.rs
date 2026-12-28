@@ -368,18 +368,51 @@ impl ClassifiedProbeEvidence {
                 "fails with the new text"
             }
         ));
+        self.finish_exact_pin(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// #5334: replace the stage evidence of a changed `from_str` arm with the
+    /// assertion that notices it.
+    pub(in crate::analysis) fn apply_from_str_flow(
+        &mut self,
+        flow: &crate::analysis::classify::FromStrFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!(
+            "`{}` parses {:?} as a `{}`",
+            flow.test, flow.input, flow.type_name
+        ));
+        self.infect = stage(format!("{:?} takes the changed arm", flow.input));
+        self.propagate = stage("The arm's value is what `from_str` returns".to_string());
+        self.observe = stage(format!(
+            "`{}` compares the parsed value exactly",
+            flow.assertion
+        ));
+        self.discriminate = stage(format!("`{}` fails without the change", flow.assertion));
+        self.finish_exact_pin(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// Cite `assertion` as the exact check that every stage above names.
+    fn finish_exact_pin(
+        &mut self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> ExposureClass {
         for row in self
             .related_tests
             .iter_mut()
             .chain(self.direct_rows.iter_mut())
-            .filter(|row| row.name == flow.test && row.file == flow.file && row.line == flow.line)
+            .filter(|row| row.name == test && row.file == file && row.line == line)
         {
             if row
                 .oracle
                 .as_deref()
-                .is_none_or(|oracle| oracle == flow.assertion)
+                .is_none_or(|oracle| oracle == assertion)
             {
-                row.oracle = Some(flow.assertion.clone());
+                row.oracle = Some(assertion.to_string());
                 row.oracle_kind = OracleKind::ExactValue;
                 row.oracle_strength = OracleStrength::Strong;
                 row.miss = None;
