@@ -1519,6 +1519,12 @@ impl TypeScriptAdapter {
             &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
+        reexport_index.index_own_default_namespaces(
+            &all_tests,
+            &source_cache,
+            alias_map_ref,
+            &options.root,
+        );
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a

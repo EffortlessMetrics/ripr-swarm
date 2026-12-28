@@ -1,4 +1,4 @@
-//! RIPR-SPEC-0027 / #21730: a spy on the `default` of one module is not named
+//! RIPR-SPEC-0243 / #21730: a spy on the `default` of one module is not named
 //! as a replacement of another module's default export. Every case runs
 //! `ripr check`, the production path.
 
@@ -31,6 +31,11 @@ const NOTE: &str = "typescript_spy_fabricated_observer";
 
 /// The one finding for `!a` becoming `a`, with `spy` as a second test file.
 fn finding_beside(spy: &str) -> Result<Value, String> {
+    finding_with(spy, &[])
+}
+
+/// [`finding_beside`] in a project that also holds `files`.
+fn finding_with(spy: &str, files: &[(&str, &str)]) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-default-spy-note-{}-{}",
@@ -59,6 +64,9 @@ fn finding_beside(spy: &str) -> Result<Value, String> {
     )?;
     write_file(root, "tests/useFlag.test.ts", FLAG_TEST)?;
     write_file(root, "tests/spy.test.ts", spy)?;
+    for (path, text) in files {
+        write_file(root, path, text)?;
+    }
     write_file(
         root,
         "change.diff",
@@ -144,6 +152,152 @@ fn a_spy_that_may_replace_this_owner_is_still_named() -> Result<(), String> {
         assert!(
             finding.to_string().contains(NOTE),
             "{import} {spy}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+const SPY: &str = "jest.spyOn(used, 'default').mockReturnValue(17);";
+const SPIES_ON_M: &str = "import * as used from '../src/m';";
+
+#[test]
+fn a_module_that_writes_its_own_default_does_not_name_this_owner() -> Result<(), String> {
+    for module in [
+        "const useM = () => 1;\nexport default useM;\n",
+        "function useM() {\n  return 1;\n}\nexport { useM as default };\n",
+        "export default () => 1;\n",
+    ] {
+        let finding = finding_with(&spying(SPIES_ON_M, SPY), &[("src/m.ts", module)])?;
+        assert!(!finding.to_string().contains(NOTE), "{module}: {finding}");
+    }
+    Ok(())
+}
+
+/// An unrelated project import in the spying file does not bring the note back.
+#[test]
+fn an_unrelated_import_beside_the_spy_does_not_name_this_owner() -> Result<(), String> {
+    let import = "import * as used from '../src/useRaf';\nimport { one } from '../src/one';";
+    let files = [("src/one.ts", "export const one = 1;\n")];
+    let finding = finding_with(&spying(import, SPY), &files)?;
+    assert!(!finding.to_string().contains(NOTE), "{finding}");
+    Ok(())
+}
+
+#[test]
+fn a_module_that_may_hand_over_this_owner_keeps_the_note() -> Result<(), String> {
+    let namespace = "import * as f from './useFlag';\n";
+    let member = "jest.spyOn(used.flag, 'default').mockReturnValue(17);";
+    let m = |text: &str| vec![("src/m.ts", text.to_string())];
+    let two_hops = |text: &str| {
+        vec![
+            (
+                "src/n.ts",
+                "import x from './useFlag';\nexport default x;\n".to_string(),
+            ),
+            ("src/m.ts", text.to_string()),
+        ]
+    };
+    for (files, import, spy) in [
+        // Credit through these files stays withheld, and the note says why.
+        (
+            m("import useFlag from './useFlag';\nexport default function useM() {\n  return useFlag(true);\n}\n"),
+            SPIES_ON_M,
+            SPY,
+        ),
+        (
+            vec![],
+            "import * as used from '../src/useRaf';\nimport useFlag from '../src/useFlag';",
+            SPY,
+        ),
+        (
+            vec![],
+            "import * as used from '../src/useRaf';\nimport flag from '../src/again';",
+            SPY,
+        ),
+        (
+            vec![(
+                "src/total.ts",
+                "import useFlag from './useFlag';\nexport function total() {\n  return useFlag(true);\n}\n"
+                    .to_string(),
+            )],
+            "import * as used from '../src/useRaf';\nimport { total } from '../src/total';",
+            SPY,
+        ),
+        (
+            vec![("tests/setup.ts", "export {};\n".to_string())],
+            "import './setup';\nimport * as used from '../src/useRaf';",
+            SPY,
+        ),
+        (
+            two_hops("import x from './n';\nexport default x;\n"),
+            SPIES_ON_M,
+            SPY,
+        ),
+        (
+            m(&format!("{namespace}export default f.default;\n")),
+            SPIES_ON_M,
+            SPY,
+        ),
+        (
+            m("import x from './useFlag';\nconst y = x;\nexport default y;\n"),
+            SPIES_ON_M,
+            SPY,
+        ),
+        (
+            m(&format!("{namespace}export default f;\n")),
+            "import used from '../src/m';",
+            SPY,
+        ),
+        (
+            m(&format!("{namespace}export default f;\n")),
+            "import used from '../src/m';",
+            "used.default = () => 17;",
+        ),
+        (
+            m(&format!("{namespace}export default {{ flag: f }};\n")),
+            "import used from '../src/m';",
+            member,
+        ),
+        (
+            m(
+                "export * as flag from './useFlag';\nexport default function useM() {\n  return 1;\n}\n",
+            ),
+            SPIES_ON_M,
+            member,
+        ),
+        (
+            vec![(
+                "src/m.js",
+                "module.exports = require('./useFlag');\n".to_string(),
+            )],
+            SPIES_ON_M,
+            SPY,
+        ),
+        (
+            vec![],
+            "import * as used from '../src/useRaf';\njest.mock('../src/useRaf', () => jest.requireActual('../src/useFlag'));",
+            SPY,
+        ),
+        (
+            vec![(
+                "jest.config.js",
+                "module.exports = { moduleNameMapper: { useRaf: '<rootDir>/src/useFlag' } };\n"
+                    .to_string(),
+            )],
+            "import * as used from '../src/useRaf';",
+            SPY,
+        ),
+        (
+            vec![],
+            "import * as used from '../src/useRaf';\nbeforeEach(() => {\n  const used = require('../src/useFlag');\n  used.default = () => 17;\n});",
+            SPY,
+        ),
+    ] {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let finding = finding_with(&spying(import, spy), &files)?;
+        assert!(
+            finding.to_string().contains(NOTE),
+            "{files:?} {import} {spy}: {finding}"
         );
     }
     Ok(())

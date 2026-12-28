@@ -8381,8 +8381,6 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
         &owner,
         &all,
         &ReExportIndex::empty(),
-        None,
-        Some(root.as_path()),
     );
     assert_eq!(context.named_limitations_from_ownership.len(), 1);
     assert_eq!(context.named_limitations_from_spy.len(), 1);

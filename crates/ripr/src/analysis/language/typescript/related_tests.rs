@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
+mod own_default_namespaces;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 
@@ -56,6 +57,8 @@ pub(crate) struct CrossModuleEntries {
 pub(crate) struct ReExportIndex {
     /// Direct, source-verified receivers of literal default-export spies (#7814).
     default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
+    /// Resolved imports of the test files that replace a `default` (#21730).
+    own_default_imports: HashMap<PathBuf, own_default_namespaces::OwnDefaultImports>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
@@ -450,6 +453,7 @@ impl ReExportIndex {
             entry_names_by_module: std::sync::OnceLock::new(),
             class_barrel_locals: std::sync::OnceLock::new(),
             default_spy_modules: HashMap::new(),
+            own_default_imports: HashMap::new(),
             outbound_calls,
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
@@ -730,76 +734,6 @@ impl ReExportIndex {
             entries: best.into_values().collect(),
             over_fan_in_limit: false,
         }
-    }
-
-    /// Whether `target`, the first argument of a spy or the object of a write,
-    /// is rooted at a static import of a module whose `default` is not the
-    /// owner's, so replacing that `default` leaves the owner alone (#21730). A
-    /// barrel that exports the owner as its default is the owner here, and so
-    /// is anything not resolved. This answers what a note may say about the
-    /// test. Credit needs the closed proof of `is_other_default_spy`.
-    pub(crate) fn names_other_default(
-        &self,
-        test: &TypeScriptTest,
-        owner: &TypeScriptOwner,
-        target: &str,
-        alias_map: Option<&TsAliasMap>,
-        workspace_root: Option<&Path>,
-    ) -> bool {
-        let Some(local) = super::function_replacement::root_identifier(target) else {
-            return false;
-        };
-        if super::function_replacement::awaited_import_bindings(&test.body_text)
-            .any(|binding| binding == local)
-            || local_identifier_declared_in_test_body(&test.body_text, local)
-            || local_destructured_in_test_body(&test.body_text, local)
-            || enclosing_scope_shadows(test, local)
-        {
-            return false;
-        }
-        let owner_module = normalized_module_path(&owner.file);
-        // `import useFlag from "./useFlag"; export default useFlag;` is not in
-        // the re-export graph, so a module that imports the owner may be one.
-        let imports_owner = |module: &str| {
-            let file = PathBuf::from(format!("{module}.ts"));
-            self.enum_imports.get(module).is_none_or(|imports| {
-                imports.iter().any(|import| {
-                    self.import_binds_owner(&file, import, owner, alias_map, workspace_root)
-                })
-            })
-        };
-        let other = |import: &TypeScriptImport| {
-            import_source_resolution(&test.file, &import.source, owner, alias_map, workspace_root)
-                == ImportSourceResolution::OtherModule
-                && normalized_relative_import_module(
-                    &test.file,
-                    &import.source,
-                    alias_map,
-                    workspace_root,
-                )
-                .is_some_and(|module| {
-                    let module = self.canonical_module(&module);
-                    let exporter = match self.resolve_export_with_context(
-                        &module,
-                        "default",
-                        0,
-                        &mut Vec::new(),
-                        &|_| false,
-                        ExportLookup::DeclaredDefault,
-                    ) {
-                        ExportResolution::Found(found, _) => found,
-                        ExportResolution::NotFound => module,
-                        ExportResolution::Unknown => return false,
-                    };
-                    exporter != owner_module && !imports_owner(&exporter)
-                })
-        };
-        let mut imports = test
-            .imports_in_file
-            .iter()
-            .filter(|import| import.local == local)
-            .peekable();
-        imports.peek().is_some() && imports.all(other)
     }
 
     /// Whether `import`, written in `importer`, binds `target`'s own

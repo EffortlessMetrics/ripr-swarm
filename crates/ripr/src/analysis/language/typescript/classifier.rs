@@ -11764,8 +11764,6 @@ pub(crate) fn owner_line_context<'a>(
             owner,
             &index_candidates,
             reexport_index,
-            alias_map,
-            workspace_root,
         );
     OwnerLineContext {
         related_candidates,

@@ -691,7 +691,7 @@ fn flags_only_descriptor(descriptor: &str) -> bool {
 
 /// Locals a test body binds with `const m = await import("...")`, the
 /// declarator form the dynamic-import relation credits a call through.
-pub(crate) fn awaited_import_bindings(body: &str) -> impl Iterator<Item = String> + '_ {
+fn awaited_import_bindings(body: &str) -> impl Iterator<Item = String> + '_ {
     body.match_indices("import(")
         .filter_map(move |(at, _)| awaited_import_binding_before(body, at))
 }

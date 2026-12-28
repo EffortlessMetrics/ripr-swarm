@@ -1,7 +1,10 @@
-# Registers the default-export spy note (#21730) under RIPR-SPEC-0027.
+# Registers the default-export spy note (#21730) under RIPR-SPEC-0243.
 [[extend]]
-id = "RIPR-SPEC-0027"
+id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_default_spy_note.rs::a_spy_on_another_modules_default_does_not_name_this_owner",
   "crates/ripr/tests/typescript_default_spy_note.rs::a_spy_that_may_replace_this_owner_is_still_named",
+  "crates/ripr/tests/typescript_default_spy_note.rs::a_module_that_writes_its_own_default_does_not_name_this_owner",
+  "crates/ripr/tests/typescript_default_spy_note.rs::a_module_that_may_hand_over_this_owner_keeps_the_note",
+  "crates/ripr/tests/typescript_default_spy_note.rs::an_unrelated_import_beside_the_spy_does_not_name_this_owner",
 ]

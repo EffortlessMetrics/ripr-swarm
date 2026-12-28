@@ -58,6 +58,8 @@ mod typescript_collapsed_ternary;
 mod typescript_default_applied;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
+#[path = "typescript_default_spy_note.rs"]
+mod typescript_default_spy_note;
 #[path = "typescript_default_static_method.rs"]
 mod typescript_default_static_method;
 #[path = "typescript_destructured_class_shadow.rs"]

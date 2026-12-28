@@ -910,8 +910,6 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     owner: &TypeScriptOwner,
     candidates: &[&TypeScriptTest],
     reexport_index: &ReExportIndex,
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
 ) -> Vec<TypeScriptNamedLimitation> {
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     // #10028: spy fabrication names the owner in the test body (the
@@ -922,7 +920,7 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         // module `raf` names, not every default-exported function.
         let other_default = |local: &str| {
             reexport_index.is_other_default_spy(test, owner, local)
-                || reexport_index.names_other_default(test, owner, local, alias_map, workspace_root)
+                || reexport_index.spies_other_own_default(test, owner, local)
         };
         if fabricates_owner_spy_beside(test, owner, &other_default) {
             limitations.push(TypeScriptNamedLimitation {
