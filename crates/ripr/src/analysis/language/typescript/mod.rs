@@ -1701,6 +1701,7 @@ impl TypeScriptAdapter {
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
         let mut known_elsewhere = None;
+        let math_patched_somewhere = std::cell::OnceCell::new();
         // #21412: a file only a type checker reads asks for no test, and its
         // own `test()` calls earn no credit, so it is not a test file. A
         // workspace that was not read completely may hold an importer.
@@ -2205,10 +2206,11 @@ impl TypeScriptAdapter {
                                     let source = source_by_normalized.get(&changed_norm)?;
                                     let (_, facts) = ast_probe_facts.as_ref()?;
                                     old_owner::OldFile::read(changed, source, &facts.owners, || {
-                                        math_patched_elsewhere
-                                            || source_cache.values().any(|source| {
+                                        *math_patched_somewhere.get_or_init(|| {
+                                            source_cache.values().any(|source| {
                                                 literal_eval::may_replace_math(source)
                                             })
+                                        })
                                     })
                                 })
                                 .as_ref()

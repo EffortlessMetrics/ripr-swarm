@@ -40,6 +40,10 @@ const fn row(change: [&'static str; 2], body: &'static str) -> Row {
 /// These pass on both versions.
 const UNSEEN: &[Row] = &[
     row(
+        ["cb(Math.max(n, -n));", "cb(Math.abs(n));"],
+        "const spy = vi.fn(); f(0, spy); expect(spy).toHaveBeenCalledWith(0);",
+    ),
+    row(
         CALL,
         "const cb = vi.fn(); f(0, cb); expect(cb).toHaveBeenCalledWith(0, 'x');",
     ),
@@ -157,6 +161,11 @@ const UNSEEN: &[Row] = &[
 
 /// These pass on the new version only.
 const SEEN: &[Row] = &[
+    // The old code gives -0.
+    row(
+        ["cb(Math.min(n, 0));", "cb(0);"],
+        "const cb = vi.fn(); f(-0, cb); expect(cb).toHaveBeenCalledWith(0);",
+    ),
     // Reading `first` writes `observed`.
     row(
         [
@@ -590,6 +599,12 @@ fn a_literal_input_decides_only_where_its_place_and_the_reader_are_right() -> Re
             own,
             floor,
             "const out = vi.fn(); f(2, out); expect(out).toHaveBeenCalledWith(0);",
+            "weakly_exposed",
+        ),
+        (
+            "const unused = 1.5;\nexport function f(n: number, send: any) {\n",
+            ["  send(unused * 2);\n", "  send(3);\n"],
+            "const out = vi.fn(); f(2, out); expect(out).toHaveBeenCalledWith(3);",
             "weakly_exposed",
         ),
         (

@@ -326,8 +326,8 @@ impl CallbackChange {
                     .into_iter()
                     .unzip();
                 if params.is_empty() {
-                    // The reader wants one input; neither side names it.
-                    params.push("unused".to_string());
+                    // The reader wants one input. Code cannot name this one.
+                    params.push(String::new());
                     values.push("0".to_string());
                 }
                 literal_eval::return_expressions_agree(file, before, after, &params, &values)
@@ -570,8 +570,11 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
     let Some((head, uses)) = mentions.split_first() else {
         return false;
     };
-    // `arguments[0] = 1` and `[...name] = list` write without a mention.
-    if !identifier_offsets(&code, "arguments").is_empty()
+    // `arguments[0] = 1`, `eval("n = 1")` and `[...name] = list` write without
+    // a mention.
+    if ["arguments", "eval"]
+        .iter()
+        .any(|word| !identifier_offsets(&code, word).is_empty())
         || code.contains(&format!("...{name}"))
         || writes_a_group(&code)
     {
@@ -588,7 +591,7 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
             let before = code[..*at].trim_end();
             let after = code[at + name.len()..].trim_start();
             let writes = is_write(after) || before.ends_with("++") || before.ends_with("--");
-            let declares = ["const", "let", "var", "function", "class", "catch ("]
+            let declares = ["const", "let", "var", "function", "class", "catch (", "catch("]
                 .iter()
                 .any(|keyword| before.ends_with(keyword))
                 || after.starts_with("=>")
