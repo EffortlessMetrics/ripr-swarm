@@ -2109,17 +2109,23 @@ struct DiffOnlyNote {
     count: usize,
     /// Every changed Rust file is one of them.
     whole_change: bool,
+    /// The diff is empty but untracked build scripts or automation are present.
+    untracked_only: bool,
 }
 
 impl DiffOnlyNote {
     fn of(change: &crate::output::pilot::PilotCurrentChange) -> Option<Self> {
-        let files = change.diff_only_files();
+        let files = change.diff_only_inspection_files();
         let (file, source) = files.first()?;
+        let changed_rust = change.changed_rust_files();
+        let untracked_only = !change.is_changed() && !change.untracked_diff_only_files().is_empty();
         Some(Self {
             file: file.clone(),
             source: *source,
             count: files.len(),
-            whole_change: files.len() == change.changed_rust_files().len(),
+            whole_change: untracked_only
+                || (!changed_rust.is_empty() && files.len() == changed_rust.len()),
+            untracked_only,
         })
     }
 
@@ -2148,11 +2154,23 @@ impl DiffOnlyNote {
         } else {
             self.file.clone()
         };
-        let includes = if also {
-            "the change also includes"
+        let includes = if self.untracked_only && !also {
+            if self.count == 1 {
+                format!("an untracked {file}")
+            } else {
+                format!(
+                    "{count} untracked files pilot's repo-wide ranking leaves out, such as {file}",
+                    count = self.count
+                )
+            }
+        } else if also {
+            "the change also includes".to_string()
         } else {
-            "the change includes"
+            "the change includes".to_string()
         };
+        if self.untracked_only && !also {
+            return format!("{includes}, {kind}, which pilot's repo-wide ranking leaves out");
+        }
         match (self.count, self.whole_change && !also) {
             (1, true) => format!(
                 "every changed Rust line is in {file}, {kind}, which pilot's repo-wide ranking leaves out"
@@ -2229,13 +2247,32 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
 
 /// The closing line when nothing ranked and the change includes Rust that
 /// pilot never ranks but `ripr check` reads, such as a build script (#20892).
+fn diff_only_lookup_unconfirmed_close(
+    context: PilotSummaryContext<'_>,
+    change: &PilotCurrentChange,
+) -> String {
+    format!(
+        "Pilot ranked no gap, but ripr could not confirm whether your change includes Rust files pilot does not rank (such as build scripts or repository automation): run `{}` and follow its next step.",
+        bound_check_command(context, change)
+    )
+}
+
 fn unranked_change_close(context: PilotSummaryContext<'_>) -> Option<String> {
     let change = context.current_change?;
+    if change.diff_only_lookup_unconfirmed() {
+        return Some(diff_only_lookup_unconfirmed_close(context, change));
+    }
     let note = DiffOnlyNote::of(change)?;
-    let unchecked = if note.whole_change {
-        "your changed Rust code"
+    let unchecked = if note.untracked_only {
+        if note.count == 1 {
+            format!("the untracked file `{}`", note.file)
+        } else {
+            "untracked build scripts or repository automation".to_string()
+        }
+    } else if note.whole_change {
+        "your changed Rust code".to_string()
     } else {
-        "all of your changed Rust code"
+        "all of your changed Rust code".to_string()
     };
     Some(format!(
         "Pilot ranked no gap, but it did not check {unchecked}: run `{}` and follow its next step.",
@@ -2258,6 +2295,31 @@ fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentCh
 
 fn unranked_change_reason(context: PilotSummaryContext<'_>, code: bool) -> Option<String> {
     let change = context.current_change?;
+    if change.diff_only_lookup_unconfirmed() {
+        return Some(if code {
+            format!(
+                "ripr could not confirm whether your change includes Rust files pilot does not rank (such as build scripts or repository automation); run `{}`",
+                bound_check_command(context, change)
+            )
+        } else {
+            "ripr could not confirm whether your change includes Rust files pilot does not rank (such as build scripts or repository automation)".to_string()
+        });
+    }
+    if !change.is_changed() {
+        let diff_only = DiffOnlyNote::of(change)?;
+        let check = bound_check_command(context, change);
+        return Some(if code {
+            format!(
+                "Pilot checked no spot for this tree: {}; run `{check}`",
+                diff_only.reason(code)
+            )
+        } else {
+            format!(
+                "Pilot checked no spot for this tree: {}.",
+                diff_only.reason(code)
+            )
+        });
+    }
     let seams = change.seams()?;
     let diff_only = DiffOnlyNote::of(change);
     if seams.touched == 0 && seams.unanalyzed.is_none() && diff_only.is_none() {
