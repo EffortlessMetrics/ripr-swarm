@@ -28,6 +28,16 @@ fn fixture_command(root: &Path, role: &str) -> Result<Command, String> {
 
 fn fixture(role: &str) -> Result<(), String> {
     let root = PathBuf::from(std::env::var_os(FIXTURE_ROOT).ok_or("fixture root missing")?);
+    if role == "partial-packed" {
+        let result = ripr_help::candidate_binary_using(|command| {
+            assert_eq!(command.get_program(), "python3");
+            assert_eq!(command.get_args().last(), Some("select-guide".as_ref()));
+            Err("packed selector refused".into())
+        });
+        assert_eq!(result, Err("packed selector refused".to_string()));
+        println!("refused without Cargo");
+        return Ok(());
+    }
     if role == "answer" {
         println!("answered");
         return Ok(());
@@ -564,6 +574,28 @@ fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<
             assert_eq!(calls, 1);
             assert_eq!(result, Err("observed required Cargo validation".into()));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_packed_guide_inputs_never_request_a_build() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("partial-packed")?;
+    let markers = [
+        "RIPR_PACKED_TEST_PARTITION",
+        "RIPR_PACKED_CLI_SHA256",
+        "RIPR_PACKED_PARTITION_TMP",
+    ];
+    for marker in markers {
+        let mut child = fixture_command(&scratch.0, "partial-packed")?;
+        for key in markers {
+            child.env_remove(key);
+        }
+        child
+            .env_remove("RIPR_GUIDE_CANDIDATE_BINARY")
+            .env(marker, "present");
+        let output = ripr_help::require_success(ripr_help::run(child)?, marker)?;
+        assert!(String::from_utf8_lossy(&output.stdout).contains("refused without Cargo"));
     }
     Ok(())
 }

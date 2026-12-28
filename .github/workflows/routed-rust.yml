@@ -933,11 +933,14 @@ jobs:
     needs: [admission, detect-docs-only]
     # Hosted execution is the qualification route. H admission allocates no
     # product jobs; cancellation still revokes obsolete work (#6729, #14200).
+    # A partial retry can inherit an earlier admission. Only allocate merge-group
+    # products for the same run and attempt that Result will recheck (#8198).
     if: >-
       github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -984,6 +987,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -1003,7 +1007,12 @@ jobs:
   # code. The required Result must stay non-green; a run cancellation can
   # reach it before or after it starts. Check the Result disposition, queue
   # removal and remaining runner time on the next native failure. PR admission
-  # and manual dispatch keep complete diagnostics.
+  # and manual dispatch keep complete diagnostics. `rust-github` is one result
+  # for the Rust gates and PR evidence jobs of rust-gates.yml (#20606): it exists
+  # only once both have ended, so a gate failure waits here for a running
+  # evidence job. Its guard before the producers also reads the groups ahead
+  # (#17438), so evidence does not start behind an entry whose required result
+  # has already failed; evidence that has started runs to its end.
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
@@ -1039,7 +1048,7 @@ jobs:
   # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
   # later composition under new native refs, but the old runs keep their Rust
   # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
-  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # four hosted jobs per superseded run. Each new queue run cancels the other
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
   # fact, read once from a ref collection that must also show this run's own
@@ -1249,8 +1258,8 @@ jobs:
 
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select]
-    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')
+    needs: [vscode-select, admission]
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
@@ -1260,7 +1269,7 @@ jobs:
   docs-gate:
     name: Ripr Docs Gate
     needs: [admission, detect-docs-only]
-    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true')
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true')
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
@@ -1272,6 +1281,10 @@ jobs:
     # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
     # docs-only entry with no source failure.
     timeout-minutes: 90
+    # Let Cargo reuse compatible dependencies across Markdown tests and precommit.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "symbols"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1302,6 +1315,22 @@ jobs:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
           # A queue ref's cache cannot warm the next merge group.
           save-if: ${{ github.event_name != 'merge_group' }}
+      # The covered_by build in precommit and the `ripr` test builds after it
+      # compile the whole `ripr` crate on a 16 GB hosted runner. On 2026-12-25
+      # and 2026-12-26 three docs-only queue entries lost their runner in the
+      # later one (runs 51807890697, 51816689799 and 51935752709). This is
+      # the same swap step the lint and test-shard jobs run (#15935). It only
+      # adds memory: a setup failure is logged and the builds still run.
+      - name: Add swap headroom for the ripr test builds
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the ripr test builds run without extra headroom (#15935)"
+          fi
+          free -m
       - name: Prepare locked workspace and fixture dependencies
         run: |
           cargo fetch --locked --manifest-path Cargo.toml
@@ -1540,7 +1569,12 @@ jobs:
             [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || return 1
             [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || return 1
             [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || return 1
-            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
+            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || {
+              local recovery="Remove and re-add merge-ready after the current run ends to request fresh admission"
+              [ "$EVENT_NAME" != merge_group ] || recovery="Re-queue the pull request after this entry ends to qualify a fresh group"
+              echo "::error::Admission does not match run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. $recovery (#8858)."
+              return 1
+            }
             read_pr() {
               local target_pr="$1" target_head="$2" response status_line headers http=unframed native=0
               pr=
@@ -1660,7 +1694,7 @@ jobs:
           # Name the refused stage in the job log. The step already fails closed;
           # without this the log shows only an exit code (#8858).
           why=before_check
-          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"; [ "$rc" -eq 0 ] || [ "$why" != admission_binding ] || [ "$GITHUB_RUN_ATTEMPT" -le 1 ] || { [ "$EVENT_NAME" = merge_group ] && echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Re-queue the pull request to qualify a new merge group (#8858)." || echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Remove and re-add merge-ready to start a fresh run (#8858)."; }' EXIT
+          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"' EXIT
           # Retry only a classified PR transport failure, within this admission.
           # Re-entering discards every prior PR, review page and pagination cursor.
           collection=0
@@ -1800,7 +1834,7 @@ jobs:
                     if $last_success != null and $first_failure != null and $first_failure >= $last_success
                     then $first_failure - $last_success else null end;
                   def proof_lane:
-                    .name == "Ripr Rust Small on GitHub Hosted / Rust gates" or
+                    (.name | test("^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence)$")) or
                     (.name | test("Rust tests shard [12] of 2$"));
                   if (.total_count | type) != "number" or
                     (.jobs | type) != "array" or

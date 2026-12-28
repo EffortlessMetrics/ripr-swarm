@@ -2283,6 +2283,78 @@ fn gate_labels_json_acknowledges_candidate() -> Result<(), String> {
     Ok(())
 }
 
+/// #21198: `gh pr view --json labels` and the GitHub REST pull request object
+/// list labels as objects with a `name`. Those used to load as no labels with
+/// no warning, so a waived pull request blocked for a label the file held.
+#[test]
+fn gate_labels_json_reads_github_label_objects() -> Result<(), String> {
+    for document in [
+        r#"[{"name":"ripr-waive"}]"#,
+        r#"{"labels":[{"id":7,"name":"ripr-waive","color":"ededed"}]}"#,
+        r#"["other",{"name":"ripr-waive"}]"#,
+    ] {
+        let dir = temp_dir("gate-labels-json-objects")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "acknowledged", "{document}");
+        assert!(
+            report.inputs.labels.contains(&"ripr-waive".to_string()),
+            "{document}: {:?}",
+            report.inputs.labels
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json")),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
+/// #21198: a labels document in a shape the gate does not read still blocks
+/// (no label is invented), and the decision says the file was not read as
+/// labels instead of only naming the "missing" label.
+#[test]
+fn gate_labels_json_warns_about_entries_it_cannot_read() -> Result<(), String> {
+    for (document, needle) in [
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"{}"#, "is neither a JSON array of labels"),
+        (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (r#"[null,5]"#, "that entry was ignored"),
+        (r#"[{"label":"ripr-waive"}]"#, "that entry was ignored"),
+        (r#"{"labels":[{"name":7}]}"#, "that entry was ignored"),
+    ] {
+        let dir = temp_dir("gate-labels-json-unread")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "blocked", "{document}");
+        assert!(report.inputs.labels.is_empty(), "{document}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("optional labels_json") && warning.contains(needle)),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_baseline_check_keeps_existing_candidate_advisory() -> Result<(), String> {
     let dir = temp_dir("gate-baseline-existing")?;
@@ -6320,6 +6392,8 @@ fn e2e_review_comments_doc_with_outcome(
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let config = crate::config::RiprConfig::default();
     let context = ReviewCommentsRenderContext {
@@ -7044,6 +7118,113 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
             .as_str()
             .is_some_and(|w| w.contains("`src/other.rs`, `src/more.rs`")),
         "{sibling}"
+    );
+    Ok(())
+}
+
+/// #21204: the gate judges only the seams the review listed, so a cap that
+/// may have dropped a changed-line seam is never a silent result. Absent or
+/// zero stays silent, and so does a producer statement that no dropped seam
+/// sits on a changed line; a positive count warns with the number, and a
+/// malformed count or statement warns too. The listed decisions are untouched.
+#[test]
+fn cap_omitted_scope_warning_follows_the_disclosed_count() -> Result<(), String> {
+    const STATEMENT: &str = "cap_omitted_seams_may_include_changed_lines";
+    let with_cap =
+        |doc: &str, count: Option<Value>, statement: Option<Value>| -> Result<Value, String> {
+            let mut doc: Value = serde_json::from_str(doc).map_err(|e| e.to_string())?;
+            let scope = doc["analysis_scope"]
+                .as_object_mut()
+                .ok_or("review document has no analysis_scope object")?;
+            scope.remove(STATEMENT);
+            match count {
+                Some(count) => scope.insert("cap_omitted_seams".to_string(), count),
+                None => scope.remove("cap_omitted_seams"),
+            };
+            if let Some(statement) = statement {
+                scope.insert(STATEMENT.to_string(), statement);
+            }
+            let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+            serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+        };
+    let clean_doc = e2e_real_review_doc("pub fn unrelated() {}\n")?;
+    // The real producer always emits the count, zero when nothing was dropped.
+    let produced: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+    assert_eq!(
+        produced["analysis_scope"]["cap_omitted_seams"], 0,
+        "{produced}"
+    );
+
+    for (count, statement) in [
+        (None, None),
+        (Some(json!(0)), None),
+        (Some(json!(4)), Some(json!(false))),
+    ] {
+        let silent = with_cap(&clean_doc, count.clone(), statement.clone())?;
+        assert_eq!(
+            silent["status"], "pass",
+            "{count:?} {statement:?}: {silent}"
+        );
+        assert_eq!(
+            silent["warnings"],
+            json!([]),
+            "{count:?} {statement:?}: {silent}"
+        );
+    }
+
+    for statement in [None, Some(json!(true))] {
+        let capped = with_cap(&clean_doc, Some(json!(4)), statement.clone())?;
+        assert_eq!(capped["status"], "advisory", "{statement:?}: {capped}");
+        assert_eq!(
+            capped["warnings"].as_array().map(Vec::len),
+            Some(1),
+            "{statement:?}: {capped}"
+        );
+        assert!(
+            capped["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("cap_omitted_seams: 4 seam(s)") && w.contains("split the change")
+            }),
+            "{statement:?}: {capped}"
+        );
+    }
+
+    for malformed in [json!("4"), json!(-1), json!(1.5), json!([4]), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(malformed.clone()), None)?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed cap_omitted_seams,")),
+            "{malformed}: {gate}"
+        );
+    }
+    // A malformed count is not rescued by the statement, and a statement that
+    // is not a boolean does not silence a positive count.
+    let unrescued = with_cap(&clean_doc, Some(json!("4")), Some(json!(false)))?;
+    assert_eq!(unrescued["status"], "advisory", "{unrescued}");
+    for malformed in [json!("false"), json!(0), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(json!(4)), Some(malformed.clone()))?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("malformed cap_omitted_seams_may_include_changed_lines")
+            }),
+            "{malformed}: {gate}"
+        );
+    }
+
+    // The warning changes no decision: the listed candidates are judged as before.
+    let shallow_doc = e2e_real_review_doc("pub fn early(n: i32) -> bool { n >= 10 }\n")?;
+    let plain = with_cap(&shallow_doc, Some(json!(0)), None)?;
+    let capped = with_cap(&shallow_doc, Some(json!(4)), None)?;
+    assert!(plain["summary"]["evaluated"].as_u64() >= Some(1), "{plain}");
+    assert_eq!(capped["decisions"], plain["decisions"]);
+    assert_eq!(capped["summary"], plain["summary"]);
+    assert!(
+        capped["warnings"]
+            .to_string()
+            .contains("cap_omitted_seams: 4 seam(s)"),
+        "{capped}"
     );
     Ok(())
 }

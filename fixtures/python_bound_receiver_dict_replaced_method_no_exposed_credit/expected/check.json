@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return by + 2","line":3}
       ],
       "evidence": ["owner: Counter.bump", "owner_kind: method", "missing_discriminator: return value == <expected value>", "test_framework: pytest (test_bump)", "test_verify_command: python -m pytest tests/test_counter.py::test_bump (test_bump)", "related_test_relation: syntactic_call (test_bump)", "test_oracle: exact_value strong (test_bump)", "test_framework: pytest (test_bump_through_dict_update)", "test_verify_command: python -m pytest tests/test_counter.py::test_bump_through_dict_update (test_bump_through_dict_update)", "related_test_relation: syntactic_call (test_bump_through_dict_update)", "test_oracle: exact_value strong (test_bump_through_dict_update)"],
-      "missing": ["A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `bump`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:4); if it still passes, check that a test runs `bump`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {

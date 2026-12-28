@@ -358,8 +358,9 @@ impl TypeScriptAdmissionContext {
     }
 
     /// AVA fails a test that makes no assertions (`failWithoutAssertions`,
-    /// default true). The body may contain only production calls and still
-    /// fail, so the established absence is not honest (#6889). Tap also has
+    /// default true), and so does ubq. The body may contain only production
+    /// calls and still fail, so the established absence is not honest
+    /// (#6889). Tap also has
     /// completion/plan requirements outside our bounded oracle profile; a
     /// pure production call with no end is not an established absence.
     fn runner_withholds_assertion_absence(&self) -> bool {
@@ -368,7 +369,7 @@ impl TypeScriptAdmissionContext {
             .chain(&self.registration_imports)
             .any(|import| {
                 let source = import.source.as_str();
-                source == "ava" || source.starts_with("ava/") || source == "tap"
+                source == "ava" || source.starts_with("ava/") || matches!(source, "tap" | "ubqtest")
             })
     }
 
@@ -531,6 +532,23 @@ impl TypeScriptAdmissionContext {
             && bindings.all(|import| {
                 !import.namespace
                     && (import.source.starts_with('.') || import.source.starts_with('/'))
+            })
+    }
+
+    /// Whether `name` is imported only from modules admission does not model
+    /// as a test runner (`import { test } from "@japa/runner"`, #21703). A
+    /// relative module is a workspace helper, which the caller words itself.
+    pub(super) fn name_bound_by_unmodelled_package(&self, name: &str) -> bool {
+        let mut bindings = self
+            .imports
+            .iter()
+            .chain(&self.registration_imports)
+            .filter(|import| import.local == name)
+            .peekable();
+        bindings.peek().is_some()
+            && bindings.all(|import| {
+                classify_source(&import.source, &self.test_dir) == ImportClass::Package
+                    && !models_runner_source(&import.source)
             })
     }
 
@@ -1336,12 +1354,13 @@ const RUNNER_MODULES: &[&str] = &[
     "tape",
     "mocha",
     "uvu",
+    "ubqtest",
 ];
 
 /// Node built-ins whose members compute values or perform I/O. `assert`,
 /// `test`, `process` and the subprocess module (whose sync calls throw on a failing
 /// command) are deliberately absent.
-const NODE_BUILTINS: &[&str] = &[
+pub(super) const NODE_BUILTINS: &[&str] = &[
     "buffer",
     "crypto",
     "events",
@@ -3486,9 +3505,10 @@ fn static_member_chain<'b, 'a>(
 /// length of literal array rows, `1` for literal non-array rows, `None` when
 /// the table is not a literal array.
 fn table_row_width(factory_args: &[Argument<'_>]) -> Option<usize> {
-    let [Argument::ArrayExpression(table)] = factory_args else {
+    let [table] = factory_args else {
         return None;
     };
+    let table = super::table_rows::table_array(table)?;
     let mut width = None;
     for element in &table.elements {
         let row = match element {

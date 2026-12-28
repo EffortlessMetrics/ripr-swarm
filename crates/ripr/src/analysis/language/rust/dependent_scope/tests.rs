@@ -828,3 +828,36 @@ fn batched_composition_notes_match_one_note_per_file() -> Result<(), String> {
     assert!(batched.binary_names.contains("*"));
     Ok(())
 }
+
+/// #21723: the admission core is the one index the main build extends, so
+/// it must carry its parsed copy; a reach index is read as built and must
+/// not. Without the copy the main build falls back to a fresh build on
+/// every narrowed run that admits a file.
+#[test]
+fn the_admission_core_keeps_its_parsed_copy_and_a_reach_index_does_not() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-21723-admission-core-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let built = (|| -> Result<(bool, bool), String> {
+        std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"scope_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn gauge() -> u32 {\n    1\n}\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let files = [PathBuf::from("src/lib.rs")];
+        let mut consumed = ConsumedRustSources::default();
+        let (_, core) = admission_query(&root, &files, &[], &[], &mut consumed)?;
+        let reach = build_index(&root, &files, &[], &mut consumed)?;
+        Ok((core.unprocessed.is_some(), reach.unprocessed.is_some()))
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(built?, (true, false));
+    Ok(())
+}
