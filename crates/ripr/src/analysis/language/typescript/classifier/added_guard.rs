@@ -711,7 +711,7 @@ impl Guard {
                 if let Some((_, example)) = guard.example
                     && !row
                         .as_ref()
-                        .is_some_and(|r| r.misses(example, &changes.setup, candidate.test))
+                        .is_some_and(|r| r.misses(example, &changes.setup, candidate.test, &pairs))
                 {
                     guard.example = None;
                 }

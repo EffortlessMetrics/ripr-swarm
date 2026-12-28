@@ -707,7 +707,8 @@ version. The callback can first store a numeric input or the whole call
 in a plain `const`. Bindings stay local to that callback. The checks
 must run in order. Earlier checks must pass on both versions to credit
 a later one. A setup hook that can skip the test or fail first leaves
-observation unresolved. Opposite signed zeros alone never count.
+observation unresolved. This includes an unresolved hook read through a
+test runner namespace. Opposite signed zeros alone never count.
 
 The predicate and the separate return must each have evidence. A
 nested exit can rule out credit without supplying a witness. For a
@@ -719,7 +720,8 @@ predicate credit or repair. Comparisons of lengths, indexed reads and
 fields keep their own rules. A guard that gains braces while its
 threshold moves still edits an existing comparison.
 
-A ready repair must target the call at the missing input. An
+A ready repair must target the call at the missing input. Existing
+checks of the changed function must pass on both versions. An
 unresolved argument, indirect check or stored result cannot justify
 asking for another check of that value. Grouping, unary signs and
 erased type annotations preserve a numeric input. A grouped matcher

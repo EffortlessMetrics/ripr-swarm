@@ -12469,6 +12469,7 @@ fn classify_resolved_owner_once(
             }
         }
     }
+    let display_observer = guard_observer.or(retained_observer);
     let bun_array_buffer_facts = collect_related_bun_array_buffer_facts(related_candidates);
     let bun_bridge_hints = collect_related_bun_bridge_hints(&bun_array_buffer_facts);
     let hook_edit = old_line_text
@@ -12577,9 +12578,6 @@ fn classify_resolved_owner_once(
     let boundary_may_reject = !oracle_metadata_lines.is_empty()
         && probe_shape.family == ProbeFamily::Predicate
         && super::pending_promise_guard::boundary_call_may_reject(owner, line, sources);
-    if boundary_may_reject {
-        oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
-    }
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
@@ -13124,6 +13122,11 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
         .or_else(|| {
+            // The numeric guard reader already checked which assertions
+            // can execute. A second reader must not re-credit a blocked row.
+            if predicate_guard.is_some() {
+                return None;
+            }
             // An `if` in the place of another one changes a guard; it adds none.
             let module = context
                 .changed_module
@@ -13725,20 +13728,21 @@ fn classify_resolved_owner_once(
                 "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
                 owner.name
             )
-        } else if boundary_witnessed {
-            ts_observation_guard_limitation(
-                &probe_shape,
-                boundary_text,
-                changed_field.as_ref(),
-                related_candidates,
-            )
-        } else if let Some(guard) = predicate_guard
+        } else if !boundary_witnessed
+            && let Some(guard) = predicate_guard
             && guard.example.is_some()
         {
             format!(
                 "No exact assertion on `{}` is shown to separate the added guard from the previous return. For example, `{}` enters the guard and gives different results.",
                 owner.name,
                 guard.label()
+            )
+        } else if boundary_witnessed {
+            ts_observation_guard_limitation(
+                &probe_shape,
+                boundary_text,
+                changed_field.as_ref(),
+                related_candidates,
             )
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
@@ -15249,7 +15253,6 @@ fn classify_resolved_owner_once(
     }
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
-    let display_observer = guard_observer.or(retained_observer);
     // Both the boundary activation and the exact-return witness pair a live
     // assertion with its input. Their indices follow the same candidate order
     // as the public rows. An assertion-site reference alone cannot do this.
@@ -15418,10 +15421,6 @@ fn classify_resolved_owner_once(
     {
         evidence.push(comparison.evidence_line());
     }
-    // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
-    // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
-    // repair_packet_ready are unchanged. These lines surface the structured
-    // metadata needed for a future repair packet.
     if let Some((index, test, assertion)) = display_observer
         && class == ExposureClass::Exposed
     {
@@ -15430,14 +15429,17 @@ fn classify_resolved_owner_once(
         if let Some(prefix) = related.get_mut(..=index) {
             prefix.rotate_right(1);
         }
-        evidence.extend(oracle_metadata_evidence_lines(
-            assertion,
-            &test.file,
-            test.evidence_line(assertion),
-        ));
-    } else {
-        evidence.extend(oracle_metadata_lines);
+        oracle_metadata_lines =
+            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion));
     }
+    if boundary_may_reject {
+        oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
+    }
+    // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
+    // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
+    // repair_packet_ready are unchanged. These lines surface the structured
+    // metadata needed for a future repair packet.
+    evidence.extend(oracle_metadata_lines);
     evidence.extend(actionability.evidence(typescript_raw_evidence_ref(
         file,
         line,

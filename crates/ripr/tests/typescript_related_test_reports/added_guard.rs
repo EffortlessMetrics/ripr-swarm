@@ -587,6 +587,8 @@ fn an_existing_check_with_a_refused_expected_value_is_not_a_missing_input() -> R
     // #7647 keeps grouped expected operands unresolved. A literal that
     // fails both versions also cannot prove a changed outcome.
     for test in [
+        "expect(f(0)).toBe(999); expect(f(-8)).toBe(0);",
+        "expect(f(0)).toBe(999); expect(f(-8)).toBe(-16);",
         "expect(f(-1)).toBe((0));",
         "expect(f(-1)).toBe(0 as number);",
         "expect(f(-1)).toBe(99);",
@@ -718,6 +720,12 @@ fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
         "beforeEach(({skip}) => skip());",
         "beforeEach(async ctx => { ctx.skip(); });",
         "beforeAll(() => { throw Error('stop'); });",
+        "import * as v from 'vitest'; const { beforeEach: hook } = v; hook(ctx => ctx.skip());",
+        "import * as v from 'vitest'; let hook; ({beforeEach: hook} = v); hook(ctx => ctx.skip());",
+        "import * as v from 'vitest'; const alias = v; const key = 'beforeEach'; alias[key](ctx => ctx.skip());",
+        "import * as v from 'vitest'; const key = 'beforeEach'; v[key](ctx => ctx.skip());",
+        "import * as v from 'vitest'; v[`beforeEach`](ctx => ctx.skip());",
+        "import * as v from 'vitest'; Reflect.get(v, 'beforeEach')(ctx => ctx.skip());",
         "if (true) beforeEach(ctx => ctx.skip());",
         "const register = beforeEach; register(({skip: omit}) => omit());",
         "const clear = beforeEach(ctx => ctx.skip());",
@@ -873,6 +881,9 @@ fn preserving_an_existing_return_observation_still_requires_a_split() -> Result<
 #[test]
 fn a_hook_in_another_suite_does_not_block_this_check() -> Result<(), String> {
     for setup in [
+        "import * as v from 'vitest'; const { expect: other } = v;",
+        "import * as v from 'vitest'; const other = v['expect'];",
+        "import * as v from 'vitest'; describe('elsewhere', () => {\n const {beforeEach: hook} = v; hook(ctx => ctx.skip());\n});",
         "beforeEach(() => {});",
         "describe('other', () => {\n  beforeEach(ctx => ctx.skip());\n});",
     ] {

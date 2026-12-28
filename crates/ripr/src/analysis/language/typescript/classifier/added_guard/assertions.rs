@@ -169,6 +169,12 @@ fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
             })
             .map(|import| import.local.clone()),
     );
+    let runners = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.namespace && admission::models_runner_source(&import.source))
+        .map(|import| import.local.clone())
+        .collect();
     parse_on_worker(&test.file, source, move |file, text, arena| {
         let tree = Parser::new(arena, text, source_type_for(file)).parse();
         if tree.panicked || !tree.errors.is_empty() {
@@ -176,6 +182,7 @@ fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
         }
         let mut scan = Hooks {
             names,
+            runners,
             source: SourceText::new(text),
             ranges: Vec::new(),
         };
@@ -236,6 +243,7 @@ impl<'a> Visit<'a> for Usage {
 
 struct Hooks<'s> {
     names: Vec<String>,
+    runners: Vec<String>,
     source: SourceText<'s>,
     ranges: Vec<RangeInclusive<usize>>,
 }
@@ -251,6 +259,7 @@ impl Hooks<'_> {
             } else if !matches!(statement, Statement::ImportDeclaration(_)) {
                 let mut usage = HookUse {
                     names: &self.names,
+                    runners: &self.runners,
                     found: false,
                 };
                 usage.visit_statement(statement);
@@ -269,10 +278,16 @@ impl Hooks<'_> {
 /// helper or an initializer. Only an empty callback proves a no-op.
 struct HookUse<'s> {
     names: &'s [String],
+    runners: &'s [String],
     found: bool,
 }
 
 impl HookUse<'_> {
+    fn runner(&self, expr: &Expression<'_>) -> bool {
+        matches!(expr.get_inner_expression(), Expression::Identifier(id)
+            if self.runners.iter().any(|runner| runner == id.name.as_str()))
+    }
+
     fn hook(&self, name: &str) -> bool {
         self.names.iter().any(|hook| hook == name)
     }
@@ -280,7 +295,28 @@ impl HookUse<'_> {
 
 impl<'a> Visit<'a> for HookUse<'_> {
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
-        self.found |= self.hook(id.name.as_str());
+        // Passing the runner itself to another expression can register
+        // a hook through an alias, assignment pattern or Reflect.get.
+        self.found |= self.hook(id.name.as_str())
+            || self.runners.iter().any(|runner| runner == id.name.as_str());
+    }
+
+    fn visit_variable_declarator(&mut self, decl: &oxc_ast::ast::VariableDeclarator<'a>) {
+        // A destructuring read of known, unrelated bindings such as
+        // { expect } is not an escape of the runner namespace.
+        if let Some(init) = &decl.init
+            && self.runner(init)
+            && let BindingPattern::ObjectPattern(pattern) = &decl.id
+            && pattern.rest.is_none()
+            && pattern
+                .properties
+                .iter()
+                .all(|p| p.key.static_name().is_some_and(|name| !self.hook(&name)))
+        {
+            self.visit_binding_pattern(&decl.id);
+            return;
+        }
+        walk::walk_variable_declarator(self, decl);
     }
 
     fn visit_static_member_expression(
@@ -288,15 +324,20 @@ impl<'a> Visit<'a> for HookUse<'_> {
         member: &oxc_ast::ast::StaticMemberExpression<'a>,
     ) {
         self.found |= self.hook(member.property.name.as_str());
-        walk::walk_static_member_expression(self, member);
+        if !self.runner(&member.object) {
+            walk::walk_static_member_expression(self, member);
+        }
     }
 
     fn visit_computed_member_expression(
         &mut self,
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
-        if let Expression::StringLiteral(key) = member.expression.get_inner_expression() {
-            self.found |= self.hook(key.value.as_str());
+        if let Some(key) = setup_file_mocks::literal_text(&member.expression) {
+            self.found |= self.hook(&key);
+            if self.runner(&member.object) {
+                return;
+            }
         }
         walk::walk_computed_member_expression(self, member);
     }
@@ -346,12 +387,25 @@ impl Checks {
             .map(|call| call.input.clone())
     }
 
-    pub(super) fn misses(&self, example: i64, setup: &Setup, test: &TypeScriptTest) -> bool {
+    pub(super) fn misses(
+        &self,
+        example: i64,
+        setup: &Setup,
+        test: &TypeScriptTest,
+        pairs: &BTreeMap<Vec<u64>, (f64, f64)>,
+    ) -> bool {
         let Some(Some(module)) = setup.by_file.get(&test.file) else {
             return false;
         };
         self.direct
             && self.calls.first().is_some_and(|call| call.owner)
+            // A failed earlier check can mask a later separating call.
+            // Only passing, unchanged calls establish a missing input.
+            && self.calls.iter().filter(|call| call.owner).all(|call| {
+                pairs.get(&call.input).is_some_and(|&(old, new)| {
+                    old.to_bits() == call.expected.to_bits() && new.to_bits() == call.expected.to_bits()
+                })
+            })
             && self.owners.iter().all(|name| {
                 !module.usage.escaped.contains(name)
                     && !module
