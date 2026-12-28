@@ -7,6 +7,7 @@ tests = [
   "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_static_method_the_test_file_replaces_by_key_is_not_credited",
   "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_write_that_cannot_reach_the_static_call_keeps_the_credit",
   "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_default_import_replaces_the_class_its_module_leads_to",
+  "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_class_forwarded_through_a_dynamic_load_is_replaced",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/loaded_module_prototype_writes.rs::static_member_replaced",

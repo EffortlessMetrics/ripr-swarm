@@ -169,6 +169,9 @@ fn a_static_method_the_test_file_replaces_by_key_is_not_credited() -> Result<(),
     Ok(())
 }
 
+/// A label, the test file and the extra files of one workspace.
+type Case<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
+
 /// Each control writes something the asserted call never runs.
 #[test]
 fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), String> {
@@ -181,7 +184,7 @@ fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), St
         "const data: any = {};\nReflect.set(data, 'code', 1);\nbeforeEach(() => {\n  Reflect.set(globalThis, 'code', 1);\n});",
         "Reflect.set(data, 'other', 'code');",
     );
-    let cases: [(&str, &str, Vec<(&str, &str)>); 11] = [
+    let cases: [Case; 11] = [
         ("the same key of another object", &other_target, vec![]),
         (
             "the same member of a default import",
@@ -297,6 +300,30 @@ fn default_export_verdict(label: &str, extra: &[(&str, &str)]) -> Result<(String
     ];
     files.extend_from_slice(extra);
     verdict(label, &test, &files)
+}
+
+/// A forwarding module whose load is a template literal is followed; one that
+/// is computed may lead to the class.
+#[test]
+fn a_class_forwarded_through_a_dynamic_load_is_replaced() -> Result<(), String> {
+    for barrel in [
+        "export const { Def } = require(`../src/def`);\n",
+        "const path = '../src/def';\nexport const { Def } = await import(path);\n",
+        "export const { Def } = await vi.importActual('../src/def');\n",
+    ] {
+        assert_withheld(
+            barrel,
+            &test_file("import './writer';", ""),
+            &[
+                ("tests/barrel.ts", barrel),
+                (
+                    "tests/writer.ts",
+                    "import { Def } from './barrel';\nDef.code = () => false;\n",
+                ),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// A default import names no export, so the write counts only when its module

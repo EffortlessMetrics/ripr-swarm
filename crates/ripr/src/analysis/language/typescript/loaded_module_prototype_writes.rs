@@ -75,6 +75,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Relative-load hops followed from a test file.
 const MAX_LOAD_HOPS: usize = 4;
@@ -91,7 +92,7 @@ const UNNAMED_HOLDER: char = '*';
 const HOLDER_FILE: char = '@';
 
 /// What one module loads and which imported classes it writes.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct ModuleFacts {
     /// Relative specifiers the module loads, as written.
     loads: Vec<String>,
@@ -105,7 +106,7 @@ struct ModuleFacts {
 }
 
 /// One member written on an imported object.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct StaticWrite {
     /// The exported name the binding holds (see [`UNNAMED_HOLDER`]).
     holder: String,
@@ -124,7 +125,7 @@ struct Binding {
 }
 
 /// The files a module leads to through its loads.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Reach {
     files: BTreeSet<String>,
     /// A load on the way is not followed, so the list may be incomplete.
@@ -214,7 +215,7 @@ pub(crate) fn apply_loaded_module_prototype_writes(
         .iter()
         .map(|(path, source)| (normalized_path(path), source))
         .collect();
-    let mut facts: HashMap<String, ModuleFacts> = HashMap::new();
+    let mut facts: HashMap<String, Rc<ModuleFacts>> = HashMap::new();
     let mut writers = false;
     for (file, source) in &by_normalized {
         if may_write(source) {
@@ -224,14 +225,14 @@ pub(crate) fn apply_loaded_module_prototype_writes(
                     .static_writes
                     .iter()
                     .any(|write| statics.contains_key(&write.member));
-            facts.insert(file.clone(), found);
+            facts.insert(file.clone(), Rc::new(found));
         }
     }
     if !writers {
         return;
     }
     let setup_files = runner_setup_files(root, workspace_files, sources, tests);
-    let mut reaches: HashMap<String, Reach> = HashMap::new();
+    let mut entries: HashMap<String, Vec<String>> = HashMap::new();
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
     while start < tests.len() {
@@ -249,7 +250,7 @@ pub(crate) fn apply_loaded_module_prototype_writes(
         let written = loaded_writes(
             &by_normalized,
             &mut facts,
-            &mut reaches,
+            &mut entries,
             &test_file,
             setup,
             &statics,
@@ -294,8 +295,8 @@ fn may_load(source: &str) -> bool {
 /// already in its extraction facts and are not repeated.
 fn loaded_writes(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, ModuleFacts>,
-    reaches: &mut HashMap<String, Reach>,
+    facts: &mut HashMap<String, Rc<ModuleFacts>>,
+    entries: &mut HashMap<String, Vec<String>>,
     test_file: &str,
     setup: Vec<String>,
     statics: &BTreeMap<String, BTreeSet<String>>,
@@ -313,12 +314,11 @@ fn loaded_writes(
             let found = facts_for(sources, facts, &file);
             if hop > 0 {
                 written.extend(found.prototype_writes.iter().cloned());
-                for write in &found.static_writes {
-                    if let Some(owner_files) = statics.get(&write.member) {
-                        let reach = specifier_reach(sources, facts, reaches, &file, &write.source);
-                        written.extend(static_entries(write, owner_files, &reach));
-                    }
+                if !entries.contains_key(&file) {
+                    let of_file = static_entries(sources, facts, statics, &file, &found);
+                    entries.insert(file.clone(), of_file);
                 }
+                written.extend(entries.get(&file).into_iter().flatten().cloned());
             }
             if hop == MAX_LOAD_HOPS {
                 continue;
@@ -341,26 +341,45 @@ fn loaded_writes(
     written
 }
 
-/// The replacement entries of one static write: none when the written object
-/// comes from a module that leads to no owner of the member.
+/// The replacement entries of the static writes in `file`. A write has none
+/// when the written object comes from a module that leads to no owner of the
+/// member.
 fn static_entries(
-    write: &StaticWrite,
-    owner_files: &BTreeSet<String>,
-    reach: &Reach,
+    sources: &HashMap<String, &String>,
+    facts: &mut HashMap<String, Rc<ModuleFacts>>,
+    statics: &BTreeMap<String, BTreeSet<String>>,
+    file: &str,
+    found: &ModuleFacts,
 ) -> Vec<String> {
-    let StaticWrite { holder, member, .. } = write;
-    let mut reached = owner_files.intersection(&reach.files).peekable();
-    if !holder.starts_with(UNNAMED_HOLDER) {
-        return (reach.open || reached.peek().is_some())
-            .then(|| format!("{holder}.{member}"))
-            .into_iter()
-            .collect();
-    }
-    let mut entries: Vec<String> = reached
-        .map(|file| format!("{holder}.{member}{HOLDER_FILE}{file}"))
-        .collect();
-    if entries.is_empty() && reach.open {
-        entries.push(format!("{holder}.{member}{HOLDER_FILE}"));
+    let mut reaches: HashMap<&str, Reach> = HashMap::new();
+    let mut entries = Vec::new();
+    for write in &found.static_writes {
+        let StaticWrite {
+            holder,
+            member,
+            source,
+        } = write;
+        let Some(owner_files) = statics.get(member) else {
+            continue;
+        };
+        let reach = reaches
+            .entry(source)
+            .or_insert_with(|| specifier_reach(sources, facts, file, source));
+        let reached: Vec<&String> = owner_files.intersection(&reach.files).collect();
+        if reached.is_empty() && !reach.open {
+            continue;
+        }
+        if !holder.starts_with(UNNAMED_HOLDER) {
+            entries.push(format!("{holder}.{member}"));
+        } else if reached.is_empty() {
+            entries.push(format!("{holder}.{member}{HOLDER_FILE}"));
+        } else {
+            entries.extend(
+                reached
+                    .iter()
+                    .map(|owner| format!("{holder}.{member}{HOLDER_FILE}{owner}")),
+            );
+        }
     }
     entries
 }
@@ -369,8 +388,7 @@ fn static_entries(
 /// and what that module loads, directly or not.
 fn specifier_reach(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, ModuleFacts>,
-    reaches: &mut HashMap<String, Reach>,
+    facts: &mut HashMap<String, Rc<ModuleFacts>>,
     file: &str,
     specifier: &str,
 ) -> Reach {
@@ -384,12 +402,9 @@ fn specifier_reach(
             open: true,
         };
     };
-    if let Some(reach) = reaches.get(&target) {
-        return reach.clone();
-    }
     let mut reach = Reach::default();
     reach.files.insert(target.clone());
-    let mut pending = vec![target.clone()];
+    let mut pending = vec![target];
     while let Some(current) = pending.pop() {
         let found = facts_for(sources, facts, &current);
         reach.open |= found.opaque;
@@ -406,7 +421,6 @@ fn specifier_reach(
             }
         }
     }
-    reaches.insert(target, reach.clone());
     reach
 }
 
@@ -422,17 +436,19 @@ fn resolve_in_snapshot(sources: &HashMap<String, &String>, path: &str) -> Option
 /// analysis holds.
 fn facts_for(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, ModuleFacts>,
+    facts: &mut HashMap<String, Rc<ModuleFacts>>,
     file: &str,
-) -> ModuleFacts {
+) -> Rc<ModuleFacts> {
     if let Some(found) = facts.get(file) {
-        return found.clone();
+        return Rc::clone(found);
     }
-    let found = sources
-        .get(file)
-        .map(|source| module_facts(file, source))
-        .unwrap_or_default();
-    facts.insert(file.to_string(), found.clone());
+    let found = Rc::new(
+        sources
+            .get(file)
+            .map(|source| module_facts(file, source))
+            .unwrap_or_default(),
+    );
+    facts.insert(file.to_string(), Rc::clone(&found));
     found
 }
 
@@ -562,6 +578,14 @@ impl Reader {
             self.facts.opaque |= !specifier.starts_with("node:");
         } else if !self.facts.loads.iter().any(|s| s == specifier) {
             self.facts.loads.push(specifier.to_string());
+        }
+    }
+
+    /// Load the module `specifier` names, when it is a literal.
+    fn load_expression(&mut self, specifier: Option<&Expression<'_>>) {
+        match specifier.and_then(literal_text) {
+            Some(specifier) => self.load(specifier),
+            None => self.facts.opaque = true,
         }
     }
 
@@ -735,9 +759,7 @@ impl<'a> Visit<'a> for Reader {
     }
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
-        if let Expression::StringLiteral(specifier) = import.source.get_inner_expression() {
-            self.load(specifier.value.as_str());
-        }
+        self.load_expression(Some(&import.source));
         walk::walk_import_expression(self, import);
     }
 
@@ -761,11 +783,20 @@ impl<'a> Visit<'a> for Reader {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::Identifier(callee) = call.callee.get_inner_expression()
-            && callee.name == "require"
-            && let [Argument::StringLiteral(specifier)] = call.arguments.as_slice()
-        {
-            self.load(specifier.value.as_str());
+        match call.callee.get_inner_expression() {
+            Expression::Identifier(callee) if callee.name == "require" => {
+                self.load_expression(call.arguments.first().and_then(Argument::as_expression));
+            }
+            // `jest.requireActual('./cart')` is not followed.
+            Expression::StaticMemberExpression(callee)
+                if matches!(
+                    callee.property.name.as_str(),
+                    "requireActual" | "importActual" | "require"
+                ) =>
+            {
+                self.facts.opaque = true;
+            }
+            _ => {}
         }
         self.called_writes(call);
         walk::walk_call_expression(self, call);
@@ -810,20 +841,15 @@ fn literal_require_source<'e>(expression: &'e Expression<'_>) -> Option<&'e str>
                 else {
                     return None;
                 };
-                let Expression::StringLiteral(source) = import.source.get_inner_expression() else {
-                    return None;
-                };
-                return Some(source.value.as_str());
+                return literal_text(&import.source);
             }
             Expression::CallExpression(call) => {
                 return match (
                     call.callee.get_inner_expression(),
                     call.arguments.as_slice(),
                 ) {
-                    (Expression::Identifier(callee), [Argument::StringLiteral(source)])
-                        if callee.name == "require" =>
-                    {
-                        Some(source.value.as_str())
+                    (Expression::Identifier(callee), [source]) if callee.name == "require" => {
+                        source.as_expression().and_then(literal_text)
                     }
                     _ => None,
                 };
