@@ -682,6 +682,20 @@ mock expectations, and custom `assert_*` helpers.
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
   exception above; the unittest forms never do).
   `assertIs(x, True|False)` is recorded as a weak assertion otherwise.
+- Independent evidence of a missing strong boundary check takes precedence
+  over the static limit for an unreadable `is None` predicate path (#21964).
+  A validator's first guard must move a numeric bound on a parameter,
+  raise an ordinary builtin exception on one arm and complete normally on
+  the other. The latter may fall through, return a literal or use a literal
+  dictionary's `get` with the compared number as its only argument. Other
+  expressions can raise the same exception as the guard. The boundary
+  reader must supply a separating input. Every related call must take
+  the same branch on both versions, even if its return goes unused. This
+  requires direct literal arguments with no unaccounted paths through
+  helpers or imports. The `weakly_exposed` finding retains the boundary
+  reason, the input and the return evidence. An unresolved return
+  keeps `unknown` alignment with reason `unresolved_none_result` and cannot
+  authorize agent delegation. Unplaced inputs keep their existing limit.
 - `mock.assert_called*` family (`assert_called_once_with`,
   `assert_called_with`, `assert_called`, `assert_not_called`) â†’
   side-effect/call oracle
@@ -2397,7 +2411,21 @@ not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
 the class body binds again only to literals keeps its place among the
 inputs with an unknown default: a build that passes it is read, and one
-that leaves it out is an unread input (#19864 option 2). One rebinding is read
+that leaves it out is an unread input (#19864 option 2). A store in `__init__`
+that the body never reads does not make the inputs unreadable: when the
+changed line compares parameters, or fields stored unchanged from a
+parameter before anything reads them, with no call, subscript, `in` or local
+computed in the body, the call's own arguments are read whether `self.ttl = ttl` stands before the
+check or after it, and beside `self.items = []`. A body that reads any other
+stored field as `self.<name>` (`if self.strict: ...`), and a check that holds
+one of those forms, still fail closed (#21868). So does a body where some
+comparison is not by itself the whole test of a top-level `if` or `while`
+(`if strict and ttl < 0`, `"a" if ttl < 0 else "b"`, a check inside another
+block or an `elif`), since the call on the boundary may not run it or the test
+may not look at what it decides; an edit whose old line was not such a check by
+itself (`strict and ttl < 0`, `not ttl == 0`, an `elif`) or read a stored field
+the new line does not (`self.n == 1` to `ttl == 1`); and a body that
+returns or defines a function. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
@@ -2483,10 +2511,68 @@ A rebinding below the changed condition does not count either (#20255): when
 the owner's first statement below any docstring is an `if` and the changed line
 belongs to its condition (`if value <= floor: value = floor`), the comparison
 read the call's argument. Any statement above it keeps the limitation, because
-it may leave, raise or change the other operand. So does a condition that holds
+it may leave, raise or change the other operand, except the guards below. So does a condition that holds
 anything but names, constants, attributes, operators, comparisons, subscripts,
 tuple, list or set displays and calls: a walrus binds, and a lambda or a
 comprehension may read the operand later.
+
+Guards above such a condition are followed call by call (#20517). The changed
+line is then the whole one-line header of an `if` in the owner body or of an
+`elif` (or an `if` that is all of an `else` arm) in its chain, the edit changes one comparison of it, and any other
+operand joined to that comparison by `and` is unchanged. Above it the owner may
+hold a docstring, plain imports that bind no parameter name, and `if`
+statements without `else` or `elif`. A call gets to the comparison when each
+condition above and each unchanged operand has a known result from the call's
+literal arguments that lets it through: a comparison with one operator, `is None`, `is not None`, the truth
+of a number, a boolean or `None`, `not`, `and`, `or`, or `math.isfinite`,
+`math.isnan` or `math.isinf` of a number, where `math` is only ever the plain
+import and no related test names the function. A call for which a guard ending in
+`return` or `raise` holds, one an earlier arm of the chain takes, and one for
+which an unchanged operand is false are not decided by the comparison, so they are
+neither witnesses nor observed values. The calls that do are placed like an
+unrebound parameter's. A call with a result that is not known is an unread call: it is no witness, and no missing input is named beside
+it. When every strong call the reader recognizes is read and known not to get
+there, the boundary is missing. A missing boundary names the equal operands as the input to add only
+when the edit keeps both operands and one of the calls would get to the
+comparison with them equal, because a guard may send exactly that input away.
+When a guard that does not leave holds for a call (`if n is None: n = LIMIT`),
+when no call is known to get there and one may, or when the edit's two comparisons agree
+where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
+A call that gets there and gives the two comparisons different results with
+unequal numbers or strings (`n < 5` to `n >= 5`, also as the whole header
+(#22123) or when the edit rewrites an operand) is a witness too when a strong
+assertion reads it: the call is the only owner call of that assertion or of the
+test, the assertion is an `assert` whose every `and` operand is one `==` or `is`
+comparison of two different texts or an `==` chain of owner calls and at least
+one literal, the assertion is `self.assertEqual` or a typed sibling on two
+different texts, or the call's result is bound to a name the assertion mentions.
+An equality that holds several owner calls must make them all on one side and
+keep their results apart: each is a whole item of a tuple or list, or a whole
+value of a dict whose keys are different string literals. `f(9) + f(3) == 5`
+still holds when the two results trade places, so it reads neither. A check of
+the raised error (`pytest.raises`, `self.assertRaises`,
+`self.assertRaisesRegex`) whose whole body is the call reads it too when one
+side of the changed `if`, at the top of the function's body, always ends in a
+`raise`, the test names that class, `Exception` or `BaseException`, and the
+other side holds no `raise` or `assert`. When the check reads the message, the
+other side may call only builtins such as `int` and `len` (`max` and `min` only
+of two or more arguments, since they have a message for one empty argument),
+with no keyword argument and no string literal. Otherwise the other side must
+hold nothing but `return`, `pass`, assignments to names and `if`, over names,
+literals, comparisons and their sums, differences and products, and the test
+must name the raised class and none of `TypeError`, `NameError`,
+`UnboundLocalError`, `Exception` and `BaseException`, which a name or an unlike
+pair there may still raise. When the assertion also calls the owner, that name
+must be compared with a constant by `==` or `is`, be bound to exactly the call
+and appear nowhere else in the test. When several statements share the call's
+line, each one that calls the owner must be a strong assertion that compares one
+owner call directly. A call inside the failure message of an `assert` or of such
+a `self.assert*` call is not read. When the edit rewrites an operand, a call
+with the new operands equal is no witness if the old comparison, read with the
+module constants as they are now, gives it the same result. A withheld repair
+quotes an assertion that calls the owner on the boundary, or where a moved bound
+gives the two versions different results. Beside a call the reader cannot see, a
+call on the boundary counts only when a strong assertion reads it in that sense.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
@@ -2497,8 +2583,8 @@ argument must be a list or tuple display without a starred item, or a plain
 string literal. A parametrize row's list counts only when the test body names
 its argname once. A call in a test that holds a `with` or `try`
 block or a `raises` check is read only when nothing above the condition can
-raise: a docstring, a readable length condition, or a plain, `str`, `list` or
-`tuple` copy. Every mention of the name up to the condition must be `len`,
+raise: a docstring, a readable length condition, a constant or an empty
+display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
@@ -2514,8 +2600,26 @@ witness when the two comparisons give its length different results. An added
 condition needs the length at the bound, unless an earlier arm takes it, and one
 that enters the new arm: the bound alone may never run it. A strict one inserted
 with its whole body, whose result shows that body, needs only an entering
-length whose new and old result are not computed to be equal (#21929). The first length still
-missing is named (`len(items) == 5`) unless a strong call passes an input the
+length whose new and old result are not computed to be equal (#21929). Any other added
+condition may stand in front of old code, which a call that enters it runs as
+before, so it also needs a length that reaches the condition and does not enter
+(the bound of `<` and `>` is one). That last length is not asked for when the
+whole arm or function is new, when no length stays out, or when a call already passes one in a test
+that may expect an exception (a `with` or `try` block, or the word `raises`):
+what that test pins is not read. When a step above the condition may raise, such
+a test does not count if the code below the condition and outside its body plainly
+cannot raise (it only returns, assigns or names literals and names, or tests a
+length). A call there whose length is not read counts
+as one, and so does a call asserted empty (`assert f(x) is None`,
+`assert not f(x)`) where no condition, empty loop or uncalled function can keep
+it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering
+length always need a strong assertion. A condition is
+added when its line is new or replaces `else:` or a line with no comparison,
+colon, conditional expression, `len` or boolean operator (`return total`). Every length still
+missing is named at once, so a strong assertion for each named length closes the
+finding (#21998), except when a named length raises below a step that may raise
+too (#22262): `len(items) == 5`, or, when both are missing,
+`len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
 

@@ -2102,9 +2102,10 @@ pub(super) fn sink_alignment_and_rows(
     // owner class and be an asserted operand, directly or under materializers.
     let protocol_entry_observed = |unit: &AlignmentUnit<'_>| {
         is_method_owner
-            && unit
-                .test
-                .is_some_and(|test| oracle_operand_protocol_entry(&unit.text, test, owner))
+            && unit.test.is_some_and(|test| {
+                oracle_operand_protocol_entry(&unit.text, test, owner)
+                    && !super::bound_receiver_guard::setup_replaces_method(test, owner)
+            })
     };
     // Receiver/value identity for an attribute-assignment changed sink. The bare
     // attribute token (`status`) is collision-prone: a same-named field on an
@@ -2499,7 +2500,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !unit.test.is_some_and(|test| {
                         method_name_token.as_ref().is_some_and(|method| {
                             super::bound_receiver_guard::test_replaces_method(test, method)
-                        })
+                        }) || super::bound_receiver_guard::setup_replaces_method(test, owner)
                     })
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)
@@ -2552,6 +2553,10 @@ pub(super) fn sink_alignment_and_rows(
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))
                     && change_only_credit_ok(unit)
+                    // A stand-in can return the changed text too (#22176).
+                    && !unit.test.is_some_and(|test| {
+                        super::bound_receiver_guard::setup_replaces_method(test, owner)
+                    })
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
@@ -3062,7 +3067,7 @@ pub(super) fn target_binds_name(target: &Expr, name: &str) -> bool {
     }
 }
 
-fn dedent_python(source: &str) -> String {
+pub(super) fn dedent_python(source: &str) -> String {
     let min_indent = source
         .lines()
         .filter(|line| !line.trim().is_empty())

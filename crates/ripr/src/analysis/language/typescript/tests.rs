@@ -7195,6 +7195,55 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
 }
 
 #[test]
+fn a_one_line_method_is_read_by_its_statement() {
+    use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
+    // #21726: a method head must not hide the returned comparison.
+    for (line, statement) in [
+        ("  ok(a: number) { return a >= 1; }", "return a >= 1;"),
+        ("ok(a: number): boolean { return a >= 1 },", "return a >= 1"),
+        (
+            "static async ok<T>(a: T, sep = ')') { return a > 1; }",
+            "return a > 1;",
+        ),
+        ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        ("functional(a) { return a > 1; }", "return a > 1;"),
+    ] {
+        assert_eq!(first(line), statement, "{line}");
+    }
+    for line in [
+        "if (a > 1) { return 2 }",
+        "if (a > 0) { return a >= 3; }",
+        "while (a > 0) { return a >= 3; }",
+        "} else if (a > 1) { return 2 }",
+        "while (a > 1) { a -= 1 }",
+        "switch (a) { default: return a > 1 }",
+        "return ok(a) { b }",
+        "case ok(a): { return a > 1 }",
+        "ok(a) ? b : { c: a > 1 }",
+        "ok(a) : { c: a > 1 }",
+        "ok(a, () => { return a > 1 })",
+        // Every other body keeps its parsed shape.
+        "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { if (a > 1) { return 2; } return 0; }",
+        "ok(a) { return a > 1 ? 2 : 0; }",
+        "ok(a) { return a === 1; }",
+        "ok(a) { return a > 1; return 2; }",
+        "ok(a) { return a + 1; }",
+        "ok(a) { return a + 1 > 2; }",
+        "ok(a) { return { big: a > 1 }; }",
+        "ok(a) { try { return a > 1 } catch { return false } }",
+        "ok(a) { for (const x of a) this.log.push(x) }",
+        "ok(a) { do { this.n++ } while (this.n < a) }",
+        "ok(a) { a > 1 && this.log.push(a); }",
+        "ok(a) { this.log.push(a); }",
+        "ok(a) {",
+        "ok(a) {}",
+    ] {
+        assert_eq!(one_line_function_body(line), line, "{line}");
+    }
+}
+
+#[test]
 fn one_line_function_first_statement_is_parseable_on_its_own() {
     use super::probe_shape::one_line_function_first_statement as first;
     assert_eq!(
@@ -20664,14 +20713,15 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
     Ok(())
 }
 
-/// #4099 end-to-end: a VALID tagged-template `.each` registration (the table
-/// jest itself accepts) parses cleanly, is not extractable by design, and
-/// must surface `typescript_test_extraction_partial` through `analyze_diff`
-/// — not only at the detector level. (The original #4104 fx13 fixture was
+/// #4099 end-to-end: a tagged-template `.each` table that is not one full grid
+/// of cells (here the last row lacks one, #21890 reads the others) parses
+/// cleanly, is not extracted, and must surface
+/// `typescript_test_extraction_partial` through `analyze_diff`, not only at
+/// the detector level. (The original #4104 fx13 fixture was
 /// malformed JavaScript — a stray `}` before the call, rejected by node
 /// itself — so its silence was the parse-error lane, not this disclosure.)
 #[test]
-fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
+fn analyze_diff_discloses_an_unread_tagged_template_each() -> Result<(), String> {
     let root = ts_unique_tempdir("fx13-repro")?;
     ts_write_file(
         &root.join("src/pricing.ts"),
@@ -20679,7 +20729,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     let adapter = TypeScriptAdapter;
     let options = ts_analysis_options(root.clone());
@@ -20698,7 +20748,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|detail| detail.contains("typescript_test_extraction_partial"))
         }),
-        "a valid tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
+        "an unread tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
         result.limitations
     );
     Ok(())
@@ -20719,7 +20769,7 @@ fn analyze_diff_withholds_extraction_partial_when_no_typescript_owner_changed() 
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     ts_write_file(
         &root.join("src/lib.rs"),
@@ -20905,7 +20955,7 @@ fn detect_partial_flags_tagged_template_each() -> Result<(), String> {
     let extracted = extract_tests(file, source);
     assert!(
         extracted.is_empty(),
-        "tagged-template .each is not extractable by design, got {extracted:?}"
+        "a tagged-template .each without cells is not extracted, got {extracted:?}"
     );
     let gap = detect_partial_test_extraction(file, source, &extracted)
         .ok_or_else(|| "tagged-template .each must be disclosed".to_string())?;
@@ -22913,6 +22963,7 @@ mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_boundary_check_tests;
 mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
