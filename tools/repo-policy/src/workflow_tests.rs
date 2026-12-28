@@ -16,6 +16,60 @@ fn coverage_failure_capture_preserves_original_command_and_failure() -> Result<(
 }
 
 #[test]
+fn docs_and_editor_dev_builds_match_the_test_link_settings() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    let manifest: toml::Value = toml::from_str(&workspace).map_err(|e| e.to_string())?;
+    let profile = &manifest["profile"]["test"];
+    assert_eq!(profile["debug"].as_integer(), Some(0));
+    assert_eq!(profile["strip"].as_str(), Some("symbols"));
+
+    for (workflow, name) in [
+        ("routed-rust.yml", "docs-gate"),
+        ("vscode-e2e.yml", "vscode"),
+    ] {
+        let path = root.join(".github/workflows").join(workflow);
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let documents = yaml_rust2::YamlLoader::load_from_str(&text).map_err(|e| e.to_string())?;
+        let [document] = documents.as_slice() else {
+            return Err(format!("expected one workflow in {workflow}"));
+        };
+        let job = &document["jobs"][name];
+        if job.is_badvalue() {
+            return Err(format!("missing job {name} in {workflow}"));
+        }
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or_else(|| format!("missing steps for job {name} in {workflow}"))?;
+        for (key, test_key, value) in [
+            ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "0"),
+            (
+                "CARGO_PROFILE_DEV_STRIP",
+                "CARGO_PROFILE_TEST_STRIP",
+                "symbols",
+            ),
+        ] {
+            assert_eq!(job["env"][key].as_str(), Some(value), "{name} needs {key}");
+            for step in steps {
+                assert_eq!(
+                    step["env"][key],
+                    yaml_rust2::Yaml::BadValue,
+                    "{name} step shadows {key}"
+                );
+                let setting = [step, job, document]
+                    .into_iter()
+                    .map(|scope| &scope["env"][test_key])
+                    .find(|env| !env.is_badvalue());
+                if let Some(setting) = setting {
+                    assert_eq!(setting.as_str(), Some(value), "{name} overrides {test_key}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), String> {
     let root = crate::test_support::workspace_root()?;
     let text = fs::read_to_string(root.join(".github/workflows/coverage.yml"))
@@ -503,6 +557,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -519,6 +574,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -571,6 +627,12 @@ jobs:
       - name: Advisory reports
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
+        if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
@@ -1309,7 +1371,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -1321,7 +1383,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -2690,4 +2752,62 @@ fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
     assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
     assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
     Ok(())
+}
+
+/// #20606: each proof job of the reusable workflow carries its own runner
+/// conversion and failure upload; the other job's copy does not cover it.
+#[test]
+fn routed_rust_live_contract_checks_each_reusable_proof_job() {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    let reusable = include_str!("../../../.github/workflows/rust-gates.yml");
+    let settings = include_str!("../../../.github/settings.yml");
+    let lane = include_str!("../../../policy/ci-lane-whitelist.toml");
+    let violations = |reusable: &str| {
+        routed_rust_workflow_contract_violations_with_reusable(
+            workflow,
+            Some(reusable),
+            Some(settings),
+            Some(lane),
+        )
+    };
+    assert_eq!(violations(reusable), Vec::<String>::new());
+    for (job, from, to, expected) in [
+        (
+            "rust-gates",
+            "  rust-gates:\n    name: Rust gates\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  rust-gates:\n    name: Rust gates\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        (
+            "pr-evidence",
+            "  pr-evidence:\n    name: PR evidence\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  pr-evidence:\n    name: PR evidence\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        // The gates job's cache removal carries the same condition; it must not
+        // stand in for the upload either.
+        (
+            "rust-gates",
+            "      - name: Upload RIPR reports\n        if: failure() || inputs.upload-success-artifacts\n",
+            "      - name: Upload RIPR reports\n        if: inputs.upload-success-artifacts\n",
+            "must retain failure artifacts",
+        ),
+        (
+            "pr-evidence",
+            "      - name: Upload PR evidence\n        if: failure() || inputs.upload-success-artifacts\n",
+            "      - name: Upload PR evidence\n        if: inputs.upload-success-artifacts\n",
+            "must retain failure artifacts",
+        ),
+    ] {
+        assert_eq!(
+            reusable.matches(from).count(),
+            1,
+            "control must engage: {from}"
+        );
+        let found = violations(&reusable.replace(from, to));
+        assert!(
+            matches!(found.as_slice(), [only] if only.contains(expected) && only.contains(&format!("job `{job}`"))),
+            "{job}: {found:#?}"
+        );
+    }
 }

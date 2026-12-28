@@ -99,25 +99,39 @@ Start here:
   One selected finding or safe next action
 Hidden:                                    (only when N > 0)
   N lower-priority finding(s) omitted from default human output [(language identity)].
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 ```
 
 When the run analyzed `--base HEAD~1` (including the bare check's last-commit
 fallback, #13644), each `rerun with` hint reads
 `--base HEAD~1 --format <format>`, so the rerun reads the same commit (#20454).
 
-The Summary names how many findings were found and how many the reader's
-suppression policy removed (`N found, M suppressed by your settings`),
-disclosing the suppressed remainder; the word is never "shown" and never
-"hidden", because the bounded digest renders exactly one finding and the
-`Hidden:` block below names the rest (#10691). When several checks share one
-edited line (a predicate and a return value on the same line), the Summary
-names the line count the `Counts:` line prints (`2 changed behaviors checked
-on 1 candidate line`) so the number matches the edit (#15313). When every
-finding reads as noticed and `State:` says `no test gap found`, the Summary
-says `No test gap: N listed` instead of `N found`, so the two lines never
-disagree (#15313). `human-full` keeps the
+The Summary prints a number only when it says something the rest of the
+header does not (#20589):
+
+- A class bucket is named only when it is non-zero. The named buckets count
+  the behaviors that are neither suppressed nor withheld by an owner opt-out,
+  so an unnamed bucket is zero.
+- The found count and the count the reader's suppression policy removed
+  (`N found, M suppressed by your settings`) print when something is
+  suppressed or when the found count differs from the behavior count. When
+  every checked behavior is one listed finding and nothing is suppressed, the
+  clause is left out.
+
+The word is never "shown" and never "hidden", because the bounded digest
+renders exactly one finding and the `Hidden:` block below names the rest
+(#10691). When several checks share one edited line (a predicate and a return
+value on the same line), the Summary names the candidate line count (`2
+changed behaviors checked on 1 candidate line`) so the number matches the edit
+(#15313). When every finding reads as noticed and `State:` says `no test gap
+found`, the Summary ends with `No test gap` (followed by `: N listed, M
+suppressed by your settings` when those counts print) instead of `N found`, so
+the two lines never disagree (#15313).
+
+The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
+file, 2 changed lines`. It adds `, N candidate lines` when no behavior was
+checked or when there are more candidate lines than behaviors. The behavior
+and finding counts stand in the Summary. `human-full` keeps the
 `N of M finding(s) unsuppressed` form with the stable class tokens, each
 glossed once on a `Terms:` line beneath the Summary.
 
@@ -127,11 +141,10 @@ needs the internal vocabulary: `State: a test gap to inspect or repair`,
 `Analysis outcome: findings below (analysis complete)`, the digest line
 `Static exposure: weak (severity: warning, confidence 0.92)`, the `Hidden:`
 bullets' plain class words, and a summary that names classes in plain words
-(`Summary: 4 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 1
-reached but not noticed, 1 no test path. 4 found, 0 suppressed by your
-settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, never
+(`Summary: 4 changed behaviors checked: 2 partly noticed, 1 reached but not
+noticed, 1 no test path`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, never
 "nothing to check", because a skipped language makes the run incomplete). The three unknown classes share the one plain word `unclear` and sum
-into a single bucket named only when non-zero. "Partly noticed" and "reached
+into a single bucket. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
 bucket says how many and what that means for the bucket's word: `2 partly
@@ -216,19 +229,42 @@ remainder that does not exist:
   equals the number of findings the listed bullets represent (#8389) — and an omitted set that is entirely
   base-side or entirely unresolved currentness says so (`All N omitted
   finding(s) are base-side evidence, not candidate edit targets.`). Pure
-  lower-priority omitted sets keep the single count clause.
+  lower-priority omitted sets keep the single count clause. In a mixed set,
+  each row that is not a lower-priority candidate names its category after its
+  class (`(weak, base-side)`); a candidate row carries no label (#20589).
+- A removed-code-only run whose `Removed code` block names every removed line
+  prints the count line here without rows and without `Hidden classes:`,
+  because the rows would list the same lines again (#20589). When that block
+  names only the first three lines, the rows and the class glosses print.
+- When any omitted finding is on current code, the block is compact (#21212).
+  The other possible gaps (`weak`, `unrevealed` or `no path` on current code)
+  print one row per file and class, with every line and no kind or reason:
+  `./src/set.rs:972, 999, 1001 (weak)`. Past 12 separate runs of lines, a row
+  gives their span and count instead. At most five rows print, best first in
+  the shared check-JSON priority order. Below the rows, one line says that
+  the `explain` command above, with `FILE:LINE` in place of the finding id,
+  gives the reason; it repeats no flag, so the analyzed range cannot be lost. The `Not listed:` line then counts
+  everything else by kind: possible gaps past the fifth row, changes ripr
+  could not judge, changes the tests appear to notice, old code, and changes
+  ripr could not tie to current code. Every finding in the count line
+  is on a row or in this line; findings that share a line and class print that
+  line once. A finding whose row carries a `Test id` keeps that
+  row, and an omitted set with nothing on current code keeps the rows described
+  below. `human-full`, JSON and SARIF keep every finding.
+- The remainder line (`… and N more omitted finding(s): …`) stands directly
+  under the rows it continues, above the shared stub command and `Hidden
+  classes:`.
 - Byte-identical hidden rows (same location, class, kind, reason and any
   stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
   number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
   from the totals; the twenty-row listing cap counts rows.
-- `N == 0` — the heading is `More:` and the count line is not rendered. The
-  two format pointers still render, unchanged, because they remain useful
-  when nothing was omitted.
+- `N == 0` — there is no heading and no count line. The `More:` line still
+  renders, because the two other views remain useful when nothing was omitted.
 
-The two format-pointer lines are identical in both states, so a consumer
-scraping them does not need to know which heading was used.
+The `More:` line has the same words in both states: under `Hidden:` it is
+indented as part of the block, and otherwise it stands alone.
 
 The block ends with one blank line. A trailing `Note:` after it (an empty
 range caveat, a working-tree or preview-language disclosure) opens directly
@@ -267,7 +303,7 @@ test references and gap folding keep their existing keys.
 
 When the hidden identity list exceeds its 20-row window, its remainder
 line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
-The Machine data line supplies the `--format json` flag once.
+The `More:` line supplies the `--format json` flag once.
 Default check JSON has its own findings-array byte budget; the explicit
 opt-out recovers the full finding set without changing either display cap.
 When that JSON budget engages, it keeps the highest-priority findings
@@ -298,7 +334,7 @@ name lines between members that no member is on (#14682). The fallback shape is
 pinned end to end by `fixtures/hidden_row_span_fallback`. For example:
 
 ```text
-- src/lib.rs:1078-1241 (5 distinct lines) (weak, lower-priority candidate); 7 changed behaviors in `parse_headers_iter_uninit`; kinds: field_construction, call_deletion; reason: …
+- src/lib.rs:1078-1241 (5 distinct lines) (weak); 7 changed behaviors in `parse_headers_iter_uninit`; kinds: field_construction, call_deletion; reason: …
 ```
 
 Members that share line and kind keep the single
@@ -482,6 +518,10 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A line that also holds code keeps its place (#21952): a header with
+its body on the same line (`def add(x): return x + 1`), a closing line that goes
+on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
+imports nothing (`from error` of a wrapped `raise`, SQL text).
 
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
@@ -576,7 +616,9 @@ selector is deterministic:
 5. `exposed` findings do not outrank non-exposed findings merely because they
    carry generic next-step text.
 6. Gap metadata, related tests, missing evidence, confidence, exposure class,
-   path, and line provide stable tie-breakers, in that order. Class is
+   next step, path, and line provide stable tie-breakers, in that order. A
+   finding with a next step leads an otherwise equal one without, so a changed
+   constant does not lead the changed function below it (#20297). Class is
    compared even when step 4 put both findings in the same repair-route
    band, so two candidates equal through confidence order
    `reachable_unrevealed`, `weakly_exposed`, `no_static_path`, the unknown
@@ -608,7 +650,10 @@ line; longer guidance wraps onto four-space continuation lines.
 
 After the drill-in commands, a selected Rust finding that is not `exposed` and
 whose probe family is `predicate`, `return_value`, `error_path`, or
-`match_arm` gets one more block, `Write a test for it:`, naming
+`match_arm` gets one more block, `Write a test for it:` (or `If no existing
+test covers it, start one:` when the state is `static_limited` or no test's
+reach is confirmed, because the text above then says to look at the existing
+tests first, #21212; not when ripr found no tests at all), naming
 `ripr agent stub --root <root> --at <file>:<line> --kind <family>` (#5355,
 #5471), where `<family>` is the finding's probe family. That command
 resolves the finding location to the gap in the same function and prints a
@@ -815,10 +860,11 @@ other parameters from an existing test instead of leaving them as labelled
 above the inputs and an `Other inputs:` line name the test they came from, and
 the expected value stays a `todo!()`. The values are copied only when:
 
-- the owner is a free function and the stub goes into an existing inline test
-  module;
+- the owner is a free function, or a method or associated function of an
+  inherent impl (#17454; a trait impl method takes no copy), and the stub goes
+  into an existing inline test module;
 - the call is the first one in that module, in source order, that meets
-  every condition here: it goes through the owner's bare name with one
+  every condition here: it targets the owner (see below) with one
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
@@ -828,7 +874,7 @@ the expected value stays a `todo!()`. The values are copied only when:
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before
   it in the test (an earlier macro's tokens included) or inside the
   assertion holding it;
-- the owner and any module around it carry only plain attributes (lint
+- the owner, its impl and any module around it carry only plain attributes (lint
   levels, `doc`, `inline`, `must_use`, `cfg`), since an attribute macro may
   rewrite the body;
 - the owner has no `mut` parameter and the file never names
@@ -851,8 +897,52 @@ the expected value stays a `todo!()`. The values are copied only when:
   may read a copied value without naming it), and the comparison's own statement is not a
   `let`, does not hold the comparison inside an assignment (a tail one included), a closure or an
   `async` block, and names a copied value only after the comparison;
+- a free owner is called by its bare name; a method or associated function as
+  `Type::name(..)` (a method takes its receiver first, as a local, call or
+  struct literal that may be borrowed; it is not copied), or a method as
+  `receiver.name(..)` where the receiver is provably `Type`: a `Type { .. }`
+  literal or `Type::constructor(..)` call, or a local the test binds exactly
+  once, by a top-level `let` before the call that is annotated `Type` or
+  initialized with one of those (a constructor is one the receiver rules
+  above admit, with any arguments). A spelling with generic arguments or a
+  turbofish takes no copy;
+- a method or associated function takes a copy only when the module holding
+  its impl also declares the type, with no type or const parameter, so no
+  other instantiation can hold a method of the same name;
+- `receiver.name(..)` takes no copy for a `&mut self` owner: method lookup
+  tries by-value and `&` receivers first, so a trait `&self` method, possibly
+  a default method declared in another file, wins over it (the
+  `Type::name(&mut x, ..)` form is still copied). For a `&self` owner it takes
+  no copy when the file declares or implements a trait method of that name, or
+  implements, for any type, a trait other than `Clone`, `Copy`, `Debug`,
+  `Default`, `Display`, `Drop`, `Eq`, `From`, `FromStr`, `Hash`, `Into`,
+  `Ord`, `PartialEq`, `PartialOrd` or `TryFrom` (which type an impl is for is
+  not read, since an alias or a rename can make it the owner's). Those names
+  count only when written bare or from `std`/`core` (so `fmt::Display` after
+  `use std::fmt;` takes no copy), and the file neither declares a trait of
+  that name nor imports the name, or a glob at any depth of a `use` group,
+  from outside `std`/`core`; only a `super::*` or `self::*` glob inside an
+  inline module is exempt. A `use std::.. as Name` rename counts as importing
+  `Name`. In a file that may itself bind the name `std` or `core` (a module, a
+  `use` or `extern crate` rename, or a `use` outside `std`/`core` that names
+  `std` or `core` anywhere in its path, such as `use crate::core::Engine;`)
+  no trait name counts as standard. One case
+  stays unverified: a by-value trait method of the same name whose impl sits
+  in another file or comes from a macro or derive. It needs a name clash with
+  the inherent method, and the stub's own call resolves the same way the
+  copied test call does: a test whose own body holds a `use` takes no
+  `receiver.name(..)` copy, since that import would not reach the stub. A
+  path with a leading `::` (`::Type::name(..)`) takes no copy either;
+- for a method or associated function, the test module itself imports the
+  owner's module or type (`use super::*;`, `use super::Type;` or
+  `use super::Type::{self};`) as a plain item of the module, with no
+  attribute, and the copied call sits in no nested module: an import inside
+  a function body, under a `cfg` or in the parent of a nested module may not
+  reach the call, which may then spell a prelude type of the same name, such
+  as `Vec`;
 - nothing in the module declares, binds, imports or renames another item of
-  the owner's name (a local inside a test ripr wrote cannot reach another
+  the owner's name (for a method or associated function, of its type's name)
+  (a local inside a test ripr wrote cannot reach another
   test's call, so it does not count);
 - the module calls only standard macros (`assert_eq!`, `vec!`, `println!` and
   the like), since another macro or `include!` may emit a function of the
@@ -926,6 +1016,43 @@ constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 
+With `--was CONDITION` (#21814), a predicate-boundary stub picks its inputs
+by evaluating both conditions. `CONDITION` is the old comparison, `false` for
+an added guard or `||` operand, or `true` for an added `&&` operand; text that
+is not one Rust expression is a usage error, as is a `--kind` other than
+`predicate`. Integer parameters and `&str` lengths compared with an integer
+literal, a file-root constant or each other are tried at the new limit, the
+old limit, up to two steps from each, then next to the function's other integer
+literals, inside the parameter type's range. A length in characters and one in
+bytes are not compared with each other. No argument is copied from an existing
+test, and the receiver is left open when the comparison is one part of a longer
+condition. The new limit keeps the text described above. Otherwise:
+
+- the `expected` label reads "with the old `C` it returns `N`", or "without
+  this condition it returns `N`", instead of naming the neighbor operator;
+- an input for which ripr can tell that the owner returns the same value
+  either way is skipped: equal constants, equal integer arithmetic that stays
+  in its type's range, or a return reached before the comparison. When none is
+  left the stub is refused as `same_old_output`. A result ripr cannot evaluate
+  (a helper call, a `let`, an input the stub leaves open) is not checked;
+- an input at which another operand of the same `&&`/`||` already decides the
+  condition is skipped too, and one that such an operand reads in a way ripr
+  cannot evaluate (`s.len() > 1 && s.starts_with('0')`, or a local variable) is
+  stated, not written, unless that operand also reads an input still open;
+- `x.is_empty()` is read as `x.len() == 0` for a parameter of a standard
+  string, slice or collection type;
+- two conditions that agree for every value are refused as `same_condition`;
+- an input that cannot be written as a value states the condition in its
+  fill-in label, and two conditions that cannot be compared are named
+  together ("so that `A` and the old `B` give different results"). It never
+  falls back to the new boundary.
+
+Without `--was`, a predicate-boundary stub's `warnings` (and human output) say
+that its inputs sit on the new boundary and how to name the old condition. A
+`--was` that leaves the inputs unchanged is disclosed the same way. So is one
+compared with a single part of a longer `&&`/`||` condition, and a `true` or
+`false` for a whole one, since another part may be what changed.
+
 Direct JSON stub refusals distinguish an absent selector (`seam_not_found`)
 from a suffix naming several files or disjoint same-kind seams that tie
 (`selector_ambiguous`). Both remain decisions (exit 3), with the schema
@@ -979,10 +1106,10 @@ literal the owner does not return are refused by name.
 
 | State | Meaning |
 | --- | --- |
-| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
+| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line is the instruction itself (#14173, #20589): when the selected finding's digest carries a `Next step` line, that line (label, text and any wrapped continuation lines, unchanged) is printed directly under `State:` and is not printed again in the digest below; when the digest carries none, the line is `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only`. The static boundary for the first form is the report's opening line and the digest's `Static exposure:` field. |
 | `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
-| `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
+| `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. The human action line follows the `top_gap` rule: the digest's own `Next step` line is printed directly under `State:` (#20589); without one, the line is `Safe next action: look at the reason below before adding a test` (or `… at the reason below and the existing tests …` for a `no_static_path` finding with no typed limitation). |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
 
 The `preview_limited` safe next action distinguishes repair-packet
@@ -1057,6 +1184,11 @@ completeness, with the shared repair-packet validator as the only authority:
   `ripr agent repair` and `ripr first-pr` will not route it, and names the
   manual step before rerunning `ripr check`. It never asks the operator to
   complete fields they cannot supply.
+- When the action line already says that `ripr first-pr` will not route the
+  finding and gives the reason, the `Next:` block prints `no repair start
+  offered: see the Safe next action above for why and what to do` instead of
+  the same reason again (#20589). A refusal with any reason the action line
+  does not give keeps its full text.
 
 ### Exhaustive human output
 
@@ -1652,6 +1784,15 @@ producer's display limit cut any, only the headline test is listed and
   `--suppression-policy` is refused for this format because the replay cannot
   apply the policy.
 
+An `open=` record says what to write. When ripr read an assertion and refused
+it, `not_credited=TEXT` names the assertion and the reason, the text human
+output labels `Not credited`. A Rust record without a concrete discriminator
+prints `advice=TEXT`, the hand-written test default `check` output describes
+for the changed line's kind, on the same conditions. A TypeScript/JavaScript
+record prints its `Missing check` text as `advice=`, unless ripr could not
+follow the related tests: that text says what they miss. Neither line changes
+the class or the terminal.
+
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It
 uses the existing navigation command unchanged apart from that option, so the
@@ -1904,9 +2045,13 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/tests.rs::hidden_block_remainder_names_each_unlisted_class_by_position`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_groups_same_owner_class_and_reason_into_one_row`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_counts_grouped_rows_and_remainder_findings`
-- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_stub_route_findings_one_row_each`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_names_gaps_in_one_file_on_one_row`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_ranks_a_group_by_its_best_member`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::possible_gaps_share_a_row_per_file_and_class_and_the_rest_is_counted`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::gaps_past_the_fifth_row_are_counted`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::old_code_alone_and_a_row_with_a_command_id_keep_their_rows`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::a_row_with_many_separate_lines_gives_the_span_and_the_count`
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
@@ -1981,11 +2126,11 @@ owner and nothing else; it adds no verdict.
 7. `--format human-full` renders every visible finding body.
 8. `--format repo-exposure-json --base origin/main` emits the repo-scope
    warning.
-9. A run whose findings all fit in the bounded view renders `More:` with the
-   two format pointers and no `Hidden:` heading and no
+9. A run whose findings all fit in the bounded view renders the `More:` line
+   that names the two other formats, and no `Hidden:` heading and no
    `0 lower-priority finding(s) omitted` line.
 10. A run that omitted at least one finding renders `Hidden:` with the non-zero
-    count line above the same two format pointers. When the omitted set includes
+    count line above the same `More:` line. When the omitted set includes
     preview-language or non-Rust identity, that line names the per-language
     counts; a Rust-only remainder stays the count line alone.
 11. `ripr explain <exposed finding> --format agent` prints `done=`; the same

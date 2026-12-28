@@ -281,7 +281,7 @@ fn classify_with_owner(
     let (mut resolved_chain, private_rule_fired) = match owner_fn {
         Some(owner) => {
             let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
-                &owner.name,
+                owner,
                 index,
                 workspace_complete,
             );
@@ -310,7 +310,7 @@ fn classify_with_owner(
         && let Some(owner) = owner_fn
     {
         resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
-            &owner.name,
+            owner,
             index,
             workspace_complete,
         ));
@@ -634,22 +634,57 @@ fn classify_with_owner(
             })
         })
     };
+    let file_may_swap = |owner: &FunctionSummary| {
+        find_file_facts(index, &owner.file).is_none_or(|facts| {
+            crate::analysis::diff::owner_may_be_swapped(
+                facts.source.as_ref(),
+                &owner.file,
+                candidate_index.module_declarations(),
+                &owner.name,
+                owner.start_line,
+                owner.end_line,
+                || index.member_crates.features_possibly_enabled(&owner.file),
+            )
+        })
+    };
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
         (super::classify::changes_constant_owner_tail(probe, owner)
             || bare_name_tail
             || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
             || beside_twin())
-            && find_file_facts(index, &owner.file).is_none_or(|facts| {
-                crate::analysis::diff::owner_may_be_swapped(
-                    facts.source.as_ref(),
-                    &owner.file,
-                    candidate_index.module_declarations(),
-                    &owner.name,
-                    owner.start_line,
-                    owner.end_line,
-                    || index.member_crates.features_possibly_enabled(&owner.file),
-                )
-            })
+            && file_may_swap(owner)
+    });
+    // #21971: refused beside a possible twin instead of joining the condition
+    // above, which would also withdraw a witness another reader completes.
+    context.added_field_read_tail = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+        super::classify::added_field_read_tail(
+            probe,
+            owner,
+            changed,
+            candidate_index.changed_line_counts(),
+            index,
+            &context.related_test_summaries(),
+            |test, assertion| {
+                super::classify::OwnerReturnPin::establish(probe, owner, index).is_some_and(|pin| {
+                    pin.admits(
+                        test,
+                        assertion,
+                        index,
+                        &|file, name| {
+                            find_file_facts(index, file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        candidate_index.owner_pin_syntax(),
+                    )
+                })
+            },
+        )
+        .filter(|_| !file_may_swap(owner))
     });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
@@ -679,6 +714,14 @@ fn classify_with_owner(
             });
     context.unmounted_build_script =
         candidate_index.probe_in_unmounted_build_script(probe, owner_fn, index);
+    context.moved_constant = owner_fn.and_then(|owner| {
+        super::classify::MovedConstant::of_comparison(
+            probe,
+            owner,
+            candidate_index.changed_consts(),
+            index,
+        )
+    });
     // #14815: a prefix `-`/`!` added to or removed from the owner's whole
     // one-line tail, read from the diff so the base-side owner is established.
     context.unary_tail = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
@@ -773,6 +816,8 @@ fn classify_with_owner(
             .map(|line| line.new_side_line)
             .collect()
     });
+    context.owner_file_diff = changed_file;
+    context.changed_files = Some(candidate_index.changed_files());
     // #5305: an inserted guard is read with the one return it holds. The
     // return's probe is not a predicate, so this recurses once at most. The
     // owner pin rules out another exit that returns the same error, and it
@@ -827,6 +872,11 @@ fn classify_with_owner(
                 .iter()
                 .any(|line| after(line.new_side_line))
     });
+    // #19562: the bare-call closed reader reads the whole old owner.
+    context.owner_old_whole_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .and_then(|(changed, owner)| owner_old_whole_body(changed, owner));
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -1738,6 +1788,72 @@ fn owner_old_body(
         .filter(|removed| in_prefix(removed.new_side_line))
         .all(|removed| {
             paired.contains(&std::ptr::from_ref(removed))
+                || removed.new_side_line == owner.start_line
+        })
+    {
+        return None;
+    }
+    Some(lines.join("\n"))
+}
+
+/// #19562: `owner`'s whole text before the diff, when the diff shows all of it:
+/// every added line inside the owner replaces one removed line (the diff's
+/// positional pairing) and no removed line inside it replaces nothing. Each
+/// added line is put back to its removed text; other lines are kept. `None`
+/// when a line was only added or only removed, since the old owner then has a
+/// different shape than the new.
+fn owner_old_whole_body(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &crate::analysis::rust_index::FunctionSummary,
+) -> Option<String> {
+    let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
+    let added = changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+        .count();
+    let removed = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line))
+        .count();
+    // An unpaired removed line at the owner's first line (below) can make
+    // the removed count larger; fewer removed than added never pairs.
+    if added > removed {
+        return None;
+    }
+    // One map for the whole owner: a lookup per added line would rebuild the
+    // file's pairing each time.
+    let counterparts = changed.replacement_counterparts();
+    let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
+    let mut paired: Vec<&crate::analysis::diff::ChangedLine> = Vec::new();
+    for added in changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+    {
+        let old = counterparts.get(&added.new_side_line).copied()?;
+        // The paired old line must itself sit in the owner's span, and no
+        // other added line may claim it.
+        if old.text.contains('\n')
+            || !inside(old.new_side_line)
+            || paired.iter().any(|seen| std::ptr::eq(*seen, old))
+        {
+            return None;
+        }
+        paired.push(old);
+        *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
+    }
+    // Exactly the removed lines attributed to the owner were paired. A
+    // removed line the diff places at the owner's first line and nothing
+    // pairs was deleted above that line (a doc comment over an unchanged
+    // signature), so it was never part of the owner and is not counted.
+    if !changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line))
+        .all(|removed| {
+            paired.iter().any(|seen| std::ptr::eq(*seen, removed))
                 || removed.new_side_line == owner.start_line
         })
     {
