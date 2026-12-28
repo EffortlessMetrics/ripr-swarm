@@ -136,6 +136,13 @@ fn a_name_that_leads_to_the_moved_value_does_not_confirm() -> Result<(), String>
             test_body("assert_eq!(over(10), want::OVER);"),
         ),
         (
+            "a test-file static initialized from the changed constant",
+            WANT_OLD,
+            WANT_NEW,
+            "use app::*;\nstatic /* local */ EXPECTED: bool = WANT;\n\n#[test]\nfn t() {\n    assert_eq!(over(10), EXPECTED);\n}\n"
+                .to_string(),
+        ),
+        (
             "a renamed import",
             WANT_OLD,
             WANT_NEW,
