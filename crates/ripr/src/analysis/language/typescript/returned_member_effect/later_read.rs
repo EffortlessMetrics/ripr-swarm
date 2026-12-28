@@ -627,19 +627,6 @@ fn later_read<'p>(
         return None;
     }
 
-    // A setter that reads the ref shows it to whoever writes the `computed`.
-    let is_read =
-        |found: &NameUse| shown.contains(&found.name) && !(found.overwrites && is_ref(&found.name));
-    if units.iter().any(|unit| match &unit.value {
-        UnitValue::Derived {
-            setter: Some(setter),
-            ..
-        } => uses.within(setter.span).any(is_read),
-        _ => false,
-    }) {
-        return None;
-    }
-
     // The functions that run the write, each with the place it runs at.
     let mut runs: BTreeMap<String, (Span, u32, u32)> = BTreeMap::new();
     let written_until = if place.deleted {
@@ -723,8 +710,8 @@ fn later_read<'p>(
     };
     // A name shows the write when it is the ref, a `computed` whose getter
     // reads a name that shows it, or a function that does, itself or in a
-    // function it calls. A `computed` that names the ref only in its setter
-    // shows nothing, and neither does a function that only overwrites it.
+    // function it calls. A function that only overwrites the ref shows nothing.
+    // A setter shows what it reads to whoever writes the `computed`.
     let is_function =
         |name: &str| unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
     let refs = || shown.iter().filter(|name| is_ref(name)).cloned();
@@ -733,9 +720,17 @@ fn later_read<'p>(
         _ => unit.span,
     };
     let showing = grow(refs(), &units, |unit, showing| {
-        uses.within(reader(unit)).any(|found| {
+        let is_read = |found: &NameUse| {
             showing.contains(&found.name) && !(found.overwrites && is_ref(&found.name))
-        })
+        };
+        let setter_reads = match &unit.value {
+            UnitValue::Derived {
+                setter: Some(setter),
+                ..
+            } => uses.within(setter.span).any(is_read),
+            _ => false,
+        };
+        setter_reads || uses.within(reader(unit)).any(is_read)
     });
     // A name whose value holds what the write left: it returns a name that
     // does, and writes none of them on the way.

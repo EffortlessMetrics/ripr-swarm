@@ -323,6 +323,7 @@ fn a_member_that_reads_the_ref_on_one_side_shows_it() -> Result<(), String> {
     check_writes(
         r"
     count.value = 1\n =>     count.value = 0\n | exposed | a setter that reads it before it writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const seen = ref(0)\n  const both = computed({ get: () => seen.value, set: () => {\n    seen.value = count.value\n    count.value = 1\n  } })\n  const bump = () => {\n    both.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
+    count.value = 1\n =>     count.value = 0\n | weakly_exposed | a setter that reads it and nothing writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const model = computed({ get: () => count.value, set: (v: number) => {\n    if (v !== count.value) count.value = v\n  } })\n  const bump = () => {\n    count.value = 1 | const { bump } = useCount(log); bump() | //
     count.value = 1\n =>     count.value = +!count.value\n | weakly_exposed | one call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump() | //
     count.value = 1\n =>     count.value = +!count.value\n | exposed | a second call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
     count.value = +!count.value\n =>     count.value = 1\n | exposed | a second call, the other way | const next = 2\n    count.value = next ==> count.value = +!count.value | const { bump } = useCount(log); bump(); log.pop(); bump() | //",
@@ -687,7 +688,7 @@ fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), Str
     let named = "import { ref } from 'vue'\n";
     let (class, end) = STATIC_METHOD;
     let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\ntest('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(2) })\ntest('u', () => { expect(def.code().drawer.value).toBe(false) })\n";
-    let patch = "import { def } from './m'\nexport function install() { const code = def.code; def.code = () => { const s = code(); s.toggle(); return s } }\n";
+    let patch = "import { def } from './m'\nexport function install() { const code = def.code; Object.assign(def, { code: () => { const s = code(); s.toggle(); return s } }) }\n";
     let own = class.replace("static code", &format!("{install}\n  static code"));
     let derived = class.replace(
         "class def {",
@@ -713,8 +714,11 @@ fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), Str
         ),
         (
             "control",
-            format!("{named}{class}{METHOD_BODY}{end}export default def\n"),
-            vec![("src/other.ts", "export const other = { code: 1 }\n")],
+            format!("{named}import './other'\n{class}{METHOD_BODY}{end}export default def\n"),
+            vec![(
+                "src/other.ts",
+                "export const other = Object.assign({}, { code: 1 })\nother.code = 2\n",
+            )],
         ),
     ] {
         let (from, to) = (

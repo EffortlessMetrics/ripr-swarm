@@ -322,8 +322,8 @@ pub(crate) fn hands_on(source: &str, holder: &str) -> bool {
         // `export default def.install()` runs code of the class.
         let used = masked[at + holder.len()..]
             .trim_start()
-            .starts_with(['.', '(', '[', '`', '?', ',']);
-        let declared = before.ends_with("class") || before.ends_with("export default") && !used;
+            .starts_with(['.', '(', '[', '`', '?', ',', '!']);
+        let declared = (before.ends_with("class") || before.ends_with("export default")) && !used;
         let listed = before.rsplit_once('{').is_some_and(|(head, names)| {
             head.trim_end().ends_with("export") && !names.contains('}')
         });
