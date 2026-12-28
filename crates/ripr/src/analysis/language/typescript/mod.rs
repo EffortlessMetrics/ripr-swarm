@@ -2291,8 +2291,13 @@ impl TypeScriptAdapter {
                         module: source_by_normalized
                             .get(&changed_norm)
                             .map(|source| source.as_str()),
+                        methods: ast_probe_facts
+                            .as_ref()
+                            .map_or(&[], |(_, facts)| &facts.phase_two.object_methods),
                         tests: &all_tests,
                         sources: &source_cache,
+                        aliases: alias_map_ref,
+                        root: &options.root,
                     },
                     |(owner_idx, owner)| {
                         // Memoize per-owner line context by the owner's plan

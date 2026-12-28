@@ -5,7 +5,7 @@
 //! each method is read as one. The constant stays the owner of every other
 //! line, and of a method no test calls through it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
@@ -20,16 +20,17 @@ use oxc_parser::Parser;
 use super::ChangedFile;
 use super::classifier::ts_mask_literals_and_comments;
 use super::comment_whitespace_only::reconstruct_old_source;
-use super::loaded_module_prototype_writes::may_change_through_load;
 use super::owners::{
     default_exported_locals, extract_imports_from_statements, member_root_name,
     module_export_name_text, owner_from_function,
 };
 use super::parse::parse_on_worker;
 use super::paths::SourceText;
+use super::related_tests::import_source_matches_owner;
 use super::result_reach::assertions_that_run;
 use super::returned_value_witness::strict_primitive_equality;
 use super::source_type_for;
+use super::tsconfig::TsAliasMap;
 use super::types::{TypeScriptOwner, TypeScriptTest};
 use super::version_run::seen::{self, MethodVersions};
 use super::version_run::{Observed, ObservingFile};
@@ -225,52 +226,82 @@ pub(crate) struct Edit<'e> {
     pub(crate) new: &'e str,
     /// The line it replaces.
     pub(crate) old: Option<&'e str>,
-    /// The text of the changed file.
+    /// The text of the changed file, and its methods of objects.
     pub(crate) module: Option<&'e str>,
+    pub(crate) methods: &'e [TypeScriptOwner],
     pub(crate) tests: &'e [TypeScriptTest],
     pub(crate) sources: &'e HashMap<PathBuf, String>,
+    pub(crate) aliases: Option<&'e TsAliasMap>,
+    pub(crate) root: &'e Path,
 }
 
 impl Edit<'_> {
     /// Whether an exact assertion of a related test holds with one version of
     /// `method` and not with the other.
     fn is_seen(&self, method: &TypeScriptOwner, finding: &Finding) -> bool {
-        self.tests
-            .iter()
-            .filter(|test| {
-                finding
-                    .related_tests
-                    .iter()
-                    .any(|related| test.line == related.line && test.file == related.file)
-            })
-            .any(|test| self.is_seen_by(test, method).unwrap_or(false))
+        // One file is read once, however many tests it has.
+        let mut files: BTreeMap<(&Path, String), Vec<&TypeScriptTest>> = BTreeMap::new();
+        for test in self.tests {
+            let is_related = finding
+                .related_tests
+                .iter()
+                .any(|related| test.line == related.line && test.file == related.file);
+            if is_related && let Some(object) = called_object(&test.body_text, &method.name) {
+                let of_file = files.entry((&test.file, object)).or_default();
+                of_file.push(test);
+            }
+        }
+        files.into_iter().any(|((path, object), tests)| {
+            self.is_seen_in(path, object, &tests, method)
+                .unwrap_or(false)
+        })
     }
 
-    fn is_seen_by(&self, test: &TypeScriptTest, method: &TypeScriptOwner) -> Option<bool> {
-        let source = self.sources.get(&test.file)?;
-        let object = called_object(&test.body_text, &method.name)?;
-        let import = test
-            .imports_in_file
-            .iter()
-            .find(|import| import.local == object)?;
-        // `import other, { def } from "./m"`: both may be the one object.
-        let again = test.imports_in_file.iter().any(|other| {
-            let whole = other.namespace || other.imported.as_deref().is_none_or(|n| n == "default");
-            other.local != object
-                && (whole && other.source == import.source
-                    || other.namespace && other.source.starts_with('.')
-                    || other.imported.is_some() && other.imported == import.imported)
+    fn is_seen_in(
+        &self,
+        path: &Path,
+        object: String,
+        tests: &[&TypeScriptTest],
+        method: &TypeScriptOwner,
+    ) -> Option<bool> {
+        let source = self.sources.get(path)?;
+        let imports = &tests.first()?.imports_in_file;
+        let import = imports.iter().find(|import| import.local == object)?;
+        let from_module =
+            import_source_matches_owner(import, path, method, self.aliases, Some(self.root));
+        // `import { def, alias } from "./m"`: both may be the one object.
+        let is_alone = imports.iter().all(|other| {
+            other.local == object
+                || other.source != import.source
+                || !other.namespace
+                    && other
+                        .imported
+                        .as_deref()
+                        .is_some_and(|name| name != "default")
+                    && !self
+                        .module
+                        .is_none_or(|module| has_another_name(module, method))
         });
-        if again
-            || !only_calls_members(&ts_mask_literals_and_comments(source), &object)
-            || may_change_through_load(self.sources, &test.file, &method.file, &import.source)
+        let calls = |name: &str| {
+            self.methods
+                .iter()
+                .any(|known| known.name == name && known.class_name == method.class_name)
+        };
+        if !from_module
+            || !is_alone
+            || !only_calls_members(&ts_mask_literals_and_comments(source), &object, calls)
+            || !loads_nothing_else(path, source, &import.source)
         {
-            return Some(false);
+            return None;
         }
         let versions = self.versions(method)?;
-        let (observed, expected) = exact_assertions(test).into_iter().unzip();
+        let assertions: Vec<_> = tests
+            .iter()
+            .flat_map(|test| exact_assertions(test))
+            .collect();
+        let (observed, expected) = assertions.into_iter().unzip();
         let file = ObservingFile {
-            path: test.file.clone(),
+            path: path.to_path_buf(),
             source: source.clone(),
             receivers: vec![object],
             in_object: true,
@@ -300,8 +331,9 @@ impl Edit<'_> {
 }
 
 /// Whether masked `code` names `object` once, in its import, and otherwise only
-/// calls its members. Another use reads or changes what the run does not know.
-fn only_calls_members(code: &str, object: &str) -> bool {
+/// calls its members that `is_method` knows. Another use reads or changes what
+/// the run does not know.
+fn only_calls_members(code: &str, object: &str, is_method: impl Fn(&str) -> bool) -> bool {
     let is_call = |end: usize| {
         let rest = code[end..].trim_start();
         let rest = rest.strip_prefix(['!', '?']).unwrap_or(rest);
@@ -312,15 +344,72 @@ fn only_calls_members(code: &str, object: &str) -> bool {
         let name = &member[..member.len() - after.len()];
         let after = after.trim_start();
         let after = after.strip_prefix("?.").unwrap_or(after);
-        !name.is_empty()
-            && name != "valueOf"
-            && !name.starts_with("__")
-            && after.starts_with(['(', '<'])
+        is_method(name) && after.starts_with(['(', '<'])
     };
     mentions(code, object)
         .filter(|(_, end)| !is_call(*end))
         .count()
         == 1
+}
+
+/// Whether the module may export the object of `method` under two names.
+fn has_another_name(module: &str, method: &TypeScriptOwner) -> bool {
+    let code = ts_mask_literals_and_comments(module);
+    let object = method.class_name.as_deref().unwrap_or_default();
+    mentions(&code, object).any(|(start, end)| {
+        let after = code[end..].trim_start();
+        after.starts_with("as ") && !after[3..].trim_start().starts_with("const")
+            || code[..start].trim_end().ends_with("default")
+    })
+}
+
+/// Modules of test runners and assertion libraries.
+const RUNNERS: [&str; 15] = [
+    "@jest/globals",
+    "@playwright/test",
+    "assert",
+    "assert/strict",
+    "ava",
+    "bun:test",
+    "chai",
+    "mocha",
+    "node:assert",
+    "node:assert/strict",
+    "node:test",
+    "tape",
+    "uvu",
+    "uvu/assert",
+    "vitest",
+];
+
+/// Whether the test file loads its runner and `module` alone. Any other module
+/// can replace a method of the object, also through a name of its own.
+fn loads_nothing_else(file: &Path, source: &str, module: &str) -> bool {
+    let code = ts_mask_literals_and_comments(source);
+    let at_run_time = ["require", "createRequire", "importActual", "requireActual"]
+        .iter()
+        .any(|word| mentions(&code, word).next().is_some())
+        || mentions(&code, "import")
+            .any(|(_, end)| code[end..].trim_start().starts_with(['(', '.']));
+    let module = module.to_string();
+    !at_run_time
+        && parse_on_worker(file, source, move |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            parsed.errors.is_empty()
+                && parsed.program.body.iter().all(|statement| match statement {
+                    Statement::ImportDeclaration(import) => {
+                        let loaded = import.source.value.as_str();
+                        import.import_kind.is_type()
+                            || loaded == module
+                            || RUNNERS.contains(&loaded)
+                    }
+                    Statement::ExportNamedDeclaration(export) => export.source.is_none(),
+                    Statement::ExportAllDeclaration(_)
+                    | Statement::TSImportEqualsDeclaration(_) => false,
+                    _ => true,
+                })
+        })
+        .unwrap_or(false)
 }
 
 /// The exact assertions that `test` always runs, with their expected text.

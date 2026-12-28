@@ -123,10 +123,11 @@ Owners the adapter must recognise:
   line with no old counterpart, an `async` method, an error, an effect, and a
   run that reads the object itself or any other array or object of the module or
   the test have no such proof. Neither has a test file that uses the object for
-  more than calls, or that loads another module which imports the object and
-  does more than export it again. A setup file of the runner counts only where
-  it writes the method by name (RIPR-SPEC-0243 rule 29). The finding
-  keeps the id it has under the constant in every case
+  more than calls of methods written in it, that imports a module other than its
+  runner and the module of the object, or that loads one at run time: another
+  module can replace the method through a name of its own. A setup file of the
+  runner counts only where it writes the method by name (RIPR-SPEC-0243 rule
+  29). The finding keeps the id it has under the constant in every case
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
 - module-scope `const` initializers that participate in changed behavior

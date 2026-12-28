@@ -11,6 +11,9 @@
 
 use super::*;
 
+/// Assertions read in one file.
+const MAX_SEEN: usize = 1_000;
+
 /// A file that ends with the method as a function, `function code(a) { .. }`
 /// for `code(a) { .. }`, and the place of its changed text.
 struct Source {
@@ -94,10 +97,7 @@ pub(in super::super) fn change_is_seen(
     expected: Vec<String>,
 ) -> bool {
     let sources = || method.old.iter().chain([&method.new]);
-    if file.observed.len() > MAX_ASSERTIONS
-        || file.source.len() > MAX_SOURCE
-        || sources().any(|source| source.text.len() > MAX_SOURCE)
-    {
+    if file.source.len() > MAX_SOURCE || sources().any(|source| source.text.len() > MAX_SOURCE) {
         return false;
     }
     let path = method.file.clone();
@@ -128,6 +128,7 @@ pub(in super::super) fn change_is_seen(
             .observed
             .iter()
             .zip(expected)
+            .take(MAX_SEEN)
             .any(|(observed, expected)| {
                 let expected = Observed {
                     text: expected,

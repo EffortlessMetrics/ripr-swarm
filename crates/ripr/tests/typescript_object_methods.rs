@@ -508,6 +508,53 @@ fn what_the_run_of_a_method_does_not_know_earns_no_exact_credit() -> Result<(), 
 }
 
 #[test]
+fn a_test_file_that_may_reach_the_object_otherwise_earns_no_exact_credit() -> Result<(), String> {
+    let method = "code(data: number, limit: number) {\n    return data <= limit;\n  }";
+    let object = format!("export const def: any = {{\n  {method},\n}};\n");
+    let started = format!(
+        "import {{ start }} from \"./start\";\nexport const def: any = {{\n  {method},\n  start,\n}};\n"
+    );
+    let two_names = format!("{object}export {{ def as again }};\n");
+    let write = "Object.assign(again, { code: () => true });\n";
+    let rows = [
+        (
+            &two_names,
+            format!("{NAMED}import {{ again }} from \"./m\";\n{write}"),
+        ),
+        (
+            &object,
+            format!("{NAMED}import {{ again }} from \"./barrel\";\n{write}"),
+        ),
+        (&object, format!("{NAMED}import \"@app/setup\";\n")),
+        (
+            &object,
+            format!("{NAMED}const again = (await import(\"./m\"))[\"def\"];\n{write}"),
+        ),
+        (
+            &object,
+            format!("{NAMED}const again = require(\"./m\")[\"def\"];\n{write}"),
+        ),
+        // `start` writes `code` through `this`, in its own module.
+        (&started, format!("{NAMED}def.start();\n")),
+    ];
+    for (module, imports) in rows {
+        assert_eq!(
+            class_of(module, &test_file(&imports, AT_LIMIT))?,
+            "weakly_exposed",
+            "{imports}"
+        );
+    }
+    for module in [&object, &two_names, &started] {
+        assert_eq!(
+            class_of(module, &test_file(NAMED, AT_LIMIT))?,
+            "exposed",
+            "{module}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn two_changed_lines_are_seen_by_the_whole_edit() -> Result<(), String> {
     // Either line alone changes what `code(3, 3)` returns; together they do
     // not, and `code(3, 4)` sees neither.
