@@ -2953,10 +2953,13 @@ module that cannot be followed (a package, an alias), or that loads one and
 does not otherwise lead to the owner's file, is judged by the name alone.
 `Object.defineProperties`, `Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
 member as a string, and a binding from `await import('...')` are read for
-prototypes and static members alike.
+prototypes and static members alike. A prototype write is still kept by member
+name alone, so it also withholds a static method of the same name.
 
 A runner setup file counts as loaded by every test file under its config, by
-the same configs, bounds and hops as the setup-file mocks (#22263).
+the same configs, bounds and hops as the setup-file mocks (#22263). As there,
+a path is looked up beside the config and under every root the config names,
+because one config file can hold several projects.
 
 In the test file itself, `Reflect.set(Cart, 'total', ...)` and
 `Object.defineProperty(Cart, 'total', ...)` replace the static method in a

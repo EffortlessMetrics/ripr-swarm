@@ -86,9 +86,10 @@ const MAX_LOADED_FILES: usize = 256;
 /// does not show (a default import, a whole-module `require`). The local name
 /// follows the mark: `*Cart`.
 const UNNAMED_HOLDER: char = '*';
-/// In an entry on an unnamed holder, separates the member from the owner file
-/// the written module leads to: `*Cart.total@src/cart.ts`. The file is empty
-/// when the module cannot be followed.
+/// In the entry of a write a loaded module makes, separates the member from
+/// the owner file the written binding leads to: `Cart.total@src/cart.ts`. The
+/// file is empty when the binding cannot be followed. An entry without it was
+/// written in the test file.
 const HOLDER_FILE: char = '@';
 
 /// What one module loads and which imported classes it writes.
@@ -149,14 +150,16 @@ fn changed_static_methods(
 }
 
 /// Whether the test file, or a module it loads, replaces the static method
-/// `owner` on its class. An entry `Holder.member` names the class by its
-/// exported name, or by a local name of the test file that is imported as it.
-/// A default or whole-module binding holds the class when its module leads to
-/// the class's file and the class is that export or has the binding's name. A
-/// module that cannot be followed is judged by the name alone.
+/// `owner` on its class.
+///
+/// An entry of the test file names the class by its exported name, or by a
+/// local name that is imported as it. An entry of a loaded module names it by
+/// its exported name, or by a default or whole-module binding when the class
+/// is that export or has the binding's name; the binding must lead to the
+/// class's file. One that cannot be followed is judged by the name alone.
 pub(crate) fn static_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
     let class = owner.class_name.as_deref();
-    let named = |holder: &str| {
+    let in_test_file = |holder: &str| {
         Some(holder) == class
             || test.imports_in_file.iter().any(|import| {
                 import.local == holder
@@ -166,24 +169,22 @@ pub(crate) fn static_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOw
                     }
             })
     };
-    let unnamed = |local: &str, file: &str| {
-        let by_name = Some(local) == class;
-        if file.is_empty() {
-            by_name
-        } else {
-            (by_name || owner.class_default_export) && file == normalized_path(&owner.file)
-        }
+    let in_loaded_module = |holder: &str, file: &str| {
+        let followed = !file.is_empty();
+        let named = match holder.strip_prefix(UNNAMED_HOLDER) {
+            Some(local) => Some(local) == class || (followed && owner.class_default_export),
+            None => Some(holder) == class,
+        };
+        named && (!followed || file == normalized_path(&owner.file))
     };
     owner.owner_kind == OwnerKind::ClassMethod
         && test.member_replacements_in_file.iter().any(|entry| {
             let Some((holder, member)) = entry.split_once('.') else {
                 return false;
             };
-            match holder.strip_prefix(UNNAMED_HOLDER) {
-                Some(local) => member
-                    .split_once(HOLDER_FILE)
-                    .is_some_and(|(member, file)| member == owner.name && unnamed(local, file)),
-                None => member == owner.name && named(holder),
+            match member.split_once(HOLDER_FILE) {
+                Some((member, file)) => member == owner.name && in_loaded_module(holder, file),
+                None => member == owner.name && in_test_file(holder),
             }
         })
 }
@@ -291,7 +292,7 @@ fn may_load(source: &str) -> bool {
 
 /// The replacement entries of the modules `test_file` and its `setup` files
 /// load, within the hop and file bounds: a prototype member by name, a
-/// changed static method as `Holder.member`. The test file's own writes are
+/// changed static method as `Holder.member@file`. The test file's own writes are
 /// already in its extraction facts and are not repeated.
 fn loaded_writes(
     sources: &HashMap<String, &String>,
@@ -369,9 +370,7 @@ fn static_entries(
         if reached.is_empty() && !reach.open {
             continue;
         }
-        if !holder.starts_with(UNNAMED_HOLDER) {
-            entries.push(format!("{holder}.{member}"));
-        } else if reached.is_empty() {
+        if reached.is_empty() {
             entries.push(format!("{holder}.{member}{HOLDER_FILE}"));
         } else {
             entries.extend(

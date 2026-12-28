@@ -367,3 +367,54 @@ fn a_default_import_replaces_the_class_its_module_leads_to() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// The writer's exported name is not a local name of the test file: `Backup`
+/// is replaced, and the test calls `Def` under that name.
+#[test]
+fn a_replaced_class_is_not_taken_for_an_alias_of_the_test_file() -> Result<(), String> {
+    let owner =
+        format!("{OWNER}export class Backup {{\n  static code() {{\n    return 2;\n  }}\n}}\n");
+    let test = test_file("import './writer';", "")
+        .replace("{ Def }", "{ Def as Backup }")
+        .replace("Def.code", "Backup.code");
+    let writer = "import { Backup } from '../src/def';\nBackup.code = () => 3;\n";
+    assert_eq!(
+        verdict(
+            "alias of the test file",
+            &test,
+            &[("src/def.ts", owner.as_str()), ("tests/writer.ts", writer)],
+        )?,
+        ("exposed".to_string(), 1)
+    );
+    let replaced = "import { Def } from '../src/def';\nDef.code = () => false;\n";
+    assert_withheld(
+        "the aliased class itself",
+        &test,
+        &[
+            ("src/def.ts", owner.as_str()),
+            ("tests/writer.ts", replaced),
+        ],
+    )
+}
+
+/// Two changed classes share a name: only the one the writer imports is
+/// replaced.
+#[test]
+fn a_changed_class_of_the_same_name_keeps_its_credit() -> Result<(), String> {
+    let other_diff = DIFF.replace("src/def.ts", "src/other.ts");
+    let diff = format!("{DIFF}{other_diff}");
+    let writer = "import { Def } from '../src/other';\nDef.code = () => false;\n";
+    assert_eq!(
+        verdict(
+            "same name, other file",
+            &test_file("import './writer';", ""),
+            &[
+                ("src/other.ts", OWNER),
+                ("change.diff", diff.as_str()),
+                ("tests/writer.ts", writer),
+            ],
+        )?,
+        ("exposed".to_string(), 1)
+    );
+    Ok(())
+}
