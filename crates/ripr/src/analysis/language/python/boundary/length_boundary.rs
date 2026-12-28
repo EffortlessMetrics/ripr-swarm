@@ -38,7 +38,7 @@
 //! Static evidence only: this counts literals, it does not run the test.
 
 use super::guarded_rebinding::owner_function;
-use super::inserted_guard::EnteringLength;
+use super::inserted_guard::{EnteringLength, Filled};
 use super::{
     AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, call_form,
     candidate_call_names, candidate_call_rows, discarded_call, predicate_condition, setup_side,
@@ -1193,9 +1193,10 @@ pub(super) fn evidence(
     let same = |row: &CallRow, length: usize| {
         guard.new.holds(length) == Some(true)
             && entering.as_ref().is_some_and(|entering| {
-                let filled = guard
-                    .replacement(row, length)
-                    .map(|value| (guard.parameter.as_str(), value));
+                let filled = guard.filled.is_some().then(|| Filled {
+                    parameter: &guard.parameter,
+                    value: guard.replacement(row, length),
+                });
                 entering.tells_nothing(owner, row, filled, related_candidates)
             })
     };

@@ -420,7 +420,36 @@ fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(),
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
 
     // An added arm that returns the value the fill gave the old return.
+    let text = "    if xs is None:\n        xs = \"\"\n";
     for (fill, arm, last, tests, expected) in [
+        (
+            text,
+            "return ''",
+            "xs",
+            &["pick('') == ''"][..],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return ''",
+            "xs",
+            &["pick(None) == ''"],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return 'b'",
+            "xs + 'b'",
+            &["pick('') == 'b'"],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return 'none'",
+            "xs",
+            &["pick('') == 'none'"],
+            "exposed",
+        ),
         (
             fill,
             "return []",

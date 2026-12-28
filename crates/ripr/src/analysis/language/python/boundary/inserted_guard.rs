@@ -561,7 +561,7 @@ impl<'a> Arm<'a> {
         &self,
         owner: &PythonOwner,
         row: &CallRow,
-        filled: Option<(&str, &Expr)>,
+        filled: Option<Filled<'_>>,
     ) -> Option<(Value, Value)> {
         let Some(Stmt::Return(next)) = self.next else {
             return None;
@@ -586,16 +586,24 @@ impl<'a> Arm<'a> {
             .iter()
             .filter(|(name, _)| {
                 owner.term_facts.is_stable_parameter(name)
+                    || filled.is_some_and(|filled| filled.parameter == name.as_str())
                     || (matches!(body, Stmt::Assign(_)) && !stored.contains(name.as_str()))
             })
             .filter_map(|(name, binding)| {
-                Some((name.clone(), constant_arithmetic::literal(&binding.value)?))
+                let put = filled
+                    .filter(|filled| filled.parameter == name.as_str())
+                    .and_then(|filled| filled.value);
+                let value = put.map_or(binding.value.as_str(), |value| self.text(value));
+                Some((name.clone(), constant_arithmetic::literal(value)?))
             })
             .collect();
         let next = next.value.as_deref()?;
         let returns_same = match filled {
-            Some((parameter, value)) => returns_filled(body, next, parameter, value),
-            None => self.returns_empty(body, next, row),
+            Some(Filled {
+                parameter,
+                value: Some(value),
+            }) => returns_filled(body, next, parameter, value),
+            _ => self.returns_empty(body, next, row),
         };
         if self.returns_alike() || returns_same {
             return Some((Value::Bool(true), Value::Bool(true)));
@@ -646,7 +654,7 @@ impl<'a> Arm<'a> {
         &self,
         owner: &PythonOwner,
         row: &CallRow,
-        filled: Option<(&str, &Expr)>,
+        filled: Option<Filled<'_>>,
     ) -> Option<bool> {
         let (new, old) = self.results(owner, row, filled)?;
         Some(!equal_values(&new, &old)?)
@@ -777,6 +785,14 @@ impl Shown {
     }
 }
 
+/// A parameter whose missing value the owner fills in above the arm.
+#[derive(Clone, Copy)]
+pub(super) struct Filled<'a> {
+    pub(super) parameter: &'a str,
+    /// The value put in place of the one the call passes, when it is replaced.
+    pub(super) value: Option<&'a Expr>,
+}
+
 /// The strict length guard the diff inserts on a line: an input that enters it
 /// is all a test needs.
 pub(super) struct EnteringLength<'a> {
@@ -802,12 +818,12 @@ impl<'a> EnteringLength<'a> {
 
     /// Whether a call that enters the arm gets the value the old code
     /// returned, or its test cannot see the body. `filled` is the parameter
-    /// the owner gives another value than the call passes, and that value.
+    /// whose missing value the owner fills in.
     pub(super) fn tells_nothing(
         &self,
         owner: &PythonOwner,
         row: &CallRow,
-        filled: Option<(&str, &Expr)>,
+        filled: Option<Filled<'_>>,
         related: &[PythonRelatedCandidate<'_>],
     ) -> bool {
         !self.arm.shows(&self.shown, row, related)
