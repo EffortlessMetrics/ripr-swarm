@@ -118,6 +118,59 @@ fn a_non_boolean_owner_or_a_wrapped_call_is_not_a_pin() -> Result<(), String> {
     Ok(())
 }
 
+/// #21991: comparing the negated answer of a `boolean` owner with a fixed
+/// boolean fails for exactly the other answer.
+#[test]
+fn a_negated_answer_compared_with_a_boolean_is_a_pin() -> Result<(), String> {
+    for (label, body) in [
+        ("negated", "  assert.equal(!isAdult(17), true);"),
+        (
+            "negated twice",
+            "  assert.strictEqual(!!isAdult(18), true);",
+        ),
+        (
+            "held",
+            "  const minor = !isAdult(17);\n  assert.equal(minor, true);",
+        ),
+        (
+            "result held",
+            "  const adult = isAdult(17);\n  assert.equal(!adult, true);",
+        ),
+        (
+            "held, truthiness",
+            "  const minor = !isAdult(17);\n  assert.ok(minor);",
+        ),
+    ] {
+        let test = node_test(body);
+        assert_eq!(boolean_pin_credits(label, ADULT, &test)?, (1, 1), "{label}");
+    }
+    let unannotated = "export function isAdult(age: number) {\n  return age >= 18;\n}\n";
+    let test = node_test("  assert.equal(!isAdult(17), true);");
+    assert_eq!(
+        boolean_pin_credits("negated, unannotated", unannotated, &test)?,
+        (1, 0)
+    );
+    for (label, body) in [
+        (
+            "held, reassigned",
+            "  let minor = !isAdult(17);\n  minor = true;\n  assert.equal(minor, true);",
+        ),
+        (
+            "held, joined",
+            "  const minor = !isAdult(17) || true;\n  assert.equal(minor, true);",
+        ),
+        (
+            "held, dynamic argument",
+            "  const age = 17;\n  const minor = !isAdult(age);\n  assert.equal(minor, true);",
+        ),
+        ("relational", "  assert.equal(!isAdult(17) > false, true);"),
+    ] {
+        let test = node_test(body);
+        assert_eq!(boolean_pin_credits(label, ADULT, &test)?.1, 0, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_same_named_function_from_another_module_is_not_a_pin() -> Result<(), String> {
     let test = node_test("  assert.ok(isAdult(18));").replace("../src/adult", "../src/other-adult");

@@ -1,0 +1,7 @@
+# Registers the negated answer of a `boolean` owner (#21991) under RIPR-SPEC-0247.
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::a_negated_boolean_answer_is_judged_like_the_plain_one",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_negated_answer_of_unknown_type_stays_a_smoke_check",
+]

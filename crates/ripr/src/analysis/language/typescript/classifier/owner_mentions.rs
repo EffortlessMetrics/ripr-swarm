@@ -735,6 +735,8 @@ fn held(code: &str, start: usize, end: usize) -> Held {
         return Held::Nowhere;
     }
     before = before.strip_suffix("await").unwrap_or(before).trim_end();
+    // `const bad = !f(5)` holds the same answer turned around (#21991).
+    before = before.trim_end_matches(|c: char| c == '!' || c.is_whitespace());
     // `const cart = new Cart()` runs a method only where `cart` is used.
     before = before.strip_suffix("new").unwrap_or(before).trim_end();
     if let Some(target) = before.strip_suffix('=') {

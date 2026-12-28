@@ -1399,3 +1399,63 @@ fn a_method_is_run_where_its_instance_is_used() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A function that declares it returns a `boolean`.
+const DECLARED: Edit = Edit {
+    source: r#"export const both = (n: number, m: number): boolean => @@;
+"#,
+    old: "n > 1 && m > 1",
+    new: "n > 1 || m > 1",
+};
+
+/// The same function without a declared result.
+const UNDECLARED: Edit = Edit {
+    source: r#"export const both = (n: number, m: number) => @@;
+"#,
+    old: "n > 1 && m > 1",
+    new: "n > 1 || m > 1",
+};
+
+/// A test of `both` with `body`.
+fn both_test(body: &str) -> String {
+    format!(
+        "import assert from \"node:assert\";\nimport {{ expect, it }} from \"vitest\";\nimport {{ both }} from \"./m\";\nit(\"checks\", () => {{\n  {body}\n}});\n"
+    )
+}
+
+/// #21991: `!` loses nothing of a `boolean`, so a negated answer compared with
+/// `true` or `false` is as exact as the plain one. Each row stands for a call
+/// on which the versions differ (`2, 0`), and for one on which they agree
+/// (`2, 2`): that one passes on both versions.
+#[test]
+fn a_negated_boolean_answer_is_judged_like_the_plain_one() -> Result<(), String> {
+    let mut caught = Vec::new();
+    let mut blind = Vec::new();
+    for body in [
+        "expect(both(@)).toBe(true);",
+        "expect(!both(@)).toBe(false);",
+        "expect(!!both(@)).toEqual(true);",
+        "assert.strictEqual(!both(@), false);",
+        "assert.ok(both(@));",
+        "const bad = !both(@); expect(bad).toBe(false);",
+        "let bad = !both(@);\n  expect(bad).toBe(false);",
+        "const r = both(@); expect(!r).toBe(false);",
+        "const good = both(@); assert.ok(good);",
+    ] {
+        caught.push((body, &DECLARED, both_test(&body.replace('@', "2, 0"))));
+        blind.push((body, &DECLARED, both_test(&body.replace('@', "2, 2"))));
+    }
+    assert_class(&caught, "exposed")?;
+    assert_class(&blind, "weakly_exposed")
+}
+
+/// Without a declared `boolean`, `!` may fold two different answers into one.
+#[test]
+fn a_negated_answer_of_unknown_type_stays_a_smoke_check() -> Result<(), String> {
+    let cases = [
+        "expect(!both(2, 0)).toBe(false);",
+        "const bad = !both(2, 0); expect(bad).toBe(false);",
+    ]
+    .map(|body| (body, &UNDECLARED, both_test(body)));
+    assert_class(&cases, "weakly_exposed")
+}

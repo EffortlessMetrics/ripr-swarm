@@ -7,11 +7,27 @@
 //! fails for exactly the other value: it is an exact pin. The pin is
 //! per-call; whether it sits at the changed boundary stays with the row
 //! activation witness.
+//!
+//! Comparing the negated call with a fixed boolean, `expect(!isAdult(17))
+//! .toBe(true)`, reads smoke for a value of unknown type (RIPR-SPEC-0243 rule
+//! 9b). For a `boolean` owner it is the same exact pin (#21991).
 
 use super::*;
 
 /// Matchers that assert only the truthiness of the observed value.
 const TRUTHINESS_MATCHERS: [&str; 4] = ["ok", "notOk", "toBeTruthy", "toBeFalsy"];
+
+/// Matchers that compare the observed value with a written `true` or `false`.
+const EQUALITY_MATCHERS: [&str; 8] = [
+    "toBe",
+    "toEqual",
+    "toStrictEqual",
+    "equal",
+    "strictEqual",
+    "deepEqual",
+    "deepStrictEqual",
+    "is",
+];
 
 /// `true` when the owner source declares its return type as exactly
 /// `boolean` (same shape rules as the `number` annotation reader).
@@ -43,7 +59,11 @@ pub(crate) fn ts_boolean_pin_facts(
         return facts;
     }
     let pins = |assertion: &TypeScriptAssertion| {
-        TRUTHINESS_MATCHERS.contains(&assertion.matcher.as_str())
+        let matcher = assertion.matcher.as_str();
+        let expected = assertion.expected_value_or_variant.as_deref();
+        (TRUTHINESS_MATCHERS.contains(&matcher)
+            || (EQUALITY_MATCHERS.contains(&matcher)
+                && matches!(expected.map(str::trim), Some("true" | "false"))))
             && matches!(assertion.oracle_kind, OracleKind::SmokeOnly)
             && assertion.error_payload.is_none()
     };
@@ -73,6 +93,12 @@ pub(crate) fn ts_boolean_pin_facts(
             };
             let mut call = assertion.clone();
             call.observed_expression = Some(strip_negations(observed).to_string());
+            // `const minor = !isAdult(17); expect(minor).toBe(true)`.
+            if let Some(held) = observed_local_initializer(test, &call)
+                && held.text.trim_start().starts_with('!')
+            {
+                call.observed_expression = Some(strip_negations(&held.text).to_string());
+            }
             let literal_arguments =
                 ts_observed_owner_call_arguments(test, &call, &names, owner, &receivers)
                     .is_some_and(|arguments| {

@@ -13000,13 +13000,15 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
-    pin_facts.extend(ts_boolean_pin_facts(
+    // #21991: joined to `pin_facts` below. A test can read a `boolean` pin on
+    // both versions, so these pins alone do not end that reading.
+    let boolean_pins = ts_boolean_pin_facts(
         &probe_shape.family,
         owner,
         related_candidates,
         alias_map,
         workspace_root,
-    ));
+    );
     pin_facts.extend(ts_throw_boundary_pin_facts(
         &probe_shape.family,
         line_text,
@@ -13060,6 +13062,8 @@ fn classify_resolved_owner_once(
         owner,
         related_candidates,
     ));
+    let only_boolean_pins = pin_facts.is_empty();
+    pin_facts.extend(boolean_pins);
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, &mut row_evidence, &pin_facts);
     }
@@ -13564,7 +13568,7 @@ fn classify_resolved_owner_once(
     // strong assertions write; the same value everywhere is a change none
     // sees.
     let unseen_by_tested_inputs = || {
-        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
+        (context.single_line_replacement && only_boolean_pins && lookup_change.is_none())
             .then(|| {
                 unseen_change::ts_change_unseen_by_tested_inputs(
                     &unseen_change::ReplacedLine {
