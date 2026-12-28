@@ -4715,9 +4715,8 @@ tells the versions apart, with both results.
 
 The reading covers literals, operators, arrays, objects, defaults, `const`
 and `let` locals, `if`, and other functions and constants of the same file,
-over ASCII text. Other letters in a comment, a title or a string no check
-reads, non-ASCII spaces and Windows line ends change nothing (#22251). In the test it follows locals,
-module constants and table rows. Everything else ends the reading and the class stays as it was: a
+over ASCII text. In the test it follows locals, module constants and table
+rows. Everything else ends the reading and the class stays as it was: a
 built-in function or method, a template, a spread, a destructured name, a
 loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
 state that is written or exported, a test file that mocks the module or
@@ -4730,6 +4729,10 @@ that doubles in each call spends the budget, ends the reading and leaves the
 class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
+
+A test file reads the same as its plain ASCII form when it has other letters
+in a comment, a title or a string no check reads, non-ASCII spaces in its
+code, or Windows line ends (#22251).
 
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
