@@ -371,6 +371,28 @@ fn a_default_import_replaces_the_class_its_module_leads_to() -> Result<(), Strin
             ],
         )?;
     }
+    // Another module's default, written in the test file itself.
+    for write in [
+        "import store from '../src/store';\nReflect.set(store, 'code', 1);",
+        "import * as lib from '../src/store';\nReflect.set(lib.default, 'code', 1);",
+    ] {
+        let test = test_file(write, "").replace("{ Def }", "Def");
+        let owner = OWNER.replace("export class", "export default class");
+        let diff = DIFF.replace("export class", "export default class");
+        let extra = [
+            ("src/def.ts", owner.as_str()),
+            ("change.diff", diff.as_str()),
+            (
+                "src/store.ts",
+                "const store = { code: 0 };\nexport default store;\n",
+            ),
+        ];
+        assert_eq!(
+            verdict(write, &test, &extra)?,
+            ("exposed".to_string(), 1),
+            "{write}"
+        );
+    }
     let store = "const store = { code: 0 };\nexport default store;\n";
     for (label, writer) in [
         (

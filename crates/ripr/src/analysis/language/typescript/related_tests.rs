@@ -5200,7 +5200,12 @@ pub(crate) fn method_call_receivers(
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
         || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
-        || super::loaded_module_prototype_writes::static_member_replaced(test, owner)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
     {
         return None;
     }
@@ -6219,7 +6224,12 @@ pub(crate) fn class_method_owner_call_relation(
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
     if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
-        || super::loaded_module_prototype_writes::static_member_replaced(test, owner)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
     {
         return false;
     }

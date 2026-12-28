@@ -59,11 +59,12 @@ use super::method_replacement_guard::REPLACEMENT_CALLS;
 use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
 use super::paths::{is_relative_specifier, normalized_path};
-use super::related_tests::is_javascript_identifier_char;
+use super::related_tests::{import_source_matches_owner, is_javascript_identifier_char};
 use super::setup_file_mocks::{
     dir_contains, join_normalized, module_file_candidates, parent_dir, runner_setup_files,
 };
 use super::source_type_for;
+use super::tsconfig::TsAliasMap;
 use super::types::{Shared, TypeScriptImport, TypeScriptOwner, TypeScriptTest};
 use crate::domain::OwnerKind;
 use oxc_ast::ast::{
@@ -153,21 +154,34 @@ fn changed_static_methods(
 /// `owner` on its class.
 ///
 /// An entry of the test file names the class by its exported name, or by a
-/// local name that is imported as it. An entry of a loaded module names it by
+/// local name that is imported as it; a default or whole-module import counts
+/// when it names the class's file and the class is that export. An entry of a loaded module names it by
 /// its exported name, or by a default or whole-module binding when the class
 /// is that export or has the binding's name; the binding must lead to the
 /// class's file. One that cannot be followed is judged by the name alone.
-pub(crate) fn static_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+pub(crate) fn static_member_replaced(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
     let class = owner.class_name.as_deref();
     let in_test_file = |holder: &str| {
         Some(holder) == class
-            // `Reflect.set(lib.default, 'total', ..)`
-            || (holder == "default" && owner.class_default_export)
             || test.imports_in_file.iter().any(|import| {
                 import.local == holder
-                    && match exported_name(import) {
+                    && match exported_name(import).filter(|_| !import.namespace) {
                         Some(exported) => Some(exported.as_str()) == class,
-                        None => owner.class_default_export,
+                        None => {
+                            owner.class_default_export
+                                && import_source_matches_owner(
+                                    import,
+                                    &test.file,
+                                    owner,
+                                    alias_map,
+                                    workspace_root,
+                                )
+                        }
                     }
             })
     };

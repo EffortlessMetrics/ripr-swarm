@@ -142,11 +142,13 @@ pub(crate) fn literal_key_writes(source: &str) -> Vec<String> {
     named
 }
 
-/// The last name of `target` when it is a plain path (`Cart`, `lib.Cart`),
+/// The last name of `target` when it is a plain path (`Cart`, `lib.Cart`, and
+/// `lib` for the default export `lib.default`),
 /// also in parentheses and under a cast (`(Cart as any)`).
 fn last_path_name(target: &str) -> Option<&str> {
     let target = target.trim().trim_start_matches('(').trim_end_matches(')');
     let path = target.split(" as ").next()?.trim().trim_end_matches('!');
+    let path = path.strip_suffix(".default").unwrap_or(path);
     path.chars()
         .all(|ch| is_javascript_identifier_char(ch) || ch == '.')
         .then(|| path.rsplit('.').next())
