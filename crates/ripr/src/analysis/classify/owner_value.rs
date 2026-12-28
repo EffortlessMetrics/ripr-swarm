@@ -3124,14 +3124,11 @@ pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
     {
         return true;
     }
-    let Some(parameter) = sole_parameter
-        .map(str::to_string)
-        .or_else(|| {
-            ClosedOwner::read(owner_body, name)
-                .filter(|owner| owner.parameters.len() == 1)
-                .and_then(|owner| owner.parameters.first().cloned())
-        })
-    else {
+    let Some(parameter) = sole_parameter.map(str::to_string).or_else(|| {
+        ClosedOwner::read(owner_body, name)
+            .filter(|owner| owner.parameters.len() == 1)
+            .and_then(|owner| owner.parameters.first().cloned())
+    }) else {
         return false;
     };
     let Some(variant) = err_variant_in_return(expected) else {

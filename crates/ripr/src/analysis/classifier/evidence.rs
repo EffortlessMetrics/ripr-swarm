@@ -2195,8 +2195,8 @@ impl ClassifiedProbeEvidence {
             context.owner_fn.is_some_and(|owner| {
                 let changed_line = context.probe.location.line.saturating_sub(owner.start_line);
                 let call_parameter_names = crate::analysis::classify::call_parameter_names(owner);
-                let sole_integer_parameter = (call_parameter_names.len() == 1)
-                    .then(|| call_parameter_names[0].as_str());
+                let sole_integer_parameter =
+                    (call_parameter_names.len() == 1).then(|| call_parameter_names[0].as_str());
                 crate::analysis::classify::withhold_same_variant_exact_err_pin(
                     crate::analysis::classify::SameVariantExactErrPinSite {
                         owner_body: &owner.body,
