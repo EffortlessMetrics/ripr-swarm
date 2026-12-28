@@ -16597,7 +16597,7 @@ fn ts_unread_returned_member(
         let class = owner.class_name.as_deref()?;
         let old = context.ref_write?.old_source.as_deref()?;
         // An edit that renames the class leaves nothing to look for.
-        let renamed = !old.contains(&format!("class {class}"));
+        let renamed = word_occurrences(old, &format!("class {class}")) == 0;
         if renamed
             || [source.as_str(), old]
                 .iter()

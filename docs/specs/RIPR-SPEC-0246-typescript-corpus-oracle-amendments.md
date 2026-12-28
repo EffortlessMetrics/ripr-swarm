@@ -780,7 +780,8 @@ writes the `computed`.
 The owner may be a static method that the tests call as `Class.method(..)`
 (#22351), unless its class has a decorator, a static block or a static field
 that uses `this` or `super`, its file names the class other than to declare or
-export it, or a module its file loads may load that file back. Rule 13 itself
+export it, the edit gives the class another name, or a module its file loads may
+load that file back. Rule 13 itself
 does not read methods.
 The advice names the ref when it is returned, else a `computed`, else a
 function that returns a value read from the ref and writes none of them; with none of these the ladder

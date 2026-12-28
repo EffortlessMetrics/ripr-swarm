@@ -751,30 +751,38 @@ fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), Str
         );
         let found = findings(&source, from, to, test, &more)?;
         assert_eq!(found.len(), 1, "{name}: {found:?}");
-        // Another rule may say that no test reaches the replaced method.
-        let advised = found[0]["missing"].to_string().contains("only writes");
-        assert_eq!(advised, name == "control", "{name}: {found:?}");
+        let expected = match name {
+            "control" => "weakly_exposed",
+            // Rule 29 of RIPR-SPEC-0243: no test calls the replaced method.
+            "a module it loads" => "no_static_path",
+            _ => "exposed",
+        };
+        assert_eq!(found[0]["classification"], expected, "{name}");
     }
     Ok(())
 }
 
-/// The old file wrapped the method, so its tests ran the write unseen.
+/// The old file wrapped the method, so its tests ran the write unseen. The
+/// edit may also give the class another name.
 #[test]
 fn a_wrapper_the_edit_removes_keeps_the_credit() -> Result<(), String> {
     let (class, end) = STATIC_METHOD;
     let (head, tail) = METHOD_BODY.split_once("      drawer").ok_or("no write")?;
     let (_, tail) = tail.split_once('\n').ok_or("no line end")?;
-    let wrapper =
-        "const code = def.code\ndef.code = () => { const s = code(); s.toggle(); return s }\n";
-    let rest = format!("{tail}{end}");
-    let from = format!("      drawer.value = true\n{rest}{wrapper}");
-    let to = format!("      drawer.value = false\n{rest}");
-    let source = format!("import {{ ref }} from 'vue'\n{class}{head}{from}");
+    let to = format!("{class}{head}      drawer.value = false\n{tail}{end}");
     let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\ntest('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(2) })\ntest('u', () => { expect(def.code().drawer.value).toBe(true) })\n";
-    let found = findings(&source, &from, &to, test, &[])?;
-    let text = format!("{found:?}");
-    if found.is_empty() || text.contains("only writes") {
-        return Err(text);
+    for old in ["def", "Other", "defOld"] {
+        let class = class.replace("class def", &format!("class {old}"));
+        let wrapper = format!(
+            "const code = {old}.code\n{old}.code = () => {{ const s = code(); s.toggle(); return s }}\n"
+        );
+        let from = format!("{class}{head}      drawer.value = true\n{tail}{end}{wrapper}");
+        let source = format!("import {{ ref }} from 'vue'\n{from}");
+        let found = findings(&source, &from, &to, test, &[])?;
+        let text = format!("{old}: {found:?}");
+        if found.is_empty() || text.contains("only writes") {
+            return Err(text);
+        }
     }
     Ok(())
 }
