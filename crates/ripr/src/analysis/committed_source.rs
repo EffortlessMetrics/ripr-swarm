@@ -471,11 +471,8 @@ pub(crate) fn read_dir_at(
     let disk = std::fs::read_dir(directory).map(|entries| {
         entries.map(|entry| {
             let entry = entry?;
-            let kind = entry.file_type()?.into();
-            Ok(SnapshotEntry {
-                path: entry.path(),
-                kind,
-            })
+            let (path, kind) = (entry.path(), entry.file_type()?.into());
+            Ok(SnapshotEntry { path, kind })
         })
     });
     let Some(overlay) = current_overlay() else {
@@ -505,11 +502,8 @@ pub(crate) fn read_dir_at(
         Err(_) => None,
     };
     let disk = disk.into_iter().flatten();
-    Ok(Box::new(list_at_head(
-        directory.to_path_buf(),
-        disk,
-        committed,
-    )))
+    let listed = list_at_head(directory.to_path_buf(), disk, committed);
+    Ok(Box::new(listed))
 }
 
 /// The entries of `disk` that `HEAD` holds, then what `HEAD` adds: `committed`

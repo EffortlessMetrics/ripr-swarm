@@ -44,6 +44,11 @@ use super::parse::parse_on_worker;
 use super::source_type_for;
 use super::types::TypeScriptImport;
 
+mod later_read;
+
+use later_read::MemberUse;
+pub(crate) use later_read::{LaterRead, later_read_scope, names_owner_outside_tests};
+
 /// Methods that change their receiver and nothing else.
 const RECEIVER_MUTATORS: &[&str] = &[
     "push", "unshift", "pop", "shift", "splice", "add", "set", "delete", "clear",
@@ -129,6 +134,14 @@ pub(crate) enum EffectScope {
         /// React state: the write also renders the hook again.
         renders: bool,
     },
+    /// A write to an owner-local Vue ref, seen only through a read of `key`
+    /// after `runner` ran (#21299).
+    LaterRead {
+        name: String,
+        key: String,
+        runner: String,
+        scope: LaterRead,
+    },
     /// A deleted line inside the callback of a Vue teardown hook.
     Teardown { hook: String },
 }
@@ -147,6 +160,18 @@ impl EffectScope {
                     "The changed call in `{owner}` only updates a value (`{name}`) that `{owner}` neither reads nor returns, so no assertion on its result can observe the change."
                 ),
             },
+            Self::LaterRead {
+                name, key, runner, ..
+            } => {
+                let seen = if name == key {
+                    String::new()
+                } else {
+                    format!(", which a test can see through `{key}`")
+                };
+                format!(
+                    "The changed line in `{owner}` only writes `{name}`{seen}. No related test calls `{runner}` and then reads `{key}`, so their assertions pass on both versions. Assert `{key}` after the call to `{runner}`, from a state that the write changes."
+                )
+            }
             Self::Teardown { hook } => format!(
                 "The change to `{owner}` deletes a line inside the callback it hands to `{hook}`, which runs only when a component unmounts, and no related test file asserts anything after an unmount. The deleted line leaves every related assertion as it was. Add a test that unmounts and asserts what the callback does."
             ),
@@ -1109,6 +1134,9 @@ pub(crate) struct TestedMembers {
     /// Each owner call sits in `renderHook(() => owner(..))` with arguments
     /// that stay the same on every render.
     pub(crate) steady_renders: bool,
+    /// The uses of the result's members, in order. `None` when one of them
+    /// cannot be placed.
+    pub(crate) order: Option<Vec<MemberUse>>,
 }
 
 /// The members of the owner's result the test body names. `None` when the
@@ -1140,6 +1168,7 @@ pub(crate) fn tested_members(
                 calls: Vec::new(),
                 roots: BTreeMap::new(),
                 keys: BTreeSet::new(),
+                locals: Vec::new(),
                 bound: BTreeMap::new(),
                 steady: true,
             };
@@ -1147,6 +1176,7 @@ pub(crate) fn tested_members(
             let mut uses = ResultUses {
                 binder: &binder,
                 keys: binder.keys.clone(),
+                locals: binder.locals.clone(),
                 outer: BTreeSet::new(),
                 handled: Vec::new(),
                 refused: binder.calls.is_empty()
@@ -1158,6 +1188,7 @@ pub(crate) fn tested_members(
             uses.visit_program(&parsed.program);
             Some((!uses.refused).then_some(TestedMembers {
                 keys: uses.keys,
+                order: later_read::member_order(&parsed.program, &binder, &uses.locals),
                 outer_names: uses.outer,
                 steady_renders: binder.steady,
             }))
@@ -1180,6 +1211,8 @@ struct ResultBindings<'o> {
     /// from it to the result (`["current"]` for `const { result }`).
     roots: BTreeMap<String, &'static [&'static str]>,
     keys: BTreeSet<String>,
+    /// Members a destructuring binds, each with its local name.
+    locals: Vec<(String, String)>,
     /// How often the body binds each name.
     bound: BTreeMap<String, usize>,
     steady: bool,
@@ -1287,7 +1320,10 @@ impl<'a> Visit<'a> for ResultBindings<'_> {
                     true
                 }
                 (_, OwnerCall::Direct) => entries.is_some_and(|entries| {
-                    self.keys.extend(entries.into_iter().map(|(key, _)| key));
+                    for (key, local) in entries {
+                        self.keys.insert(key.clone());
+                        self.locals.push((key, local.to_string()));
+                    }
                     true
                 }),
                 (_, OwnerCall::Rendered { .. }) => entries.is_some_and(|entries| {
@@ -1344,6 +1380,7 @@ impl<'a> Visit<'a> for ResultBindings<'_> {
 struct ResultUses<'b, 'o> {
     binder: &'b ResultBindings<'o>,
     keys: BTreeSet<String>,
+    locals: Vec<(String, String)>,
     outer: BTreeSet<String>,
     /// Root references read as part of a member path.
     handled: Vec<Span>,
@@ -1382,7 +1419,10 @@ impl<'a> Visit<'a> for ResultUses<'_, '_> {
             && let Some(entries) = ResultBindings::plain_entries(&declarator.id)
         {
             self.handled.push(span);
-            self.keys.extend(entries.into_iter().map(|(key, _)| key));
+            for (key, local) in entries {
+                self.keys.insert(key.clone());
+                self.locals.push((key, local.to_string()));
+            }
         }
         walk::walk_variable_declarator(self, declarator);
     }

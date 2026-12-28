@@ -1753,11 +1753,10 @@ fn a_joined_path_reads_the_analysed_commit() -> Result<(), String> {
     let repo = committed_repo("absent-at-head", &files)?;
     let root = &repo.0;
     std::fs::remove_file(root.join("kept/n.so")).map_err(|error| error.to_string())?;
-    write(root, "kept/draft.pyd", "")?;
-    write(root, "Cargo.toml", "worktree")?;
-    write(root, "pytest.ini", "worktree")?;
-    write(root, "draft/b.py", "b = 1\n")?;
-    write(root, "kept/b.py", "b = 1\n")?;
+    let edited = "kept/draft.pyd Cargo.toml pytest.ini draft/b.py kept/b.py";
+    for path in edited.split(' ') {
+        write(root, path, "worktree")?;
+    }
     let overlay = probe(root, DEADLINE)?.ok_or("the tree is dirty")?;
     with_overlay(Some(Arc::new(overlay)), || {
         assert!(absent_at_head(&root.join("kept/b.py")));
@@ -1796,12 +1795,9 @@ fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
     let path = copy.path().to_path_buf();
     // Cargo would obey a configuration above the copy. The checkout running
     // this test has one, and its temporary directory is inside it.
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(
-        checkout
-            .ancestors()
-            .all(|above| !path.starts_with(above) || !above.join(".cargo/config.toml").exists())
-    );
+    let mut checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors();
+    let configured = |above: &Path| above.join(".cargo/config.toml").exists();
+    assert!(!checkout.any(|above| path.starts_with(above) && configured(above)));
     let text = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|e| e.to_string())?;
     assert_eq!(text, manifest);
     assert!(path.join("tests/a.rs").is_file());
@@ -1817,13 +1813,10 @@ fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
 }
 
 fn names_at(directory: &Path) -> Result<Vec<String>, String> {
-    let mut names = read_dir_at(directory)
-        .map_err(|error| error.to_string())?
-        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    names.sort();
-    Ok(names)
+    let entries = read_dir_at(directory).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
+    let entries = entries.map_err(|error| error.to_string())?;
+    let names = (entries.iter()).map(|entry| entry.file_name().to_string_lossy().into_owned());
+    Ok(names.collect::<BTreeSet<_>>().into_iter().collect())
 }
 
 /// A link in a committed directory's place may lead out of the repository.

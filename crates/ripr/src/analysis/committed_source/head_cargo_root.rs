@@ -212,11 +212,8 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
     let mut contents = files
         .into_iter()
         .map(|path| {
-            let bytes = match cargo_reads(&path) {
-                true => committed_bytes(overlay, root, &path)?,
-                false => Vec::new(),
-            };
-            Some((path, bytes))
+            let bytes = cargo_reads(&path).then(|| committed_bytes(overlay, root, &path));
+            Some((path, bytes.unwrap_or(Some(Vec::new()))?))
         })
         .collect::<Option<Vec<_>>>()?;
     if !contents.iter().any(|(path, _)| path == "Cargo.lock")
@@ -262,10 +259,8 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         make_link(&target, &link)?;
     }
     // The committed toolchain file may point Cargo at a binary of its own.
-    if crate::config::repository_toolchain_path_pin(&copy.path).is_some() {
-        return None;
-    }
-    Some(copy)
+    let pinned = crate::config::repository_toolchain_path_pin(&copy.path).is_some();
+    (!pinned).then_some(copy)
 }
 
 /// Create a directory for the copy that no other user can put Cargo settings

@@ -37,7 +37,7 @@ use super::model::{
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
-use crate::analysis::committed_source::is_file_at;
+use crate::analysis::committed_source::{committed_bytes_at, is_file_at};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -881,10 +881,9 @@ impl WorkspaceMountScan {
             // The walk keeps any non-directory named `*.rs` or `Cargo.toml`,
             // a FIFO or device included: read regular files only, bounded
             // (#17514).
-            let bytes = match crate::analysis::committed_source::committed_bytes_at(&path) {
-                Some(bytes) => bytes.ok()?,
-                None => crate::bounded_input::read_repository_file_bytes(&path).ok()?,
-            };
+            let bytes = committed_bytes_at(&path)
+                .unwrap_or_else(|| crate::bounded_input::read_repository_file_bytes(&path))
+                .ok()?;
             let text = String::from_utf8(bytes).ok()?;
             let manifest = path.ends_with("Cargo.toml");
             sources.push((relative(&path), text, manifest));
@@ -1717,7 +1716,7 @@ fn readable_external_docs(
 /// leading byte-order mark, as rustc does.
 fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
     let full = workspace_root.join(fragment);
-    if crate::analysis::committed_source::committed_bytes_at(&full).is_none() {
+    if committed_bytes_at(&full).is_none() {
         let metadata = std::fs::metadata(&full).ok()?;
         if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
             return None;
