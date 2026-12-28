@@ -1455,6 +1455,13 @@ const NODE_VALUE_CONSUMING_OPTIONS: [&str; 5] = [
     "--experimental-loader",
 ];
 
+/// Shell command boundary inside one whitespace-delimited `scripts.test`
+/// token stream. Stops a single `node` invocation scan before a chained
+/// command reuses `--test` state (#22346).
+fn node_script_command_separator(token: &str) -> bool {
+    matches!(token, "&&" | "||" | "|" | ";")
+}
+
 /// Does the lowercased `scripts.test` value invoke the `node` binary directly
 /// on a test file?
 ///
@@ -1522,23 +1529,41 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
             if arg == "node" || arg == "node.exe" {
                 break;
             }
-            if arg.starts_with('-') {
-                if arg == "--test" {
+            if node_script_command_separator(arg) {
+                index += 1;
+                break;
+            }
+            let (path_token, ends_command) = match arg.strip_suffix(';') {
+                Some("") => {
+                    index += 1;
+                    break;
+                }
+                Some(stripped) => (stripped, true),
+                None => (arg, false),
+            };
+            if path_token.starts_with('-') {
+                if path_token == "--test" {
                     saw_test_flag = true;
                 }
-                pending_option_value = NODE_VALUE_CONSUMING_OPTIONS.contains(&arg);
+                pending_option_value = NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token);
                 index += 1;
+                if ends_command {
+                    break;
+                }
                 continue;
             }
             if pending_option_value {
                 pending_option_value = false;
                 index += 1;
+                if ends_command {
+                    break;
+                }
                 continue;
             }
-            if script_token_names_test_file(arg)
-                || saw_test_flag && node_script_plain_js_ts_path(arg)
+            if script_token_names_test_file(path_token)
+                || saw_test_flag && node_script_plain_js_ts_path(path_token)
             {
-                files.push(arg.to_string());
+                files.push(path_token.to_string());
                 if !saw_test_flag {
                     index += 1;
                     break;
@@ -1548,6 +1573,9 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
                 break;
             }
             index += 1;
+            if ends_command {
+                break;
+            }
         }
     }
     files

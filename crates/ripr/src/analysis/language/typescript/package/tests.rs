@@ -2362,5 +2362,11 @@ fn node_script_explicit_paths_extracts_direct_and_flagged_invocations() {
         node_script_explicit_test_file_paths("node test/b.test.mjs"),
         vec!["test/b.test.mjs".to_string()]
     );
+    assert_eq!(
+        node_script_explicit_test_file_paths(
+            "node --test test/a.test.js && vitest run test/b.test.ts"
+        ),
+        vec!["test/a.test.js".to_string()]
+    );
     assert!(node_script_explicit_test_file_paths("node --test").is_empty());
 }
