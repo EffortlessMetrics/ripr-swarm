@@ -546,6 +546,15 @@ impl ClassifiedProbeEvidence {
         {
             flow_sinks = vec![change.return_sink(owner)];
         }
+        // #21971: the field an added owner's whole body reads is its return.
+        if flow_sinks
+            .iter()
+            .all(|sink| sink.kind == FlowSinkKind::Unknown)
+            && let (Some(owner), Some(tail)) =
+                (context.owner_fn, context.added_field_read_tail.as_ref())
+        {
+            flow_sinks = vec![tail.return_sink(owner)];
+        }
         let returned_ledger = match (context.owner_fn, context.helper_chain.as_ref()) {
             (Some(owner), Some(chain)) if helper_only_reach(&context.related_tests) => {
                 context.index.files().get(&owner.file).and_then(|file| {
@@ -614,6 +623,19 @@ impl ClassifiedProbeEvidence {
                         owner,
                         &flow_sinks,
                         change,
+                    )
+                })
+        })
+        .or_else(|| {
+            context
+                .owner_fn
+                .zip(context.added_field_read_tail.as_ref())
+                .and_then(|(owner, tail)| {
+                    crate::analysis::classify::field_read_tail_witness(
+                        context.probe,
+                        owner,
+                        &flow_sinks,
+                        tail,
                     )
                 })
         })
@@ -798,6 +820,7 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut gathered,
         );
+        crate::analysis::classify::refine_changed_guard(context, &mut gathered);
         let mut activation = gathered.activation;
         let byte_peek_assertion = |test: &TestSummary, assertion: &OracleFact| {
             let change = context.byte_peek_change?;

@@ -977,6 +977,43 @@ constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 
+With `--was CONDITION` (#21814), a predicate-boundary stub picks its inputs
+by evaluating both conditions. `CONDITION` is the old comparison, `false` for
+an added guard or `||` operand, or `true` for an added `&&` operand; text that
+is not one Rust expression is a usage error, as is a `--kind` other than
+`predicate`. Integer parameters and `&str` lengths compared with an integer
+literal, a file-root constant or each other are tried at the new limit, the
+old limit, up to two steps from each, then next to the function's other integer
+literals, inside the parameter type's range. A length in characters and one in
+bytes are not compared with each other. No argument is copied from an existing
+test, and the receiver is left open when the comparison is one part of a longer
+condition. The new limit keeps the text described above. Otherwise:
+
+- the `expected` label reads "with the old `C` it returns `N`", or "without
+  this condition it returns `N`", instead of naming the neighbor operator;
+- an input for which ripr can tell that the owner returns the same value
+  either way is skipped: equal constants, equal integer arithmetic that stays
+  in its type's range, or a return reached before the comparison. When none is
+  left the stub is refused as `same_old_output`. A result ripr cannot evaluate
+  (a helper call, a `let`, an input the stub leaves open) is not checked;
+- an input at which another operand of the same `&&`/`||` already decides the
+  condition is skipped too, and one that such an operand reads in a way ripr
+  cannot evaluate (`s.len() > 1 && s.starts_with('0')`, or a local variable) is
+  stated, not written, unless that operand also reads an input still open;
+- `x.is_empty()` is read as `x.len() == 0` for a parameter of a standard
+  string, slice or collection type;
+- two conditions that agree for every value are refused as `same_condition`;
+- an input that cannot be written as a value states the condition in its
+  fill-in label, and two conditions that cannot be compared are named
+  together ("so that `A` and the old `B` give different results"). It never
+  falls back to the new boundary.
+
+Without `--was`, a predicate-boundary stub's `warnings` (and human output) say
+that its inputs sit on the new boundary and how to name the old condition. A
+`--was` that leaves the inputs unchanged is disclosed the same way. So is one
+compared with a single part of a longer `&&`/`||` condition, and a `true` or
+`false` for a whole one, since another part may be what changed.
+
 Direct JSON stub refusals distinguish an absent selector (`seam_not_found`)
 from a suffix naming several files or disjoint same-kind seams that tie
 (`selector_ambiguous`). Both remain decisions (exit 3), with the schema
