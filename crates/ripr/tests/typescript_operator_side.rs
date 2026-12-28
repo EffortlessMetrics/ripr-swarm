@@ -50,6 +50,11 @@ fn finding(before: &str, [old, new]: [&str; 2], input: i64, answer: i64) -> Resu
 /// The one finding for a change of line 3 of `src/f.ts`, whose only test
 /// expects `call` to return `answer`.
 fn check(old: &str, new: &str, call: &str, answer: i64) -> Result<Value, String> {
+    check_test(old, new, &format!("expect({call}).toBe({answer});"))
+}
+
+/// As [`check`], for a test with the statement `body`.
+fn check_test(old: &str, new: &str, body: &str) -> Result<Value, String> {
     let line = |source: &str| source.lines().nth(2).unwrap_or_default().to_string();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -71,7 +76,7 @@ fn check(old: &str, new: &str, call: &str, answer: i64) -> Result<Value, String>
         root,
         "tests/f.test.ts",
         &format!(
-            "import {{ expect, it }} from 'vitest';\nimport {{ f, f as judged }} from '../src/f';\nimport * as module from '../src/f';\n\nit('answers', () => {{\n  expect({call}).toBe({answer});\n}});\n"
+            "import {{ expect, it }} from 'vitest';\nimport {{ f, f as judged }} from '../src/f';\nimport * as module from '../src/f';\n\nit('answers', async () => {{\n  {body}\n}});\n"
         ),
     )?;
     write_file(
@@ -230,5 +235,36 @@ fn a_call_with_several_arguments_is_judged_as_written() -> Result<(), String> {
         finding["preview_actionability"]["repair_packet_ready"], true,
         "{finding}"
     );
+    Ok(())
+}
+
+#[test]
+fn an_assertion_that_fails_on_both_versions_earns_nothing() -> Result<(), String> {
+    let source = |operator: &str| {
+        format!(
+            "export function f(x: number): string {{\n  // The bound.\n  if (x {operator} 10) {{\n    return 'yes';\n  }}\n  return 'no';\n}}\n"
+        )
+    };
+    for (body, class) in [
+        ("expect(f(11)).toBe('yes');", "exposed"),
+        ("expect(f(11)).toBe('no');", "exposed"),
+        ("expect(f(11)).toBe('wrong');", "weakly_exposed"),
+        ("expect(f(11)).toBe(null);", "weakly_exposed"),
+        (
+            "const read = f(11); expect(read).toBe('wrong');",
+            "weakly_exposed",
+        ),
+        (
+            "await expect(f(11)).resolves.toBe('yes');",
+            "weakly_exposed",
+        ),
+        (
+            "await expect(Promise.resolve(f(11))).resolves.toBe('yes');",
+            "exposed",
+        ),
+    ] {
+        let finding = check_test(&source("==="), &source(">="), body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
     Ok(())
 }

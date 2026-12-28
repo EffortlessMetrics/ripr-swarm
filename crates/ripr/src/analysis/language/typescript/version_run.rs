@@ -145,34 +145,55 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
     })
 }
 
-/// Whether the changed owner returns the value `expected` writes and the old one
-/// does not (#22299). `None` when a result or `expected` is not read, and for an
-/// array or object, which some matchers never find equal.
-pub(super) fn only_new_returns(
+/// Which versions return a value that a test expects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnsExpected {
+    /// The changed code does and the old code does not.
+    OnlyNew,
+    /// Every equality matcher finds both results different from it.
+    Neither,
+    /// Any other answer: the old code returns it, or the matcher decides.
+    Other,
+}
+
+/// Which version of the owner returns the value `expected` writes (#22299).
+/// `None` when a result or `expected` is not read, and for an array or object,
+/// which some matchers never find equal.
+pub(super) fn versions_that_return(
     owner: OwnerVersions,
     arguments: &[String],
     expected: &str,
-) -> Option<bool> {
+) -> Option<ReturnsExpected> {
     judged_results(
         owner,
         arguments,
         Some(expected),
         |before, after, expected| {
             let expected = expected?;
-            (!expected.has_identity())
-                .then(|| after.same(expected) && before.always_differs(expected))
+            if expected.has_identity() {
+                return None;
+            }
+            Some(if !before.always_differs(expected) {
+                ReturnsExpected::Other
+            } else if after.same(expected) {
+                ReturnsExpected::OnlyNew
+            } else if after.always_differs(expected) {
+                ReturnsExpected::Neither
+            } else {
+                ReturnsExpected::Other
+            })
         },
     )
 }
 
 /// Calls both versions with `arguments` and hands the two results, the old one
 /// first, and the value `expected` writes to `judge`.
-fn judged_results(
+fn judged_results<T: Send + 'static>(
     owner: OwnerVersions,
     arguments: &[String],
     expected: Option<&str>,
-    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<bool>,
-) -> Option<bool> {
+    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<T>,
+) -> Option<T> {
     if owner.new_source.len() > MAX_SOURCE {
         return None;
     }

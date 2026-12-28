@@ -41,7 +41,7 @@ fn class_of_test(old: &str, new: &str, body: &str) -> Result<String, String> {
     let label = format!("{new} with `{body}`");
     // The test is part of the change: it need not have passed before.
     let test = format!(
-        "import {{ expect, it }} from 'vitest';\nimport {{ ok }} from '../src/m';\nit('reads', () => {{\n  {body}\n}});\n"
+        "import {{ expect, it }} from 'vitest';\nimport {{ ok }} from '../src/m';\nit('reads', async () => {{\n  {body}\n}});\n"
     );
     let added: String = test.lines().map(|line| format!("+{line}\n")).collect();
     let root = std::env::temp_dir().join(format!(
@@ -317,6 +317,19 @@ fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), St
             "4, 1",
             "2",
         ),
+        // Texts of one length: the code beside them is the same.
+        (
+            "if (value * 2 > min) { return 'a' < 'b'; } return 1;",
+            "if (value * 2 >= min) { return 'c' < 'b'; } return 1;",
+            "30, 50",
+            "false",
+        ),
+        (
+            "return value * 2 > min ? 'a' === 'a' : 1;",
+            "return value * 2 >= min ? 'b' === 'a' : 1;",
+            "30, 50",
+            "false",
+        ),
     ] {
         let source = |line: &str| {
             format!("export function ok(value: number, min: number) {{\n  {line}\n}}\n")
@@ -325,6 +338,35 @@ fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), St
             class(&source(old), &source(new), arguments, expected)?,
             "weakly_exposed",
             "{new} at {arguments}"
+        );
+    }
+    Ok(())
+}
+
+/// `.resolves` rejects a plain value, whatever it is.
+#[test]
+fn a_promise_check_of_a_plain_value_earns_nothing() -> Result<(), String> {
+    let source = |operator: &str| {
+        format!(
+            "export function ok(n: number): number {{\n  if (n * 2 {operator} 50) {{\n    return 1;\n  }}\n  return 2;\n}}\n"
+        )
+    };
+    for (body, class) in [
+        ("await expect(ok(25)).resolves.toBe(1);", "weakly_exposed"),
+        (
+            "const read = ok(25); await expect(read).resolves.toBe(1);",
+            "weakly_exposed",
+        ),
+        (
+            "await expect(Promise.resolve(ok(25))).resolves.toBe(1);",
+            "exposed",
+        ),
+        ("expect(ok(25)).toBe(1);", "exposed"),
+    ] {
+        assert_eq!(
+            class_of_test(&source(">"), &source(">="), body)?,
+            class,
+            "{body}"
         );
     }
     Ok(())

@@ -81,6 +81,7 @@ fn evaluate(imports: &str, body: &str, label: &str) -> Result<Row, String> {
         witness_literals: None,
         operator_differs: None,
         only_new_returns: None,
+        returns_expected: None,
         strictness: None,
     };
     Ok(Row {

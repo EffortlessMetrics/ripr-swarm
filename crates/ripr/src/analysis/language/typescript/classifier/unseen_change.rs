@@ -17,7 +17,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen, only_new_returns, results_differ,
+    Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
+    versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -194,17 +195,16 @@ pub(super) fn ts_call_tells_versions_apart(
     results_differ(called_versions(line, owner, workspace_root)?, arguments)
 }
 
-/// Whether the changed code returns the value `expected` writes for a call with
-/// these written arguments, and the old code another one (#22299). `None` when
-/// that is not read.
-pub(super) fn ts_only_new_version_returns(
+/// Which version returns the value `expected` writes for a call with these
+/// written arguments (#22299). `None` when that is not read.
+pub(super) fn ts_versions_that_return(
     line: &ReplacedLine<'_>,
     owner: &TypeScriptOwner,
     arguments: &[String],
     expected: &str,
     workspace_root: Option<&Path>,
-) -> Option<bool> {
-    only_new_returns(
+) -> Option<ReturnsExpected> {
+    versions_that_return(
         called_versions(line, owner, workspace_root)?,
         arguments,
         expected,

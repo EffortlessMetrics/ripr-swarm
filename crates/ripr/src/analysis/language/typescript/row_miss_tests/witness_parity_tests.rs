@@ -112,6 +112,7 @@ fn check_case(
         witness_literals: None,
         operator_differs: None,
         only_new_returns: None,
+        returns_expected: None,
         strictness: None,
     };
     let mut activations = Vec::new();

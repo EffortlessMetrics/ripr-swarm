@@ -3863,8 +3863,11 @@ assertion (RIPR-SPEC-0027, #22276), and the changed one alone returns the expect
 value, that call is a boundary witness (#22299). It is none when a branch, loop or
 early exit in the test may skip the assertion, when the expected value is an array
 or object, or when the edit also changes the signature, an arm of a conditional
-or a second statement of the line, which the test could see instead. At most 200
-different calls of a finding are run.
+or a second statement of the line, which the test could see instead (a changed
+text counts, also one of the same length). At most 200 different calls of a finding
+are run. An exact assertion that running shows to fail on both versions is no
+witness of a changed operator either: neither returns the expected value, or
+`.resolves` is given the plain value they return.
 A one-line function that cannot be run (an `async` or generator function,
 destructured parameters, a library call) reads `weakly_exposed`, as the same
 function over several lines does.
