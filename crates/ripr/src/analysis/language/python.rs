@@ -3088,6 +3088,7 @@ impl PythonAdapter {
                             && is_annotation_only_header_line_change(old, &added.text)
                     });
                 let no_behavior = PythonNoBehaviorContext {
+                    old_source: old_source.as_deref(),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3646,6 +3647,8 @@ mod approx_band_tests;
 mod approx_behind_name_tests;
 #[cfg(test)]
 mod callee_patch_tests;
+#[cfg(test)]
+mod helper_inline_shape_tests;
 #[cfg(test)]
 mod helper_inline_tests;
 #[cfg(test)]

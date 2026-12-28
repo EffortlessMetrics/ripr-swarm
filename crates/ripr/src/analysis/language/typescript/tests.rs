@@ -14,6 +14,17 @@ fn changed(path: &str) -> ChangedFile {
     }
 }
 
+/// No test is seen to call the owner: "no test found", or the name of a test
+/// whose code leads to it, with nothing claimed about what it notices (#21293).
+fn finds_no_call(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        || (finding.class == ExposureClass::StaticUnknown
+            && finding.stop_reasons == [crate::domain::StopReason::TransitiveReachUnresolved]
+            && finding.missing.first().is_some_and(|line| {
+                line.ends_with("ripr cannot tell whether that test would notice this change.")
+            }))
+}
+
 fn mock_specifiers(mocks: &Shared<TypeScriptMockRegistration>) -> Vec<String> {
     mocks
         .iter()
@@ -176,6 +187,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
@@ -22889,6 +22901,7 @@ mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
+mod caller_reach_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;

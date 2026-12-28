@@ -19,11 +19,12 @@
 
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::consumed_source::ConsumedRustSources;
+use crate::analysis::rust_index::is_test_file;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken,
     ast::{self, HasName, HasVisibility},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 /// Stack of the workers that read declaring files in parallel; the same
@@ -927,7 +928,13 @@ pub(crate) struct ModuleDeclarations {
     changed_binds_sysroot: bool,
     /// A declaring source or a changed Rust file could not be read.
     unreadable: bool,
+    /// The changed files before the diff.
+    old_sources: OldSources,
 }
+
+/// The text of each changed file before the diff, without test files. `None`
+/// for a file that the diff adds, or whose old text is not known.
+pub(crate) type OldSources = BTreeMap<PathBuf, Option<String>>;
 
 impl ModuleDeclarations {
     /// A reading under which every owner's chain counts as changed.
@@ -936,6 +943,11 @@ impl ModuleDeclarations {
             unreadable: true,
             ..Self::default()
         }
+    }
+
+    /// The changed files as they were (#5334); `None` when one could not be read.
+    pub(crate) fn old_sources(&self) -> Option<&OldSources> {
+        (!self.unreadable).then_some(&self.old_sources)
     }
 
     /// A cheap lexical superset of the files in which [`OutsideGates`] can
@@ -1122,6 +1134,8 @@ impl ModuleDeclarations {
             binds_sysroot,
             changed_binds_sysroot,
             unreadable,
+            // Only a changed file has an old side.
+            old_sources: _,
         } = part;
         self.gated.extend(gated);
         self.gated_names.extend(gated_names);
@@ -1225,10 +1239,18 @@ impl ModuleDeclarations {
             };
             let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
             reading.note_touched(&changed.path, new_source, &added, DiffSide::Added);
+            let old_source = super::reconstruct_old_source(new_source, changed);
+            // The tests of a diff run against its old code as they are now.
+            if !is_test_file(&changed.path) {
+                reading.old_sources.insert(
+                    changed.path.clone(),
+                    old_source.clone().filter(|source| !source.is_empty()),
+                );
+            }
             if changed.removed_lines.is_empty() {
                 continue;
             }
-            let Some(old_source) = super::reconstruct_old_source(new_source, changed) else {
+            let Some(old_source) = old_source else {
                 reading.unreadable = true;
                 continue;
             };

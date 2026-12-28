@@ -47,7 +47,8 @@
 mod replacing_setup;
 
 pub(super) use replacing_setup::{
-    SetupReplacements, attach_setup_replacements, setup_replaces_method,
+    SetupReplacements, attach_setup_replacements, setup_replaces_owner,
+    setup_replaces_storing_owner,
 };
 
 use super::effect_alignment::self_attribute_write;
@@ -1185,12 +1186,37 @@ struct Replaced {
     names: BTreeSet<String>,
     /// A write under a name ripr cannot read.
     unreadable: bool,
+    /// The same writes with the object they are made on.
+    on: BTreeSet<Write>,
+}
+
+/// A write of one attribute.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+struct Write {
+    /// The object as a dotted name (`stats`, `self.order`), or none.
+    object: Option<String>,
+    /// Whether `object` is an import path that a string spells
+    /// (`patch("src.stats.record")`).
+    is_path: bool,
+    /// The attribute, or none under a name ripr cannot read.
+    name: Option<String>,
+    /// Made on an imported name by code `fixture_substitution.rs` reads.
+    in_fixture_rules: bool,
+    /// Made by code `fixture_substitution.rs` reads: it knows the strings the
+    /// names of the module spell.
+    in_fixture_code: bool,
+    /// The imported name it is made on, when the file imports that module
+    /// under another name too: those rules follow the name the test calls by.
+    second_name: Option<String>,
 }
 
 impl Replaced {
     fn may_name(&self, method: &str) -> bool {
-        self.unreadable
-            || self.names.contains(method)
+        self.unreadable || self.names_method(method)
+    }
+
+    fn names_method(&self, method: &str) -> bool {
+        self.names.contains(method)
             || REDIRECTING_NAMES
                 .iter()
                 .any(|name| self.names.contains(*name))
@@ -1199,6 +1225,51 @@ impl Replaced {
     fn merge(&mut self, other: &Self) {
         self.names.extend(other.names.iter().cloned());
         self.unreadable |= other.unreadable;
+        self.on.extend(other.on.iter().cloned());
+    }
+
+    /// Note a write of `name`, or of a name ripr cannot read, on `object`.
+    fn write(&mut self, object: Option<&Expr>, name: Option<&str>) {
+        match name {
+            Some(name) => {
+                self.names.insert(name.to_string());
+            }
+            None => self.unreadable = true,
+        }
+        self.write_on(object, name);
+    }
+
+    /// Note the write for the object alone.
+    fn write_on(&mut self, object: Option<&Expr>, name: Option<&str>) {
+        let mut on = |object: Option<String>, is_path: bool, name: Option<&str>| {
+            self.on.insert(Write {
+                object,
+                is_path,
+                name: name.map(str::to_string),
+                in_fixture_rules: false,
+                in_fixture_code: false,
+                second_name: None,
+            });
+        };
+        let path = object.and_then(|object| match object {
+            Expr::Constant(constant) => match &constant.value {
+                Constant::Str(path) => Some(path.strip_suffix(".__dict__").unwrap_or(path)),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let Some(path) = path {
+            on(Some(path.to_string()), true, name);
+            if let Some((object, name)) = path.rsplit_once('.') {
+                on(Some(object.to_string()), true, Some(name));
+            }
+        } else {
+            // `stats.__class__` is the class, whatever `stats` is.
+            let object = object
+                .and_then(dotted_name)
+                .filter(|object| !object.ends_with(".__class__"));
+            on(object, false, name);
+        }
     }
 
     /// Read `body`. A write on `receiver` itself changes the test object and
@@ -1240,33 +1311,85 @@ impl Replaced {
         {
             return;
         }
+        // `setattr(c, "add", f)` and `patch.object(c, "add")` name the object
+        // first; `c.__setattr__("add", f)` is called on it.
+        let object = match call.func.as_ref() {
+            Expr::Attribute(attribute)
+                if attribute.attr.as_str() == "__setattr__"
+                    && !matches!(attribute.value.as_ref(), Expr::Name(name)
+                        if matches!(name.id.as_str(), "object" | "type")) =>
+            {
+                Some(attribute.value.as_ref())
+            }
+            _ => call.args.first().or_else(|| {
+                call.keywords
+                    .iter()
+                    .find(|keyword| matches!(keyword.arg.as_deref(), Some("target" | "in_dict")))
+                    .map(|keyword| &keyword.value)
+            }),
+        };
+        let instance_dict = object.is_some_and(is_instance_dict);
+        // `patch.dict(c.__dict__, {"add": f})`.
+        let object = object.map(|object| {
+            object_of_dict(object)
+                .filter(|_| is_instance_dict(object))
+                .unwrap_or(object)
+        });
         // #19495 item 3: `patch.multiple(c, add=...)` names the method as a
         // keyword (other patch keywords such as `patch.dict(d, clear=True)`
         // are options), and `setattr(c, name, f)` hides it behind a name ripr
         // cannot read, as `patch(TARGET)` does.
-        if callee.rsplit('.').next() == Some("multiple") {
+        let api = callee.rsplit('.').next().unwrap_or(&callee);
+        if api == "multiple" {
             for keyword in &call.keywords {
-                match &keyword.arg {
-                    Some(name) => {
-                        self.names.insert(name.to_string());
-                    }
-                    None => self.unreadable = true,
+                self.write(object, keyword.arg.as_deref());
+            }
+        }
+        // `patch.dict(c.__dict__, add=f)`.
+        if api == "dict" && instance_dict {
+            for keyword in &call.keywords {
+                if !matches!(keyword.arg.as_deref(), Some("in_dict" | "values" | "clear")) {
+                    self.write(object, keyword.arg.as_deref());
                 }
             }
         }
-        self.unreadable |= unreadable_setattr_name(&callee, &call.args, &call.keywords)
-            || unreadable_patch_target(&callee, call);
-        for argument in call
+        if unreadable_setattr_name(&callee, &call.args, &call.keywords)
+            || unreadable_patch_target(&callee, call)
+        {
+            self.write(object, None);
+        }
+        // `setattr(c, "label", "add")` writes `label` alone.
+        let names_at = |at: usize| match api {
+            "setattr" | "__setattr__" | "delattr" | "object" => at < 2,
+            "multiple" => at < 1,
+            _ => true,
+        };
+        let names_under = |keyword: Option<&str>| match api {
+            "setattr" | "delattr" | "object" | "multiple" => {
+                matches!(keyword, None | Some("target" | "name" | "attribute"))
+            }
+            _ => true,
+        };
+        for (argument, is_name) in call
             .args
             .iter()
-            .chain(call.keywords.iter().map(|k| &k.value))
+            .enumerate()
+            .map(|(at, argument)| (argument, names_at(at)))
+            .chain(
+                call.keywords
+                    .iter()
+                    .map(|keyword| (&keyword.value, names_under(keyword.arg.as_deref()))),
+            )
         {
             walk_expr(argument, &mut |inner| {
                 if let Expr::Constant(constant) = inner
                     && let Constant::Str(text) = &constant.value
                 {
-                    self.names
-                        .extend(text.rsplit('.').next().map(str::to_string));
+                    let name = text.rsplit('.').next();
+                    self.names.extend(name.map(str::to_string));
+                    if is_name {
+                        self.write_on(object, name);
+                    }
                 }
             });
         }
@@ -1279,13 +1402,13 @@ impl Replaced {
         match target {
             Expr::Attribute(attribute) if is_receiver(&attribute.value, receiver) => {}
             Expr::Attribute(attribute) => {
-                self.names.insert(attribute.attr.to_string());
+                self.write(Some(&attribute.value), Some(&attribute.attr));
             }
             Expr::Subscript(subscript)
                 if is_instance_dict(&subscript.value)
                     && !is_dict_of_receiver(&subscript.value, receiver) =>
             {
-                self.read_key(&subscript.slice);
+                self.read_key(object_of_dict(&subscript.value), &subscript.slice);
             }
             Expr::Tuple(tuple) => tuple
                 .elts
@@ -1312,46 +1435,42 @@ impl Replaced {
         if !is_instance_dict(&attribute.value) || is_dict_of_receiver(&attribute.value, receiver) {
             return;
         }
+        let object = object_of_dict(&attribute.value);
         match attribute.attr.as_str() {
             "update" => {
                 for keyword in &call.keywords {
-                    match &keyword.arg {
-                        Some(name) => {
-                            self.names.insert(name.to_string());
-                        }
-                        None => self.unreadable = true,
-                    }
+                    self.write(object, keyword.arg.as_deref());
                 }
                 for argument in &call.args {
                     let Expr::Dict(dict) = argument else {
-                        self.unreadable = true;
+                        self.write(object, None);
                         continue;
                     };
                     for key in &dict.keys {
                         match key {
-                            Some(key) => self.read_key(key),
-                            None => self.unreadable = true,
+                            Some(key) => self.read_key(object, key),
+                            None => self.write(object, None),
                         }
                     }
                 }
             }
             "setdefault" => {
                 if let Some(key) = call.args.first() {
-                    self.read_key(key);
+                    self.read_key(object, key);
                 }
             }
             _ => {}
         }
     }
 
-    fn read_key(&mut self, key: &Expr) {
+    fn read_key(&mut self, object: Option<&Expr>, key: &Expr) {
         match key {
             Expr::Constant(constant) => {
                 if let Constant::Str(text) = &constant.value {
-                    self.names.insert(text.clone());
+                    self.write(object, Some(text));
                 }
             }
-            _ => self.unreadable = true,
+            _ => self.write(object, None),
         }
     }
 }
@@ -1578,6 +1697,26 @@ fn is_instance_dict(expr: &Expr) -> bool {
                 && call.args.len() == 1
         }
         _ => false,
+    }
+}
+
+/// The object whose attribute dict `dict` is.
+fn object_of_dict(dict: &Expr) -> Option<&Expr> {
+    match dict {
+        Expr::Attribute(attribute) => Some(&attribute.value),
+        Expr::Call(call) => call.args.first(),
+        _ => None,
+    }
+}
+
+/// `a` or `a.b.c`, and nothing that holds a call or a subscript.
+fn dotted_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => {
+            dotted_name(&attribute.value).map(|object| format!("{object}.{}", attribute.attr))
+        }
+        _ => None,
     }
 }
 
