@@ -136,13 +136,6 @@ fn a_name_that_leads_to_the_moved_value_does_not_confirm() -> Result<(), String>
             test_body("assert_eq!(over(10), want::OVER);"),
         ),
         (
-            "a test-file static initialized from the changed constant",
-            WANT_OLD,
-            WANT_NEW,
-            "use app::*;\nstatic /* local */ EXPECTED: bool = WANT;\n\n#[test]\nfn t() {\n    assert_eq!(over(10), EXPECTED);\n}\n"
-                .to_string(),
-        ),
-        (
             "a renamed import",
             WANT_OLD,
             WANT_NEW,
@@ -168,6 +161,31 @@ fn a_name_that_leads_to_the_moved_value_does_not_confirm() -> Result<(), String>
             "{label}"
         );
     }
+    Ok(())
+}
+
+/// Two items named EXPECTED prevent a unique workspace lookup. The
+/// separate test file supplies its own static before the nested constant.
+#[test]
+fn a_test_file_static_distinguishes_a_moved_value_from_a_literal() -> Result<(), String> {
+    let moved = r"use app::*;
+static /* local */ EXPECTED: bool = WANT;
+pub mod decoy { pub const EXPECTED: bool = true; }
+
+#[test]
+fn t() {
+    assert_eq!(over(10), EXPECTED);
+}
+";
+    assert_eq!(
+        boundary_class(WANT_OLD, WANT_NEW, moved)?,
+        ExposureClass::WeaklyExposed
+    );
+    let fixed = moved.replace(" = WANT;", " = true;");
+    assert_eq!(
+        boundary_class(WANT_OLD, WANT_NEW, &fixed)?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 
