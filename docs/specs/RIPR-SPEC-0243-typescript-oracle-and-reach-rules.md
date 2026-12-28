@@ -1611,11 +1611,20 @@ strong:
   a missing expectation, a promise argument and `t.notThrows` /
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
 
-A changed `throw` or rejection that stays weak with no named missing check gets
-an error-shaped next step, never `toBe` / `toEqual` (#21337). With a related
-error assertion, it says to check by hand whether that test already notices the
-change; without one, it asks for a test that makes the line run and asserts the
-exact error. The class does not change.
+For a weak error path with no named missing check, first review any related
+error assertion (#21337). Exercise the changed line and check what reaches
+the caller. A handler can turn a throw or awaited rejection into a return
+value or another observable effect. A promise's `.catch(onRejected)` or
+`.then(ok, onRejected)` can handle a rejection of the receiver. An error
+thrown in the callback rejects the next promise. A local can receive that
+promise at declaration or by direct assignment. A later write replaces it
+and a block-local declaration can shadow it. Inside a `try` block,
+`return await pending` lets the local `catch` handle an earlier promise's
+rejection. Returning `pending` directly bypasses that handler. For an escaping error,
+compare the changed property exactly (full message, code or constructor).
+A Jest or Vitest string matcher can also match the old message. Check that
+the assertion passes on the new version and fails on the old one. This
+advice changes neither the class nor packet readiness (#22005).
 
 Rule 4's message-only guard applies to all of them: on a message-only
 change, a chai string (also the message of a chai class and message
