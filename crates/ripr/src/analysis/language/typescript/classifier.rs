@@ -3427,9 +3427,9 @@ pub(crate) fn one_line_owner_only_returns(
 }
 
 /// Whether the edit of this line can be judged as one comparison by running
-/// both versions (#22299): it leaves the signature alone, and what changed holds
-/// no arm, statement or brace, which would be a second edit that a test could
-/// see instead.
+/// both versions (#22299): it leaves the signature alone, and the text from the
+/// first to the last changed character holds no arm, statement, brace or, beside
+/// other text, `&&` or `||`. There a test could see a second edit instead.
 fn edits_one_comparison(line: usize, old: &str, new: &str, owner: &TypeScriptOwner) -> bool {
     let signature_is_kept = if is_one_line_owner(line, owner) {
         one_line_sole_return(old)
@@ -3457,6 +3457,8 @@ fn edits_one_comparison(line: usize, old: &str, new: &str, owner: &TypeScriptOwn
         && [old, new].iter().all(|text| {
             let changed = &text[..text.len() - kept];
             !changed.contains(['?', '{', '}', ';'])
+                && (!changed.contains(['&', '|'])
+                    || changed.chars().all(|ch| matches!(ch, '&' | '|' | ' ')))
                 && !changed
                     .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
                     .any(|word| word == "return")

@@ -104,10 +104,12 @@ fn class_of_test(old: &str, new: &str, body: &str) -> Result<String, String> {
 }
 
 /// One function in four layouts; `@` stands for the returned expression.
-const LAYOUTS: [&str; 4] = [
+const LAYOUTS: [&str; 6] = [
     "export function ok(value: number, min: number) { return @; }\n",
     "export function ok(value: number, min: number): boolean { return @ }\n",
     "export const ok = (value: number, min: number) => { return @; };\n",
+    "export function ok(value: number, min: number) { return @; } // the limit\n",
+    "export function ok(value: number, min: number) { return @; /* the limit */ }\n",
     "export function ok(value: number, min: number) {\n  return @;\n}\n",
 ];
 
@@ -284,20 +286,41 @@ fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), Stri
 /// A test can catch the second edit of the line and miss the comparison.
 #[test]
 fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), String> {
-    for (old, new, expected) in [
+    for (old, new, arguments, expected) in [
         (
-            "value + 1 >= min ? 120 : 0",
-            "value + 1 > min ? 130 : 0",
+            "return value + 1 >= min ? 120 : 0;",
+            "return value + 1 > min ? 130 : 0;",
+            "50, 9",
             "130",
         ),
-        ("value + 1 >= min ? 1 : 0", "value + 1 > min ? 1 : 5", "5"),
+        (
+            "return value + 1 >= min ? 1 : 0;",
+            "return value + 1 > min ? 1 : 5;",
+            "1, 9",
+            "5",
+        ),
+        (
+            "if (value + 1 >= min) return 1; return 0;",
+            "if (value + 1 > min) return 2; return 0;",
+            "50, 9",
+            "2",
+        ),
+        (
+            "if (value + 1 >= min) { return 1; } return 0;",
+            "if (value + 1 > min) { return 2; } return 0;",
+            "50, 9",
+            "2",
+        ),
+        (
+            "return value + 1 >= min && value !== 30;",
+            "return value + 1 > min && value !== 40;",
+            "30, 9",
+            "true",
+        ),
     ] {
-        let source = |expression: &str| {
-            format!(
-                "export function ok(value: number, min: number) {{\n  return {expression};\n}}\n"
-            )
+        let source = |line: &str| {
+            format!("export function ok(value: number, min: number) {{\n  {line}\n}}\n")
         };
-        let arguments = if expected == "130" { "50, 9" } else { "1, 9" };
         assert_eq!(
             class(&source(old), &source(new), arguments, expected)?,
             "weakly_exposed",
