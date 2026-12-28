@@ -4806,6 +4806,10 @@ class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
+A test file reads the same as its plain ASCII form when it has other letters
+in a comment, a title or a string no check reads, non-ASCII spaces in its
+code, or Windows line ends (#22251).
+
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
 line builds a literal of simple `key: value` fields and two or more values
