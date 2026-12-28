@@ -4912,3 +4912,118 @@ fn since_previous_never_hides_a_regression_when_a_shared_group_shrinks() {
         assert_eq!(grown["added"], json!(["f", "f.2"]), "{grown}");
     }
 }
+
+#[test]
+fn seam_inventory_gather_failure_source_moved_only_for_mid_analysis_drift() -> Result<(), String> {
+    assert!(seam_inventory_gather_failure_source_moved(
+        &AttemptFailure::new(
+            CODE_ANALYSIS_FAILED,
+            "the seam inventory authority failed during refresh: workspace Rust sources under /tmp changed during analysis; retry the run",
+            "retry",
+        )
+    ));
+    assert!(!seam_inventory_gather_failure_source_moved(
+        &AttemptFailure::new(
+            CODE_ANALYSIS_FAILED,
+            "the analyzed repository head could not be resolved: missing ref",
+            "retry",
+        )
+    ));
+    Ok(())
+}
+
+/// #21862: an inventory failure because source moved during the inventory read
+/// is the same mid-refresh move family as #17764 for freshness and gap reads.
+#[test]
+fn worktree_snapshot_with_inventory_mid_change_is_not_fresh_and_refuses_gap() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
+    equal.findings.push(gaps::test_finding()?);
+    let reason = "the seam inventory could not be gathered (analysis_failed): the seam inventory authority failed during refresh: workspace Rust sources under /repo changed during analysis; retry the run";
+    let admission = super::super::repair_admission::SeamAdmission::withheld(
+        &equal.findings,
+        super::super::repair_admission::SEAM_WORKTREE_SOURCE,
+        &worktree_card_withheld_detail(reason),
+    );
+    let snapshot = Snapshot::from_output_with_custody(
+        &equal,
+        Some("root:sha256:test"),
+        &admission,
+        RefreshSource::Worktree,
+        SourceCustody::NotEstablished {
+            reason: reason.to_string(),
+            source_moved: true,
+        },
+    )
+    .map_err(|failure| failure.detail)?;
+    let canonical_id = snapshot
+        .items
+        .first()
+        .map(|item| item.canonical_id.clone())
+        .ok_or("expected one item")?;
+    let session = WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
+        ..Default::default()
+    };
+    let refresh = refresh_document(&session);
+    if refresh["fresh_for_working_tree"] != json!(false) {
+        return Err(format!(
+            "an inventory mid-change snapshot is not fresh: {refresh}"
+        ));
+    }
+    let scope = refresh["scope"]
+        .as_object()
+        .ok_or_else(|| format!("scope must disclose withheld custody: {refresh}"))?;
+    if scope.get("consumed_source_commitment") != Some(&json!("not_established")) {
+        return Err(format!("commitment must be withheld: {refresh}"));
+    }
+    let refusal = session
+        .require_item_sources_unchanged(Some(Path::new(".")), &canonical_id, None, "gap evidence")
+        .err()
+        .ok_or("gap evidence must refuse a mid-move snapshot")?;
+    if refusal.code != CODE_STALE_SNAPSHOT {
+        return Err(format!(
+            "expected stale_snapshot, got {}: {}",
+            refusal.code, refusal.detail
+        ));
+    }
+    Ok(())
+}
+
+/// Control for #21862: established producer custody stays fresh at refresh.
+#[test]
+fn established_worktree_snapshot_refresh_is_fresh() -> Result<(), String> {
+    use std::sync::Arc;
+
+    let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
+    equal.findings.push(gaps::test_finding()?);
+    let admission = super::super::repair_admission::SeamAdmission::withheld(
+        &equal.findings,
+        super::super::repair_admission::SEAM_WORKTREE_SOURCE,
+        "control: established custody",
+    );
+    let snapshot = Snapshot::from_output_with_custody(
+        &equal,
+        Some("root:sha256:test"),
+        &admission,
+        RefreshSource::Worktree,
+        SourceCustody::Established {
+            commitment: "sha256:established".to_string(),
+        },
+    )
+    .map_err(|failure| failure.detail)?;
+    let session = WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
+        ..Default::default()
+    };
+    if refresh_document(&session)["fresh_for_working_tree"] != json!(true) {
+        return Err("established worktree custody must stay fresh".to_string());
+    }
+    Ok(())
+}

@@ -1617,6 +1617,7 @@ pub(super) fn verify_item_sources_unchanged(
     item: &GapItem,
     surface: &str,
 ) -> Result<(), AttemptFailure> {
+    super::repair_card::refuse_source_moved_during_refresh(snapshot, item, surface)?;
     let paths = item_edit_paths(item);
     let mut preview_paths = paths.clone();
     preview_paths.extend(related_test_paths(root, snapshot, item));
