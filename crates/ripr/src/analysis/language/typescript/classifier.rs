@@ -12321,13 +12321,19 @@ pub(crate) fn classify_resolved_owner(
     // #11034: the condition shares the changed line and does run, so an
     // unentered one-line guard is reported for its `throw`, not its line.
     finding.map(|mut finding| {
-        // No guided repair starts here (RIPR-SPEC-0087): the pins rest on the
+        // No guided repair starts here (RIPR-SPEC-0087): it would rest on the
         // braced rules, so the repaired check can fail on the new code, or
-        // earn no credit under `entry_is_witnessed` and never close.
-        finding.evidence.retain(|fact| {
-            !fact.starts_with("typescript_error_message_pin: ")
-                && !fact.starts_with("typescript_error_class_pin: ")
-        });
+        // earn no credit under `entry_is_witnessed` and never close. The
+        // packet projection refuses on the last fact.
+        if finding.class != ExposureClass::Exposed {
+            finding.evidence.retain(|fact| {
+                !fact.starts_with("typescript_error_message_pin: ")
+                    && !fact.starts_with("typescript_error_class_pin: ")
+            });
+            finding
+                .evidence
+                .push("typescript_one_line_guard: no_guided_repair".to_string());
+        }
         for note in &mut finding.missing {
             *note = note
                 .replace(

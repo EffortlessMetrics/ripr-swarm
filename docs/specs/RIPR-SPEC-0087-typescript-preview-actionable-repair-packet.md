@@ -271,8 +271,9 @@ that ineligibility and remains the sole packet-readiness authority.
   Two common edits do not start. A guard on the same line as its `throw`
   (`if (w < 0) throw new TypeError(m)`) earns credit by stricter rules than
   the braced form (RIPR-SPEC-0027), so a repaired check could fail or never
-  close; it gets no pin. A comment changed in the same file, such as `@throws`, stops
-  ripr from pairing the old lines with the new ones.
+  close; `typescript_one_line_guard: no_guided_repair` refuses the packet. A
+  comment changed in the same file, such as `@throws`, stops ripr from
+  pairing the old lines with the new ones.
 
   Whether a call runs the `throw` is worked out, not guessed from the text,
   because a helper, a wrapper or a stub can fail with the same message. The

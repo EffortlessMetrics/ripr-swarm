@@ -158,45 +158,70 @@ fn inline_guarded_throw_reads_as_the_braced_throw() -> Result<(), Box<dyn Error>
 
 /// A repair that pins the new error would fail on the new code when the call
 /// never runs the `throw`, and would never close where the one-line form gives
-/// no credit. So a one-line guard starts none; the braced spelling does.
-/// `typescript_throw_class_repair.rs` checks the same for a changed class.
+/// no credit. So a one-line guard starts none, whatever names the target: the
+/// new message, the new class or an expected value of the test. The braced
+/// spelling does. `typescript_throw_class_repair.rs` checks a changed class
+/// under a message check.
 #[test]
 fn inline_guarded_throw_starts_no_guided_repair() -> Result<(), Box<dyn Error>> {
     let nested =
         "export function guard(id: string): string {\n  if (id) {\n    @G\n  }\n  return id;\n}\n";
+    let custom = format!("class Oops extends Error {{}}\nclass Bad extends Error {{}}\n{FUNCTION}");
     let starts = |row: &Value| row["typescript_repair_packet"].is_object();
-    for (template, condition, assertion) in [
+    let bare = r#"expect(() => guard("constructor")).toThrow();"#;
+    let message = (OLD, NEW);
+    for (template, condition, (old, new), assertion) in [
         (
             FUNCTION,
             "id.length > 0",
+            message,
             "expect(() => guard(null as any)).toThrow();",
+        ),
+        (FUNCTION, CONDITION, message, bare),
+        (nested, CONDITION, message, bare),
+        (
+            FUNCTION,
+            CONDITION,
+            (
+                r#"throw new TypeError("no");"#,
+                r#"throw new TypeError("nope");"#,
+            ),
+            bare,
         ),
         (
             FUNCTION,
             CONDITION,
-            r#"expect(() => guard("constructor")).toThrow();"#,
+            (OLD, r#"throw new RangeError("no");"#),
+            bare,
         ),
         (
-            nested,
+            &custom,
             CONDITION,
-            r#"expect(() => guard("constructor")).toThrow();"#,
+            (r#"throw new Oops("no");"#, r#"throw new Bad("no");"#),
+            bare,
+        ),
+        (
+            FUNCTION,
+            CONDITION,
+            message,
+            r#"expect(() => guard("constructor")).toThrowErrorMatchingInlineSnapshot(`[Error: no]`);"#,
         ),
     ] {
         let one = single(
             template,
-            &inline(condition, OLD),
-            &inline(condition, NEW),
+            &inline(condition, old),
+            &inline(condition, new),
             assertion,
         )?;
         assert_eq!(one["classification"], "weakly_exposed", "{assertion}");
         let block = single(
             template,
-            &braced(condition, OLD),
-            &braced(condition, NEW),
+            &braced(condition, old),
+            &braced(condition, new),
             assertion,
         )?;
-        assert!(starts(&block), "{assertion}: {block}");
-        assert!(!starts(&one), "{assertion}: {one}");
+        assert!(starts(&block), "{new} {assertion}: {block}");
+        assert!(!starts(&one), "{new} {assertion}: {one}");
         let one = one.to_string();
         assert!(!one.contains("_pin: "), "{assertion}: {one}");
     }
