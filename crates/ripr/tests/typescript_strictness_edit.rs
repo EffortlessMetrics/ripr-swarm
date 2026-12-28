@@ -245,6 +245,18 @@ fn a_strictness_edit_needs_an_input_only_one_equality_accepts() -> Result<(), St
             "d.x === null",
             "expect(isBlank({})).toBe(2);",
         ),
+        (
+            "d?: { x?: unknown }",
+            "d?.x == null",
+            "d?.x === null",
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d: { x?: unknown } = {}",
+            "d.x == null",
+            "d.x === null",
+            "expect(isBlank()).toBe(2);",
+        ),
     ] {
         let reading = read(signature, old, new, &[check])?;
         assert!(reading.exposed, "{check} for {old} to {new}: {reading:?}");

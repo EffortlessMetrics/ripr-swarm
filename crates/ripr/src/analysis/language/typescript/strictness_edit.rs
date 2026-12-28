@@ -190,6 +190,8 @@ impl StrictnessEdit {
                 Some("undefined" | "void 0") | None => argument,
                 Some(_) if argument != "undefined" => argument,
                 Some(text) if is_boundary_literal(text) => text,
+                // An empty object names nothing that needs the owner's scope.
+                Some(text) if is_empty_object(text) => "{}",
                 Some(_) => UNKNOWN,
             }
             .to_string()
@@ -266,6 +268,13 @@ impl StrictnessEdit {
             test_file,
         }
     }
+}
+
+fn is_empty_object(text: &str) -> bool {
+    text.trim()
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|inside| inside.trim().is_empty())
 }
 
 fn base_name(subject: &str) -> &str {
@@ -549,10 +558,11 @@ fn path_to_comparison(
         super::probe_shape::comparison_operators_in_code(text)
             .into_iter()
             .filter(|(at, operator)| {
-                text[..*at].trim_end().ends_with(left.as_str())
-                    && text[at + operator.len()..]
-                        .trim_start()
-                        .starts_with(right.as_str())
+                // The operands are read with `d?.kind` as `d.kind`.
+                let before = text[..*at].replace("?.", ".");
+                let after = text[at + operator.len()..].replace("?.", ".");
+                before.trim_end().ends_with(left.as_str())
+                    && after.trim_start().starts_with(right.as_str())
             })
             .map(|(at, _)| at)
             .collect::<Vec<_>>()
