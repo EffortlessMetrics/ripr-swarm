@@ -46,7 +46,7 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
                 Some(close) => rest = &trimmed[close..],
                 None => return false,
             }
-        } else if matches!(trimmed.as_bytes().first(), Some(b']' | b'}')) {
+        } else if wrapped && matches!(trimmed.as_bytes().first(), Some(b']' | b'}')) {
             rest = &trimmed[1..];
         } else {
             break;
@@ -57,7 +57,7 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
         return false;
     }
     let rest = rest.trim_start();
-    if rest.starts_with("++") || rest.starts_with("--") {
+    if is_postfix_update_on_wrapped_name(rest) {
         return postfix_update_targets_name(before);
     }
     let operator_end = rest
@@ -92,6 +92,21 @@ fn postfix_update_targets_name(head: &str) -> bool {
         return true;
     }
     paren_groups_identifier_only(head)
+}
+
+/// `++`/`--` updates the wrapped name, not a prefix update on the next token.
+fn is_postfix_update_on_wrapped_name(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let Some(after) = rest.strip_prefix("++").or_else(|| rest.strip_prefix("--")) else {
+        return false;
+    };
+    let after = after.trim_start();
+    after.is_empty()
+        || after.starts_with([';', ',', ')', ']', '}', '.'])
+        || !after
+            .chars()
+            .next()
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
 }
 
 fn paren_groups_identifier_only(head: &str) -> bool {
@@ -132,7 +147,14 @@ mod tests {
     fn condition_parens_do_not_bind_following_updates() {
         assert!(!wrapped_identifier_write("if (", ") ++count;"));
         assert!(!wrapped_identifier_write("while (", ") --n;"));
+        assert!(!wrapped_identifier_write("(", ") ++count;"));
         assert!(wrapped_identifier_write("(", ")++;"));
         assert!(wrapped_identifier_write("(<any>", ")++;"));
+    }
+
+    #[test]
+    fn indexed_assignment_does_not_write_the_index_operand() {
+        assert!(!wrapped_identifier_write("arr[", "] = 9;"));
+        assert!(!wrapped_identifier_write("map[", "] = x;"));
     }
 }
