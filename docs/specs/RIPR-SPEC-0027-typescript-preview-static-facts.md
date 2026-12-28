@@ -748,10 +748,13 @@ Any of these can prevent startup, for example when a byte order mark
 precedes the hashbang. Each declared `scripts.test` on the test's path
 must select that file from its own package directory. A shared ancestor's
 script counts. A script in a sibling source package has no bearing on
-which integration test runs. With no script,
-or a plain `node --test`, Node's default file patterns apply. Discovery
-skips names beginning with a dot, including directory names. An explicit
-literal path can select such a file and must name the file itself.
+which integration test runs. When a registered Node test has no package
+of its own, its path is relative to the workspace root. RIPR withholds
+the verification command if the source package does not contain the test.
+With no script or a plain `node --test`, Node's default file patterns
+apply. Discovery skips names beginning with a dot, including directory
+names. An explicit literal path can select such a file and must name the
+file itself.
 Node can treat a package-relative path beginning with a hyphen as an
 option in the test subprocess. RIPR withholds callback credit and the
 bare Node verification command. A directory argument or a quoted

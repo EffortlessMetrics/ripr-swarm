@@ -626,10 +626,11 @@ fn callback_format_must_be_known_inside_the_analysis_root() -> Result<(), Box<dy
     for dir in ["lib", "test"] {
         let path = root.join(dir).join("package.json");
         fs::write(&path, "{}")?;
-        assert_eq!(
-            node_predicate(&root, PICK)?["classification"],
-            "static_unknown"
-        );
+        let row = node_predicate(&root, PICK)?;
+        assert_eq!(row["classification"], "static_unknown");
+        if dir == "lib" {
+            assert!(row["typescript_preview_card"]["verify"]["command"].is_null());
+        }
         fs::remove_file(path)?;
     }
     // An explicit .cjs suffix establishes the format without a manifest.
@@ -676,6 +677,10 @@ fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(),
         let row = &rows[0];
         assert_eq!(row["classification"], "exposed");
         assert_eq!(row["related_tests"][0]["file"], test);
+        assert_eq!(
+            row["typescript_preview_card"]["verify"],
+            serde_json::json!({"cwd":"packages/integration","command":"node --test test/s.test.js"})
+        );
         assert_eq!(row["ripr"]["discriminate"]["state"], "yes");
         assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
         assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
@@ -699,6 +704,21 @@ fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(),
         r#"{"scripts":{"test":"node --test test/other.test.js"}}"#,
     )?;
     assert_eq!(run()?[0]["classification"], "static_unknown");
+
+    // A manifest-free .cjs test still catches the change under default
+    // discovery. Its path is not relative to the source package's cwd.
+    fs::remove_file(shared)?;
+    fs::remove_file(runner)?;
+    fs::rename(root.join(test), integration.join("test/s.test.cjs"))?;
+    for package in [
+        r#"{"scripts":{"test":"node --test"}}"#,
+        r#"{"devDependencies":{"vitest":"^4.1.0"}}"#,
+    ] {
+        fs::write(&owner, package)?;
+        let rows = run()?;
+        assert_eq!(rows[0]["classification"], "exposed");
+        assert!(rows[0]["typescript_preview_card"]["verify"]["command"].is_null());
+    }
     Ok(())
 }
 

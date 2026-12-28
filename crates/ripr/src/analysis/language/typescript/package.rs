@@ -1830,11 +1830,16 @@ pub(crate) fn verify_command_for_test_file(
     test_file: &Path,
     registered_with_node: impl FnOnce() -> bool,
 ) -> Option<String> {
-    if discovery.framework_hint.is_none()
-        && discovery.test_script_rejects_file_arg
-        && registered_with_node()
-    {
-        if node_test_cannot_load(test_file) {
+    // A test without its own manifest can inherit the source package's
+    // route. Its workspace-relative path cannot be run from a sibling.
+    let outside_package = discovery
+        .package_root
+        .as_deref()
+        .is_some_and(|dir| dir != Path::new(".") && !test_file.starts_with(dir));
+    let node_fallback =
+        discovery.framework_hint.is_none() && discovery.test_script_rejects_file_arg;
+    if (outside_package || node_fallback) && registered_with_node() {
+        if outside_package || node_test_cannot_load(test_file) {
             return None;
         }
         let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
