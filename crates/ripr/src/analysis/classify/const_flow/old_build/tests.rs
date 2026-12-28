@@ -25,6 +25,18 @@ fn a_body_or_visibility_edit_changes_no_route() {
 }
 
 #[test]
+fn a_moved_cargo_lib_path_counts_as_a_redirect() {
+    assert!(super::cargo_lib_root_moved(
+        "[lib]\npath = \"src/old.rs\"\n",
+        "[lib]\npath = \"src/lib.rs\"\n"
+    ));
+    assert!(!super::cargo_lib_root_moved(
+        "[lib]\npath = \"src/lib.rs\"\n",
+        "[lib]\npath = \"src/lib.rs\"\n"
+    ));
+}
+
+#[test]
 fn the_old_file_gets_the_new_tests() {
     let old = "mod m {\n    fn f() {}\n    #[test]\n    fn t() { 1 }\n}\n#[test]\nfn u() {}\n";
     let new = "mod m {\n    #[test]\n    fn t() { 2 }\n    #[test]\n    fn v() {}\n}\nmod n {\n    #[test]\n    fn w() {}\n}\n";

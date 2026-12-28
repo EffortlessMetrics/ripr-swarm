@@ -34,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 pub(super) struct OldBuild {
     root: PathBuf,
     files: Arc<Option<Vec<ChangedFile>>>,
+    deleted_paths: Arc<Vec<PathBuf>>,
     primed: Arc<OnceLock<Primed>>,
 }
 
@@ -51,15 +52,28 @@ struct Changed {
     names: BTreeSet<String>,
     /// Each changed `use`: its file, the modules around it, and its name.
     imports: BTreeSet<(PathBuf, Vec<String>, String)>,
+    /// A `Cargo.toml` `[lib] path` edit the old-files map cannot replay.
+    cargo_root_moved: bool,
 }
 
 impl OldBuild {
-    pub(super) fn new(root: &Path, files: Option<Vec<ChangedFile>>) -> Self {
+    pub(super) fn with_deleted_paths(
+        root: &Path,
+        files: Option<Vec<ChangedFile>>,
+        deleted_paths: Vec<PathBuf>,
+    ) -> Self {
         Self {
             root: root.to_path_buf(),
             files: Arc::new(files),
+            deleted_paths: Arc::new(deleted_paths),
             primed: Arc::default(),
         }
+    }
+
+    pub(in crate::analysis) fn redirect_active(&self) -> bool {
+        self.primed
+            .get()
+            .is_some_and(|primed| !primed.changed.names.is_empty())
     }
 
     /// Read the old files, and index the old project when a function that
@@ -69,9 +83,12 @@ impl OldBuild {
     pub(super) fn prime(&self, constants: &[String], index: &RustIndex) {
         self.primed.get_or_init(|| {
             let known = self.files.as_deref();
-            let Some((files, changed)) =
-                known.and_then(|files| Some((files, changed_names(files, index)?)))
-            else {
+            let Some((files, changed)) = known.and_then(|files| {
+                Some((
+                    files,
+                    changed_names(files, self.deleted_paths.as_ref(), &self.root, index)?,
+                ))
+            }) else {
                 return Primed {
                     changed: Changed {
                         names: [ANY.to_string()].into(),
@@ -80,11 +97,15 @@ impl OldBuild {
                     index: None,
                 };
             };
-            let wanted = changed.names.contains(ANY)
-                || !changed.names.is_empty()
-                    && !changed.names.is_disjoint(&names_around(constants, index));
+            let wanted = if constants.is_empty() {
+                !changed.names.is_empty()
+            } else {
+                changed.names.contains(ANY)
+                    || !changed.names.is_disjoint(&names_around(constants, index))
+            };
             let index = wanted
-                .then(|| old_index(&self.root, files, index))
+                .then(|| (!changed.cargo_root_moved).then(|| old_index(&self.root, files, index)))
+                .flatten()
                 .flatten();
             Primed { changed, index }
         });
@@ -322,10 +343,44 @@ fn old_sources(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeMap<Path
 /// an import that is gone stands for every name, since a `use` in any file may
 /// have gone through it. So does one that is new beside a glob import, which may
 /// have given its name before.
-fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
+fn changed_names(
+    files: &[ChangedFile],
+    deleted_paths: &[PathBuf],
+    root: &Path,
+    index: &RustIndex,
+) -> Option<Changed> {
     let mut changed = Changed::default();
     let sources = old_sources(files, index)?;
     let mut own_modules = BTreeMap::new();
+    for file in files {
+        if !file
+            .path
+            .file_name()
+            .is_some_and(|name| name == "Cargo.toml")
+        {
+            continue;
+        }
+        let after_owned = index
+            .files()
+            .get(&file.path)
+            .map(|facts| facts.source.to_string())
+            .or_else(|| std::fs::read_to_string(root.join(&file.path)).ok());
+        let Some(after) = after_owned.as_deref() else {
+            continue;
+        };
+        let before = sources
+            .get(&file.path)
+            .cloned()
+            .or_else(|| reconstruct_old_source(after, file));
+        let Some(before) = before else {
+            continue;
+        };
+        if cargo_lib_root_moved(&before, after) {
+            changed.names.insert(ANY.to_string());
+            changed.cargo_root_moved = true;
+        }
+    }
+    layout_deleted_modules(&mut changed, deleted_paths);
     for (path, before) in &sources {
         let source = &index.files().get(path)?.source;
         // The assertion that holds today may have been another one.
@@ -367,6 +422,41 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
         }
     }
     Some(changed)
+}
+
+fn layout_deleted_modules(changed: &mut Changed, deleted_paths: &[PathBuf]) {
+    for path in deleted_paths {
+        if path.extension().is_some_and(|extension| extension == "rs")
+            && path.components().any(|part| part.as_os_str() == "src")
+        {
+            changed.names.insert(ANY.to_string());
+        }
+    }
+}
+
+pub(super) fn cargo_lib_root_moved(before: &str, after: &str) -> bool {
+    lib_root_path_line(before) != lib_root_path_line(after)
+}
+
+fn lib_root_path_line(manifest: &str) -> Option<String> {
+    let mut in_lib = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_lib = line == "[lib]";
+            continue;
+        }
+        if in_lib {
+            let line = line.trim_end_matches(',');
+            if line.starts_with("path") {
+                return Some(line.to_string());
+            }
+            if !line.is_empty() && !line.starts_with('#') {
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// Whether the project had a `#[macro_use]` module of the name that the new file

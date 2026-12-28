@@ -3533,6 +3533,7 @@ impl RustAdapter {
             // whole diff, so it does not claim so (no rendering credit).
             false,
             &|| None,
+            &[],
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3554,8 +3555,10 @@ impl RustAdapter {
         single_file_patch: bool,
         diff_is_whole: bool,
         // Every file of the diff, those the run sets aside included, or `None`
-        // when some Rust code in it is unread. Read for a changed constant only.
+        // when some Rust code in it is unread. Read for import replay and
+        // changed-constant admission.
         every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
+        deleted_paths: &[PathBuf],
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4447,10 +4450,16 @@ impl RustAdapter {
                     diff_is_whole
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
-                .with_changed_consts(
+                .with_changed_consts({
+                    let known_files =
+                        every_changed_file().or_else(|| Some(analyzable_changed_files.clone()));
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
-                        .with_old_build(&options.root, every_changed_file),
-                )
+                        .with_old_build(
+                            &options.root,
+                            || known_files.clone(),
+                            || deleted_paths.to_vec(),
+                        )
+                })
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
                 .with_base_may_rebind_trusted_macros(classify::base_side_may_rebind_trusted_macros(

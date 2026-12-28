@@ -459,6 +459,16 @@ fn classify_with_owner(
             generic_dispatch_only_reach = true;
         }
     }
+    if let Some(owner) = owner_fn
+        && candidate_index.changed_consts().import_redirect_active()
+    {
+        related_tests.retain(|(test, reason)| {
+            !reason.establishes_reach(true)
+                || candidate_index
+                    .changed_consts()
+                    .led_to_readers(test, &[owner], index)
+        });
+    }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
     // constant read as "no static test path". Relate the tests that call a

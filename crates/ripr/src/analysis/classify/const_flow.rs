@@ -107,9 +107,11 @@ impl ChangedConsts {
         mut self,
         root: &std::path::Path,
         files: impl FnOnce() -> Option<Vec<ChangedFile>>,
+        deleted_paths: impl FnOnce() -> Vec<std::path::PathBuf>,
     ) -> Self {
-        if !self.by_line.is_empty() {
-            self.before = old_build::OldBuild::new(root, files());
+        if let Some(files) = files() {
+            self.before =
+                old_build::OldBuild::with_deleted_paths(root, Some(files), deleted_paths());
         }
         self
     }
@@ -123,9 +125,12 @@ impl ChangedConsts {
             .filter(|change| const_value_changes(change))
             .filter_map(|change| Some(parse_const_decl(change.new_declaration.trim())?.name))
             .collect();
-        if !constants.is_empty() {
-            self.before.prime(&constants, index);
-        }
+        self.before.prime(&constants, index);
+    }
+
+    /// Whether the diff moved a test's import or module path (#22119).
+    pub(in crate::analysis) fn import_redirect_active(&self) -> bool {
+        self.before.redirect_active()
     }
 
     /// Whether the names `test` calls `readers` by led to them before the

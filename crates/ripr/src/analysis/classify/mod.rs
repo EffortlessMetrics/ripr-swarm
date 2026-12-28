@@ -11,6 +11,8 @@ mod caller_loop_selector;
 mod changed_span;
 mod const_flow;
 mod constant_tail_change;
+#[cfg(test)]
+mod import_redirect_reach_tests;
 pub(in crate::analysis) use constant_tail_change::{
     ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
     constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
