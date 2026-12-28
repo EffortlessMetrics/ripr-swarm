@@ -377,7 +377,7 @@ impl Constants<'_> {
             if new.declarations(name) != old.declarations(name)
                 || !new.aliases(name).eq(old.aliases(name))
                 // An import that is gone may have been how the function's file
-                // reached the constant. One that is only added was not.
+                // reached the constant. One that is only added seldom is.
                 || constant
                     && !old
                         .imports(name)

@@ -698,9 +698,10 @@ the function, token for token:
 Every other constant the function reads must be unchanged as well, through the
 constants and `const fn`s it is made of, its imports and the diff's other files.
 When one of them is declared outside the function's file, the diff must also
-delete no Rust file. A `const fn` that came from a deleted file, a
-constant that an unchanged file re-exports, a re-export that now names another
-`const fn`, and an enum discriminant are not noticed when they change.
+delete no Rust file. These changes are not noticed: a `const fn` that came from
+a deleted file, a constant that an unchanged file re-exports, a re-export in
+another file that now names another `const fn` or module, a new import there
+that shadows a glob, a glob inside braces, and an enum discriminant.
 Otherwise the old condition is unknown: a rewrite such as swapped branches or
 a clamp turned into a guard can give the same result at the value the
 conditions alone would suggest.
