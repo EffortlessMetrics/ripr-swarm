@@ -22,6 +22,8 @@
 //! - `X` is a provider token (`provide: X`), is handed to a call that may make
 //!   it one (`overrideProvider(X, ..)`, `MockProviders(Repo, X)`), or is given
 //!   another name (`const TOKEN = X`);
+//! - a `provide` token is a loop variable, a parameter or a name taken out of a
+//!   pattern;
 //! - an `overrideProvider` token is not a name the file imports, as in a loop;
 //! - the file does not show what it provides: a `configureTestingModule`
 //!   argument or provider list that is not written out, or an entry that is
@@ -36,11 +38,11 @@
 use super::nest_testing_module::member_call;
 use super::*;
 use oxc_ast::ast::{
-    ArrayExpressionElement, AssignmentExpression, CallExpression, ObjectProperty, Program,
-    VariableDeclarator,
+    ArrayExpressionElement, AssignmentExpression, BindingIdentifier, CallExpression, Class,
+    ImportDeclaration, ObjectProperty, Program, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Calls that take a class and do not decide what an injector gives for it.
 const READS_OF_A_CLASS: &[&str] = &[
@@ -80,14 +82,17 @@ pub(crate) struct ModuleSetups {
 impl ModuleSetups {
     pub(super) fn of_program(program: &Program<'_>, imports: &[TypeScriptImport]) -> Self {
         let from = |package: &str| imports.iter().any(|import| import.source == package);
-        let (nest, angular) = (from("@nestjs/testing"), from("@angular/core/testing"));
+        let nest = from("@nestjs/testing");
+        let angular = from("@angular/core/testing");
         if !nest && !angular {
             return Self::default();
         }
         let mut reader = Reader {
             imports,
             listed: Vec::new(),
-            declared: HashSet::new(),
+            tokens: Vec::new(),
+            bound: HashMap::new(),
+            valued: HashSet::new(),
             setups: Self {
                 nest,
                 angular,
@@ -98,7 +103,9 @@ impl ModuleSetups {
         reader.setups.hidden |= reader
             .listed
             .iter()
-            .any(|name| reader.declared.contains(name) || !names_a_class(name));
+            .any(|name| reader.is_bound(name) || !names_a_class(name))
+            || reader.tokens.iter().any(|token| !reader.is_known(token));
+        reader.setups.angular &= !reader.is_bound("TestBed");
         reader.setups
     }
 
@@ -126,12 +133,31 @@ struct Reader<'i> {
     imports: &'i [TypeScriptImport],
     /// Bare names in provider lists.
     listed: Vec<String>,
-    /// Names the file declares with `const`, `let` or `var`.
-    declared: HashSet<String>,
+    /// Bare names that stand as a `provide` token.
+    tokens: Vec<String>,
+    /// How often the file binds each name other than by an import or a class:
+    /// a variable at any depth of a pattern, a parameter, a function.
+    bound: HashMap<String, i32>,
+    /// Names a declaration gives one value the reader sees.
+    valued: HashSet<String>,
     setups: ModuleSetups,
 }
 
 impl Reader<'_> {
+    fn is_bound(&self, name: &str) -> bool {
+        self.bound.get(name).is_some_and(|count| *count > 0)
+    }
+
+    /// `true` when the file shows what a token's name stands for. A loop
+    /// variable, a parameter or a name taken out of a pattern may be any class.
+    fn is_known(&self, token: &str) -> bool {
+        match self.bound.get(token) {
+            None | Some(0) => true,
+            Some(1) => self.valued.contains(token),
+            Some(_) => false,
+        }
+    }
+
     /// Notes the class that `value` gives a second name. A list of classes is
     /// no name of one.
     fn rename(&mut self, value: &Expression<'_>) {
@@ -172,13 +198,38 @@ impl Reader<'_> {
 }
 
 impl<'a> Visit<'a> for Reader<'_> {
+    // Its local names are in `imports`.
+    fn visit_import_declaration(&mut self, _: &ImportDeclaration<'a>) {}
+
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        *self.bound.entry(name.name.to_string()).or_default() += 1;
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(name) = &class.id {
+            *self.bound.entry(name.name.to_string()).or_default() -= 1;
+        }
+        walk::walk_class(self, class);
+    }
+
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         match property.key.static_name().as_deref() {
             // A computed key may be `provide`.
             None => direct_names(&property.value, &mut self.setups.replaced),
             Some("provide") => {
                 self.setups.hidden |= property.shorthand;
-                direct_names(&property.value, &mut self.setups.replaced);
+                let mut tokens = HashSet::new();
+                direct_names(&property.value, &mut tokens);
+                self.tokens.extend(tokens.iter().cloned());
+                self.setups.replaced.extend(tokens);
+                // `import * as module`, `provide: module.Users`
+                if let Expression::StaticMemberExpression(member) =
+                    property.value.get_inner_expression()
+                {
+                    self.setups
+                        .replaced
+                        .insert(member.property.name.to_string());
+                }
             }
             Some("providers" | "viewProviders") => {
                 let shown = match property.value.get_inner_expression() {
@@ -221,11 +272,16 @@ impl<'a> Visit<'a> for Reader<'_> {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if let BindingPattern::BindingIdentifier(name) = &declarator.id {
-            self.declared.insert(name.name.to_string());
-        }
         if let Some(init) = &declarator.init {
             self.rename(init);
+            if let BindingPattern::BindingIdentifier(name) = &declarator.id
+                && !matches!(
+                    init.get_inner_expression(),
+                    Expression::ComputedMemberExpression(_)
+                )
+            {
+                self.valued.insert(name.name.to_string());
+            }
         }
         walk::walk_variable_declarator(self, declarator);
     }

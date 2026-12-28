@@ -5426,11 +5426,13 @@ the masker.
     show what it provides: a `configureTestingModule` argument or provider
     list that is not written out; an entry that is neither a class, an object
     with its `provide` key, nor a call of a function imported from an Angular,
-    NgRx, ngneat, ngx-translate or ng-mocks package; or an `overrideProvider`
-    token that is not an imported name. A bare name counts as a class unless
+    NgRx, ngneat, ngx-translate or ng-mocks package; an `overrideProvider`
+    token that is not an imported name; or a `provide` token that is a loop
+    variable, a parameter or a name taken out of a pattern. A bare name counts as a class unless
     it has no small letter, starts or ends with `Mock`, `Stub`, `Fake` or
     `Spy`, ends with `Mocks`, `Stubs`, `Spies`, `Provider`, `Providers` or
-    `Testing`, or names a variable of the file. A file that calls ng-mocks'
+    `Testing`, or names a variable, a
+    parameter or a function of the file. A file that calls ng-mocks'
     `MockBuilder` relates nothing through `TestBed`. Not seen: a class that
     reaches a helper inside an object (`mockAll({ services: [X] })`); a
     replacement made by an imported module, by a function of another file that

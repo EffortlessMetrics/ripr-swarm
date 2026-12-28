@@ -333,6 +333,15 @@ fn an_angular_test_bed_that_gives_the_class_relates_its_tests() -> Result<(), St
                 ),
             ),
             (
+                "own-token-and-class",
+                format!(
+                    "  const LIMIT = new InjectionToken<number>('limit');\n  class Local {{}}\n{}",
+                    hook(
+                        "TestBed.configureTestingModule({ providers: [Users, Local, { provide: LIMIT, useValue: 1 }, { provide: Local, useValue: {} }] }); users = TestBed.inject(Users);",
+                    )
+                ),
+            ),
+            (
                 "mock-other",
                 hook(
                     "TestBed.configureTestingModule({ providers: [Users, MockProviders(Repo)] }); users = TestBed.inject(Users);",
@@ -399,6 +408,47 @@ fn an_angular_test_bed_that_may_give_another_object_stays_unrelated() -> Result<
     expect_unrelated(
         ANGULAR,
         &[
+            (
+                "token-pattern",
+                hook(&format!(
+                    "const [T] = [Users]; TestBed.configureTestingModule({{ providers: [{{ provide: T, useValue: {{}} }}] }}); {inject}"
+                )),
+            ),
+            (
+                "token-loop",
+                hook(&format!(
+                    "for (const T of [Users]) TestBed.configureTestingModule({{ providers: [{{ provide: T, useValue: {{}} }}] }}); {inject}"
+                )),
+            ),
+            (
+                "token-parameter",
+                hook(&format!(
+                    "pairs.forEach(([t, v]: any) => TestBed.configureTestingModule({{ providers: [{{ provide: t, useValue: v }}] }})); {inject}"
+                )),
+            ),
+            (
+                "token-member",
+                providers("[{ provide: module.Users, useValue: {} }]"),
+            ),
+            (
+                "entry-pattern",
+                format!(
+                    "  const {{ UsersDouble }} = doubles();\n{}",
+                    providers("[Users, UsersDouble]")
+                ),
+            ),
+            (
+                "entry-parameter",
+                hook(&format!(
+                    "const setup = (Extra: any) => TestBed.configureTestingModule({{ providers: [Users, Extra] }}); setup(double); {inject}"
+                )),
+            ),
+            (
+                "own-test-bed",
+                hook(&format!(
+                    "const TestBed = {{ inject: () => fake }} as any; {inject}"
+                )),
+            ),
             (
                 "override-loop",
                 hook(&format!(
