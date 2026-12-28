@@ -344,6 +344,17 @@ fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), Stri
         )
     };
     assert_eq!(class(&filled("None")?), "exposed");
+    let documented = edited(
+        &[
+            "\"\"\"Pick. `xs` may be None.\"\"\"",
+            is_none[0],
+            is_none[1],
+        ],
+        "if len(xs) > 0:",
+        "if len(xs) >= 0:",
+        &(asserts(&[("None", "big")]) + UNREAD),
+    )?;
+    assert_eq!(class(&documented), "exposed", "{}", missing(&documented));
     assert_eq!(class(&filled("[1]")?), "weakly_exposed");
     // `None` raises in a statement above that reads it, and gets no further.
     let none_raises =

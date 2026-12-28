@@ -368,7 +368,7 @@ impl LengthGuard {
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
-        let above_the_fill = function.body.first().zip(fill.as_ref());
+        let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
             let named = above
@@ -970,6 +970,18 @@ fn filled_length(value: &Expr) -> Option<usize> {
     }
 }
 
+fn below_docstring(body: &[Stmt]) -> &[Stmt] {
+    match body {
+        [Stmt::Expr(first), rest @ ..]
+            if matches!(first.value.as_ref(), Expr::Constant(constant)
+                if matches!(constant.value, Constant::Str(_))) =>
+        {
+            rest
+        }
+        _ => body,
+    }
+}
+
 /// Whether every mention of `names` in the owner body up to `end` is one that
 /// leaves the sequence's length alone: `len(name)`, a read `name[...]`, the
 /// iterable of a `for` or a comprehension, a truth test, a `list`, `tuple` or
@@ -1018,13 +1030,7 @@ fn only_measured_before(
             _ => 0,
         };
     });
-    let mut body = function.body.as_slice();
-    if let [Stmt::Expr(first), rest @ ..] = body
-        && matches!(first.value.as_ref(), Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)))
-    {
-        body = rest;
-    }
-    let Some(text) = body
+    let Some(text) = below_docstring(&function.body)
         .first()
         .and_then(|first| source.get(usize::from(first.range().start())..end))
     else {
@@ -1132,7 +1138,8 @@ pub(super) fn evidence(
                     Some(length) if raises || empty.contains(&row.line) => {
                         guard.settled.push(length)
                     }
-                    // `len(None)` raises, so `None` never stays out.
+                    // `len(None)` raises, so `None` of no known length does
+                    // not count as one that stays out.
                     None if raises && !passes_none(row, &guard.parameter) => {
                         guard.settled_unread = true;
                     }
