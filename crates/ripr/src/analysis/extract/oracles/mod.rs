@@ -42,6 +42,9 @@ pub(crate) use scan::{
 mod tests;
 
 #[cfg(test)]
+mod assert_concrete_equality_tests;
+
+#[cfg(test)]
 mod relational_tests;
 
 #[cfg(test)]

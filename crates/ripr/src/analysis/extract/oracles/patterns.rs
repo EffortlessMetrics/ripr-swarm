@@ -1,7 +1,7 @@
 use super::arguments::{
     AssertionComparison, assertion_comparison, assertion_oracle_text,
     boolean_assertion_macro_condition, comparable_expression, custom_assertion_arguments,
-    equality_assertion_arguments, is_complete_macro_invocation,
+    equality_assertion_arguments, is_complete_macro_invocation, operand_is_literal_only,
 };
 use super::pattern_admission::{is_unpinned_pattern, some_matches_pins_a_value};
 use crate::analysis::classify::{error_constructor_call_paths, rust_string_literals};
@@ -1493,6 +1493,7 @@ pub(super) fn is_exact_value_assertion(line: &str) -> bool {
     // `assert_ne!` is owned by RIPR-SPEC-0231 rule 1 and never exact.
     line.contains("assert_eq!")
         || line.contains("assert_matches!")
+        || boolean_assertion_with_concrete_equality(line)
         || (line.contains("matches!")
             && (some_matches_pins_a_value(line)
                 // A pinning `==` conjunct keeps the chain exact (RIPR-SPEC-0231
@@ -1502,6 +1503,96 @@ pub(super) fn is_exact_value_assertion(line: &str) -> bool {
                 // `.any` is the same conjunct once the wrapper is read
                 // through (#7726).
                 || pinning_equality_condition(line)))
+}
+
+/// RIPR-SPEC-0231 rule 1 (#20467): a boolean assertion whose condition is one
+/// lone top-level `==` pins an exact value only when at least one compared
+/// side is syntactically concrete (literal, `None`, or a named enum variant
+/// path). `assert!(f(5) == other_fn(5))` and `assert!(f(5) == expected)` stay
+/// relational: both sides may move with the change.
+fn boolean_assertion_with_concrete_equality(line: &str) -> bool {
+    let Some((_, condition)) = boolean_assertion_macro_condition(line) else {
+        return false;
+    };
+    if split_top_level_conjuncts(&condition).len() != 1 {
+        return false;
+    }
+    if !has_top_level_exact_equality(&condition) {
+        return false;
+    }
+    let Some([left, right]) = pinning_equality_operand_pair(&condition) else {
+        return false;
+    };
+    equality_operand_is_concrete(&left) || equality_operand_is_concrete(&right)
+}
+
+/// The two sides of one top-level `==` in a boolean assertion condition,
+/// using the same refusal rules as [`crate::analysis::classify::owner_pin`]'s
+/// equality pin reader.
+fn pinning_equality_operand_pair(condition: &str) -> Option<[String; 2]> {
+    let condition = condition.trim();
+    if condition.starts_with('!') {
+        return None;
+    }
+    let masked = mask_comments_and_strings(condition);
+    let bytes = masked.as_bytes();
+    let mut depth = 0usize;
+    let mut split = None;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let next = bytes.get(at + 1).copied();
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            _ if depth > 0 => {}
+            b'<' | b'>' | b'|' => return None,
+            b'&' if next == Some(b'&') => return None,
+            b'!' if next == Some(b'=') => return None,
+            b'=' if next == Some(b'=') => {
+                if split.replace(at).is_some() {
+                    return None;
+                }
+                at += 2;
+                continue;
+            }
+            b'=' => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let split = split?;
+    let left = condition.get(..split)?.trim();
+    let right = condition.get(split + 2..)?.trim();
+    (!left.is_empty() && !right.is_empty()).then(|| [left.to_string(), right.to_string()])
+}
+
+/// Whether one side of an `assert!(lhs == rhs)` comparison is concrete enough
+/// to pin a value under RIPR-SPEC-0231 rule 1.
+pub(super) fn equality_operand_is_concrete(operand: &str) -> bool {
+    let mut operand = operand.trim();
+    while let Some(inner) = super::arguments::parenthesized_contents(operand) {
+        operand = inner.trim();
+    }
+    if operand_is_literal_only(operand) || operand == "None" {
+        return true;
+    }
+    if contains_named_enum_variant(operand) {
+        return true;
+    }
+    if let Some((name, inner)) = operand.split_once('(') {
+        let name = name.trim();
+        if matches!(name, "Some" | "Ok" | "Err")
+            && inner
+                .strip_suffix(')')
+                .is_some_and(|inner| equality_operand_is_concrete(inner.trim()))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `line` (a full assertion, or an already-stripped `ensure!`

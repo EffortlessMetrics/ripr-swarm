@@ -173,7 +173,7 @@ pub(crate) fn assertion_compared_operands(line: &str) -> Option<Vec<String>> {
 /// Every word of the masked operand is a numeric literal (its suffix
 /// included: `1u32`, `0x1F`) or `true`/`false`. Masking blanks string,
 /// character and comment text, so their contents never count as words.
-fn operand_is_literal_only(operand: &str) -> bool {
+pub(super) fn operand_is_literal_only(operand: &str) -> bool {
     // Masking blanks a whole string literal, quotes included, so emptiness
     // is read from the operand itself.
     if operand.trim().is_empty() {
