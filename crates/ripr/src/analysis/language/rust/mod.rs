@@ -3411,6 +3411,7 @@ impl RustAdapter {
             // #18826: this entry cannot tell whether `changed_files` is the
             // whole diff, so it does not claim so (no rendering credit).
             false,
+            &|| None,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3431,6 +3432,9 @@ impl RustAdapter {
         changed_files: &[ChangedFile],
         single_file_patch: bool,
         diff_is_whole: bool,
+        // Every file of the diff, those the run sets aside included, or `None`
+        // when some Rust code in it is unread. Read for a changed constant only.
+        every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4322,9 +4326,10 @@ impl RustAdapter {
                     diff_is_whole
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
-                .with_changed_consts(classify::ChangedConsts::from_changed_files(
-                    &analyzable_changed_files,
-                ))
+                .with_changed_consts(
+                    classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
+                        .with_old_build(&options.root, every_changed_file),
+                )
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
                 .with_base_may_rebind_trusted_macros(classify::base_side_may_rebind_trusted_macros(
@@ -4449,6 +4454,9 @@ impl RustAdapter {
                                 // it skips the scan.
                                 if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
                                     classify::prime_call_identity_shapes(&index);
+                                    related_test_candidate_index
+                                        .changed_consts()
+                                        .prime_old_build(&index);
                                 }
                             });
                         });
@@ -4470,6 +4478,13 @@ impl RustAdapter {
                 Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
+                    // The other scans above run when a probe first asks. This
+                    // one does not, and answers no until it has run.
+                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                        related_test_candidate_index
+                            .changed_consts()
+                            .prime_old_build(&index);
+                    }
                     seeded_probes.iter().map(classify_one).collect()
                 }
             }

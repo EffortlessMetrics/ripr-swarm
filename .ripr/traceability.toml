@@ -9257,6 +9257,9 @@ tests = [
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_normalizes_backslashes",
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::projected_receipt_command_is_canonical_receipt_write",
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::must_not_change_includes_preview_clause_via_shared_function",
+  # G-C swapped error class exception (#22006)
+  "crates/ripr/tests/typescript_throw_class_repair.rs",
+  "crates/ripr/src/analysis/language/typescript/throw_reach_tests.rs::a_literal_argument_decides_the_guard",
   # G-G derived boundary input (#4215 follow-up)
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::missed_literal_boundary_with_input_fact_derives_the_boundary_call",
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::resolved_constant_boundary_with_input_fact_is_delegatable",
