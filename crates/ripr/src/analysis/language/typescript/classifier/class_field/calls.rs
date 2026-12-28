@@ -35,8 +35,11 @@ fn plain_package(root: &Path, owner: &Path, test: &Path) -> Option<()> {
             }
         }
     }
-    // Vitest can load a config above a package selected with --root.
-    // Check the same bounded repository ancestors as the module resolver.
+    // Vitest can load a config above --root. A clean submodule can still
+    // have a locally deleted runner config in its superproject.
+    if crate::analysis::committed_source::superproject_unverified(root) {
+        return None;
+    }
     let parents = committed_snapshot::directories_above_root(
         root,
         crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,

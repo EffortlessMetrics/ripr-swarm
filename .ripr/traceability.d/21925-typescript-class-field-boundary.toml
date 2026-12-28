@@ -1,6 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0027"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/class_field/calls/tests.rs::a_deleted_superproject_config_still_applies_to_committed_runs",
   "crates/ripr/src/analysis/language/typescript/classifier/class_field/calls/tests.rs::a_parent_vitest_config_can_override_a_plain_package",
   "crates/ripr/src/analysis/language/typescript/classifier/class_field/calls/tests.rs::a_locally_deleted_runner_config_can_still_override_the_method",
   "crates/ripr/tests/typescript_class_field_initializer.rs::a_nested_package_can_replace_the_method_before_the_test_runs",
