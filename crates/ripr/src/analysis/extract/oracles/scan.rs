@@ -2703,49 +2703,21 @@ fn collect_match_arm_bindings(masked: &str, out: &mut std::collections::BTreeSet
     let mut arm_start = 0usize;
     let mut index = 0usize;
     while index < bytes.len() {
-        if bytes[index] == b'=' && bytes.get(index + 1) == Some(&b'>') {
-            let pattern = masked[arm_start..index].trim();
-            let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-            out.extend(pattern_binding_names(pattern));
-            index = arm_binding_pattern_end(masked, index + 2);
-            arm_start = index;
-            continue;
-        }
-        index += 1;
-    }
-}
-
-/// Offset past one arm expression that begins just after its `=>`.
-fn arm_binding_pattern_end(masked: &str, from: usize) -> usize {
-    let bytes = masked.as_bytes();
-    let mut index = from;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    let block = bytes.get(index) == Some(&b'{');
-    let mut depth = 0usize;
-    while index < bytes.len() {
         match bytes[index] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => {
-                depth = depth.saturating_sub(1);
-                if block && depth == 0 {
-                    index += 1;
-                    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                        index += 1;
-                    }
-                    if bytes.get(index) == Some(&b',') {
-                        index += 1;
-                    }
-                    return index;
-                }
+            b';' | b'{' | b'}' | b',' => {
+                arm_start = index + 1;
+                index += 1;
             }
-            b',' if depth == 0 => return index + 1,
-            _ => {}
+            b'=' if bytes.get(index + 1) == Some(&b'>') => {
+                let pattern = masked[arm_start..index].trim();
+                let pattern = pattern.split(" if ").next().unwrap_or(pattern);
+                out.extend(pattern_binding_names(pattern));
+                index += 2;
+                arm_start = index;
+            }
+            _ => index += 1,
         }
-        index += 1;
     }
-    masked.len()
 }
 
 fn collect_for_patterns(masked: &str, out: &mut std::collections::BTreeSet<String>) {

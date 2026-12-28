@@ -148,7 +148,6 @@ fn memoized_layout_matches_direct_read() -> Result<(), String> {
 }
 
 #[test]
-#[test]
 fn comma_less_block_arm_refuses_layout_and_avoids_false_credit() -> Result<(), String> {
     let swallowed = "fn f(n: u8, flag: bool) -> u8 {\n    match n {\n        0 => match flag { true => 1, false => 2 }\n        x if x > 5 => 9,\n        7 => 70,\n        _ => 0,\n    }\n}\n";
     let owner_fn = owner(swallowed, "f");
