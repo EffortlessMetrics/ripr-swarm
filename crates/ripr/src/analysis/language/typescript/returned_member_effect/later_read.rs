@@ -36,26 +36,10 @@ where
     let on_disk = owner.source.lines().nth(change.line - 1)?.trim();
     if on_disk == change.text.trim() {
         let read = |source, start, line| read_file(owner.file, source, start, line, &target, false);
-        let mut after = read(owner.source, owner.start_line, change.line)?;
+        let after = read(owner.source, owner.start_line, change.line)?;
         if let Some(old) = change.old {
             let (source, line) = old_file(old, None)?;
-            let mut before = read(source, 1, line)?;
-            // A member can read the ref on one version alone (`open.value = true`
-            // made `= !open.value`): a test that uses it later may see the write.
-            if let (
-                EffectScope::LaterRead { scope: old, .. },
-                EffectScope::LaterRead { scope: new, .. },
-            ) = (&mut before, &mut after)
-            {
-                old.shown.append(&mut new.shown.clone());
-                new.shown.append(&mut old.shown.clone());
-                old.shown_on_assign.append(&mut new.shown_on_assign.clone());
-                new.shown_on_assign.append(&mut old.shown_on_assign.clone());
-            }
-            // The write went to another ref, or ran from other members.
-            if before != after {
-                return None;
-            }
+            return on_both_sides(read(source, 1, line)?, after);
         }
         return Some(after);
     }
@@ -73,6 +57,25 @@ where
         &target,
         true,
     )?;
+    on_both_sides(before, after)
+}
+
+/// The effect of a write that both versions of the file hold, or `None` when
+/// it went to another ref or ran from other members. A member can read the ref
+/// in one version alone (`open.value = true` made `= !open.value`): a test that
+/// uses it later may see the write.
+fn on_both_sides(mut before: EffectScope, mut after: EffectScope) -> Option<EffectScope> {
+    if let (EffectScope::LaterRead { scope: old, .. }, EffectScope::LaterRead { scope: new, .. }) =
+        (&mut before, &mut after)
+    {
+        for (old, new) in [
+            (&mut old.shown, &mut new.shown),
+            (&mut old.shown_on_assign, &mut new.shown_on_assign),
+        ] {
+            old.extend(new.iter().cloned());
+            new.extend(old.iter().cloned());
+        }
+    }
     (before == after).then_some(after)
 }
 
@@ -722,13 +725,13 @@ fn later_read<'p>(
         _ => unit.span,
     };
     let showing = grow(refs(), &units, |unit, showing| {
-        reads_in(&uses, &units, reader(unit), showing, SETTER_DEPTH)
+        reads_in(&uses, &units, reader(unit), showing, &mut Vec::new())
     });
     let shows_on_assign: BTreeSet<String> = units
         .iter()
         .filter(|unit| {
             setter_span(unit)
-                .is_some_and(|span| reads_in(&uses, &units, span, &showing, SETTER_DEPTH))
+                .is_some_and(|span| reads_in(&uses, &units, span, &showing, &mut Vec::new()))
         })
         .map(|unit| unit.name.clone())
         .collect();
@@ -772,9 +775,6 @@ fn later_read<'p>(
     })
 }
 
-/// How many setters that write each other's `computed` are followed.
-const SETTER_DEPTH: usize = 8;
-
 fn setter_span(unit: &Unit<'_>) -> Option<Span> {
     match &unit.value {
         UnitValue::Derived { setter, .. } => setter.as_ref().map(|setter| setter.span),
@@ -783,23 +783,26 @@ fn setter_span(unit: &Unit<'_>) -> Option<Span> {
 }
 
 /// Whether the code in `span` reads a name in `showing`, itself or in a setter
-/// it runs. Overwriting the ref reads nothing.
+/// it runs. Overwriting the ref reads nothing. `followed` holds the setters
+/// already looked into.
 fn reads_in(
     uses: &OwnerUses,
     units: &[Unit<'_>],
     span: Span,
     showing: &BTreeSet<String>,
-    depth: usize,
+    followed: &mut Vec<Span>,
 ) -> bool {
     uses.within(span).any(|found| {
         let unit = units.iter().find(|unit| unit.name == found.name);
         let is_ref = unit.is_some_and(|unit| matches!(unit.value, UnitValue::Ref));
         showing.contains(&found.name) && !(found.overwrites && is_ref)
-            || depth > 0
-                && found.kind == UseKind::Assign
-                && unit
-                    .and_then(setter_span)
-                    .is_some_and(|span| reads_in(uses, units, span, showing, depth - 1))
+            || found.kind == UseKind::Assign
+                && unit.and_then(setter_span).is_some_and(|span| {
+                    !followed.contains(&span) && {
+                        followed.push(span);
+                        reads_in(uses, units, span, showing, followed)
+                    }
+                })
     })
 }
 
