@@ -386,6 +386,23 @@ fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
             "tests/test_core.py",
             "TestFlat.setUp",
         ),
+        (
+            "a skipped test beside the ones of its base class",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "support.py",
+                    "from core import flatten\n\n\nclass Base:\n    def setUp(self):\n        self.flat = flatten(\"dot\")\n\n    def test_base(self):\n        self.assertEqual(self.flat, \"a.b\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import unittest\n\nfrom support import Base\n\n\nclass TestFlat(Base, unittest.TestCase):\n    @unittest.skip(\"later\")\n    def test_extra(self):\n        self.assertEqual(self.flat, \"\")\n\n\ndef test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "TestFlat.setUp",
+        ),
     ];
     for (name, files, test, caller) in cases {
         let (class, missing, related) = finding(files)?;
@@ -652,6 +669,40 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
                 (
                     "tests/test_core.py",
                     "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def setUp(self):\n        self.flat = \"a.b\"\n\n    def test_flatten(self):\n        self.assertEqual(self.flat, \"a.b\")\n",
+                ),
+            ],
+        ),
+        (
+            "the caller calls a function of that name in a module of a module",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tool.py",
+                    "from core import flatten\n\n\nclass Tool:\n    def join(self):\n        return flatten(\"dot\")\n",
+                ),
+                (
+                    "use.py",
+                    "import os\n\nfrom tool import Tool\n\n\ndef make():\n    isinstance(None, Tool)\n    return os.path.join(\"a\", \"b\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import use\n\n\ndef test_make():\n    assert use.make() == \"a/b\"\n",
+                ),
+            ],
+        ),
+        (
+            "a class two steps down has a method of its own",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "bases.py",
+                    "from core import flatten\n\n\nclass Base:\n    def _join(self):\n        return flatten(\"dot\")\n\n\nclass Sub(Base):\n    def run(self):\n        return self._join()\n\n\nclass Leaf(Sub):\n    def _join(self):\n        return \"a\"\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "from bases import Leaf\n\n\ndef test_run():\n    assert Leaf().run() == \"a\"\n",
                 ),
             ],
         ),

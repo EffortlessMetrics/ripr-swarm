@@ -122,6 +122,10 @@ struct Place {
 /// a test outside a class.
 type Requests<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
+/// Each place with the one it was reached from, and whether one object runs
+/// both.
+type Seen = HashMap<Place, Option<(Place, bool)>>;
+
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(super) struct CallerReachIndex<'a> {
     sources: &'a HashMap<PathBuf, String>,
@@ -236,21 +240,18 @@ impl<'a> CallerReachIndex<'a> {
             member,
             owner: true,
         };
-        // Each place with the one it was reached from.
-        let mut seen: HashMap<Place, Option<Place>> = HashMap::from([(start.clone(), None)]);
+        let mut seen: Seen = HashMap::from([(start.clone(), None)]);
         let mut queue = VecDeque::from([start]);
         let words = path_words(&owner.file);
         while let Some(place) = queue.pop_front() {
             let mut tests = Vec::new();
-            // Methods of this class on the way: a subclass that replaces one
-            // runs its own.
-            let mut own = BTreeSet::new();
-            let mut at = Some(&place);
-            while let Some(step) = at {
-                own.extend(step.member.clone());
-                at = seen.get(step).and_then(Option::as_ref).filter(|from| {
-                    from.name == step.name || (step.member.is_some() && from.member == step.member)
-                });
+            // Methods the same object runs on the way: a subclass that replaces
+            // one runs its own.
+            let mut own: BTreeSet<String> = place.member.iter().cloned().collect();
+            let mut at = seen.get(&place).and_then(Option::as_ref);
+            while let Some((from, true)) = at {
+                own.extend(from.member.clone());
+                at = seen.get(from).and_then(Option::as_ref);
             }
             for next in self.users(&place, &own)? {
                 match next {
@@ -261,12 +262,12 @@ impl<'a> CallerReachIndex<'a> {
                             tests.push((file, named));
                         }
                     }
-                    User::Place(next) => {
+                    User::Place(next, same) => {
                         if !seen.contains_key(&next) {
                             if seen.len() > MAX_PLACES {
                                 return None;
                             }
-                            seen.insert(next.clone(), Some(place.clone()));
+                            seen.insert(next.clone(), Some((place.clone(), same)));
                             queue.push_back(next);
                         }
                     }
@@ -292,12 +293,7 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     /// Whether the test file patches a name between it and the owner.
-    fn replaces(
-        &self,
-        test_file: &Path,
-        place: &Place,
-        seen: &HashMap<Place, Option<Place>>,
-    ) -> bool {
+    fn replaces(&self, test_file: &Path, place: &Place, seen: &Seen) -> bool {
         let Some(source) = self
             .sources
             .get(test_file)
@@ -316,7 +312,10 @@ impl<'a> CallerReachIndex<'a> {
             if patched(written(&place.name)) || place.member.as_deref().is_some_and(patched) {
                 return true;
             }
-            at = seen.get(place).and_then(Option::as_ref);
+            at = seen
+                .get(place)
+                .and_then(Option::as_ref)
+                .map(|(from, _)| from);
         }
         false
     }
@@ -409,12 +408,15 @@ impl<'a> CallerReachIndex<'a> {
                 Some(name) if name == place.name => import.local.clone(),
                 _ => continue,
             };
-            users.push(User::Place(Place {
-                file: file.to_path_buf(),
-                name: local,
-                member: place.member.clone(),
-                owner: place.owner,
-            }));
+            users.push(User::Place(
+                Place {
+                    file: file.to_path_buf(),
+                    name: local,
+                    member: place.member.clone(),
+                    owner: place.owner,
+                },
+                true,
+            ));
         }
         Some(())
     }
@@ -458,20 +460,21 @@ impl<'a> CallerReachIndex<'a> {
             if inherits && name.replaced_by(defined) {
                 continue;
             }
+            if inherits && name.member.is_none() {
+                users.push(place_in(file, &defined.name, None, true));
+            }
             let Some(member) = name.member.filter(|_| own || inherits) else {
                 continue;
             };
-            let mut runs = inherits
-                && is_run_by_name(member)
-                && !self.idle.contains(&(file, defined.name.as_str()));
+            let mut runs = inherits && is_run_by_name(member) && !self.is_idle(file, defined);
             for (key, uses) in &defined.members {
                 if key != member && uses.own.contains(member) {
                     runs |= is_run_by_name(key) && !self.never_runs(file, defined, key);
-                    users.push(place_in(file, &defined.name, Some(key)));
+                    users.push(place_in(file, &defined.name, Some(key), true));
                 }
             }
             if inherits {
-                users.push(place_in(file, &defined.name, Some(member)));
+                users.push(place_in(file, &defined.name, Some(member), true));
             }
             // A test class that has the method from its base.
             if inherits && runs && self.asserting.contains_key(file) {
@@ -492,9 +495,19 @@ impl<'a> CallerReachIndex<'a> {
         self.each_using((module, name.local), file, &reads, &replaced, None, users);
     }
 
+    /// Whether a test never runs, or a class that has only such tests; a base
+    /// class may bring others.
+    fn is_idle(&self, file: &Path, defined: &Defined) -> bool {
+        self.idle.contains(&(file, defined.name.as_str()))
+            && defined
+                .extends
+                .iter()
+                .all(|base| base.rsplit('.').next() == Some("TestCase"))
+    }
+
     /// Whether the test `key` of the class `defined` never runs.
     fn never_runs(&self, file: &Path, defined: &Defined, key: &str) -> bool {
-        self.idle.contains(&(file, defined.name.as_str()))
+        self.is_idle(file, defined)
             || self
                 .idle
                 .contains(&(file, format!("{}.{key}", defined.name).as_str()))
@@ -503,20 +516,29 @@ impl<'a> CallerReachIndex<'a> {
     /// Whether `uses` may read the method `member` off an object: `os.remove`
     /// is not a method where `os` is an imported module.
     fn reads_member(&self, module: &ModuleNames, uses: &Uses, member: &str) -> bool {
-        let is_module = |import: &Imported| match &import.name {
-            None => true,
-            Some(name) => self
-                .modules
-                .contains_key(&format!("{}.{name}", import.module)),
+        let is_object = |base: &str| {
+            !module.imports.iter().any(|import| {
+                base.strip_prefix(import.local.as_str())
+                    .filter(|rest| rest.is_empty() || rest.starts_with('.'))
+                    .is_some_and(|rest| self.is_module(import, rest))
+            })
         };
         uses.attributes.contains(member)
-            || uses.reads.iter().any(|(base, attribute)| {
-                attribute == member
-                    && !module
-                        .imports
-                        .iter()
-                        .any(|import| import.local == *base && is_module(import))
-            })
+            || uses
+                .reads
+                .iter()
+                .any(|(base, attribute)| attribute == member && is_object(base))
+    }
+
+    /// Whether `rest` of what `import` binds is a module, or comes from outside
+    /// the project: `.path` of `import os`.
+    fn is_module(&self, import: &Imported, rest: &str) -> bool {
+        let whole = match &import.name {
+            None => import.module.clone(),
+            Some(name) => format!("{}.{name}", import.module),
+        };
+        self.modules.contains_key(&format!("{whole}{rest}"))
+            || !(self.modules.contains_key(&whole) || self.modules.contains_key(&import.module))
     }
 
     /// Of the definitions that use `local`, those that `reads` accepts.
@@ -535,14 +557,14 @@ impl<'a> CallerReachIndex<'a> {
         let mut used = reads(&module.loose);
         for defined in module.touching(local).filter(|it| !skipped(it)) {
             if reads(&defined.uses) {
-                used |= !self.idle.contains(&(file, defined.name.as_str()))
+                used |= !self.is_idle(file, defined)
                     && (!defined.plain || is_run_by_name(&defined.name));
-                users.push(place_in(file, &defined.name, None));
+                users.push(place_in(file, &defined.name, None, false));
             }
             for (key, uses) in &defined.members {
                 if reads(uses) {
                     used |= !self.never_runs(file, defined, key);
-                    users.push(place_in(file, &defined.name, Some(key)));
+                    users.push(place_in(file, &defined.name, Some(key), false));
                 }
             }
         }
@@ -596,7 +618,7 @@ impl<'a> CallerReachIndex<'a> {
                 module.loose.fixtures.contains(name)
                     || module.definitions.iter().any(|defined| {
                         defined.fixture.is_none()
-                            && !self.idle.contains(&(file.as_path(), defined.name.as_str()))
+                            && !self.is_idle(file, defined)
                             && (defined.uses.fixtures.contains(name)
                                 || defined.members.iter().any(|(key, uses)| {
                                     uses.fixtures.contains(name)
@@ -622,7 +644,7 @@ impl<'a> CallerReachIndex<'a> {
                     && defined.uses.fixtures.contains(name)
                     && (serves(file) || extends(file, defined))
                 {
-                    users.push(place_in(file, &defined.name, None));
+                    users.push(place_in(file, &defined.name, None, false));
                 }
             }
         }
@@ -706,7 +728,9 @@ enum User {
     /// A test file, and what it uses when that is not the place itself: a
     /// module it hands on, or a fixture under its `name=`.
     Test(PathBuf, Option<String>),
-    Place(Place),
+    /// The flag is set where one object runs both: the same class, or one that
+    /// extends it.
+    Place(Place, bool),
 }
 
 /// Python runs a dunder method for whoever uses the class.
@@ -714,13 +738,14 @@ fn is_dunder(name: &str) -> bool {
     name.starts_with("__") && name.ends_with("__")
 }
 
-fn place_in(file: &Path, name: &str, member: Option<&str>) -> User {
-    User::Place(Place {
+fn place_in(file: &Path, name: &str, member: Option<&str>, same: bool) -> User {
+    let place = Place {
         file: file.to_path_buf(),
         name: name.to_string(),
         member: member.filter(|name| !is_dunder(name)).map(str::to_string),
         owner: false,
-    })
+    };
+    User::Place(place, same)
 }
 
 /// `src/cmd/show_config.py` as `src`, `cmd`, `show` and `config`.
