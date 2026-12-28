@@ -1,8 +1,9 @@
 //! Whether a `for` loop's iterable is shown to enter its body for one call row
 //! (#21452).
 
+use super::super::PythonOwner;
 use super::super::boundary::{CallRow, empty_collection_length, resolve_operand};
-use super::super::module_constants::PythonModuleConstant;
+use super::super::module_constants::{PythonModuleConstant, mentions_identifier};
 use rustpython_parser::Parse;
 use rustpython_parser::ast::{self, Expr, Ranged};
 
@@ -12,13 +13,106 @@ pub(super) fn loop_iterable_enters(
     iterable: &str,
     row: &CallRow,
     constants: &[PythonModuleConstant],
+    owner: &PythonOwner,
+    owner_source: &str,
+    loop_line: usize,
 ) -> Option<bool> {
+    if iterable_depends_on_unreliable_names(owner, owner_source, loop_line, iterable) {
+        return None;
+    }
     let compact: String = iterable.split_whitespace().collect();
     if let Some(length) = empty_collection_length(&compact) {
         return Some(length > 0);
     }
     let expr = Expr::parse(&compact, "<loop-iter>").ok()?;
-    expr_enters(&expr, &compact, row, constants)
+    expr_enters(
+        &expr,
+        &compact,
+        row,
+        constants,
+        owner,
+        owner_source,
+        loop_line,
+    )
+}
+
+fn iterable_depends_on_unreliable_names(
+    owner: &PythonOwner,
+    owner_source: &str,
+    loop_line: usize,
+    iterable: &str,
+) -> bool {
+    let compact: String = iterable.split_whitespace().collect();
+    let Ok(expr) = Expr::parse(&compact, "<loop-iter-names>") else {
+        return true;
+    };
+    let mut names = Vec::new();
+    expr_parameter_names(&expr, &mut names);
+    let parameters: std::collections::BTreeSet<&str> = owner
+        .parameters
+        .iter()
+        .map(|parameter| parameter.name.as_str())
+        .collect();
+    names.iter().any(|name| {
+        parameters.contains(name.as_str())
+            && (super::parameter_rebound_before(owner_source, owner.start_line, loop_line, name)
+                || owner_inplace_mutation_before(owner_source, owner.start_line, loop_line, name))
+    })
+}
+
+fn owner_inplace_mutation_before(
+    owner_source: &str,
+    owner_start: usize,
+    loop_line: usize,
+    name: &str,
+) -> bool {
+    let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
+        .unwrap_or(owner_start);
+    let lines: Vec<&str> = owner_source.lines().collect();
+    [
+        "extend", "append", "insert", "clear", "pop", "remove", "sort", "reverse",
+    ]
+    .into_iter()
+    .any(|method| {
+        lines
+            .get(owner_start..loop_line)
+            .unwrap_or(&[])
+            .iter()
+            .any(|line| line.contains(&format!("{name}.{method}")))
+    }) || lines
+        .get(owner_start..loop_line)
+        .unwrap_or(&[])
+        .iter()
+        .any(|line| {
+            mentions_identifier(line, name)
+                && (line.contains(&format!("{name} +=")) || line.contains(&format!("{name} *=")))
+        })
+}
+
+fn expr_parameter_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Attribute(attribute) => expr_parameter_names(&attribute.value, out),
+        Expr::Call(call) => {
+            expr_parameter_names(&call.func, out);
+            for argument in &call.args {
+                expr_parameter_names(argument, out);
+            }
+            for keyword in &call.keywords {
+                expr_parameter_names(&keyword.value, out);
+            }
+        }
+        Expr::BinOp(binary) => {
+            expr_parameter_names(&binary.left, out);
+            expr_parameter_names(&binary.right, out);
+        }
+        Expr::UnaryOp(unary) => expr_parameter_names(&unary.operand, out),
+        Expr::Subscript(subscript) => {
+            expr_parameter_names(&subscript.value, out);
+            expr_parameter_names(&subscript.slice, out);
+        }
+        _ => {}
+    }
 }
 
 fn expr_enters(
@@ -26,6 +120,9 @@ fn expr_enters(
     source: &str,
     row: &CallRow,
     constants: &[PythonModuleConstant],
+    owner: &PythonOwner,
+    owner_source: &str,
+    loop_line: usize,
 ) -> Option<bool> {
     match expr {
         Expr::Name(name) => parameter_non_empty(name.id.as_str(), row, constants),
@@ -37,7 +134,14 @@ fn expr_enters(
             if matches!(callee, "list" | "set" | "tuple" | "dict" | "iter") && call.args.len() == 1
             {
                 let arg = slice(source, &call.args[0])?;
-                return loop_iterable_enters(arg.trim(), row, constants);
+                return loop_iterable_enters(
+                    arg.trim(),
+                    row,
+                    constants,
+                    owner,
+                    owner_source,
+                    loop_line,
+                );
             }
             for suffix in [".values", ".keys", ".items"] {
                 if let Some(base) = callee.strip_suffix(suffix) {

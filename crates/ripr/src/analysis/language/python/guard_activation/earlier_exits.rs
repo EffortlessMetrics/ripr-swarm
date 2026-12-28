@@ -143,13 +143,37 @@ impl EarlierExit {
                 guard_condition_holds(owner, condition, self.line, row, constants, owner_source)
             }
             ExitKind::Loop { iterable, name, .. } => {
+                let enters = |iterable: &str| {
+                    super::loop_iterable::loop_iterable_enters(
+                        iterable,
+                        row,
+                        constants,
+                        owner,
+                        owner_source,
+                        self.line,
+                    )
+                };
                 if let Some(name) = name {
+                    if super::parameter_rebound_before(
+                        owner_source,
+                        owner.start_line,
+                        self.line,
+                        name,
+                    ) {
+                        if let Some(literal) = owner_reassigned_iterable(
+                            owner_source,
+                            owner.start_line,
+                            self.line,
+                            name,
+                        ) {
+                            return enters(&literal);
+                        }
+                        return None;
+                    }
                     if let Some(literal) =
                         owner_reassigned_iterable(owner_source, owner.start_line, self.line, name)
                     {
-                        return super::loop_iterable::loop_iterable_enters(
-                            &literal, row, constants,
-                        );
+                        return enters(&literal);
                     }
                     guard_condition_holds(
                         owner,
@@ -160,7 +184,7 @@ impl EarlierExit {
                         owner_source,
                     )
                 } else {
-                    super::loop_iterable::loop_iterable_enters(iterable, row, constants)
+                    enters(iterable)
                 }
             }
             ExitKind::Match { subject, cases } => {
@@ -178,24 +202,28 @@ impl EarlierExit {
                         continue;
                     }
                     let mut case_applies = matched == Some(true);
+                    let mut guard_unproven = false;
                     if case_applies && let Some(guard_text) = guard {
-                        let Some(guard_text) =
-                            substitute_match_guard(pattern, subject, guard_text, &value)
-                        else {
-                            case_applies = false;
-                            continue;
-                        };
-                        match super::condition_holds(
-                            &guard_text,
-                            self.line,
-                            row,
-                            constants,
-                            owner_source,
-                            owner.start_line,
-                        ) {
-                            Some(false) => continue,
-                            Some(true) => {}
-                            None => case_applies = false,
+                        match substitute_match_guard(pattern, subject, guard_text, &value) {
+                            None => {
+                                guard_unproven = true;
+                                case_applies = false;
+                            }
+                            Some(guard_text) => match super::condition_holds(
+                                &guard_text,
+                                self.line,
+                                row,
+                                constants,
+                                owner_source,
+                                owner.start_line,
+                            ) {
+                                Some(false) => continue,
+                                Some(true) => {}
+                                None => {
+                                    guard_unproven = true;
+                                    case_applies = false;
+                                }
+                            },
                         }
                     }
                     if case_applies {
@@ -207,7 +235,7 @@ impl EarlierExit {
                         taken = true;
                         break;
                     }
-                    if matched.is_none() {
+                    if matched.is_none() || (guard_unproven && matched == Some(true)) {
                         if *leaves {
                             may_leave = true;
                         } else {

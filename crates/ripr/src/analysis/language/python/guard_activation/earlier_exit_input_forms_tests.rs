@@ -145,6 +145,52 @@ fn range_parameter_zero_credits_the_tail_return() -> Result<(), String> {
 }
 
 #[test]
+fn range_parameter_rebound_before_the_loop_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def first(n):\n    n = n + 5\n    for item in range(n):\n        return item\n    return 0\n";
+    let source = owner;
+    let tests = "from src.subject import first\n\ndef test_first():\n    assert first(0) == 7\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            source.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, source),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(source),
+        ),
+        "range(n) after n is rebound",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_guard_with_unevaluable_helper_stays_weakly_exposed() -> Result<(), String> {
+    let above = "def helper(x):\n    return True\n\n";
+    let owner = "def pick(x):\n    match x:\n        case int() if helper(x):\n            return 1\n    return 0\n";
+    let tests =
+        "from src.subject import pick, helper\n\ndef test_pick():\n    assert pick(5) == 7\n";
+    let source = format!("{above}{owner}");
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            source.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, &source),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(&source),
+        ),
+        "match guard calling helper",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn dict_values_empty_credits_the_tail_return() -> Result<(), String> {
     let owner = "def first(d):\n    for item in d.values():\n        return item\n    return 0\n";
     let tests = "from src.subject import first\n\ndef test_first():\n    assert first({}) == 7\n";
