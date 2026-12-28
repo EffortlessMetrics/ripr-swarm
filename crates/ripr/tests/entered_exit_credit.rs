@@ -27,6 +27,13 @@ const fn row<'a>(name: &'a str, source: &'a str, assertion: &'a str, noticed: bo
     }
 }
 
+/// Rows of name, source, assertion and whether it notices the change.
+macro_rules! rows {
+    ($($name:expr, $source:expr, $assertion:expr, $noticed:expr;)*) => {
+        &[$(row($name, $source, $assertion, $noticed)),*]
+    };
+}
+
 const GUARDED: &str = "pub fn own(x: i64, s: &str) -> String {
     if x > 100 {
         return format!(\"{s}[[-|_]]{x}\");
@@ -66,101 +73,39 @@ const NEGATED_OR: &str = "pub fn own(x: i64, flag: bool) -> bool {
 }
 ";
 
-const ROWS: &[Row<'_>] = &[
-    row(
-        "guarded",
-        GUARDED,
-        "assert_eq!(own(101, \"ab\"), \"ab-101\");",
-        true,
-    ),
-    row(
-        "guarded_reversed",
-        GUARDED,
-        "assert_eq!(\"ab-101\".to_string(), own(101, \"ab\"));",
-        true,
-    ),
-    row(
-        "arms",
-        ARMS,
-        "assert_eq!(own(101, \"ab\"), \"ab-101\");",
-        true,
-    ),
-    row("number", NUMBER, "assert_eq!(own(7, \"off\"), 0);", true),
-    row(
-        "positional",
-        "pub fn own(n: u8, on: bool) -> String {
+const ROWS: &[Row<'_>] = rows! {
+    "guarded", GUARDED, "assert_eq!(own(101, \"ab\"), \"ab-101\");", true;
+    "guarded_reversed", GUARDED, "assert_eq!(\"ab-101\".to_string(), own(101, \"ab\"));", true;
+    "arms", ARMS, "assert_eq!(own(101, \"ab\"), \"ab-101\");", true;
+    "number", NUMBER, "assert_eq!(own(7, \"off\"), 0);", true;
+    "positional", "pub fn own(n: u8, on: bool) -> String {
     if on && n >= 3 {
         return format!(\"{}[[:|;]]{}\", n + 1, on);
     }
     String::from(\"off\")
 }
-",
-        "assert_eq!(own(3, true), \"4:true\");",
-        true,
-    ),
+", "assert_eq!(own(3, true), \"4:true\");", true;
     // The call never takes the changed exit.
-    row(
-        "guarded_past",
-        GUARDED,
-        "assert_eq!(own(100, \"ab\"), \"ab\");",
-        false,
-    ),
-    row(
-        "arms_past",
-        ARMS,
-        "assert_eq!(own(100, \"ab\"), \"ab\");",
-        false,
-    ),
-    row(
-        "number_past",
-        NUMBER,
-        "assert_eq!(own(7, \"on\"), 14);",
-        false,
-    ),
+    "guarded_past", GUARDED, "assert_eq!(own(100, \"ab\"), \"ab\");", false;
+    "arms_past", ARMS, "assert_eq!(own(100, \"ab\"), \"ab\");", false;
+    "number_past", NUMBER, "assert_eq!(own(7, \"on\"), 14);", false;
     // The pinned value is neither version's.
-    row(
-        "neither",
-        GUARDED,
-        "assert_eq!(own(101, \"ab\"), \"ab+101\");",
-        false,
-    ),
+    "neither", GUARDED, "assert_eq!(own(101, \"ab\"), \"ab+101\");", false;
     // The argument or the pinned value is not a literal.
-    row(
-        "computed_argument",
-        GUARDED,
-        "let n = std::process::id() as i64;\n    assert_eq!(own(n, \"ab\"), \"ab-101\");",
-        false,
-    ),
+    "computed_argument", GUARDED, "let n = std::process::id() as i64;\n    assert_eq!(own(n, \"ab\"), \"ab-101\");", false;
     // `i8::MIN % -1` panics on both versions; one above it does not.
-    row(
-        "least_remainder",
-        LEAST_REMAINDER,
-        "assert_eq!(own(-128), \"0-\");",
-        false,
-    ),
-    row(
-        "remainder",
-        LEAST_REMAINDER,
-        "assert_eq!(own(-127), \"0-\");",
-        true,
-    ),
+    "least_remainder", LEAST_REMAINDER, "assert_eq!(own(-128), \"0-\");", false;
+    "remainder", LEAST_REMAINDER, "assert_eq!(own(-127), \"0-\");", true;
     // Both versions return one text for this call.
-    row(
-        "same_text",
-        "pub fn own(x: i64, s: &str) -> String {
+    "same_text", "pub fn own(x: i64, s: &str) -> String {
     if x > 100 {
         return format!(\"{}{x}\", [[s|\"ab\"]]);
     }
     s.to_string()
 }
-",
-        "assert_eq!(own(101, \"ab\"), \"ab101\");",
-        false,
-    ),
+", "assert_eq!(own(101, \"ab\"), \"ab101\");", false;
     // An earlier exit leaves first.
-    row(
-        "earlier_exit",
-        "pub fn own(x: i64, s: &str) -> String {
+    "earlier_exit", "pub fn own(x: i64, s: &str) -> String {
     if s == \"ab\" {
         return s.to_owned();
     }
@@ -169,114 +114,46 @@ const ROWS: &[Row<'_>] = &[
     }
     String::new()
 }
-",
-        "assert_eq!(own(101, \"ab\"), \"ab\");",
-        false,
-    ),
+", "assert_eq!(own(101, \"ab\"), \"ab\");", false;
     // A placeholder with a format specification is not read.
-    row(
-        "specification",
-        "pub fn own(x: i64, s: &str) -> String {
+    "specification", "pub fn own(x: i64, s: &str) -> String {
     if x > 100 {
         return format!(\"{s}[[-|_]]{x:0}\");
     }
     s.to_string()
 }
-",
-        "assert_eq!(own(101, \"ab\"), \"ab-101\");",
-        false,
-    ),
+", "assert_eq!(own(101, \"ab\"), \"ab-101\");", false;
     // `i64` is another type in this file.
-    row(
-        "rebound_integer",
-        "type i64 = i8;
+    "rebound_integer", "type i64 = i8;
 pub fn own(x: i64, s: &str) -> String {
     if x > 100 {
         return format!(\"{s}[[-|_]]{x}\");
     }
     s.to_string()
 }
-",
-        "assert_eq!(own(101, \"ab\"), \"ab-101\");",
-        false,
-    ),
-    row(
-        "negated",
-        NEGATED,
-        "assert_eq!(own(100, true), true);",
-        true,
-    ),
-    row(
-        "negated_or",
-        NEGATED_OR,
-        "assert_eq!(own(100, false), true);",
-        true,
-    ),
+", "assert_eq!(own(101, \"ab\"), \"ab-101\");", false;
+    "negated", NEGATED, "assert_eq!(own(100, true), true);", true;
+    "negated_or", NEGATED_OR, "assert_eq!(own(100, false), true);", true;
     // Both versions agree on these calls.
-    row(
-        "negated_past",
-        NEGATED,
-        "assert_eq!(own(101, true), false);",
-        false,
-    ),
-    row(
-        "negated_masked",
-        NEGATED,
-        "assert_eq!(own(100, false), false);",
-        false,
-    ),
-    row(
-        "negated_or_masked",
-        NEGATED_OR,
-        "assert_eq!(own(100, true), true);",
-        false,
-    ),
+    "negated_past", NEGATED, "assert_eq!(own(101, true), false);", false;
+    "negated_masked", NEGATED, "assert_eq!(own(100, false), false);", false;
+    "negated_or_masked", NEGATED_OR, "assert_eq!(own(100, true), true);", false;
     // The same two calls where only the parentheses remain.
-    row(
-        "grouped",
-        GROUPED,
-        "assert_eq!(own(100, true), true);",
-        true,
-    ),
-    row(
-        "grouped_masked",
-        GROUPED,
-        "assert_eq!(own(100, false), false);",
-        false,
-    ),
-    row(
-        "grouped_twice",
-        GROUPED_TWICE,
-        "assert_eq!(own(100, true), true);",
-        true,
-    ),
-    row(
-        "grouped_twice_masked",
-        GROUPED_TWICE,
-        "assert_eq!(own(100, false), false);",
-        false,
-    ),
+    "grouped", GROUPED, "assert_eq!(own(100, true), true);", true;
+    "grouped_masked", GROUPED, "assert_eq!(own(100, false), false);", false;
+    "grouped_twice", GROUPED_TWICE, "assert_eq!(own(100, true), true);", true;
+    "grouped_twice_masked", GROUPED_TWICE, "assert_eq!(own(100, false), false);", false;
     // `(x) > 100` is not read as `x > 100`: the rest of the condition hides
     // the change from the boundary call.
-    row(
-        "parentheses_and",
-        "pub fn own(x: i64) -> i64 {
+    "parentheses_and", "pub fn own(x: i64) -> i64 {
     if (x) [[>|>=]] 100 && x != 100 { 1 } else { 0 }
 }
-",
-        "assert_eq!(own(100), 0);",
-        false,
-    ),
-    row(
-        "parentheses_or",
-        "pub fn own(x: i64, flag: bool) -> i64 {
+", "assert_eq!(own(100), 0);", false;
+    "parentheses_or", "pub fn own(x: i64, flag: bool) -> i64 {
     if (x) [[>|>=]] 100 || flag { 1 } else { 0 }
 }
-",
-        "assert_eq!(own(100, true), 1);",
-        false,
-    ),
-];
+", "assert_eq!(own(100, true), 1);", false;
+};
 
 const GROUPED: &str = "pub fn own(x: i64, flag: bool) -> bool {
     (x [[>|>=]] 100) && flag
