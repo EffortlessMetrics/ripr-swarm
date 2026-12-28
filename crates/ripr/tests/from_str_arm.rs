@@ -421,6 +421,30 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "a type name that meant a type of another package",
+                below: &[
+                    "-pub use units::Unit as Size;",
+                    "+pub use self::Unit as Size;",
+                ],
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a name that one glob hides and another may have given",
+                below: &[
+                    " pub mod names {",
+                    "     pub use crate::first::*;",
+                    "     pub use crate::v1::*;",
+                    "+    pub use crate::Unit;",
+                    " }",
+                ],
+                extra: "pub mod first { use crate::Unit; pub fn first() -> Unit { Unit::Byte } }\npub mod v1 {\n    pub use inner::*;\n    #[cfg(not(windows))]\n    pub mod inner {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n    }\n}\n",
+                imports: "use demo::names::Unit;",
+                body: r#"assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
                 name: "a type name that meant a type in a gated module",
                 below: &["-pub type Size = v1::Unit;", "+pub type Size = Unit;"],
                 extra: "#[cfg(not(windows))]\npub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",

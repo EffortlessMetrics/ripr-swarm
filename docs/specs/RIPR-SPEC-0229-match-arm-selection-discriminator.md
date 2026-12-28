@@ -1282,14 +1282,14 @@ Closed form. Outside it the finding keeps its ordinary reading:
 Recorded limits, which keep the reading they had: `is_ok()` and `matches!`, a
 parse through a test helper or a table loop, `.ok()`, a type whose module file the diff
 renames, a `Result` bound to a name and
-unwrapped in the assertion, a test in another package, an arm whose fall-through before the
+unwrapped in the assertion, a test in another package, a run that did not read every
+package of the workspace, an arm whose fall-through before the
 change parses a number, the body of an `else`, an `else if` that the diff adds, `if let`,
 a changed scrutinee, a `from_str` that the diff adds, and an error value other
 than a literal (`Err(ParseError::Empty)`), and a parsed type that only the other side
 names (`assert_eq!(Unit::Byte, "byte".parse().unwrap())`). Not seen: a constant or
 function in another file that the diff turns into a variant, a constant named by a
-pattern that the diff removes from another file, a type name that another library path in `Cargo.toml` gave to another type before, or that a new
-import of an inline test module reads from one, a trait of a file that the diff
-deletes, a trait of a
-dependency that answers for text, a lowercase constant that a glob import takes from a
+pattern that the diff removes from another file, a type name that another library
+path in `Cargo.toml` gave to another type before, a trait of a file that the diff
+deletes, a trait of a dependency that answers for text, a lowercase constant that a glob import takes from a
 dependency, and an `==` that the diff changes in another file.

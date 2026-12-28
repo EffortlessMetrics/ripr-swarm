@@ -77,6 +77,11 @@ impl Module {
         (self.root.clone(), self.segments.clone())
     }
 
+    /// How many modules are around it.
+    pub(in crate::analysis::classify) fn depth(&self) -> usize {
+        self.segments.len()
+    }
+
     fn holds(&self, other: &Module) -> bool {
         self.root == other.root && other.segments.starts_with(&self.segments)
     }
@@ -235,7 +240,8 @@ pub(in crate::analysis::classify) type ModuleKey = (PathBuf, Vec<String>);
 pub(in crate::analysis::classify) struct Names<'a> {
     index: &'a RustIndex,
     old_sources: Option<&'a OldSources>,
-    /// Whether a name was certainly not there, or not to be named from there.
+    /// Whether the path that failed last ended at a name that is certainly not
+    /// there, or not to be named from there. A path that is found clears it.
     absent: Cell<bool>,
     /// The root of the tests' crate, the only one built with `cfg(test)`.
     test_root: PathBuf,
@@ -422,6 +428,20 @@ impl Names<'_> {
         }
     }
 
+    /// The path that the one import of the first name of `path` in `module`
+    /// spells, with the rest of `path`.
+    pub(in crate::analysis::classify) fn imported(
+        &self,
+        module: &Module,
+        path: &[String],
+    ) -> Option<Vec<String>> {
+        let (first, rest) = path.split_first()?;
+        match self.bindings(module).named.get(first)?.as_slice() {
+            [Binding { import, .. }] => Some([import.as_ref()?, rest].concat()),
+            _ => None,
+        }
+    }
+
     /// The module that was where `module` is; for a module that is new, the
     /// innermost one around it.
     pub(in crate::analysis::classify) fn module_like(&self, module: &Module) -> Option<Rc<Module>> {
@@ -435,9 +455,9 @@ impl Names<'_> {
         Some(found)
     }
 
-    /// Whether a path read since [`Self::restart`] ended at a name that is not
-    /// there. Code that names it does not compile. `false` when a path stopped at
-    /// something this reader does not follow.
+    /// Whether the last path was not found because a name on it is not there, or
+    /// is private. Code that names it does not compile. `false` when the path
+    /// stopped at something this reader does not follow.
     pub(in crate::analysis::classify) fn found_nothing(&self) -> bool {
         self.absent.get()
     }
@@ -513,6 +533,11 @@ impl Names<'_> {
         self.is_built(item, &module.root)
     }
 
+    /// Whether the tests are in a crate of their own, not in the library.
+    pub(in crate::analysis::classify) fn is_test_target(&self) -> bool {
+        self.is_test_target
+    }
+
     fn attributes_admit(&self, node: &SyntaxNode, root: &Path) -> bool {
         attributes(node).all(|attr| {
             let text = spelled(&attr);
@@ -542,6 +567,7 @@ impl Names<'_> {
         spelled: Spelled,
         steps: usize,
     ) -> Option<Target> {
+        self.absent.set(false);
         let steps = steps.checked_sub(1)?;
         let through_globs = spelled != Spelled::Glob;
         let (first, mut rest) = segments.split_first()?;
@@ -589,17 +615,20 @@ impl Names<'_> {
                     }
                     Lookup::Unknown | Lookup::Absent => {
                         // `use name::*;` is the only crate named alone.
-                        let named = (!rest.is_empty() || spelled == Spelled::Glob)
-                            .then(|| self.crate_named(module, name))
-                            .flatten();
-                        if named.is_none() && absent {
-                            self.absent.set(true);
+                        if rest.is_empty() && spelled != Spelled::Glob {
+                            if absent {
+                                self.absent.set(true);
+                            }
+                            return None;
                         }
-                        named?
+                        // It may be a crate outside the workspace.
+                        self.absent.set(false);
+                        self.crate_named(module, name)?
                     }
                 }
             }
         };
+        self.absent.set(false);
         while let Some((name, after)) = rest.split_first() {
             let own = if after.is_empty() {
                 namespace
@@ -610,7 +639,10 @@ impl Names<'_> {
                 Target::Module(inner) => {
                     let viewers = &[module.as_ref()];
                     match self.seen(&inner, name, own, viewers, through_globs, steps) {
-                        Lookup::Found(target) => target,
+                        Lookup::Found(target) => {
+                            self.absent.set(false);
+                            target
+                        }
                         Lookup::Absent => {
                             self.absent.set(true);
                             return None;
@@ -790,9 +822,14 @@ impl Names<'_> {
                 let read = ast::AnyHasVisibility::cast(item.syntax().clone())
                     .and_then(|item| item.visibility())
                     .is_none_or(|visibility| visibility.syntax().text() == "pub(crate)");
-                if read && !gated {
-                    self.absent.set(true);
-                }
+                // An import may be of the other namespace only.
+                let is_this = match imports.as_slice() {
+                    [(path, _)] if items.is_empty() => self
+                        .path_in(module, path, namespace, Spelled::Import, steps)
+                        .is_some(),
+                    _ => true,
+                };
+                self.absent.set(read && is_this && !gated);
                 None
             }
             _ => None,
@@ -867,7 +904,10 @@ impl Names<'_> {
         visited: &mut Vec<(Rc<Module>, bool)>,
     ) -> Lookup {
         let mut unknown = false;
+        // Whether each glob that gave no answer is certain not to give the name.
+        let mut certain = true;
         for glob in globs {
+            self.absent.set(false);
             // Reading the path may come back to this glob, so nothing holds the
             // map while it runs; an answer cut short by `steps` is not kept.
             let known = self.glob_targets.borrow().get(&glob.id).cloned();
@@ -889,9 +929,11 @@ impl Names<'_> {
                 }
                 _ => {
                     unknown = true;
+                    certain &= self.absent.get();
                     continue;
                 }
             };
+            self.absent.set(false);
             let reexported =
                 ast::AnyHasVisibility::cast(glob.item.syntax().clone()).is_some_and(|item| {
                     viewers
@@ -910,10 +952,14 @@ impl Names<'_> {
             match self.search(&inner, wanted, &through, open, visited) {
                 Lookup::Found(target) if reexported => return Lookup::Found(target),
                 Lookup::Absent => {}
-                Lookup::Found(_) | Lookup::Unknown => unknown = true,
+                Lookup::Found(_) | Lookup::Unknown => {
+                    unknown = true;
+                    certain &= self.absent.get();
+                }
             }
         }
         if unknown {
+            self.absent.set(certain);
             Lookup::Unknown
         } else {
             Lookup::Absent
