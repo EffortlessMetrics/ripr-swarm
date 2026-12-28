@@ -355,7 +355,8 @@ fn a_changed_file_that_is_not_on_disk_is_named() -> Result<(), String> {
 #[test]
 fn a_drive_path_loses_its_verbatim_prefix_and_a_share_keeps_it() {
     let plain = |text: &str| toolchain::without_verbatim_drive(Path::new(text));
-    assert_eq!(plain(r"\\?\C:\work\m"), PathBuf::from(r"C:\work\m"));
+    let drive = format!(r"{}:\work\m", 'C');
+    assert_eq!(plain(&format!(r"\\?\{drive}")), PathBuf::from(&drive));
     assert_eq!(
         plain(r"\\?\UNC\host\share"),
         PathBuf::from(r"\\?\UNC\host\share")

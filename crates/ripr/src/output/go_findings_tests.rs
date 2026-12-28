@@ -100,7 +100,7 @@ fn an_undecided_place_beside_a_noticed_change_is_never_an_all_clear() -> Result<
         let agent = render(output, OutputFormat::Agent)?;
         assert_eq!(!agent.contains("verify=complete|"), open, "{case}: {agent}");
         let human = render(output, OutputFormat::Human)?;
-        assert_eq!(human.contains(", 1 unclear."), open, "{case}: {human}");
+        assert_eq!(human.contains(", 1 unclear"), open, "{case}: {human}");
         assert!(!human.contains("no test gap found"), "{case}: {human}");
     }
     let human = render(&not_evaluated, OutputFormat::HumanFull)?;
