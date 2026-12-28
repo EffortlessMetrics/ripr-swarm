@@ -203,11 +203,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
-    /// The test calls this same-module forwarder of the owner instead of the
+    /// The test calls this pure forwarder of the owner instead of the
     /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
     /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
     /// ordinary relation.
-    pub(super) forwarder: Option<&'a str>,
+    pub(super) forwarder: Option<super::forwarder_rows::PythonForwarder<'a>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1801,10 +1801,10 @@ pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[Pyt
 /// Whether a test in a file `is_read_file` does not name may reach the owner
 /// unseen (#21846): it binds the owner, a name of its module that `may_reach`
 /// it, or the whole module (`getattr(m, "check")`), or imports a module that
-/// imports the owner's module, directly or through further modules. A method, a lambda, a table or a
-/// constant there may call the owner with an input no direct test call shows
-/// (`Service().run(5)` calling `check(0, 5)`). The caller walks above follow
-/// functions only.
+/// imports the owner's module, directly or through further modules. A method,
+/// a lambda, a table or a constant there may call the owner with an input no
+/// direct test call shows (`Service().run(5)` calling `check(0, 5)`). The
+/// caller walks above follow functions only.
 pub(super) fn unread_test_may_reach_owner(
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -1836,12 +1836,15 @@ pub(super) fn unread_test_may_reach_owner(
                     && target.reexport_modules.contains(&import.source_module))
         })
     };
+    // `from m import *` binds the owner and all else the module defines (#21863).
     if unread.iter().any(|test| {
         let modules = owner_import_modules_for(owner, &test.file);
         test.imports.iter().any(|import| {
+            let source = &import.source_module;
             binds_module(import, &modules)
-                || ((import.imported == "*" || may_reach(&import.imported))
-                    && modules.contains(&import.source_module))
+                || (may_reach(&import.imported) && modules.contains(source))
+                || (import.imported == "*"
+                    && (modules.contains(source) || owner.reexport_modules.contains(source)))
         })
     }) {
         return true;

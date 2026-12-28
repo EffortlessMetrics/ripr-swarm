@@ -26,13 +26,15 @@
 //!   `Duration` from `use std::time::*`) types nothing.
 
 use super::type_binding::{
-    Declaration, call_names_function, declaration_bound_in_scope, workspace_type_declaration,
+    CrateAliases, Declaration, call_names_function, crate_aliases, crate_path_names_type,
+    declaration_bound_in_scope, workspace_type_declaration,
 };
 use super::{
     ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
-    free_call_reaches_definition, is_plain_identifier, matching_close,
+    free_call_reaches_definition, is_plain_identifier, matching_close, next_call_dot,
     same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
 };
+use crate::analysis::classify::call_identity::entry_prelude_macros_are_std;
 use crate::analysis::classify::related_tests::{
     declared_return_type, may_be_mounted_module_function, test_root_binds_module_function,
 };
@@ -41,7 +43,7 @@ use crate::analysis::facts::{FunctionContainer, inert_attribute::attribute_is_in
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxNode,
     ast::{self, HasAttrs},
 };
 use std::collections::BTreeMap;
@@ -58,6 +60,13 @@ pub(super) struct FactoryMemo {
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// The workspace's one declaration of a type name.
     declarations: BTreeMap<String, Option<Arc<Declaration>>>,
+    /// By file, module and path: whether `krate::Type` is that type there.
+    paths: BTreeMap<CratePathKey, bool>,
+    /// Whether the derives a file spells are the standard library's.
+    std_derives: BTreeMap<PathBuf, bool>,
+    /// Each name an `extern crate .. as name` gives, with its file and whether
+    /// it renames `self`.
+    crate_aliases: Option<Arc<CrateAliases>>,
     /// Whether a type name means that declaration in a module of a file.
     bound: BTreeMap<(PathBuf, Vec<String>, String), bool>,
 }
@@ -187,9 +196,10 @@ fn body_declares_unset(body: &str, name: &str) -> bool {
 pub(super) fn called_receiver<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
     let masked = mask_comments_and_strings(operand);
     let close = matching_close(&masked, masked.find('(')?, b'(', b')')?;
-    let receiver = &operand[..=close];
+    let dot = next_call_dot(operand, close + 1);
+    let receiver = &operand[..dot];
     bare_call_name(receiver)?;
-    let method = operand[close + 1..].strip_prefix('.')?;
+    let method = operand[dot..].strip_prefix('.')?;
     (method.starts_with(name)
         && method[name.len()..].starts_with('(')
         && !contains_as_whole_word(receiver, name))
@@ -257,19 +267,91 @@ fn names_the_declaration(name: &str, file: &Path, modules: Vec<String>, index: &
     if let Some(known) = memo.borrow().bound.get(&key) {
         return *known;
     }
-    let known = memo.borrow().declarations.get(name).cloned();
-    let declaration = known.unwrap_or_else(|| {
-        let found = workspace_type_declaration(name, index).map(Arc::new);
-        memo.borrow_mut()
-            .declarations
-            .insert(name.to_string(), found.clone());
-        found
-    });
-    let bound = declaration.is_some_and(|declaration| {
+    let bound = known_declaration(name, index).is_some_and(|declaration| {
         declaration_bound_in_scope(&declaration, file, &key.1, index, syntax)
     });
     memo.borrow_mut().bound.insert(key, bound);
     bound
+}
+
+fn known_declaration(name: &str, index: &RustIndex) -> Option<Arc<Declaration>> {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = memo.borrow().declarations.get(name) {
+        return known.clone();
+    }
+    let found = workspace_type_declaration(name, index).map(Arc::new);
+    memo.borrow_mut()
+        .declarations
+        .insert(name.to_string(), found.clone());
+    found
+}
+
+/// Whether `krate::type_name`, spelled in the body of `test`, is the
+/// workspace's one type of that name through its library.
+pub(in crate::analysis::classify) fn test_path_names_type(
+    krate: &str,
+    type_name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> bool {
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    known_declaration(type_name, index)
+        .is_some_and(|declaration| crate_path_names_type(&declaration, krate, test, index, syntax))
+}
+
+/// A file, a module stack in it and `krate::Type`.
+type CratePathKey = (PathBuf, Vec<String>, String);
+
+pub(super) fn known_crate_path(
+    index: &RustIndex,
+    key: CratePathKey,
+    read: impl FnOnce() -> bool,
+) -> bool {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = memo.borrow().paths.get(&key) {
+        return *known;
+    }
+    let answer = read();
+    memo.borrow_mut().paths.insert(key, answer);
+    answer
+}
+
+pub(super) fn derives_are_std(
+    index: &RustIndex,
+    file: &Path,
+    root: impl FnOnce() -> SyntaxNode,
+) -> bool {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = memo.borrow().std_derives.get(file) {
+        return *known;
+    }
+    let answer = entry_prelude_macros_are_std(index, &root());
+    memo.borrow_mut()
+        .std_derives
+        .insert(file.to_path_buf(), answer);
+    answer
+}
+
+pub(super) fn known_crate_aliases(index: &RustIndex) -> Arc<CrateAliases> {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = &memo.borrow().crate_aliases {
+        return known.clone();
+    }
+    let found = Arc::new(crate_aliases(index));
+    memo.borrow_mut().crate_aliases = Some(found.clone());
+    found
+}
+
+/// `(krate, rest)` of a constructor call spelled `krate::Type::..`.
+pub(super) fn crate_qualified_constructor(call: &str) -> Option<(&str, &str)> {
+    let (krate, rest) = call.split_once("::")?;
+    let lower =
+        |name: &str| name.starts_with(|first: char| first.is_ascii_lowercase() || first == '_');
+    (is_plain_identifier(krate)
+        && lower(krate)
+        && !matches!(krate, "crate" | "self" | "super")
+        && rest.starts_with(|first: char| first.is_ascii_uppercase()))
+    .then_some((krate, rest))
 }
 
 /// Whether an attribute's text is one the compiler resolves to nothing. Any

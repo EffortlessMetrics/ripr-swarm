@@ -258,6 +258,43 @@ fn a_fallback_no_input_uses_is_unseen() {
     assert_eq!(read(source, "a ?? 7", "a ?? 8", "f()"), None);
 }
 
+/// `Boolean(..)` reads like `!!(..)`, unless a file gives the name another
+/// meaning (#21991).
+#[test]
+fn a_boolean_call_is_read_like_a_double_negation() {
+    let source = "export function f(n: number) {\n  return @@;\n}\n";
+    let blind = |source: &str, top: &str, observed: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\n{top}it(\"t\", () => {{ expect({observed}).toBe(true); }});\n"
+        );
+        unseen(source, "n + 1", "n * 2", &test, &[observed]).is_some()
+    };
+    assert!(blind(source, "", "!!(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2 && f(1) < 3)"));
+    assert!(blind(source, "", "!Boolean(f(1) === 9)"));
+    assert!(!blind(source, "", "Boolean(f(2) === 3)"));
+    assert!(!blind(
+        source,
+        "const Boolean = (v: any) => log(v);\n",
+        "Boolean(f(1) === 2)"
+    ));
+    let own = format!("import {{ Boolean }} from \"./own\";\n{source}");
+    // The test file's `Boolean` is still the built-in; the owner's is not.
+    assert!(blind(&own, "", "Boolean(f(1) === 2)"));
+    let calls_own = own.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(!blind(&calls_own, "", "!!(f(1) === 2)"));
+    let calls = source.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(blind(&calls, "", "!!(f(1) === 2)"));
+    // The name in another scope does not stop a check that never calls it.
+    let echo = "function echo(Boolean: any) { return Boolean; }\n";
+    let beside = format!("{echo}{source}");
+    assert!(blind(&beside, "", "!!(f(1) === 2)"));
+    assert!(blind(source, echo, "!!(f(1) === 2)"));
+    assert!(blind(&beside, "", "Boolean(f(1) === 2)"));
+    assert!(!blind(source, echo, "Boolean(f(1) === 2)"));
+}
+
 #[test]
 fn a_change_of_the_sign_of_zero_alone_has_no_example() {
     let source = "export function f(a: number, b: number) {\n  return @@;\n}\n";
