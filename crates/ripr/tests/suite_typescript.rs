@@ -172,6 +172,8 @@ mod typescript_spy_count_forms;
 mod typescript_spy_other_method;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
+#[path = "typescript_testing_modules.rs"]
+mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
 mod typescript_throw_snapshot_boundary;
 #[path = "typescript_truncated_discovery.rs"]
