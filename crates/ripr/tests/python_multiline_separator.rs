@@ -1,0 +1,390 @@
+//! A bracket in multiline Python data cannot justify dropping a comma edit (#21928).
+//! These tests inspect the static report. They do not run the Python code.
+#![cfg(feature = "lang-python")]
+
+use ripr::SourceCurrentness;
+use ripr::app::{CheckInput, check_workspace_with_config};
+use ripr::config::RiprConfig;
+use ripr::domain::{Finding, LanguageId};
+use std::{error::Error, fs, path::Path};
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+fn check(source: &str, hunks: &str, expected: &str) -> TestResult<Vec<Finding>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("subject.py"), source)?;
+    fs::write(
+        root.join("test_subject.py"),
+        format!(
+            "from subject import load\n\ndef test_load():\n    assert load() == {expected}\n\ndef test_unrelated():\n    assert 3 == 3\n"
+        ),
+    )?;
+    let diff = root.join("edit.diff");
+    fs::write(
+        &diff,
+        format!("--- a/subject.py\n+++ b/subject.py\n{hunks}"),
+    )?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: root.to_owned(),
+            diff_file: Some(diff),
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    assert!(
+        report.language_runs.is_empty(),
+        "{:?}",
+        report.language_runs
+    );
+    let files = &report.summary.changed_files_by_language;
+    assert!(
+        matches!(files.as_slice(), [row] if row.language == "python" && row.files == 1),
+        "{files:?}"
+    );
+    Ok(report.findings)
+}
+
+/// Change every marked comma in both directions. Each changed row that
+/// carries data must survive with its own original indentation and text.
+fn check_marked_commas(template: &str, expected: &str, keep: &[usize]) -> TestResult {
+    check_rows(
+        &template.replace('~', ""),
+        &template.replace('~', ","),
+        expected,
+        keep,
+    )
+}
+
+fn check_rows(a: &str, b: &str, expected: &str, keep: &[usize]) -> TestResult {
+    check_change(a, b, expected, keep, SourceCurrentness::CandidateCurrent)?;
+    check_change(b, a, expected, keep, SourceCurrentness::CandidateCurrent)
+}
+
+fn check_change(
+    old: &str,
+    source: &str,
+    expected: &str,
+    keep: &[usize],
+    side: SourceCurrentness,
+) -> TestResult {
+    use std::fmt::Write;
+    assert_eq!(old.lines().count(), source.lines().count());
+    let evidence = if side == SourceCurrentness::BaseDeleted {
+        old
+    } else {
+        source
+    };
+    let mut hunks = String::new();
+    for (i, (before, after)) in old.lines().zip(source.lines()).enumerate() {
+        if before != after {
+            let line = i + 1;
+            writeln!(hunks, "@@ -{line} +{line} @@\n-{before}\n+{after}")?;
+        }
+    }
+    let findings = check(source, &hunks, expected)?;
+    let mut rows = Vec::new();
+    for finding in &findings {
+        let line = finding.probe.location.line;
+        assert_eq!(finding.source_currentness, side);
+        if side == SourceCurrentness::BaseDeleted {
+            assert_eq!(finding.base_line, Some(line));
+        }
+        assert_eq!(
+            Some(finding.probe.expression.as_str()),
+            evidence.lines().nth(line - 1)
+        );
+        let [test] = finding.related_tests.as_slice() else {
+            return Err(format!("unexpected related tests: {:?}", finding.related_tests).into());
+        };
+        assert_eq!(test.name, "test_load");
+        assert_eq!(test.file, Path::new("test_subject.py"));
+        assert_eq!(test.line, 3);
+        assert_eq!(finding.probe.location.file, Path::new("subject.py"));
+        rows.push(line);
+    }
+    rows.sort_unstable();
+    assert_eq!(rows, keep, "{source}: {findings:?}");
+    Ok(())
+}
+
+#[test]
+fn restoring_one_comma_does_not_hide_an_adjacent_data_row() -> TestResult {
+    for (interior, keep) in [
+        ("            1\n        ]~\n    }~", [7, 8]),
+        ("            1~\n        ]~\n    }", [6, 7]),
+    ] {
+        let source = format!(
+            "import json\ndef load():\n    return json.loads(\"\"\"\n    {{\n        \"a\": [\n{interior}\n    \"\"\")\n"
+        );
+        check_marked_commas(&source, "{'a': [1]}", &keep)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn each_f_string_comma_is_checked_independently() -> TestResult {
+    let fields = "def load():\n    return f\"\"\"val: {\n    [\n        1~\n    ]\n    } len: {\n    len(\n        \"x\"~\n    )\n    }\"\"\"\n";
+    check_marked_commas(fields, "'val: [1] len: 1'", &[])?;
+    check_marked_commas(
+        &fields.replace("} len:", "=} len:"),
+        r"'val: \n    [\n        1\n    ]\n    =[1] len: 1'",
+        &[4],
+    )?;
+    let nested = "def load():\n    return f\"\"\"len: {\n      len(\n        [\n          1~\n        ]~\n      )\n    }\"\"\"\n";
+    check_marked_commas(nested, "'len: 1'", &[])?;
+    check_marked_commas(
+        &nested.replace('}', "=:d}"),
+        r"'len: \n      len(\n        [\n          1\n        ]\n      )\n    =1'",
+        &[5, 6],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_json_word_in_a_default_is_data() -> TestResult {
+    for (word, value) in [("null", "[None]"), ("true", "[True]"), ("false", "[False]")] {
+        let template = format!(
+            "import json\n\ndef load(value=\"\"\"\n    [\n        {word}~\n    ]\n    \"\"\"):\n    return json.loads(value)\n"
+        );
+        check_marked_commas(&template, value, &[5])?;
+    }
+    check_marked_commas("def load(\n    value=1~\n):\n    return value\n", "1", &[])
+}
+
+#[test]
+fn a_module_literal_can_look_like_an_annotated_binding() -> TestResult {
+    for text in ["color: blue #abc", "color: str = \"red\" #abc"] {
+        let template = format!(
+            "data = \"\"\"\n    [\n        {text}~\n    ]\n    \"\"\"\n\ndef load():\n    return data\n"
+        );
+        let value = format!(r"'\n    [\n        {text}\n    ]\n    '");
+        check_marked_commas(&template, &value, &[3])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_quoted_data_row_survives_a_docstring_to_return_change() -> TestResult {
+    for row in ["\"apple\"", "#color", "@tag", "@enabled(True)"] {
+        let doc = format!(
+            "def load():\n    \"\"\"\n    [\n        {row}~\n    ]\n    \"\"\"\n    return None\n"
+        );
+        check_marked_commas(&doc, "None", &[])?;
+        let returned = doc
+            .replace("    \"\"\"\n    [", "    return \"\"\"\n    [")
+            .replace('~', "");
+        let doc = doc.replace('~', ",");
+        check_change(
+            &doc,
+            &returned,
+            "None",
+            &[2, 4],
+            SourceCurrentness::CandidateCurrent,
+        )?;
+        check_change(
+            &returned,
+            &doc,
+            "None",
+            &[2, 4],
+            SourceCurrentness::BaseDeleted,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_real_comment_does_not_inherit_a_string_data_edit() -> TestResult {
+    let doc = "def load():\n    \"\"\"\n    # keep\n    #color\n    # kept again\n    \"\"\"\n    return 1\n";
+    let comments = "def load():\n    # start\n    # keep\n    #color,\n    # kept again\n    # end\n    return 1\n";
+    check_rows(doc, comments, "1", &[])?;
+    let returned = doc.replacen("    \"\"\"", "    return \"\"\"", 1);
+    check_change(
+        &returned,
+        comments,
+        r"'\n    # keep\n    #color\n    # kept again\n    '",
+        &[2, 4, 6],
+        SourceCurrentness::BaseDeleted,
+    )?;
+    check_change(
+        comments,
+        &returned,
+        "1",
+        &[2, 4, 6],
+        SourceCurrentness::CandidateCurrent,
+    )
+}
+
+#[test]
+fn a_separator_in_a_header_field_stays_quiet_unless_printed() -> TestResult {
+    let default = "def load(a=f\"\"\"{len(\n        \"x\"~\n    )}\"\"\"):\n    return a\n";
+    check_marked_commas(default, "'1'", &[])?;
+    check_marked_commas(
+        &default.replace(")}", ")=}"),
+        r#"'len(\n        "x"\n    )=1'"#,
+        &[2],
+    )?;
+    check_marked_commas(
+        "def load():\n    if f\"\"\"{len(\n        \"x\"~\n    )}\"\"\":\n        return 1\n    return 0\n",
+        "1",
+        &[],
+    )
+}
+
+#[test]
+fn type_only_data_does_not_make_a_real_comment_or_bare_string_run() -> TestResult {
+    let start =
+        "from typing import TYPE_CHECKING\n\ndef load():\n    if TYPE_CHECKING:\n        pass\n";
+    for row in ["        #color", "    'red'"] {
+        let ordinary = format!("{start}    # start\n    # keep\n{row}\n    # end\n    return 1\n");
+        let typed = format!(
+            "{start}        text = \"\"\"\n    # keep\n{row},\n        \"\"\"\n    return 1\n"
+        );
+        check_rows(&ordinary, &typed, "1", &[])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_separator_in_a_call_stays_quiet_when_the_wrapper_changes() -> TestResult {
+    check_rows(
+        "def load():\n    return str(\n    len(\n        \"x\"\n    )\n    )\n",
+        "def load():\n    return f\"\"\"{\n    len(\n        \"x\",\n    )\n    }\"\"\"\n",
+        "'1'",
+        &[2, 6],
+    )
+}
+
+#[test]
+fn a_comment_shaped_data_row_keeps_its_comma() -> TestResult {
+    let data = "def load():\n    return \"\"\"\n    [\n        #color~\n    ]\n    \"\"\"\n";
+    let value = r"'\n    [\n        #color\n    ]\n    '";
+    for prefix in ["", "r", "f", "RF"] {
+        let template = data.replace("return ", &format!("return {prefix}"));
+        for text in ["#color", "#color[", "#color(", "#color,", "#color "] {
+            let literal = template.replace("#color", text);
+            check_marked_commas(&literal, &value.replace("#color", text), &[4])?;
+        }
+    }
+    let inline = data
+        .replace("return ", "if True: return f")
+        .replace("#color~", "#color[~  ");
+    check_marked_commas(&inline, &value.replace("#color", "#color[  "), &[4])?;
+    // Discarded formatted output differs from a field that calls a method.
+    let passive =
+        "def load():\n    x = 1\n    ((f\"\"\"{{x}}\n    #color[~\n    \"\"\"))\n    return x\n";
+    check_marked_commas(passive, "1", &[])?;
+    let active = "def load():\n    seen = []\n    f\"\"\"{seen.append('''x\n    #color[~\n    ''')}\"\"\"\n    return seen[0]\n";
+    check_marked_commas(active, r"'x\n    #color[\n    '", &[4])?;
+    let docstring = data.replace("return ", "") + "    return 1\n";
+    check_marked_commas(&docstring.replace("#color", "#color["), "1", &[])?;
+    let comment = "def load():\n    return 1  #color,~\n";
+    check_marked_commas(comment, "1", &[])?;
+    check_marked_commas(&docstring, "1", &[])
+}
+
+#[test]
+fn a_closing_bracket_in_json_keeps_its_row_next_to_a_changed_value() -> TestResult {
+    let source = "import json\ndef load():\n    return json.loads(\"\"\"\n    {\n        \"a\": [\n            1\n        ]~\n    }\n    \"\"\")\n";
+    check_marked_commas(source, "{'a': [1]}", &[7])?;
+    check_rows(
+        &source.replace('~', ""),
+        &source.replace('1', "2").replace('~', ","),
+        "{'a': [1]}",
+        &[6, 7],
+    )
+}
+
+#[test]
+fn a_separator_after_closing_quotes_must_not_change_the_expression() -> TestResult {
+    let data =
+        "def load():\n    return [\n        \"\"\"\n        [\n        end # data\"\"\"~\n    ]\n";
+    check_marked_commas(data, r"['\n        [\n        end # data']", &[])?;
+    let group = data
+        .replace("return [", "return (")
+        .replace("    ]", "    )");
+    check_marked_commas(&group, r"'\n        [\n        end # data'", &[5])?;
+    let joined = data.replace("    ]", "        \"tail\"\n    ]");
+    check_marked_commas(&joined, r"['\n        [\n        end # datatail']", &[5])?;
+    check_marked_commas(
+        "def load():\n    return {\"a\\nb\": 1, (\"a\\nb\",): 2}[\n        \"\"\"a\nb\"\"\"~\n    ]\n",
+        "1",
+        &[4],
+    )
+}
+
+#[test]
+fn a_hash_before_closing_quotes_does_not_start_a_comment() -> TestResult {
+    for prefix in ["", "r", "f", "Fr"] {
+        let token = format!("{prefix}\"\"\"\n        #cyan\"\"\"");
+        let group = format!("def load():\n    return (\n        {token}~\n    )\n");
+        let value = r"'\n        #cyan'";
+        check_marked_commas(&group, value, &[4])?;
+        let list = group
+            .replace("return (", "return [")
+            .replace("    )", "    ]");
+        check_marked_commas(&list, r"['\n        #cyan']", &[])?;
+        let suffix = group.replace('~', " + \"#\"~");
+        check_marked_commas(&suffix, r"'\n        #cyan#'", &[4])?;
+        // A second # after the token can start a real comment. Even if
+        // the statement is not standalone, that comma is still quiet.
+        let comment = format!(
+            "def load():\n    if False:\n        return 0\n    elif {token}: # tail~\n        return 1\n"
+        );
+        check_marked_commas(&comment, "1", &[])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_real_comment_cannot_carry_a_rewritten_string_assignment() -> TestResult {
+    let source = "def load():\n    x = 1\n    #shade,\n    return '''\n    return x\n    '''\n";
+    let hunks = "@@ -1,5 +1,6 @@\n def load():\n-    x = \"\"\"\n-    #shade\n-    \"\"\"\n+    x = 1\n+    #shade,\n+    return '''\n     return x\n+    '''\n";
+    let findings = check(source, hunks, r"'\n    #shade\n    '")?;
+    // The assignment on 2 carries the rewrite. Its old continuation
+    // is not a separate deleted statement (RIPR-SPEC-0156).
+    let mut rows = Vec::new();
+    for finding in &findings {
+        assert_eq!(
+            finding.source_currentness,
+            SourceCurrentness::CandidateCurrent
+        );
+        rows.push(finding.probe.location.line);
+    }
+    rows.sort_unstable();
+    assert_eq!(rows, [2, 4, 6]);
+    Ok(())
+}
+
+#[test]
+fn a_hash_in_an_unused_string_keeps_its_original_reading() -> TestResult {
+    let bare =
+        "def load():\n    value = 1\n    \"\"\"\n        #cyan~\n    \"\"\"\n    return value\n";
+    check_marked_commas(bare, "1", &[])?;
+    let grouped = bare
+        .replace("    \"\"\"\n        #", "    ((\"\"\"\n        #")
+        .replace("\n    \"\"\"\n", "\n    \"\"\"))\n");
+    check_marked_commas(&grouped, "1", &[])?;
+    let returned = grouped.replace("    ((", "    return ((");
+    check_marked_commas(&returned, r"'\n        #cyan\n    '", &[4])?;
+    for unused in [
+        bare.replacen("\n        #cyan", "escaped \\\"\"\" text\n        #cyan", 1),
+        bare.replace("\n    return value", " \"tail\"\n    return value"),
+        bare.replace("value = 1\n    ", "value = 1; "),
+        bare.replace("    \"\"\"\n        #", "    if True: \"\"\"\n        #"),
+    ] {
+        check_marked_commas(&unused, "1", &[])?;
+    }
+    // A bare string on the same physical line cannot hide a return.
+    let shared = "def load():\n    value = 1\n    \"\"\"\n        #cyan\"\"\"; return value~\n";
+    check_marked_commas(shared, "1", &[4])?;
+    let joined = bare.replace(
+        "    \"\"\"\n        #",
+        "    return \\\n        \"\"\"\n        #",
+    );
+    check_marked_commas(&joined, r"'\n        #cyan\n    '", &[5])
+}

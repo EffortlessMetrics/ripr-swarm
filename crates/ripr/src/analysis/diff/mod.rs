@@ -19,6 +19,8 @@ pub(crate) use base_owner::{
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use separator::separator_only_lines;
+#[cfg(feature = "lang-python")]
+pub(crate) use separator::{MAX_LINES_BACK as SEPARATOR_MAX_LINES_BACK, differ_by_one_comma};
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 

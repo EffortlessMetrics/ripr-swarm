@@ -82,6 +82,20 @@ template or raw string, or a `/` in TypeScript. So does a line inside a string o
 comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
+For Python, a line in a multiline string can hold both data and code
+(#21928). The reader locates the comma and its insertion point in each
+file's string tokens. A data edit keeps its own source line, even beside a
+changed value or when the text looks like a comment, bracket, parameter or
+annotation. A real comment, docstring or type-only block stays quiet on its
+own side. When a docstring replaces a returned value, the old data belongs
+to the base revision under the deleted-statement rule in RIPR-SPEC-0156.
+
+A comma inside an f-string field or after closing quotes can be a Python
+separator. To skip it, toggling that comma alone must preserve the parsed
+statement on **each** side, ignoring source positions. A debug field that
+prints its own expression, a new tuple or a split string keeps its finding.
+If either check is inconclusive, this rule cannot dismiss the edit.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs

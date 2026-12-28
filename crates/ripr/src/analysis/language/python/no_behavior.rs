@@ -142,9 +142,22 @@ impl BracketEvidence {
         }
     }
 
+    pub(super) fn new_standalone_string(&self, at: usize) -> bool {
+        self.new.as_ref().is_some_and(|r| r.standalone_at(at))
+    }
+
+    pub(super) fn old_standalone_string(&self, at: usize) -> bool {
+        self.old.as_ref().is_some_and(|r| r.standalone_at(at))
+    }
+
     /// Logical, multi-line statements occupying their own physical lines.
     pub(super) fn wrapped_statements(&self) -> &[(usize, usize)] {
         self.new.as_ref().map_or(&[], |ranges| &ranges.wrapped)
+    }
+
+    /// The same logical statements in the reconstructed base.
+    pub(super) fn old_wrapped_statements(&self) -> &[(usize, usize)] {
+        self.old.as_ref().map_or(&[], |ranges| &ranges.wrapped)
     }
 
     /// The old-side ranges for the deleted-line path: none to check when the
@@ -161,12 +174,24 @@ impl BracketEvidence {
 #[derive(Default)]
 struct ContinuationRanges {
     wrapped: Vec<(usize, usize)>,
+    /// Byte spans of plain string statements, excluding other code on
+    /// a shared line. Each is a logical statement, so they are disjoint.
+    standalone: Vec<std::ops::Range<usize>>,
     /// Physical lines reached through brackets or a lexer-confirmed join.
     lines: Vec<std::ops::RangeInclusive<usize>>,
     /// The corresponding logical statement for a join can also contain a
     /// multiline token. Its interior is not itself an explicit join.
     explicit_statements: Vec<ExplicitStatement>,
     join_lines: Vec<usize>,
+}
+
+impl ContinuationRanges {
+    fn standalone_at(&self, at: usize) -> bool {
+        let index = self.standalone.partition_point(|span| span.end <= at);
+        self.standalone
+            .get(index)
+            .is_some_and(|span| span.contains(&at))
+    }
 }
 
 struct ExplicitStatement {
@@ -185,6 +210,8 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
     let (mut depth, mut open_line) = (0usize, 0usize);
     let mut statement_start = None;
     let mut has_expression = false;
+    let mut only_plain_strings = true;
+    let mut saw_literal = false;
     let mut previous_end = 0;
     let mut pending_joins = Vec::<std::ops::Range<usize>>::new();
     let mut header_lambdas = None;
@@ -196,6 +223,16 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // in the header is still inside the header expression.
         let suite_colon = depth == 0 && matches!(token, Tok::Colon) && header_lambdas == Some(0);
         if matches!(token, Tok::Newline | Tok::Semi) || suite_colon {
+            // Let the lexer decide where a plain literal ends, including
+            // escaped quotes and implicit concatenation. A bare f-string
+            // may still run code. A return includes a non-string token.
+            if only_plain_strings
+                && saw_literal
+                && let Some(start) = statement_start
+                && source.get(start..previous_end)?.contains('\n')
+            {
+                ranges.standalone.push(start..previous_end);
+            }
             // The outer brackets need not span the whole statement, e.g.
             // f(…) + g(…). Only a logical boundary can end the finding.
             // Decline both sides of a shared line, including an inline suite.
@@ -237,6 +274,8 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
             pending_joins.clear();
             statement_start = None;
             has_expression = false;
+            only_plain_strings = true;
+            saw_literal = false;
             header_lambdas = None;
             continue;
         }
@@ -258,6 +297,21 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // Decide at the logical boundary: a string sequence can acquire an
         // operator or method after a join, while plain strings alone stay quiet.
         has_expression |= !matches!(token, Tok::String { .. });
+        // Allow parentheses around a constant, never a call on it.
+        only_plain_strings = only_plain_strings
+            && match token {
+                Tok::Lpar => !saw_literal,
+                Tok::String {
+                    kind, ref value, ..
+                } => {
+                    saw_literal = true;
+                    // The lexer retains doubled braces. Only a remaining
+                    // opening brace can start a field that runs an expression.
+                    !kind.is_any_fstring() || value.split("{{").all(|part| !part.contains('{'))
+                }
+                Tok::Rpar => saw_literal,
+                _ => false,
+            };
         if statement_start.is_none() {
             statement_start = Some(start);
             if matches!(
