@@ -23,6 +23,27 @@ fn nested_generic_mock_factory_counts() {
 }
 
 #[test]
+fn mock_without_semicolon_before_next_statement() {
+    let source = "const setPositionMock = vi.fn()\nvi.mock('x');";
+    assert!(is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
+fn block_hoisted_with_inner_semicolon() {
+    let source =
+        "const { setPositionMock } = vi.hoisted(() => { return { setPositionMock: vi.fn() }; });";
+    assert!(is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
 fn direct_file_mock_still_counts() {
     let source = "const setPositionMock = vi.fn();\nexpect(setPositionMock);";
     assert!(is_file_mock_binding(

@@ -76,8 +76,38 @@ fn at_in_binding_region(decl: &str, decl_start: usize, at: usize) -> bool {
 
 fn const_declarator(masked: &str, at: usize) -> Option<(&str, usize)> {
     let start = masked[..=at].rfind("const ")?;
-    let end = at + masked[at..].find(';')?;
+    let end = const_declarator_end(masked, start)?;
+    if at >= end {
+        return None;
+    }
     Some((&masked[start..end], start))
+}
+
+fn const_declarator_end(masked: &str, start: usize) -> Option<usize> {
+    let mut depth_paren = 0u32;
+    let mut depth_brace = 0u32;
+    let mut depth_bracket = 0u32;
+    for (index, ch) in masked[start..].char_indices() {
+        let abs = start + index;
+        match ch {
+            '(' => depth_paren += 1,
+            ')' if depth_paren > 0 => depth_paren -= 1,
+            '{' => depth_brace += 1,
+            '}' if depth_brace > 0 => depth_brace -= 1,
+            '[' => depth_bracket += 1,
+            ']' if depth_bracket > 0 => depth_bracket -= 1,
+            ';' | '\n'
+                if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 && abs > start =>
+            {
+                return Some(abs);
+            }
+            _ => {}
+        }
+    }
+    if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 {
+        return Some(masked.len());
+    }
+    None
 }
 
 fn initializer_of(decl: &str) -> Option<&str> {
