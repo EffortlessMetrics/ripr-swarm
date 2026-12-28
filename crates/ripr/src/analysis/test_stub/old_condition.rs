@@ -111,12 +111,12 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
         owner: place.first()?,
         others: OnceCell::new(),
     };
-    let names = [&edit.new, &edit.old].into_iter().flat_map(|tokens| {
-        tokens.iter().enumerate().flat_map(|(at, token)| {
-            let called = tokens.get(at + 1).is_some_and(|next| next.text == "(");
-            identifiers(&token.text).map(move |name| (name.to_string(), called))
-        })
-    });
+    let names = edit
+        .new
+        .iter()
+        .chain(&edit.old)
+        .flat_map(|token| identifiers(&token.text))
+        .map(str::to_string);
     constants
         .unchanged(names.collect())
         .then_some(OldSide::Was(was))
@@ -227,7 +227,7 @@ fn is_new_function(
 ) -> bool {
     // The index holds no lines of a deleted file, which may be the old home.
     !diff.deleted_files().any(|path| path.ends_with(".rs"))
-        && places(old).is_subset(&places(new))
+        && keeps_functions(old, new)
         && diff
             .changed_files()
             .filter(|(other, _)| *other != path && !diff.removed_lines_of(other).is_empty())
@@ -242,24 +242,40 @@ fn is_new_function(
                 let (new, old) = both_texts(change, diff, other, added);
                 parse_clean_source_file(&new)
                     .zip(parse_clean_source_file(&old))
-                    .is_some_and(|(new, old)| places(&old.tree()).is_subset(&places(&new.tree())))
+                    .is_some_and(|(new, old)| keeps_functions(&old.tree(), &new.tree()))
             })
 }
 
-/// Where each function of `file` sits, other than its tests: a test does not
-/// become the function it tests.
-fn places(file: &SourceFile) -> BTreeSet<Option<Vec<String>>> {
-    let is_test = |node: SyntaxNode| {
-        node.children()
-            .filter_map(ast::Attr::cast)
-            .any(|attr| identifiers(&attr.syntax().text().to_string()).any(|word| word == "test"))
-    };
-    file.syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| !function.syntax().ancestors().any(is_test))
-        .map(|function| place_of(&function))
-        .collect()
+/// Whether `new` has as many functions as `old` at each place `old` has any.
+fn keeps_functions(old: &SourceFile, new: &SourceFile) -> bool {
+    let new = places(new);
+    places(old)
+        .iter()
+        .all(|(place, count)| new.get(place).is_some_and(|kept| kept >= count))
+}
+
+/// How many functions of `file` sit at each place, other than its tests: a
+/// test does not become the function it tests.
+fn places(file: &SourceFile) -> BTreeMap<Option<Vec<String>>, usize> {
+    let mut places = BTreeMap::new();
+    for function in file.syntax().descendants().filter_map(ast::Fn::cast) {
+        if !function.syntax().ancestors().any(|node| is_test(&node)) {
+            *places.entry(place_of(&function)).or_default() += 1;
+        }
+    }
+    places
+}
+
+/// Whether `node` is marked `#[cfg(test)]` or as a test, such as `#[test]` or
+/// `#[tokio::test]`. An attribute that only mentions `test`, such as
+/// `#[cfg_attr(test, ...)]`, sits on code that ships.
+fn is_test(node: &SyntaxNode) -> bool {
+    node.children().filter_map(ast::Attr::cast).any(|attr| {
+        let text = attr.syntax().text().to_string();
+        let text = text.split_whitespace().collect::<String>();
+        let path = text.trim_start_matches("#[").split(['(', ']']).next();
+        text == "#[cfg(test)]" || path.is_some_and(|path| path.rsplit(':').next() == Some("test"))
+    })
 }
 
 /// Another file of the diff after and before the change.
@@ -292,20 +308,22 @@ struct Constants<'a> {
 impl Constants<'_> {
     /// Whether every constant in `names`, and every one those are made of,
     /// is the same before and after, other than the one the finding is about.
-    /// A name's flag says that it is called, as a `const fn` may be.
-    fn unchanged(&self, names: BTreeSet<(String, bool)>) -> bool {
+    fn unchanged(&self, names: BTreeSet<String>) -> bool {
         let reported = self.change.constant.map(|(name, _)| name);
         let mut seen = BTreeSet::new();
         let mut queue = names.into_iter().collect::<Vec<_>>();
-        while let Some((name, called)) = queue.pop() {
-            if Some(name.as_str()) == reported
-                || name == self.owner
-                || !seen.insert((name.clone(), called))
-            {
+        while let Some(name) = queue.pop() {
+            if Some(name.as_str()) == reported || !seen.insert(name.clone()) {
                 continue;
             }
-            let here = self.new.declarations(&name);
-            if here != self.old.declarations(&name)
+            // The function's own text is known to differ. Another file may
+            // hold a `const fn` of the same name.
+            let own = name == self.owner;
+            let here = match own {
+                true => &[],
+                false => self.new.declarations(&name),
+            };
+            if !own && here != self.old.declarations(&name)
                 || !self.new.imports(&name).eq(self.old.imports(&name))
             {
                 return false;
@@ -321,16 +339,16 @@ impl Constants<'_> {
             if read.iter().any(|word| Some(word.as_str()) == reported) {
                 return false;
             }
-            queue.extend(read.into_iter().map(|name| (name, true)));
+            queue.extend(read);
             let constant = name
                 .trim_start_matches('_')
                 .starts_with(|c: char| c.is_ascii_uppercase())
                 && !name.contains(|c: char| c.is_ascii_lowercase());
-            if (constant || called) && here.is_empty() {
+            if here.is_empty() {
                 let Some(elsewhere) = self.elsewhere(&name, constant) else {
                     return false;
                 };
-                queue.extend(elsewhere.into_iter().map(|name| (name, true)));
+                queue.extend(elsewhere);
             }
         }
         true

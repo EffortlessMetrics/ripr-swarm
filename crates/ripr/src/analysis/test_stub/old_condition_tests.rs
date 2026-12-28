@@ -300,11 +300,24 @@ fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<()
     let mut sides = Vec::new();
     let twin = "pub fn other() {}\npub struct B;\nimpl B {\n    pub fn accepts() {}\n}\n";
     let old = "pub fn accepts(v: i64) -> bool { v >= 10 }";
+    let gone = |attribute: &str| format!("{attribute} {old}");
+    let in_tests = gone("#[cfg_attr(test, inline(never))]");
+    let for_tests = gone("#[cfg(any(test, feature = \"x\"))]");
+    let windows = gone("#[cfg(windows)]");
     for (rest, old) in [
+        ("pub fn other() {}\n", in_tests.as_str()),
+        ("pub fn other() {}\n", &for_tests),
+        // The other platform's version stays.
+        (
+            "pub fn other() {}\n#[cfg(unix)] pub fn accepts() {}\n",
+            &windows,
+        ),
         ("pub fn other() {}\n", old),
         (twin, old),
         ("pub fn accepts(v: i64, w: i64) {}\n", old),
         ("pub fn other() {}\n", "#[test] fn accepts() {}"),
+        ("pub fn other() {}\n", "#[tokio::test] fn accepts() {}"),
+        ("pub fn other() {}\n", "#[cfg(test)] fn accepts() {}"),
     ] {
         std::fs::write(root.join("src/rules.rs"), rest).map_err(|error| error.to_string())?;
         let mut moved = diff("src/lib.rs", "", &new);
@@ -321,6 +334,11 @@ fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<()
     let expected = [
         OldSide::Unknown,
         OldSide::Unknown,
+        OldSide::Unknown,
+        OldSide::Unknown,
+        OldSide::Unknown,
+        OldSide::NoOldCode,
+        OldSide::NoOldCode,
         OldSide::NoOldCode,
         OldSide::NoOldCode,
     ];
@@ -442,13 +460,21 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         ("CAP", ""),
         ("limits::threshold()", "extern \"C\" "),
         ("9 && limits::threshold() > 3", ""),
+        ("9 && limits::threshold::<u8>() > 3", ""),
+        ("9 && Some(1).map_or_else(limits::threshold, id) > 3", ""),
+        ("9 && limits::owner() > 3", ""),
     ] {
         let source = format!(
             "use crate::limits;\npub const CAP: i64 = limits::threshold();\n{}",
             imported.replace("MAX", limit)
         );
         for body in ["    11\n", "    10\n"] {
-            let file = format!("pub const {qualifier}fn threshold() -> i64 {{\n{body}}}\n");
+            let name = if limit.contains("owner") {
+                "owner"
+            } else {
+                "threshold"
+            };
+            let file = format!("pub const {qualifier}fn {name}() -> i64 {{\n{body}}}\n");
             std::fs::write(&limits, file).map_err(|error| error.to_string())?;
             let mut index = diff("src/lib.rs", &source.replace(">=", ">"), &source);
             index.record("src/limits.rs".to_string(), [2]);
@@ -472,6 +498,12 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         was("v > limits::threshold()"),
         OldSide::Unknown,
         was("v > 9 && limits::threshold() > 3"),
+        OldSide::Unknown,
+        was("v > 9 && limits::threshold::<u8>() > 3"),
+        OldSide::Unknown,
+        was("v > 9 && Some(1).map_or_else(limits::threshold, id) > 3"),
+        OldSide::Unknown,
+        was("v > 9 && limits::owner() > 3"),
     ];
     assert_eq!(calls, expected);
     Ok(())
