@@ -49,7 +49,7 @@ use std::path::{Component, Path, PathBuf};
 /// Standard macros that expand to an expression or to nothing, so a call of
 /// one writes no item. Each counts only while nothing in the workspace may
 /// define or rename a macro of its name.
-const EXPRESSION_MACROS: [&str; 30] = [
+const EXPRESSION_MACROS: [&str; 31] = [
     "assert",
     "assert_eq",
     "assert_ne",
@@ -57,6 +57,7 @@ const EXPRESSION_MACROS: [&str; 30] = [
     "column",
     "compile_error",
     "concat",
+    "dbg",
     "debug_assert",
     "debug_assert_eq",
     "debug_assert_ne",
@@ -199,6 +200,7 @@ fn may_bind_in(
                 return true;
             };
             return depth >= MAX_INCLUDES
+                || super::file_rebinds_prelude_name(&included.source, std_type)
                 || (included.source.contains(std_type)
                     && may_declare(
                         &tokens(&ast::SourceFile::parse(&included.source, edition).syntax_node()),
@@ -539,6 +541,9 @@ fn may_declare(
     std_type: &str,
     workspace: &MacroDefinitions,
 ) -> bool {
+    if spells_glob(tokens) {
+        return true;
+    }
     let named = |at: usize| tokens[at].0 == SyntaxKind::IDENT && raw(&tokens[at].1) == std_type;
     if !(0..tokens.len()).any(named) {
         return false;
@@ -547,7 +552,10 @@ fn may_declare(
     let imports = text.imports();
     let handed = text.handed(workspace);
     (0..tokens.len()).filter(|at| named(*at)).any(|at| {
-        if imports[at] || handed[at] {
+        // Arguments of another macro reach a declaration only through a
+        // macro that places a metavariable as a name; without one they stay
+        // in the order written here.
+        if imports[at] || (handed[at] && workspace.places_names) {
             return true;
         }
         let start = text.path_start(at);
@@ -636,10 +644,18 @@ fn workspace_macro_text(index: &RustIndex) -> &MacroDefinitions {
             }
         }
         for body in &bodies {
-            let named_include = body.iter().any(|(kind, text)| {
-                *kind == SyntaxKind::IDENT && found.include_names.contains(raw(text))
+            // What an expansion includes is resolved from the caller's
+            // file, so it is not looked up. A path built by another macro
+            // is written at build time.
+            let named_include = (0..body.len()).any(|at| {
+                body[at].0 == SyntaxKind::IDENT
+                    && found.include_names.contains(raw(&body[at].1))
+                    && !(body.get(at + 1).is_some_and(|next| next.0 == T![!])
+                        && body
+                            .get(at + 3)
+                            .is_some_and(|path| path.0 == SyntaxKind::IDENT)
+                        && body.get(at + 4).is_some_and(|bang| bang.0 == T![!]))
             });
-            // What an expansion includes is resolved from the caller's file.
             unread_include |= named_include;
             found.places_names |= places_names(body);
         }
@@ -724,6 +740,20 @@ fn normalized(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Whether tokens hold a glob import that may bring a name in: `::*`, other
+/// than `super::*` and `self::*` (the reading `file_rebinds_prelude_name`
+/// gives a glob written in the file).
+fn spells_glob(tokens: &[(SyntaxKind, String)]) -> bool {
+    (2..tokens.len()).any(|at| {
+        tokens[at].0 == T![*]
+            && tokens[at - 1].0 == T![:]
+            && tokens[at - 2].0 == T![:]
+            && !(at >= 3
+                && matches!(tokens[at - 3].0, T![super] | T![self])
+                && !(at >= 4 && tokens[at - 4].0 == T![:]))
+    })
 }
 
 /// Whether tokens hold the identifier `word`.
