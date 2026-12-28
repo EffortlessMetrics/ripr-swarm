@@ -2087,11 +2087,19 @@ impl TypeScriptAdapter {
                 .iter()
                 .filter(|removed| !removed_without_code.contains(&removed.line))
                 .count();
-            let replacements_only = counterparts.len() == code_added_count
-                && counterparts.len() == code_removed_count
-                && counterparts
+            let executable_counterparts: Vec<_> = counterparts
+                .iter()
+                .filter(|(added_line, removed)| {
+                    !added_without_code.contains(added_line)
+                        && !removed_without_code.contains(&removed.line)
+                })
+                .map(|(&added_line, removed)| (added_line, removed))
+                .collect();
+            let replacements_only = executable_counterparts.len() == code_added_count
+                && executable_counterparts.len() == code_removed_count
+                && executable_counterparts
                     .iter()
-                    .all(|(&line, removed)| line == removed.line);
+                    .all(|(line, removed)| *line == removed.line);
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`

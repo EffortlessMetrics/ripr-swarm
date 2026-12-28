@@ -361,6 +361,19 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
             ..Case::default()
         },
     )?;
+    let with_adjacent_throws = |statement: &str, throws_class: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {{\n    /** @throws {{{throws_class}}} */\n    {statement}\n  }}\n  return w * h;\n}}\n"
+        )
+    };
+    closes(
+        "a jsdoc tag adjacent to the throw in one hunk",
+        &Case {
+            base: with_adjacent_throws(OLD, "RangeError"),
+            head: with_adjacent_throws(NEW, "TypeError"),
+            ..Case::default()
+        },
+    )?;
     closes_with(
         "the test wraps the call in a block",
         &Case {
