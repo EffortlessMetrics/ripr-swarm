@@ -3485,7 +3485,11 @@ impl ClassifiedProbeEvidence {
                 // The same owner-pin decision and binding defeats reveal
                 // applied, so pairing cannot credit a pin reveal refused.
                 &|test, assertion| {
-                    matches!(assertion.kind, OracleKind::RelationalCheck)
+                    // #20447: reveal reads a smoke check the owner pin admits
+                    // as a `relational_check`. The other two readings below
+                    // stay with a check the classifier itself reads so.
+                    let relational = matches!(assertion.kind, OracleKind::RelationalCheck);
+                    (relational || matches!(assertion.kind, OracleKind::SmokeOnly))
                         && context.owner_fn.is_some_and(|owner| {
                             !import_defeats(test, &owner.name)
                                 && !cross_package_defeats(test, &owner.name)
@@ -3496,6 +3500,7 @@ impl ClassifiedProbeEvidence {
                             // reads it.
                             || context
                                 .owner_fn
+                                .filter(|_| relational)
                                 .zip(context.probe.before.as_deref())
                                 .is_some_and(|(owner, before)| {
                                     crate::analysis::test_grip_evidence::asserted_operand_separates_change(
@@ -3508,8 +3513,10 @@ impl ClassifiedProbeEvidence {
                                 })
                             // #14701: `assert!(owner(..).field)` on the field
                             // a predicate sets pins it as reveal reads it.
-                            || pairing_bool_field.zip(context.owner_fn).is_some_and(
-                                |(field, owner)| {
+                            || pairing_bool_field
+                                .filter(|_| relational)
+                                .zip(context.owner_fn)
+                                .is_some_and(|(field, owner)| {
                                     bool_field_pin_admitted(test, assertion)
                                         && bool_field_assertion(
                                             test,
@@ -3517,8 +3524,7 @@ impl ClassifiedProbeEvidence {
                                             &owner.name,
                                             field,
                                         )
-                                },
-                            ))
+                                }))
                 },
                 // #6482: a check helper's borrowed assertion, under the
                 // same name defeats as an inline one and the owner pin's
