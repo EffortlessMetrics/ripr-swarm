@@ -1067,6 +1067,45 @@ wrong credits.
      An inline receiver `T::f(..).name(..)` is typed exactly as
      `let recv = T::f(..);` would be, so `Stack::new(1).depth()` pins
      `Stack::depth` under the same constructor-signature rules.
+     A bare call of a function that declares the type it returns types its
+     receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
+     `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");
+     v.is_prerelease()` read as `let v: Version = version("1.0.0");` does.
+     Only the type is read; the value the function builds stays unknown. The
+     bare name must reach one indexed function: a function of the test's file
+     by the same-file helper identity; the workspace's only free function of
+     that name by the bare-call rules of this spec; or a visible top-level
+     function of a sibling file module of the integration-test crate
+     (`mod util;`) that the test file's lone glob (`use util::*;`) or its one
+     import of the name (`use util::version;`) binds, with no binding of the
+     name in the test's body. The function is free, has a body, is not
+     `async`, and carries only attributes the compiler resolves to nothing
+     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
+     test. Its declared return type is one
+     plain name, not one of its type parameters, that leads from the
+     function's own module to the workspace's one declaration of a type of
+     that name, which no `cfg` may drop. A module reaches the declaration by
+     holding it; by its one import of the name, unaliased and without a
+     `cfg`, of a module that reaches it; or, with no import of the name, by a
+     glob import without a `cfg` of a module that reaches it, when the glob
+     can see it (a `pub` item, a `pub(crate)` item within the crate, or any
+     item through `use super::*`). At most three such steps are followed
+     (`use super::*;` over `pub use version::Version;` is two). A module
+     declared twice, or behind a `cfg` the function does not share, is not
+     followed, and a glob gives way to an item of its module that takes the
+     name, to an `include!`, and to a macro call when the call or a workspace
+     macro spells the name. Each module on an import path is one that its
+     parent declares or imports once, under that name and without a `cfg`; a
+     module that only a glob or a macro supplies, an alias, and in edition
+     2015 a bare path outside the crate root are not followed. The called
+     name is followed to its function in the same way, from the test's module
+     or its own top-level import; in the test's own crate `#[cfg(test)]` drops
+     nothing. An attribute that may be a macro on an import or a module, and
+     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
+     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     are not a workspace `String` or `Duration`. A `Result` or
+     `Option` return, a reference, a qualified or generic return type, and a
+     helper called by path (`util::version(..)`) keep the earlier reading.
      A name bound by any other pattern (a closure parameter, a `for` or
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
@@ -4541,6 +4580,59 @@ definition stays withheld under `rust_indirect_owner_call_unresolved`. A
 transcriber in which the changed argument cancels (`x + $n - $n`) reads as the
 hand-written function with the same tails does.
 
+#### Added owners whose whole body reads a field (#21971)
+
+A function the diff adds, such as `fn size(&self) -> u64 { self.size }`, returns
+the field it reads. The word pairing of the propagation witness cannot say so
+(`self` and a tuple index are not words to it), so a test that pinned the whole
+result left the method `weakly_exposed` or `propagation_unknown`. The edge from
+the owner's tail to its return is settled when all of these hold:
+
+- every line of the owner is added, and the probe is the owner's whole tail;
+- the body is that one tail, built only from field reads, plain names,
+  literals, parentheses, `&`, `*`, `!`, `-`, and arithmetic operators, with at
+  least one field read. A statement, call, macro, block, cast, index, `?`,
+  `&&`, `||`, comparison (one pinned `bool` cannot place its boundary),
+  assignment, `async` owner or missing return type refuses;
+- no file of the diff removes a function of the owner's name or a `deref`, no
+  indexed trait declares or implements a function of the owner's name, and no
+  indexed `Deref` names the owner's type, because such a function may have
+  answered the test's call before the diff;
+- no `cfg` twin or `#[path]` module may stand in for the owner. This refuses
+  only the new edge; a witness another reader completes is kept;
+- this spec's owner pin admits some assertion of a related test. It reads an
+  equality on the whole result of a call of this owner, so
+  `item.name().len()`, which pins one property of the field, and a call of
+  another type's method of that name do not count, whatever else the test
+  calls.
+
+Only that edge is settled. Whether a test tells the value apart stays with the
+existing readers of its assertion, so a dropped result, `assert_ne!` and a
+comparison of the call with itself keep the reading they had.
+
+The pin does not read every spelling, so a correct test can still leave the
+method a gap. Among those it does not read are a receiver written in the
+assertion whose fields hold a method call
+(`Item { name: "ab".to_string() }.name()`), a receiver a test helper returns,
+a dereferenced result (`*item.name()`), a call by path (`Item::name(&item)`) or
+through a local (`let f = Item::name;`), a result wrapped in `Some(..)` or a
+tuple, and, for a method named after its field, a local of that name
+(`let size = item.size();`) or the field as the expected value.
+
+A name that something else answered before the diff is not always seen: a trait
+of a dependency, or in draft mode of another workspace package; a function a
+macro, an attribute macro or an `include!`d file supplies; a derived `Deref`,
+or one written for an alias of the type; an `impl` whose header the diff points
+at another type while its `fn` line stays; or a re-export the new function
+shadows. A test of such a name can
+pass on both versions and is credited, as it already is for a new method that
+computes its value (`self.size * 2`). This is a recorded limit.
+
+A changed getter is outside this rule. Its old field may hold the pinned value
+too (`self.cap` to `self.size` at `Item { size: 5, cap: 5 }`), and telling the
+two apart needs a reading of the receiver. The rows are in
+`crates/ripr/tests/added_field_read_owner.rs`.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
@@ -4771,7 +4863,8 @@ hand-written function with the same tails does.
   module children otherwise look like a crate root of their own. #14116
   narrows that last clause to what the paste can reach. An `include!` of a
   literal path inside the repository, either inside an inline module or at
-  file level with a target the index does not hold, is read: an inert
+  file level with a target the index does not hold or that several files
+  include, is read: an inert
   fragment (no out-of-line `mod`, no `include!`, no `#[path]`, so it compiles
   no further file) that the index holds as a file no crate claims is already
   scanned as a file any crate may compile, and one the index does not hold
@@ -4790,6 +4883,7 @@ hand-written function with the same tails does.
   taken for the owner's
   (`an_include_in_a_test_crate_leaves_the_librarys_tests_credited`,
   `a_read_inert_fragment_in_the_library_leaves_its_tests_credited`,
+  `a_fragment_two_modules_include_is_judged_like_any_other`,
   `an_unread_mounting_or_binding_fragment_keeps_the_refusal`,
   `a_fragments_namesake_is_never_taken_for_the_owner`,
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
@@ -4812,6 +4906,14 @@ hand-written function with the same tails does.
   The admission scan also recognizes the leading `::`
   spelling accepted by the module attribute parser. This scope rule does
   not establish rustc acceptance of that spelling.
+- `#[macro_use] extern crate x;` among an opaque item macro's arguments is a
+  binding in that crate only, as it is outside a macro, when every
+  `macro_use` there is a plain `#[macro_use]` on an `extern crate` (#21515).
+  A `macro_use` on a module, a `cfg_attr` or selective spelling, and
+  `no_implicit_prelude` keep the workspace-wide refusal, and the remaining
+  arguments are judged as before
+  (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
+  `a_wrapped_extern_crate_leaves_other_members_credited`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

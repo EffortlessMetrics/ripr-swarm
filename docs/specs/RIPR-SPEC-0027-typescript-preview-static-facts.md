@@ -195,6 +195,20 @@ Test discovery:
     A single empty row `[[]]` remains active even when the callback has no parameters. This decision
     applies to the ordinary single-argument `.each(table)` form; extra arguments
     and nonliteral tables keep their existing unresolved behavior (#7596).
+  - A tagged table (`` it.each`n | want ..` ``) of a global, `vitest` or
+    `@jest/globals` runner is read as the array of row objects the runner builds
+    from it (#21890): a first line of plain names, then rows that each hold one
+    `${..}` per name, separated by `|`. A table of another shape (a missing
+    cell, a comment line, a repeated name, a tab after a name) stays unindexed and disclosed.
+  - An inline `describe.each` table is read as the `it.each` table of each test
+    in the suite that names a row value (#21890) when its rows are plain literals, or arrays or objects
+    of them, and only plain tests (`it("..", () => ..)`, also inside a nested
+    `describe`) name a row value. Another statement of the suite may stay when
+    it names none or is a skipped test. When a hook, a `const`, a helper or a
+    test with its own parameter names one, when the suite writes a row value or
+    declares its name again, uses `arguments`, or hands a row object on, the rows are not
+    read: one test could then change what another reads, or a name could mean
+    something other than the row.
 - `test(...)`, `it(...)`, and `describe(...)` registered inside a `for`,
   `for...of`, or `for...in` loop body or a `.forEach(...)` callback, at file
   or `describe` level. The body is extracted once and relates to owners
@@ -305,6 +319,19 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412) are not test files, and a
+  change in one gets no finding because nothing runs it. They are sources under
+  tsd's default directory `test-d/` and the common variants (`test-dts/`,
+  `dts-test/`, `type-tests/`, `typetests/`, `__typetests__/`), and an
+  `errors.ts` or `errors.tsx` that holds a line starting with `// THROWS `, the
+  comment `check-dts` reads. A `test()` or `expect()` in one earns no credit,
+  since no runner is known to collect it. A file that any workspace file
+  outside this group may import stays a production file. An import that cannot
+  be resolved counts when its last segment names the file (`@/errors`), or when
+  it has no path (`#errors`, `@err`) and is neither a declared dependency nor a
+  Node built-in; a computed load counts for every such file in its package. A
+  pathless name and a package name count only where the parsed file imports
+  them, and a computed load inside a comment does not count. A workspace that was not read completely keeps every finding.
 
 Assertions / oracles the adapter must recognise:
 
@@ -333,8 +360,9 @@ Assertions / oracles the adapter must recognise:
   `==`) â†’ relational and chai `assert.deepEqual` (strict deep equality) â†’
   exact-value; `notStrictEqual` / `notDeepStrictEqual` / `notEqual` /
   `notDeepEqual` / `match`, `node:assert` `doesNotMatch`, and chai `notMatch`
-  / `include` / `notInclude` / `lengthOf` â†’ relational; `ok`, chai `isTrue` /
-  `isFalse` / `isOk` / `isNotOk` / `isNull` / `isUndefined` / `isDefined`,
+  / `include` / `notInclude` / `lengthOf` â†’ relational; chai
+  `isTrue` / `isFalse` / `isNull` / `isUndefined` â†’ exact-value of the value
+  they name; `ok`, chai `isOk` / `isNotOk` / `isDefined`,
   and the bare callable `assert(value)` â†’ smoke; `throws` / `doesNotThrow`
   and `node:assert` `rejects` / `doesNotReject` â†’ broad error-path oracle. A
   method the bound API does not have (a chai-only method on `node:assert`, or
@@ -346,7 +374,8 @@ Assertions / oracles the adapter must recognise:
   chai
   `expect(x).to.equal(y)` / `.to.eql(y)` /
   `.to.deep.equal(y)` â†’ exact-value (relational under `.not`);
-  `.to.be.true` / `.false` / `.ok` / `.null` / `.undefined` â†’ smoke;
+  `.to.be.true` / `.false` / `.null` / `.undefined` â†’ exact-value of the value
+  they name; `.ok` â†’ smoke;
   `.to.throw(...)` â†’ broad error; `.include` / `.contain` / `.match` /
   `.above` / `.below` / `.lengthOf` â†’ relational. The observed expression is
   the first (actual) argument. A same-named local helper and a Jest/Vitest
@@ -823,6 +852,14 @@ boundary without changing the guards (#4104 E):
   level, by a non-`declare` `const` with an integer literal initializer, whose
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
+- **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
+  `undefined`, `true` or `false` in the place of one keyword, integer or plain
+  string literal that `<param>` is compared with by `===` or `!==`,
+  and `<param>` meets the same rules, the adapter emits
+  `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
+  A module whose line is not the diff's new line emits nothing.
+  It says which argument the comparison reads. It does not say that a call with
+  either value reaches the comparison.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have

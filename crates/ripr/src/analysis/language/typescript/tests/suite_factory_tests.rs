@@ -927,10 +927,10 @@ fn an_expanded_factory_is_not_disclosed_as_partial_extraction() -> Result<(), St
 
 #[test]
 fn a_registration_the_expansion_drops_is_still_disclosed_at_its_call() -> Result<(), String> {
-    // The tagged-template `.each` is never extracted, expanded or not, and the
-    // appended copy sits on a line the file does not have: the disclosure
-    // reports the call's line.
-    let factory = "function runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toBe(9);\n    });\n    test.each`\n      a\n      ${1}\n    `('row', () => {\n      expect(impl([1])).toBe(1);\n    });\n  });\n}\n";
+    // A tagged-template `.each` with a missing cell is never extracted,
+    // expanded or not, and the appended copy sits on a line the file does not
+    // have: the disclosure reports the call's line.
+    let factory = "function runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toBe(9);\n    });\n    test.each`\n      a | b\n      ${1}\n    `('row', () => {\n      expect(impl([1])).toBe(1);\n    });\n  });\n}\n";
     let source = file(&format!("{factory}{CALL}"));
     let got = pipeline("partial-dropped", &source, &[])?;
     let gap = got

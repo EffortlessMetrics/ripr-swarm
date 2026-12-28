@@ -72,6 +72,8 @@ mod python_patched_class_receivers;
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]
 mod python_preview_refusal_circle;
+#[path = "python_raising_call_api.rs"]
+mod python_raising_call_api;
 #[path = "python_receiver_rebound_targets.rs"]
 mod python_receiver_rebound_targets;
 #[path = "python_repair_attempt.rs"]

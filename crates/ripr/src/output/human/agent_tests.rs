@@ -2078,6 +2078,39 @@ fn unfollowed_existing_tests_are_a_limit_to_read_not_a_gap_to_write_for() {
     assert!(!explain.contains("asserts too weakly"), "{explain}");
 }
 
+/// #22151: a strong Python assertion ripr read but could not judge is unread
+/// for the human wording, yet stays a counted gap here: some are real gaps.
+#[test]
+fn an_unconfirmed_python_assertion_stays_an_unconfirmed_gap() {
+    use crate::output::gap_vocabulary::{
+        ADD_TEST_BY_HAND, CHECK_EXISTING_TESTS_FIRST, INSPECT_BOUNDARY_INPUTS,
+        existing_check_unread, python_manual_step,
+    };
+    let mut finding = preview_weak_gap("probe:a", 2);
+    finding.activation.missing_discriminators.clear();
+    assert!(!existing_check_unread(&finding));
+    assert_eq!(
+        python_manual_step(&finding.missing, ADD_TEST_BY_HAND),
+        ADD_TEST_BY_HAND
+    );
+    finding.missing = vec![format!(
+        "A strong Python oracle reaches `a`, but {}.",
+        crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER
+    )];
+    assert!(existing_check_unread(&finding));
+    assert_eq!(
+        python_manual_step(&finding.missing, ADD_TEST_BY_HAND),
+        CHECK_EXISTING_TESTS_FIRST
+    );
+    assert_eq!(
+        python_manual_step(&finding.missing, INSPECT_BOUNDARY_INPUTS),
+        INSPECT_BOUNDARY_INPUTS
+    );
+    let check = rendered(&output(vec![finding]));
+    assert!(check.contains(" unconfirmed_gaps=1 "), "{check}");
+    assert!(!check.contains("this is not a gap"), "{check}");
+}
+
 #[test]
 fn explain_agent_preview_controls_stay_closed_without_established_evidence() {
     // No producer-recorded discriminator: still the honest stop.

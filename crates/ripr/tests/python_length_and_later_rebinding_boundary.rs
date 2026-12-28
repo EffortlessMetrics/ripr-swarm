@@ -1,7 +1,8 @@
 //! Public-API cases for boundary inputs the Python reader could not place
 //! (#20255): a condition on a sequence's length, and a parameter the owner
 //! rebinds only after the changed condition. Also a table of argument lists
-//! passed as `f(*args)` (#20516).
+//! passed as `f(*args)` (#20516), and a changed condition below guards that
+//! let only some calls through (#20517).
 //!
 //! Every refusal case also carries a test that passes its input through a
 //! `*list(args)` row, which the reader cannot see, so a refused shape reads
@@ -1144,5 +1145,525 @@ fn a_table_whose_boundary_stays_unplaced_fails_closed() -> Result<(), String> {
         )?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    Ok(())
+}
+
+/// The real function of #20517: two guards, a chain, and arms that rebind the
+/// compared parameter.
+fn clamp(guards: &str, floor: &str, ceil: &str) -> String {
+    format!(
+        "def pick(value, floor=None, ceil=None):\n{guards}    if {floor}:\n        value = floor\n        mark = \"<\"\n    elif {ceil}:\n        value = ceil\n        mark = \">\"\n    else:\n        mark = \"\"\n    return mark + str(value)\n"
+    )
+}
+
+const GUARDS: &str = "    import math\n\n    if value is None:\n        return None\n    if not math.isfinite(value):\n        return \"nan\"\n";
+const TWO: &str = "    if value == 2:\n        return \"two\"\n";
+const FLOOR: [&str; 2] = [
+    "floor is not None and value < floor",
+    "floor is not None and value <= floor",
+];
+const CEIL: [&str; 2] = [
+    "ceil is not None and value > ceil",
+    "ceil is not None and value >= ceil",
+];
+
+fn floor_edit(guards: &str, tests: &str) -> Result<Value, String> {
+    let [before, after] = FLOOR.map(|condition| format!("    if {condition}:"));
+    finding(&clamp(guards, FLOOR[1], CEIL[0]), &before, &after, tests)
+}
+
+fn ceil_edit(tests: &str) -> Result<Value, String> {
+    let [before, after] = CEIL.map(|condition| format!("    elif {condition}:"));
+    finding(&clamp(GUARDS, FLOOR[0], CEIL[1]), &before, &after, tests)
+}
+
+#[test]
+fn a_boundary_input_that_passes_the_guards_above_is_credited() -> Result<(), String> {
+    let none = "def test_none():\n    assert pick(None) is None\n\n\n";
+    let on = asserts(&[("2, floor=2", "<2")]);
+    for tests in [on.clone(), format!("{none}{on}")] {
+        let found = floor_edit(GUARDS, &(tests + UNREAD))?;
+        assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    }
+    let found = ceil_edit(&(asserts(&[("5, ceil=5", ">5")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // The assertion on the line reads a call the reader cannot see.
+    let beside = "def test_pick():\n    args = (None,)\n    assert pick(2, floor=2) and pick(*args) is None\n\n";
+    let found = floor_edit(GUARDS, beside)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    // An input the reader cannot follow does not hide it either, but beside
+    // rows off the boundary no missing input is named.
+    let unread = "([float(\"nan\")], \"nan\")";
+    let found = floor_edit(GUARDS, &table(&format!("{unread}, ([1, 1], \"<1\")"), ""))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    let found = floor_edit(GUARDS, &table(&format!("{unread}, ([3, 1], \"3\")"), ""))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        !missing(&found).contains("value == floor"),
+        "{}",
+        missing(&found)
+    );
+    // A row the guard sends away does not hide the row on the boundary.
+    let rows = table("([None], None), ([1, 1], \"<1\")", "");
+    let found = floor_edit(GUARDS, &rows)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn an_input_off_the_boundary_or_kept_from_it_is_a_named_gap() -> Result<(), String> {
+    // The last column is the input to add. No name is given where the calls
+    // read would not get to the comparison with it.
+    for (name, found, bound) in [
+        (
+            "above the floor",
+            floor_edit(GUARDS, &asserts(&[("3, floor=2", "3")]))?,
+            Some("value == floor"),
+        ),
+        (
+            "above the ceiling",
+            ceil_edit(&asserts(&[("6, ceil=5", ">5")]))?,
+            Some("value == ceil"),
+        ),
+        (
+            "the arm above takes it",
+            ceil_edit(&asserts(&[("5, floor=6, ceil=5", "<6")]))?,
+            None,
+        ),
+        (
+            "a guard returns at the bound",
+            floor_edit(TWO, &asserts(&[("2, floor=2", "two")]))?,
+            None,
+        ),
+        (
+            "a guard would return at the bound",
+            floor_edit(TWO, &asserts(&[("3, floor=2", "3")]))?,
+            None,
+        ),
+    ] {
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        let named = found["activation"]["missing_discriminators"][0]["value"].as_str();
+        assert_eq!(named, bound, "{name}: {found}");
+    }
+    // A call the reader cannot read may get there, so nothing says none does.
+    let some_unread = format!("def test_none():\n    assert pick(None) is None\n\n\n{UNREAD}");
+    let found = floor_edit(GUARDS, &some_unread)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(!missing(&found).contains("gets to"), "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_guard_the_reader_cannot_follow_keeps_the_rebound_answer() -> Result<(), String> {
+    let on = asserts(&[("2, floor=2", "<2")]) + UNREAD;
+    for (name, guards) in [
+        ("a call", "    if check(value):\n        return None\n"),
+        (
+            "another math",
+            "    from fake import math\n    if not math.isfinite(value):\n        return None\n",
+        ),
+        (
+            "an else arm",
+            "    if value is None:\n        return None\n    else:\n        value += 1\n",
+        ),
+        (
+            "an arm that stays",
+            "    if value == 2:\n        floor = 1\n",
+        ),
+        (
+            "a comparison that raises",
+            "    if value < ceil:\n        return None\n",
+        ),
+        ("a rebinding", "    value = value + 1\n"),
+        ("a loop", "    for _ in range(2):\n        value += 1\n"),
+        (
+            "an import of the name",
+            "    import floor\n    if value is None:\n        return None\n",
+        ),
+    ] {
+        let found = floor_edit(guards, &on)?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    // The parameter hides the constant, and its default is no literal.
+    let hidden = "LIMIT = 9\n\n\ndef pick(value, floor=None, LIMIT=int(1)):\n    if value > LIMIT:\n        return None\n    if floor is not None and value <= floor:\n        value = floor\n        return \"low\"\n    return \"ok\"\n";
+    let found = finding(
+        hidden,
+        "    if floor is not None and value < floor:",
+        "    if floor is not None and value <= floor:",
+        &(asserts(&[("2, floor=2", "None")]).replace("\"None\"", "None") + UNREAD),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
+    // A test that replaces the function decides what the guard answers.
+    let patched = format!(
+        "def test_patched(monkeypatch):\n    monkeypatch.setattr(\"math.isfinite\", bool)\n    assert pick(2, floor=2) == \"<2\"\n\n\n{UNREAD}"
+    );
+    assert_ne!(class(&floor_edit(GUARDS, &patched)?), "exposed");
+    Ok(())
+}
+
+#[test]
+fn another_operand_or_an_equal_result_is_no_witness() -> Result<(), String> {
+    let gate = |condition: &str| {
+        format!(
+            "def pick(value, flag=True):\n    if value is None:\n        return None\n    if {condition}:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+        )
+    };
+    for (before, after, call, result, expected) in [
+        (
+            "value > 5 and flag",
+            "value >= 5 and flag",
+            "5",
+            "big",
+            "exposed",
+        ),
+        (
+            "value > 5 and flag",
+            "value >= 5 and flag",
+            "5, False",
+            "small",
+            "weakly_exposed",
+        ),
+        (
+            "flag and value > 5",
+            "flag and value >= 5",
+            "5, False",
+            "small",
+            "weakly_exposed",
+        ),
+        (
+            "value > 5 or flag",
+            "value >= 5 or flag",
+            "5",
+            "big",
+            "weakly_exposed",
+        ),
+        // Both versions hold at 5.
+        ("value == 5", "value >= 5", "5", "big", "weakly_exposed"),
+    ] {
+        let found = finding(
+            &gate(after),
+            &format!("    if {before}:"),
+            &format!("    if {after}:"),
+            &(asserts(&[(call, result)]) + UNREAD),
+        )?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{after} at {call}: {}",
+            missing(&found)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_operator_call_keeps_its_verdict_below_a_guard() -> Result<(), String> {
+    // `Box() + 5` is no call the reader has a row for.
+    let source = "class Box:\n    def __add__(self, size):\n        if size is None:\n            return False\n        if size >= 5:\n            size = 5\n            return True\n        return False\n\n\ndef pick():\n    return None\n";
+    let found = finding(
+        source,
+        "        if size > 5:",
+        "        if size >= 5:",
+        "from size import Box\n\n\ndef test_add():\n    assert (Box() + 5) is True\n",
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+/// `value < 5` -> `value >= 5` changes every result, so a call off the
+/// boundary already notices the edit.
+#[test]
+fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<(), String> {
+    for (before, after) in [
+        ("if flag and value < 5", "if flag and value >= 5"),
+        ("if flag and value < 5", "if flag and 5 <= value"),
+        ("if flag and value == 5", "if flag and value > 6"),
+        ("if flag and value == 5", "if flag and value > 5"),
+        ("if flag and value <= 5", "if flag and value > 5"),
+    ] {
+        let source = format!(
+            "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    {after}:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+        );
+        for elif in [false, true] {
+            let (source, before, after) = if elif {
+                (
+                    source.replace(
+                        &format!("    {after}:"),
+                        &format!("    if value == 1:\n        value = 1\n    el{after}:"),
+                    ),
+                    format!("    el{before}:"),
+                    format!("    el{after}:"),
+                )
+            } else {
+                (
+                    source.clone(),
+                    format!("    {before}:"),
+                    format!("    {after}:"),
+                )
+            };
+            let found = finding(&source, &before, &after, &asserts(&[("9", "big")]))?;
+            assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+            let bound = "def test_pick():\n    got = pick(9)\n    assert got == \"big\"\n    assert pick(None) == \"none\"\n\n";
+            let found = finding(&source, &before, &after, bound)?;
+            assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+            // One assertion that compares each call it holds reads them all.
+            for check in [
+                "assert pick(9) == \"big\" and pick(None) == \"none\"",
+                "assert (pick(9), pick(None)) == (\"big\", \"none\")",
+                "assert [pick(9), pick(None)] == [\"big\", \"none\"]",
+                "assert pick(9) == \"big\", pick(9)",
+                "assert (\n        pick(9)\n        == \"big\"\n    )\n    assert pick(None) == \"none\"",
+            ] {
+                let tests = format!("def test_pick():\n    {check}\n\n");
+                let found = finding(&source, &before, &after, &tests)?;
+                assert_eq!(
+                    class(&found),
+                    "exposed",
+                    "{after}: {check}: {}",
+                    missing(&found)
+                );
+            }
+            let unittest = "import unittest\n\n\nclass PickTest(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(\n            pick(9),\n            \"big\",\n        )\n        self.assertEqual(pick(None), \"none\")\n\n";
+            let found = finding(&source, &before, &after, unittest)?;
+            assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+            // Nothing exact checks what `pick(9)` returns.
+            for call in [
+                "pick(9)\n    assert pick(None) == \"none\"",
+                "assert pick(9)\n    assert pick(None) == \"none\"",
+                "got = pick(9)\n    assert got\n    assert pick(None) == \"none\"",
+                "args = (None,)\n    assert pick(9) and pick(*args) == \"none\"",
+                "args = (None,)\n    pick(9); assert pick(*args) == \"none\"",
+            ] {
+                let tests = format!("def test_pick():\n    {call}\n\n");
+                let found = finding(&source, &before, &after, &tests)?;
+                assert_eq!(class(&found), "weakly_exposed", "{after}: {call}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(), String> {
+    // The guard sends the equal call away, and the others miss the bound.
+    let found = floor_edit(TWO, &asserts(&[("2, floor=2", "two"), ("3, floor=2", "3")]))?;
+    let text = missing(&found);
+    assert!(
+        text.contains(
+            "for which the changed comparison decides the result places value equal to floor"
+        ),
+        "{text}"
+    );
+    // No assertion reads the one call that gets there, but it binds `value`,
+    // and a call away from the boundary is not said to be on it.
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    if flag and value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    for (before, second) in [
+        (
+            "    if flag and value > 5:",
+            "assert pick(None) == \"none\"",
+        ),
+        (
+            "    if flag and value < 5:",
+            "assert pick(9, False) == \"small\"",
+        ),
+    ] {
+        let tests = format!("def test_pick():\n    assert pick(9)\n    {second}\n\n");
+        let found = finding(source, before, "    if flag and value >= 5:", &tests)?;
+        let text = found.to_string();
+        assert_eq!(class(&found), "weakly_exposed", "{before}");
+        assert!(text.contains("value == 5"), "{before}: {text}");
+        assert!(!text.contains("cannot bind"), "{before}: {text}");
+        assert!(
+            !text.contains("on the changed boundary"),
+            "{before}: {text}"
+        );
+    }
+    // The same for a moved bound.
+    let source = "def pick(value):\n    if value == 6:\n        return \"six\"\n    if value > 6:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let found = finding(
+        source,
+        "    if value > 5:",
+        "    if value > 6:",
+        &asserts(&[("6", "six"), ("9", "big")]),
+    )?;
+    let text = missing(&found);
+    assert!(
+        text.contains("for which the changed comparison decides the result places value where"),
+        "{text}"
+    );
+    // A later operand decides here.
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    if value >= 5 and flag:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let found = finding(
+        source,
+        "    if value > 5 and flag:",
+        "    if value >= 5 and flag:",
+        &asserts(&[("5, False", "small")]),
+    )?;
+    let text = missing(&found);
+    assert!(text.contains("another condition decides"), "{text}");
+    Ok(())
+}
+
+/// The guard sets the value that sits on the boundary, and only that call
+/// notices the edit.
+#[test]
+fn a_guard_that_fills_in_the_value_keeps_the_verdict() -> Result<(), String> {
+    for (guard, on, off) in [
+        (
+            "value is None:\n        value = LIMIT",
+            "pick() == 10",
+            "pick(12) == 7",
+        ),
+        (
+            "value < 0:\n        value = -value",
+            "pick(-10) == 10",
+            "pick(12) == 7",
+        ),
+    ] {
+        let source = format!(
+            "LIMIT = 10\n\n\ndef pick(value=None):\n    if {guard}\n    if value > 10:\n        value = value - 5\n    return value\n"
+        );
+        let tests = format!("def test_pick():\n    assert {on}\n    assert {off}\n\n");
+        let found = finding(&source, "    if value >= 10:", "    if value > 10:", &tests)?;
+        assert_eq!(class(&found), "exposed", "{guard}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+/// Beside a call the reader cannot see, only a call an exact check reads is a
+/// witness (#20517).
+#[test]
+fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(), String> {
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    if flag and value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let args = "    args = (None,)\n";
+    let aliased = "from size import pick as choose\n\n\n";
+    for (import, body, expected) in [
+        // Python skips the message of an assertion that passes.
+        (
+            "",
+            "    assert pick(*args) == \"none\", pick(5)",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    assert pick(5) == \"big\", f\"got {pick(5)}\"\n    assert pick(*args) == \"none\"",
+            "exposed",
+        ),
+        // A message that names the owner takes nothing from the call it is for.
+        (
+            "",
+            "    assert pick(5) == \"big\", \"pick(n) is wrong at 5\"\n    assert pick(*args) == \"none\"",
+            "exposed",
+        ),
+        (
+            "",
+            "    assert pick(5) == \"big\", pick(6)\n    assert pick(*args) == \"none\"",
+            "exposed",
+        ),
+        // An imported alias is the same owner.
+        (
+            aliased,
+            "    assert choose(5) and choose(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            aliased,
+            "    assert choose(5) == \"big\"\n    assert choose(*args) == \"none\"",
+            "exposed",
+        ),
+        // A saved result compared in an operand of its own.
+        (
+            "",
+            "    got = pick(5)\n    assert got == \"big\" and pick(*args) == \"none\"",
+            "exposed",
+        ),
+        (
+            "",
+            "    got = pick(5)\n    assert got and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        // Compared with itself, bound again, or not the bare result.
+        (
+            "",
+            "    assert pick(5) == pick(5) and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    got = pick(5)\n    assert got == got and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    got = pick(5)\n    got = \"big\"\n    assert got == \"big\" and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    got = pick(5)\n    assert (got := \"big\") and got == \"big\" and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    got = len(pick(5)) > 0\n    assert got == True and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = format!("{import}def test_pick():\n{args}{body}\n\n");
+        let found = finding(
+            source,
+            "    if flag and value > 5:",
+            "    if flag and value >= 5:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{body}: {}", missing(&found));
+    }
+    // The same when the reader sees every call.
+    for check in [
+        "assert pick(None) == \"none\", pick(5)",
+        "assert pick(None) == \"none\", (\n        pick(5)\n    )",
+    ] {
+        let tests = format!("def test_pick():\n    {check}\n\n");
+        let found = finding(
+            source,
+            "    if flag and value > 5:",
+            "    if flag and value >= 5:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{check}");
+    }
+    Ok(())
+}
+
+/// `value >= low` -> `value >= high`: equal to `high` is a witness only when
+/// the old comparison gives the call another result (#20517).
+#[test]
+fn an_equal_call_that_both_comparisons_accept_is_no_witness() -> Result<(), String> {
+    let source = "def pick(value, low, high):\n    if value is None:\n        return \"none\"\n    if value >= high:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let unread =
+        "def test_none():\n    args = (None, 1, 2)\n    assert pick(*args) == \"none\"\n\n\n";
+    for (inputs, expected) in [("5, 4, 5", "weakly_exposed"), ("5, 6, 5", "exposed")] {
+        let tests = format!("{}{unread}", asserts(&[(inputs, "big")]));
+        let found = finding(
+            source,
+            "    if value >= low:",
+            "    if value >= high:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{inputs}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+/// `import email.utils` binds `email`, so the guard does not read the argument.
+#[test]
+fn a_dotted_import_that_rebinds_a_parameter_places_no_call() -> Result<(), String> {
+    let source = "def pick(value, email=None):\n    import email.utils\n    if email is not None:\n        return \"guard\"\n    if value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let tests = format!(
+        "{}def test_guard():\n    args = (1,)\n    assert pick(*args) == \"guard\"\n\n",
+        asserts(&[("5", "guard")])
+    );
+    let found = finding(source, "    if value > 5:", "    if value >= 5:", &tests)?;
+    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
     Ok(())
 }
