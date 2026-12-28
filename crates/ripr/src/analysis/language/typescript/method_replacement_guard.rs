@@ -29,7 +29,7 @@ pub(crate) use harmless_spies::harmless_spy_members;
 /// Calls whose second argument names the member they replace or wrap:
 /// `spyOn(obj, 'm')`, sinon `stub` / `replace` / `replaceGetter` /
 /// `replaceSetter`, node:test `mock.method`, Jest `replaceProperty`.
-const REPLACEMENT_CALLS: [&str; 7] = [
+pub(super) const REPLACEMENT_CALLS: [&str; 7] = [
     "spyOn",
     "stub",
     "replace",
