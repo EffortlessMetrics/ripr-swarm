@@ -50,6 +50,19 @@ fn starts_plainly(source: &str) -> bool {
     !start.starts_with("#!") || start.starts_with("#![")
 }
 
+/// Whether every import of a test body stands in its outer block, where it
+/// holds for each call of the test.
+pub(super) fn imports_stand_in_the_outer_block(body: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let Some(start) = whole_word_offsets(&masked, "fn").first().copied() else {
+        return false;
+    };
+    whole_word_offsets(&masked, "use").into_iter().all(|at| {
+        let before = masked.get(start..at).unwrap_or_default();
+        before.matches('{').count() == before.matches('}').count() + 1
+    })
+}
+
 /// Whether each import has a space after `use`. The import readers here miss
 /// `use{tw::scale};` and `use::tw::scale;`.
 fn imports_are_spaced(source: &str) -> bool {
@@ -488,9 +501,9 @@ impl FreeOwnerBinding<'_> {
                 !mask_comments_and_strings(source).contains("r#cfg")
             })
         };
-        let parents_plain = index
-            .execution_context(self.owner_file)
-            .is_some_and(|context| {
+        // A file above the test may drop it from the build as well.
+        let parents_plain = [self.owner_file.as_path(), test_file].iter().all(|file| {
+            index.execution_context(file).is_some_and(|context| {
                 context.edges.iter().all(|edge| {
                     plain_start(&edge.parent)
                         && plain_attributes(&edge.parent)
@@ -502,7 +515,8 @@ impl FreeOwnerBinding<'_> {
                             |module| has_raw_attribute(module) || path_attribute_is_unusual(module),
                         )
                 })
-            });
+            })
+        });
         plain_start(test_file)
             && plain_start(self.owner_file)
             && plain_attributes(self.owner_file)

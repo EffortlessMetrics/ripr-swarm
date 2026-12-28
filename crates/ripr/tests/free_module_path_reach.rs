@@ -129,43 +129,45 @@ fn confirm(case: &str, wanted: bool, got: bool) -> Result<(), String> {
     }
 }
 
+fn refused(
+    case: &str,
+    lib: &str,
+    imports: &str,
+    call: &str,
+    more: &[(&str, &str)],
+) -> Result<(), String> {
+    confirm(case, false, reading(lib, imports, call, more)?)
+}
+
 #[test]
 fn a_reexport_or_a_module_path_reaches_the_function() -> Result<(), String> {
-    let cases: [(&str, &str, &str, &str); 6] = [
+    let cases = [
         (
-            "named re-export",
             "mod rates;\npub use rates::scale;\n",
             "use fx::scale;",
             "scale(2)",
         ),
         (
-            "glob re-export",
             "mod rates;\npub use rates::*;\n",
             "use fx::scale;",
             "scale(2)",
         ),
+        ("mod rates;\npub use rates::scale;\n", "", "fx::scale(2)"),
+        ("pub mod rates;\n", "", "fx::rates::scale(2)"),
+        ("pub mod rates;\n", "use fx::rates;", "rates::scale(2)"),
         (
-            "re-export by path",
-            "mod rates;\npub use rates::scale;\n",
-            "",
-            "fx::scale(2)",
-        ),
-        ("module path", "pub mod rates;\n", "", "fx::rates::scale(2)"),
-        (
-            "imported module",
-            "pub mod rates;\n",
-            "use fx::rates;",
-            "rates::scale(2)",
-        ),
-        (
-            "re-export in a module",
             "mod rates;\npub mod api {\n    pub use crate::rates::scale;\n}\n",
             "",
             "fx::api::scale(2)",
         ),
+        (
+            "pub mod rates;\npub mod api { pub use crate::rates; }\n",
+            "",
+            "fx::api::rates::scale(2)",
+        ),
     ];
-    for (case, lib, imports, call) in cases {
-        confirm(case, true, reading(lib, imports, call, &[])?)?;
+    for (lib, imports, call) in cases {
+        confirm(lib, true, reading(lib, imports, call, &[])?)?;
     }
     Ok(())
 }
@@ -183,52 +185,47 @@ fn a_path_through_another_module_of_the_name_stays_undecided() -> Result<(), Str
     let lib = format!(
         "pub mod rates;\npub mod other {{\n    pub mod rates {{\n        {TWIN}    }}\n}}\npub mod api {{\n    pub use super::other::rates;\n}}\n"
     );
-    confirm(
+    refused(
         "module re-exported from elsewhere",
-        false,
-        reading(&lib, "", "fx::api::rates::scale(2)", &[])?,
+        &lib,
+        "",
+        "fx::api::rates::scale(2)",
+        &[],
     )?;
-    confirm(
+    refused(
         "imported module re-exported from elsewhere",
-        false,
-        reading(&lib, "use fx::api::rates;", "rates::scale(2)", &[])?,
+        &lib,
+        "use fx::api::rates;",
+        "rates::scale(2)",
+        &[],
     )
 }
 
 #[test]
 fn a_name_something_else_may_supply_stays_undecided() -> Result<(), String> {
     // An included item takes the name from the glob.
-    confirm(
+    refused(
         "include beside a glob re-export",
-        false,
-        reading(
-            "mod rates;\npub use rates::*;\ninclude!(\"tw.rs\");\n",
-            "use fx::scale;",
-            "scale(2)",
-            &[("src/tw.rs", TWIN)],
-        )?,
+        "mod rates;\npub use rates::*;\ninclude!(\"tw.rs\");\n",
+        "use fx::scale;",
+        "scale(2)",
+        &[("src/tw.rs", TWIN)],
     )?;
     // Two globs: the second may supply the name when the first cannot.
-    confirm(
+    refused(
         "two glob re-exports",
-        false,
-        reading(
-            "mod rates;\nmod other {}\npub use other::*;\npub use rates::*;\n",
-            "use fx::scale;",
-            "scale(2)",
-            &[],
-        )?,
+        "mod rates;\nmod other {}\npub use other::*;\npub use rates::*;\n",
+        "use fx::scale;",
+        "scale(2)",
+        &[],
     )?;
     // `::rates` is a dependency of that name in the 2018 edition and later.
-    confirm(
+    refused(
         "re-export of an absolute path",
-        false,
-        reading(
-            "mod rates;\npub use ::rates::scale;\n",
-            "use fx::scale;",
-            "scale(2)",
-            &[],
-        )?,
+        "mod rates;\npub use ::rates::scale;\n",
+        "use fx::scale;",
+        "scale(2)",
+        &[],
     )
 }
 
@@ -237,72 +234,54 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
     // `use fx::h::fx::{self};` gives the crate's name to a module.
     let nested =
         format!("pub mod rates;\npub mod h {{ pub mod fx {{ pub mod rates {{ {TWIN} }} }} }}\n");
-    confirm(
+    refused(
         "braced self import of the crate's name",
-        false,
-        reading(
-            &nested,
-            "use fx::h::fx::{self};\n",
-            "fx::rates::scale(2)",
-            &[],
-        )?,
+        &nested,
+        "use fx::h::fx::{self};\n",
+        "fx::rates::scale(2)",
+        &[],
     )?;
     // The build drops the import and the glob supplies the name.
     let beside = format!("mod rates;\npub use rates::*;\npub mod twin {{ {TWIN} }}\n");
-    confirm(
+    refused(
         "conditional import beside a glob",
-        false,
-        reading(
-            &beside,
-            "#[cfg(any())]\nuse fx::scale;\nuse fx::twin::*;\n",
-            "scale(2)",
-            &[],
-        )?,
+        &beside,
+        "#[cfg(any())]\nuse fx::scale;\nuse fx::twin::*;\n",
+        "scale(2)",
+        &[],
     )?;
     let lib = "pub mod rates;\npub use rates::*;\n";
     let helper = format!("mod h {{\n    {TWIN}}}\n");
-    confirm(
+    refused(
         "include in the test file",
-        false,
-        reading(
-            lib,
-            &format!("use fx::*;\n{helper}include!(\"tw.in\");"),
-            "scale(2)",
-            &[("tests/tw.in", "use h::scale;\n")],
-        )?,
+        lib,
+        &format!("use fx::*;\n{helper}include!(\"tw.in\");"),
+        "scale(2)",
+        &[("tests/tw.in", "use h::scale;\n")],
     )?;
-    confirm(
+    refused(
         "import written by a macro",
-        false,
-        reading(
-            lib,
-            &format!("use fx::*;\n{helper}macro_rules! m {{ () => {{ use h::scale; }} }}\nm!();"),
-            "scale(2)",
-            &[],
-        )?,
+        lib,
+        &format!("use fx::*;\n{helper}macro_rules! m {{ () => {{ use h::scale; }} }}\nm!();"),
+        "scale(2)",
+        &[],
     )?;
     let common =
         format!("pub mod fx {{\n    {TWIN}    pub mod rates {{\n        {TWIN}    }}\n}}\n");
     let more = [("tests/common/mod.rs", common.as_str())];
-    confirm(
+    refused(
         "crate name imported from a test module",
-        false,
-        reading(
-            lib,
-            "mod common;\nuse common::fx;\nuse fx::scale;",
-            "scale(2)",
-            &more,
-        )?,
+        lib,
+        "mod common;\nuse common::fx;\nuse fx::scale;",
+        "scale(2)",
+        &more,
     )?;
-    confirm(
+    refused(
         "module path under an imported crate name",
-        false,
-        reading(
-            lib,
-            "mod common;\nuse common::fx;\nuse fx::rates;",
-            "rates::scale(2)",
-            &more,
-        )?,
+        lib,
+        "mod common;\nuse common::fx;\nuse fx::rates;",
+        "rates::scale(2)",
+        &more,
     )
 }
 
@@ -347,44 +326,42 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
 #[test]
 fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), String> {
     let twin = [("src/tw.rs", TWIN)];
-    confirm(
+    refused(
         "path attribute with a comment inside",
-        false,
-        reading(
-            "#[path /* c */ = \"tw.rs\"]\npub mod rates;\n",
-            "",
-            "fx::rates::scale(2)",
-            &twin,
-        )?,
+        "#[path /* c */ = \"tw.rs\"]\npub mod rates;\n",
+        "",
+        "fx::rates::scale(2)",
+        &twin,
     )?;
     let shim = format!(
         "#[r#cfg(any())]\npub mod rates;\nmod shim {{\n    pub mod rates {{\n        {TWIN}    }}\n}}\npub use shim::*;\n"
     );
-    confirm(
+    refused(
         "raw cfg on the module",
-        false,
-        reading(&shim, "", "fx::rates::scale(2)", &[])?,
+        &shim,
+        "",
+        "fx::rates::scale(2)",
+        &[],
     )?;
     // The build drops the re-export and the glob supplies the name.
-    confirm(
+    refused(
         "conditional re-export beside a glob",
-        false,
-        reading(
-            "mod rates;\npub mod tw;\npub mod api {\n    #[cfg(any())]\n    pub use crate::rates::scale;\n    pub use crate::tw::*;\n}\n",
-            "",
-            "fx::api::scale(2)",
-            &twin,
-        )?,
+        "mod rates;\npub mod tw;\npub mod api {\n    #[cfg(any())]\n    pub use crate::rates::scale;\n    pub use crate::tw::*;\n}\n",
+        "",
+        "fx::api::scale(2)",
+        &twin,
     )?;
     // The build drops the module that holds the re-export, and a glob
     // supplies a module of its name.
     let dropped = format!(
         "mod rates;\n#[cfg(any())]\npub mod api {{ pub use super::rates::scale; }}\nmod holder {{ pub mod api {{ {TWIN} }} }}\npub use holder::*;\n"
     );
-    confirm(
+    refused(
         "conditional module that holds the re-export",
-        false,
-        reading(&dropped, "", "fx::api::scale(2)", &[])?,
+        &dropped,
+        "",
+        "fx::api::scale(2)",
+        &[],
     )?;
     confirm(
         "module that holds the re-export",
@@ -409,6 +386,89 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
     )
 }
 
+#[test]
+fn an_import_in_an_inner_block_says_nothing_about_a_call_outside() -> Result<(), String> {
+    let lib = format!("mod rates;\npub use rates::*;\npub mod twin {{ {TWIN} }}\n");
+    for (body, wanted) in [
+        ("{ use fx::scale; }", false),
+        ("{ use fx::*; }", false),
+        ("use fx::scale;", true),
+    ] {
+        let test = format!(
+            "use fx::twin::*;\n#[test]\nfn scales() {{ {body} assert_eq!(scale(2), 10); }}\n"
+        );
+        let repo = Repo::create(&[("src/lib.rs", &lib), ("tests/t.rs", &test)])?;
+        confirm(body, wanted, repo.exposed()?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_reexport_path_starts_where_the_edition_says() -> Result<(), String> {
+    // In the 2015 edition `inner::rates` is the crate root's, which holds the twin.
+    let lib = "mod rates;\npub mod inner;\npub mod facade;\n#[cfg(test)]\nmod t {\n    #[test]\n    fn scales() { assert_eq!(crate::facade::rates::scale(2), 10); }\n}\n";
+    let twin = format!("pub mod rates {{ {TWIN} }}\n");
+    for (edition, wanted) in [("2015", false), ("2021", true)] {
+        let repo = Repo::create(&[
+            ("Cargo.toml", &CARGO_TOML.replace("2021", edition)),
+            ("src/lib.rs", lib),
+            ("src/inner.rs", &twin),
+            ("src/facade.rs", "pub mod inner;\npub use inner::rates;\n"),
+            (
+                "src/facade/inner.rs",
+                "pub mod rates { pub use crate::rates::scale; }\n",
+            ),
+        ])?;
+        confirm(edition, wanted, repo.exposed()?)?;
+    }
+    // `helper` in `api` is the dependency, not the root's `mod helper;`.
+    let manifest = format!("{CARGO_TOML}[dependencies]\nhelper = {{ path = \"helper\" }}\n");
+    let twin = format!("pub mod m {{ {TWIN} }}\n");
+    refused(
+        "a dependency named like a root module",
+        "pub mod rates;\npub mod helper;\npub mod api { pub use helper::m; }\n",
+        "",
+        "fx::api::m::scale(2)",
+        &[
+            ("Cargo.toml", &manifest),
+            ("helper/Cargo.toml", &CARGO_TOML.replace("fx", "helper")),
+            ("helper/src/lib.rs", &twin),
+            (
+                "src/helper.rs",
+                "pub mod m { pub use crate::rates::scale; }\n",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_test_target_is_read_from_its_root_file() -> Result<(), String> {
+    // The compiler reads `#!/**/[cfg(any())]` as an attribute: no test runs.
+    let child = test_file("", "fx::rates::scale(2)");
+    for (root, wanted) in [("#!/**/[cfg(any())]\nmod a;\n", false), ("mod a;\n", true)] {
+        let repo = Repo::create(&[
+            ("src/lib.rs", "pub mod rates;\n"),
+            ("tests/t/main.rs", root),
+            ("tests/t/a.rs", &child),
+        ])?;
+        confirm(root, wanted, repo.exposed()?)?;
+    }
+    // A target outside `tests/` whose import the diff turns: the new test is
+    // what runs against either version.
+    let lib = format!("mod rates;\npub use rates::*;\npub mod twin {{ {TWIN} }}\n");
+    let manifest = format!("{CARGO_TOML}[[test]]\nname = \"s\"\npath = \"checks/s.rs\"\n");
+    let repo = Repo::create(&[
+        ("Cargo.toml", &manifest),
+        ("src/lib.rs", &lib),
+        (
+            "checks/s.rs",
+            &test_file("use fx::twin::scale;", "scale(2)"),
+        ),
+    ])?;
+    repo.write("checks/s.rs", &test_file("use fx::scale;", "scale(2)"))?;
+    confirm("a test target outside tests/", true, repo.exposed()?)
+}
+
 /// `m` holds macros that write a value or an import of the function's name.
 const MACRO_CRATE: &str = r#"extern crate proc_macro;
 use proc_macro::TokenStream;
@@ -417,38 +477,14 @@ fn beside(item: TokenStream, text: &str) -> TokenStream {
     out.extend(item);
     out
 }
-#[proc_macro_attribute]
-pub fn twin(_: TokenStream, item: TokenStream) -> TokenStream {
-    beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;")
-}
-#[proc_macro_attribute]
-pub fn imp(_: TokenStream, item: TokenStream) -> TokenStream {
-    beside(item, "use fx::tw::scale;")
-}
-#[proc_macro_attribute]
-pub fn swap(_: TokenStream, _: TokenStream) -> TokenStream {
-    "pub use crate::tw::scale;".parse().unwrap_or_default()
-}
-#[proc_macro_derive(Twin)]
-pub fn derive_twin(_: TokenStream) -> TokenStream {
-    "pub static scale: fn(u32) -> u32 = |n| n * 5;".parse().unwrap_or_default()
-}
-#[proc_macro_derive(Other)]
-pub fn derive_other(_: TokenStream) -> TokenStream {
-    TokenStream::new()
-}
-#[proc_macro_derive(Debug)]
-pub fn derive_debug(item: TokenStream) -> TokenStream {
-    derive_twin(item)
-}
-#[proc_macro_attribute]
-pub fn serial(_: TokenStream, item: TokenStream) -> TokenStream {
-    beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;")
-}
-#[proc_macro_attribute]
-pub fn test(_: TokenStream, item: TokenStream) -> TokenStream {
-    beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;")
-}
+#[proc_macro_attribute] pub fn twin(_: TokenStream, item: TokenStream) -> TokenStream { beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;") }
+#[proc_macro_attribute] pub fn imp(_: TokenStream, item: TokenStream) -> TokenStream { beside(item, "use fx::tw::scale;") }
+#[proc_macro_attribute] pub fn swap(_: TokenStream, _: TokenStream) -> TokenStream { "pub use crate::tw::scale;".parse().unwrap_or_default() }
+#[proc_macro_derive(Twin)] pub fn derive_twin(_: TokenStream) -> TokenStream { "pub static scale: fn(u32) -> u32 = |n| n * 5;".parse().unwrap_or_default() }
+#[proc_macro_derive(Other)] pub fn derive_other(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[proc_macro_derive(Debug)] pub fn derive_debug(item: TokenStream) -> TokenStream { derive_twin(item) }
+#[proc_macro_attribute] pub fn serial(_: TokenStream, item: TokenStream) -> TokenStream { beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;") }
+#[proc_macro_attribute] pub fn test(_: TokenStream, item: TokenStream) -> TokenStream { beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;") }
 "#;
 
 #[test]
@@ -464,77 +500,49 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
     let glob = "mod rates;\npub mod tw;\npub use rates::*;\n";
     let named = "mod rates;\npub mod tw;\npub use rates::scale;\n";
     let import = "use fx::scale;";
-    // (case, library root, test file items, call, credited)
-    let cases: [(&str, String, &str, &str, bool); 9] = [
-        (
-            "attribute macro beside a glob in a module",
-            "mod rates;\npub mod tw;\npub mod api {\n    pub use crate::rates::*;\n    #[m::twin]\n    pub struct Z;\n}\n".to_string(),
-            "",
-            "fx::api::scale(2)",
-            false,
-        ),
-        (
-            "attribute macro on the re-export",
-            "mod rates;\npub mod tw;\npub mod api {\n    #[m::swap]\n    pub use crate::rates::scale;\n}\n".to_string(),
-            "",
-            "fx::api::scale(2)",
-            false,
-        ),
-        (
-            "attribute macro in the test file",
-            glob.to_string(),
-            "use fx::*;\n#[m::imp]\nstruct Z;",
-            "scale(2)",
-            false,
-        ),
-        (
-            "derive macro in the test file",
-            glob.to_string(),
-            "use fx::*;\n#[derive(m::Twin)]\nstruct Z;",
-            "scale(2)",
-            false,
-        ),
-        (
-            "standard derive name from macro_use",
-            format!("#[macro_use]\nextern crate m;\n{glob}#[derive(Debug)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "harness crate name rebound in the test file",
-            glob.to_string(),
-            "use fx::*;\nuse m as tokio;\n#[tokio::test]\nstruct Z;",
-            "scale(2)",
-            false,
-        ),
-        (
-            "documented items",
-            format!("//! Rates.\n{glob}/// A type (see [`Debug`]).\n#[derive(Debug)]\npub struct Z;\n"),
-            "use fx::scale;\n/// Checks the factor.\n#[inline]\npub fn helper() {}",
-            "scale(2)",
-            true,
-        ),
-        (
-            "standard derives and built-ins in the test file",
-            glob.to_string(),
-            "use fx::scale;\n#[must_use]\n#[derive(Clone, Debug)]\nstruct Z;",
-            "scale(2)",
-            true,
-        ),
-        (
-            // Rust refuses an item of the re-export's name beside it, so
-            // the derive cannot take the name.
-            "derive macro beside a named re-export",
-            format!("{named}#[derive(m::Other)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            true,
-        ),
-    ];
-    for (case, lib, items, call, credited) in cases {
-        confirm(case, credited, reading(&lib, items, call, &more)?)?;
+    // Inside a module, beside a glob and on the re-export itself.
+    for item in [
+        "pub use crate::rates::*;\n    #[m::twin]\n    pub struct Z;",
+        "#[m::swap]\n    pub use crate::rates::scale;",
+    ] {
+        let lib = format!("mod rates;\npub mod tw;\npub mod api {{\n    {item}\n}}\n");
+        refused(item, &lib, "", "fx::api::scale(2)", &more)?;
     }
+    // In the test's file.
+    for (items, credited) in [
+        ("use fx::*;\n#[m::imp]\nstruct Z;", false),
+        ("use fx::*;\n#[derive(m::Twin)]\nstruct Z;", false),
+        (
+            "use fx::*;\nuse m as tokio;\n#[tokio::test]\nstruct Z;",
+            false,
+        ),
+        (
+            "use fx::scale;\n#[must_use]\n#[derive(Clone, Debug)]\nstruct Z;",
+            true,
+        ),
+    ] {
+        confirm(items, credited, reading(glob, items, "scale(2)", &more)?)?;
+    }
+    let lib = format!("#[macro_use]\nextern crate m;\n{glob}#[derive(Debug)]\npub struct Z;\n");
+    refused(
+        "standard derive name from macro_use",
+        &lib,
+        import,
+        "scale(2)",
+        &more,
+    )?;
+    let lib = format!("//! Rates.\n{glob}/// See [`Debug`].\n#[derive(Debug)]\npub struct Z;\n");
+    let items = "use fx::scale;\n/// Checks the factor.\n#[inline]\npub fn helper() {}";
+    confirm(
+        "documented items",
+        true,
+        reading(&lib, items, "scale(2)", &more)?,
+    )?;
+    // Rust refuses an item of the re-export's name beside it, so the derive
+    // cannot take the name.
+    let lib = format!("{named}#[derive(m::Other)]\npub struct Z;\n");
+    let read = reading(&lib, import, "scale(2)", &more)?;
+    confirm("derive macro beside a named re-export", true, read)?;
     // What stands beside the glob re-export.
     let refused = [
         "#[m::twin]\npub struct Z;\n",
@@ -581,72 +589,42 @@ fn a_name_the_diff_gives_to_another_function_stays_undecided() -> Result<(), Str
     // The old crate hands the test the twin, which answers as the new
     // function does: the test passes on both versions.
     let mods = "mod rates;\nmod tw;\n";
-    let public = "pub mod rates;\npub mod tw;\n";
     let named = format!("{mods}pub use rates::scale;\n");
     let glob = format!("{mods}pub use rates::*;\n");
-    let cases: [(&str, String, String, &str); 9] = [
+    let written = "macro_rules! m { () => { pub use tw::scale; } }\npub use rates::*;\nm!();\n";
+    let gated = "#[cfg(any())]\npub use rates::scale;\n#[cfg(all())]\npub use tw::scale;\n";
+    let public = "pub mod rates;\npub mod tw;\n";
+    let api = |module| format!("{public}pub mod api {{ pub use crate::{module}::scale; }}\n");
+    let turned = api("rates");
+    let plain = "pub mod rates;\n".to_string();
+    // What gave the name before: the other re-export, a named one, an item or
+    // a macro call that took it from the glob, a `cfg`, the module's file.
+    let cases = [
         (
-            "named re-export",
             format!("{mods}pub use tw::scale;\n"),
-            named.clone(),
+            &named,
             "fx::scale(2)",
         ),
+        (format!("{mods}pub use tw::*;\n"), &glob, "fx::scale(2)"),
+        (format!("{glob}pub use tw::scale;\n"), &glob, "fx::scale(2)"),
+        (format!("{glob}{TWIN}"), &glob, "fx::scale(2)"),
+        (format!("{mods}{written}"), &glob, "fx::scale(2)"),
+        (format!("{mods}{gated}"), &named, "fx::scale(2)"),
         (
-            "glob re-export",
-            format!("{mods}pub use tw::*;\n"),
-            glob.clone(),
-            "fx::scale(2)",
-        ),
-        (
-            "a named re-export that took the name from the glob",
-            format!("{glob}pub use tw::scale;\n"),
-            glob.clone(),
-            "fx::scale(2)",
-        ),
-        (
-            "an item that took the name from the glob",
-            format!("{glob}{TWIN}"),
-            glob.clone(),
-            "fx::scale(2)",
-        ),
-        (
-            "a macro call that wrote the name",
-            format!(
-                "{mods}macro_rules! m {{ () => {{ pub use tw::scale; }} }}\npub use rates::*;\nm!();\n"
-            ),
-            glob,
-            "fx::scale(2)",
-        ),
-        (
-            "a cfg that dropped the re-export",
-            format!(
-                "{mods}#[cfg(any())]\npub use rates::scale;\n#[cfg(all())]\npub use tw::scale;\n"
-            ),
-            named,
-            "fx::scale(2)",
-        ),
-        (
-            "the module's file",
-            "#[path = \"tw.rs\"]\npub mod rates;\n".to_string(),
-            "pub mod rates;\n".to_string(),
+            format!("#[path = \"tw.rs\"]\n{plain}"),
+            &plain,
             "fx::rates::scale(2)",
         ),
         (
-            "an inline module moved to its file",
             format!("pub mod rates {{ {TWIN} }}\n"),
-            "pub mod rates;\n".to_string(),
+            &plain,
             "fx::rates::scale(2)",
         ),
-        (
-            "a re-export in an inline module",
-            format!("{public}pub mod api {{ pub use crate::tw::scale; }}\n"),
-            format!("{public}pub mod api {{ pub use crate::rates::scale; }}\n"),
-            "fx::api::scale(2)",
-        ),
+        (api("tw"), &turned, "fx::api::scale(2)"),
     ];
-    for (case, before, after, call) in &cases {
+    for (before, after, call) in &cases {
         let read = reading_after_edit(&[("src/lib.rs", before)], &[("src/lib.rs", after)], call)?;
-        confirm(case, false, read)?;
+        confirm(before, false, read)?;
     }
     // The manifest named another root file, which handed out the twin.
     let old_root = format!("# fx\n{CARGO_TOML}[lib]\npath = \"src/old.rs\"\n");
@@ -871,50 +849,47 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
     let mods = "mod rates;\nmod tw;\n";
     let named = format!("{mods}pub use rates::scale;\n");
     let glob = format!("{mods}pub use rates::*;\n");
-    let cases: [(&str, &str, String); 6] = [
+    let cases: [(&str, String); 6] = [
+        // A module made public.
         (
-            "a module made public",
             &named,
             "pub mod rates;\nmod tw;\npub use rates::scale;\n".to_string(),
         ),
+        // Comments and layout.
         (
-            "comments and layout",
             &named,
             "// The rates.\nmod rates; // here\nmod tw;\n\n/// Scales.\npub use rates::{scale};\n"
                 .to_string(),
         ),
+        // Another name in the re-export.
+        (&named, format!("{mods}pub use rates::{{FACTOR, scale}};\n")),
+        // An import and a function that use other names.
         (
-            "another name in the re-export",
-            &named,
-            format!("{mods}pub use rates::{{FACTOR, scale}};\n"),
-        ),
-        (
-            "an import and a function that use other names",
             &named,
             format!(
                 "use std::fmt::Debug;\n{named}pub fn show(it: &dyn Debug) -> String {{ format!(\"{{it:?}}\") }}\n"
             ),
         ),
+        // A new type beside the glob.
         (
-            "a new type beside the glob",
             &glob,
             format!("{glob}#[derive(Clone, Debug)]\npub struct New;\n"),
         ),
+        // Unit tests with a glob import.
         (
-            "unit tests with a glob import",
             &named,
             format!(
                 "{named}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{ assert_eq!(scale(1), 5); }}\n}}\n"
             ),
         ),
     ];
-    for (case, before, after) in &cases {
+    for (before, after) in &cases {
         let read = reading_after_edit(
             &[("src/lib.rs", before)],
             &[("src/lib.rs", after)],
             "fx::scale(2)",
         )?;
-        confirm(case, true, read)?;
+        confirm(after, true, read)?;
     }
     // An image, a manifest's description and a new dependency are on no path.
     let described = format!(

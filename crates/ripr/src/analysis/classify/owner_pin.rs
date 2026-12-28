@@ -11673,6 +11673,13 @@ impl FreeOwnerBinding<'_> {
         }
         let body_uses = flattened_use_paths(&test.body);
         let (body_bindings, body_globs) = partition_name_uses(&body_uses, self.name);
+        // #21350: an import in an inner block says nothing about a call outside.
+        if self.follow
+            && !(body_bindings.is_empty() && body_globs.is_empty())
+            && !free_module_path::imports_stand_in_the_outer_block(&test.body)
+        {
+            return false;
+        }
         if !body_bindings.is_empty() {
             let context = ScopeContext {
                 file: &test.file,
@@ -12146,8 +12153,30 @@ impl FreeOwnerBinding<'_> {
         let [first, rest @ ..] = module_segments.as_slice() else {
             return None;
         };
+        // In the 2015 edition a bare path starts at the crate root.
+        if self.follow
+            && (parent_scope.file != composed_root(parent_scope.file, index)
+                || !parent_scope.stack.is_empty())
+            && !matches!(*first, "crate" | "self" | "super")
+            && index
+                .member_crates
+                .use_paths_start_at_the_root(parent_scope.file)
+        {
+            return None;
+        }
         if let Some((file, stack)) =
             Self::local_module_child(parent_scope.file, parent_scope.stack, first, index, syntax)
+                .filter(|(child, _)| {
+                    !self.follow
+                        || child == parent_scope.file
+                        || Self::child_declared_in(
+                            parent_scope.file,
+                            parent_scope.stack,
+                            child,
+                            index,
+                            syntax,
+                        )
+                })
         {
             return self.resolve_module_path(
                 index,
@@ -12195,15 +12224,16 @@ impl FreeOwnerBinding<'_> {
             let key = (file.clone(), segment.to_string());
             if let Some(next) = syntax.mod_children(index).get(&key) {
                 let next = next.clone()?;
-                if self.follow && !Self::child_declared_in(&file, &stack, &next, index, syntax) {
-                    return None;
+                // The key holds no inline module: a `mod` that stands in
+                // another one leaves the name to a re-export here.
+                if !self.follow || Self::child_declared_in(&file, &stack, &next, index, syntax) {
+                    file = next;
+                    stack = Vec::new();
+                    if self.follow && !self.followed_module_is_plain(&file, &stack, index, syntax) {
+                        return None;
+                    }
+                    continue;
                 }
-                file = next;
-                stack = Vec::new();
-                if self.follow && !self.followed_module_is_plain(&file, &stack, index, syntax) {
-                    return None;
-                }
-                continue;
             }
             if reexport_hops == 0 {
                 return None;

@@ -1042,7 +1042,10 @@ wrong credits.
        `cfg`, and the test's crate may not bind the crate's name.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
-     of the same file. The reading is not taken at all for a doc example, or
+     of the same file. In the 2015 edition a re-export below the crate
+     root that starts with a bare name is not followed, since it starts at
+     the root there. An import in an inner block of the test body gives no
+     answer. The reading is not taken at all for a doc example, or
      when any module of the test's file holds a macro call or an `include!`
      among its items (it may write an import or a module that takes the
      name), when any file of the test's crate renames something to the
@@ -1050,7 +1053,7 @@ wrong credits.
      that does not start at it (`extern crate helper as fx;` in the test
      target's root file reaches every module of the target), when the
      owner's crate root declares or renames that name, or
-     when the test's file, the owner's file or a file above the owner starts
+     when the test's file, the owner's file or a file above either starts
      with `#!` other than `#![`. A build may drop what a `cfg` guards, and
      then a glob or a macro beside it may supply the name, so this reading
      also follows no re-export that carries `cfg` or `cfg_attr`, enters no

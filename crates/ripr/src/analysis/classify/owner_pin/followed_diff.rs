@@ -12,7 +12,7 @@
 
 use super::free_module_path::{direct_items, is_other_builtin_attribute};
 use super::{FreeOwnerBinding, OwnerPinSyntax, composed_root, strip_raw, whole_word_offsets};
-use crate::analysis::classify::call_identity::under_tests_dir;
+use crate::analysis::classify::call_identity::{integration_test_root, under_tests_dir};
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -280,7 +280,7 @@ impl FreeOwnerBinding<'_> {
             syntax.item_nesting(index, self.owner_file, self.name, self.owner_start_line)?;
         modules.insert((self.owner_file.clone(), nesting.modules));
         // A `#[test]` in a module that product code shares.
-        if !under_tests_dir(&test.file) {
+        if !integration_test_root(index, &test.file) {
             let source: &str = &index.files().get(&test.file)?.data().source;
             let scopes = syntax.file_scopes(index, &test.file)?;
             let stack = scopes.scope_of_test(source, test)?.stack.clone();
