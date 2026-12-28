@@ -5109,6 +5109,18 @@ fn repair_callable_evidence(
     let Some(observed) = assertion.observed_expression.as_deref() else {
         return Vec::new();
     };
+    // Beside a check that names no thrown error, the repair calls the owner as
+    // if it returned its value. A test that waits for a promise says it may
+    // not, so an index import does not complete that repair. Nor does it in a
+    // test with a `return`, after which nothing runs.
+    let waits_or_returns = || {
+        let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+        ["await", ".resolves", ".rejects", ".then("]
+            .iter()
+            .any(|wait| body.contains(wait))
+            || super::throw_reach::holds_return(&body)
+    };
+    let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test
         .imports_in_file
         .iter()
@@ -5126,7 +5138,18 @@ fn repair_callable_evidence(
                         "default" => owner.exported_as_default && !owner.commonjs_whole_function,
                         _ => false,
                     })
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                    // The package's index file hands on the owner's own name.
+                    || import.imported.as_deref() == Some(owner.name.as_str())
+                        && index_import_completes
+                        && reexport_index.resolve_to_owner(
+                            test,
+                            &import.source,
+                            &owner.name,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        ))
         })
         .collect();
     let erased: std::collections::BTreeSet<_> = test
