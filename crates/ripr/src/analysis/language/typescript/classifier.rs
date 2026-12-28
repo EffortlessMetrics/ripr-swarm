@@ -11344,14 +11344,21 @@ pub(crate) fn ts_push_raw_eligible(
     push_facts: &super::push_argument_guard::PushArgumentFacts,
     family: &ProbeFamily,
 ) -> bool {
-    candidates.iter().any(|candidate| {
-        candidate.relation.uses_oracle()
-            && candidate_observes_owner_call(candidate)
-            && candidate.test.assertions.iter().any(|assertion| {
-                push_facts.withhold(candidate.test, assertion)
-                    && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
-            })
+    let related = || {
+        candidates.iter().filter(|candidate| {
+            candidate.relation.uses_oracle() && candidate_observes_owner_call(candidate)
+        })
+    };
+    // Another test can see the change through a check that ripr does not read
+    // as exact. The sentence about the mock check would then be untrue.
+    let all_blind = related().all(|candidate| push_facts.is_blind(candidate.test));
+    related().any(|candidate| {
+        candidate.test.assertions.iter().any(|assertion| {
+            push_facts.withhold(candidate.test, assertion)
+                && (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    || all_blind && assertion.mock_payload.is_some())
+                && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
+        })
     })
 }
 
@@ -11439,7 +11446,11 @@ pub(crate) fn strongest_family_matching_oracle(
         for (assertion_index, assertion) in candidate.test.assertions.iter().enumerate() {
             let (kind, strength) = match (&assertion.error_payload, &assertion.mock_payload) {
                 _ if push_facts.withhold(candidate.test, assertion) => {
-                    (OracleKind::ExactValue, OracleStrength::Weak)
+                    let kind = match assertion.oracle_kind {
+                        OracleKind::MockExpectation => OracleKind::MockExpectation,
+                        _ => OracleKind::ExactValue,
+                    };
+                    (kind, OracleStrength::Weak)
                 }
                 // #18988: the edited predicate can be on a different line
                 // from the throw. A verified boundary call pins whether
@@ -11795,6 +11806,7 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
@@ -11922,6 +11934,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
         removed_lines_keep_names: false,
@@ -12879,6 +12892,13 @@ fn classify_resolved_owner_once(
         .flatten();
     let mut mock_facts = MockCallFacts::read(line_text, owner_body, &owner.name, &owner.params);
     mock_facts.mark_line_added(old_line_text.is_none());
+    mock_facts.prove_separation(
+        old_line_text,
+        line_text,
+        &context.old_owner,
+        owner,
+        related_candidates,
+    );
     // RIPR-SPEC-0247 rule 4: a spy on an exported module object the changed
     // line calls. The module and the test files are read as the owner was
     // (committed history reads HEAD), so the file checks see the same text
@@ -13018,6 +13038,13 @@ fn classify_resolved_owner_once(
             related_candidates,
         )
         .with_unseen_write(old_line_text, line_text, owner)
+        .with_callback_argument(
+            old_line_text,
+            line_text,
+            &context.old_owner,
+            owner,
+            related_candidates,
+        )
     } else {
         super::push_argument_guard::PushArgumentFacts::default()
     }
