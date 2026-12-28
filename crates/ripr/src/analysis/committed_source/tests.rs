@@ -545,11 +545,7 @@ fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Resu
         "export function price(cents: number) { return cents - 10; }\n",
     )?;
     write(&repo.0, "pkg/test/price.test.ts", TEST)?;
-    write(
-        &repo.0,
-        "pkg/test/__snapshots__/price.test.ts.snap",
-        SNAP,
-    )?;
+    write(&repo.0, "pkg/test/__snapshots__/price.test.ts.snap", SNAP)?;
     write(
         &repo.0,
         "pkg/test/package.json",
@@ -627,7 +623,10 @@ fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Resu
 
     write(&repo.0, "pkg/notes.txt", "scratch\n")?;
     commit_all(&repo.0, "notes")?;
-    git(&repo.0, &["update-index", "--skip-worktree", "pkg/notes.txt"])?;
+    git(
+        &repo.0,
+        &["update-index", "--skip-worktree", "pkg/notes.txt"],
+    )?;
     write(&repo.0, "pkg/notes.txt", "changed\n")?;
     check_credit(
         OracleStrength::Strong,
@@ -645,7 +644,11 @@ fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Resu
         "packages/shop/test/__snapshots__/price.test.ts.snap",
         SNAP,
     )?;
-    write(&repo.0, "packages/shop/jest.config.cjs", "module.exports = {};\n")?;
+    write(
+        &repo.0,
+        "packages/shop/jest.config.cjs",
+        "module.exports = {};\n",
+    )?;
     commit_all(&repo.0, "descendant package resolver")?;
     let check_descendant_from_repo_root =
         |expected: OracleStrength, case: &str| -> Result<(), String> {
@@ -675,8 +678,11 @@ fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Resu
         std::fs::remove_file(repo.0.join("packages/shop/jest.config.cjs"))
             .map_err(|e| e.to_string())?;
         assert!(
-            git(&repo.0, &["status", "--porcelain", "packages/shop/jest.config.cjs"])?
-                .is_empty(),
+            git(
+                &repo.0,
+                &["status", "--porcelain", "packages/shop/jest.config.cjs"]
+            )?
+            .is_empty(),
             "{mark}: descendant removal hidden from status"
         );
         check_descendant_from_repo_root(
