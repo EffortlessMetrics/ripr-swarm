@@ -8643,7 +8643,8 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
     let assigned = super::instance_assign_guard::instance_assign_writes(source);
     names.extend(assigned.named);
     // `Object.defineProperty(Cart, 'm', ..)` and `Reflect.set(Cart, 'm', ..)`
-    // replace a static method, in a hook as well (#22263).
+    // replace a static method, in a hook as well (#22263). The entry keeps
+    // the target, `Cart.m`: `loaded_module_prototype_writes` reads it.
     names.extend(super::instance_assign_guard::literal_key_writes(source));
     if prototype.dynamic || assigned.dynamic {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());

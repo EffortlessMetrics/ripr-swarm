@@ -78,7 +78,7 @@ fn a_static_write_keeps_the_exported_name_it_was_made_on() {
         ),
         (
             "import Cart from './cart';\nCart['total'] = () => 1;\n",
-            "*.total",
+            "*Cart.total",
         ),
         (
             "const C = require('./cart').Cart;\nObject.assign(C, { total: () => 1 });\n",
@@ -93,6 +93,10 @@ fn a_static_write_keeps_the_exported_name_it_was_made_on() {
             "Cart.total",
         ),
         (
+            "async function f() {\n  (await import('./cart')).Cart.total = () => 1;\n}\n",
+            "Cart.total",
+        ),
+        (
             "import { Cart } from './cart';\nObject.defineProperties(Cart, { total: { value: 1 } });\n",
             "Cart.total",
         ),
@@ -104,7 +108,7 @@ fn a_static_write_keeps_the_exported_name_it_was_made_on() {
     // A read, a local object and a computed key replace nothing named here.
     assert!(
         static_writes(
-            "import { Cart } from './cart';\nconst local = { total: 1 };\nlocal.total = Cart.total;\nCart[local.total] = 1;\nObject.assign({}, Cart);\n"
+            "import { Cart } from './cart';\nconst local = { total: 1 };\nlocal.total = Cart.total;\nCart[local.total] = 1;\nObject.assign({}, Cart);\n'a'.replace(Cart, 'total');\n"
         )
         .is_empty()
     );

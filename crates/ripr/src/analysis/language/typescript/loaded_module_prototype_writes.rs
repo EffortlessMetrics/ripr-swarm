@@ -80,9 +80,10 @@ const MAX_LOAD_HOPS: usize = 4;
 /// Files visited per test file: what it loads, directly or not.
 const MAX_LOADED_FILES: usize = 256;
 
-/// The holder of a static write whose exported name the writing module does
-/// not show (a default import, a whole-module `require`): any class.
-const ANY_HOLDER: &str = "*";
+/// Marks the holder of a static write whose exported name the writing module
+/// does not show (a default import, a whole-module `require`). The local name
+/// follows the mark: `*Cart`.
+const UNNAMED_HOLDER: char = '*';
 
 /// What one module loads and which imported classes it writes.
 #[derive(Clone, Default)]
@@ -92,7 +93,7 @@ struct ModuleFacts {
     /// Member names written on the prototype of an imported binding.
     prototype_writes: BTreeSet<String>,
     /// Members written on an imported binding itself: the exported name it
-    /// holds ([`ANY_HOLDER`] when not shown) and the member.
+    /// holds (see [`UNNAMED_HOLDER`]) and the member.
     static_writes: BTreeSet<(String, String)>,
 }
 
@@ -111,14 +112,31 @@ fn changed_static_methods(
         .collect()
 }
 
-/// Whether a module `test`'s file loads replaces the static method `owner`.
+/// Whether the test file, or a module it loads, replaces the static method
+/// `owner` on its class. An entry `Holder.member` names the class by its
+/// exported name, or by a local name of the test file that is imported as it.
+/// A default or whole-module binding holds the class when the class is that
+/// export, or when it carries the class's own name.
 pub(crate) fn static_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+    let class = owner.class_name.as_deref();
+    let holds = |holder: &str| match holder.strip_prefix(UNNAMED_HOLDER) {
+        Some(local) => owner.class_default_export || Some(local) == class,
+        None => {
+            Some(holder) == class
+                || test.imports_in_file.iter().any(|import| {
+                    import.local == holder
+                        && match exported_name(import) {
+                            Some(exported) => Some(exported.as_str()) == class,
+                            None => owner.class_default_export,
+                        }
+                })
+        }
+    };
     owner.owner_kind == OwnerKind::ClassMethod
         && test.member_replacements_in_file.iter().any(|entry| {
-            entry.split_once('.').is_some_and(|(holder, member)| {
-                member == owner.name
-                    && (holder == ANY_HOLDER || Some(holder) == owner.class_name.as_deref())
-            })
+            entry
+                .split_once('.')
+                .is_some_and(|(holder, member)| member == owner.name && holds(holder))
         })
 }
 
@@ -400,6 +418,7 @@ impl Reader {
     /// `ROOT[.member]*` with an imported `ROOT`: the prototype when the chain
     /// ends in `.prototype`, else the exported object it names.
     fn imported_target(&self, object: &Expression<'_>) -> Option<Target> {
+        let unnamed = |local: &str| Target::Object(format!("{UNNAMED_HOLDER}{local}"));
         let mut last: Option<String> = None;
         let mut current = object.get_inner_expression();
         loop {
@@ -409,15 +428,23 @@ impl Reader {
                     return Some(match last {
                         Some(name) if name == "prototype" => Target::Prototype,
                         Some(name) if name != "default" => Target::Object(name),
-                        Some(_) => Target::Object(ANY_HOLDER.to_string()),
-                        None => {
-                            Target::Object(exported.as_deref().unwrap_or(ANY_HOLDER).to_string())
+                        None if exported.is_some() => {
+                            Target::Object(exported.clone().unwrap_or_default())
                         }
+                        _ => unnamed(root.name.as_str()),
                     });
                 }
                 Expression::StaticMemberExpression(member) => {
                     last.get_or_insert_with(|| member.property.name.to_string());
                     current = member.object.get_inner_expression();
+                }
+                // `(await import('./cart')).Cart.total = ...`
+                loaded if reads_literal_require(loaded) => {
+                    return Some(match last {
+                        Some(name) if name == "prototype" => Target::Prototype,
+                        Some(name) if name != "default" => Target::Object(name),
+                        _ => unnamed(""),
+                    });
                 }
                 _ => return None,
             }
@@ -445,6 +472,10 @@ impl Reader {
                 callee.property.name.as_str(),
                 match callee.object.get_inner_expression() {
                     Expression::Identifier(object) => Some(object.name.as_str()),
+                    // `t.mock.method(..)`
+                    Expression::StaticMemberExpression(object) => {
+                        Some(object.property.name.as_str())
+                    }
                     _ => None,
                 },
             ),
@@ -472,6 +503,10 @@ impl Reader {
             (Some("Object" | "Reflect"), "defineProperty") | (Some("Reflect"), "set") => {
                 self.literal_key(&target, call);
             }
+            // `text.replace(pattern, 'total')` and other methods called
+            // `method` replace no member.
+            (receiver, "method") if receiver != Some("mock") => {}
+            (_, "replace") if call.arguments.len() < 3 => {}
             (_, callee) if REPLACEMENT_CALLS.contains(&callee) => self.literal_key(&target, call),
             _ => {}
         }
@@ -494,7 +529,7 @@ impl Reader {
 enum Target {
     /// The prototype of an imported class.
     Prototype,
-    /// The imported object itself, by exported name or [`ANY_HOLDER`].
+    /// The imported object itself, by exported name (see [`UNNAMED_HOLDER`]).
     Object(String),
 }
 

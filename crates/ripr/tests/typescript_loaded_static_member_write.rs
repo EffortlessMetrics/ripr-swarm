@@ -119,6 +119,10 @@ fn a_static_method_a_loaded_module_replaces_is_not_credited() -> Result<(), Stri
             "import { Def } from '../src/def';\nObject.defineProperty(Def, 'code', { value: () => false });\n",
         ),
         (
+            "member of an awaited import",
+            "(await import('../src/def')).Def.code = () => false;\n",
+        ),
+        (
             "spy",
             "import { vi } from 'vitest';\nimport { Def } from '../src/def';\nvi.spyOn(Def, 'code').mockReturnValue(false);\n",
         ),
@@ -171,7 +175,36 @@ fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), St
     let load = test_file("import './writer';", "");
     let plain = test_file("", "");
     let elsewhere = "export const state = { code: 0 };\n";
-    let cases: [(&str, &str, Vec<(&str, &str)>); 7] = [
+    // The same key set on another object, in a hook, at the top level and in
+    // the test body, close to the name of the method.
+    let other_target = test_file(
+        "const data: any = {};\nReflect.set(data, 'code', 1);\nbeforeEach(() => {\n  Reflect.set(globalThis, 'code', 1);\n});",
+        "Reflect.set(data, 'other', 'code');",
+    );
+    let cases: [(&str, &str, Vec<(&str, &str)>); 10] = [
+        ("the same key of another object", &other_target, vec![]),
+        (
+            "the same member of a default import",
+            &load,
+            vec![
+                (
+                    "src/store.ts",
+                    "const store = { code: 0 };\nexport default store;\n",
+                ),
+                (
+                    "tests/writer.ts",
+                    "import store from '../src/store';\nstore.code = 1;\n",
+                ),
+            ],
+        ),
+        (
+            "a string replace",
+            &load,
+            vec![(
+                "tests/writer.ts",
+                "import { Def } from '../src/def';\nexport const text = 'a'.replace(String(Def), 'code').replace(Def as any, 'code');\n",
+            )],
+        ),
         ("nothing replaced", &plain, vec![]),
         (
             "writer not loaded",

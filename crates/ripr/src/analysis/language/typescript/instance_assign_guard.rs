@@ -110,7 +110,10 @@ pub(crate) fn instance_assign_writes(source: &str) -> PrototypeWrites {
 }
 
 /// The members `source` writes by a string-literal key through
-/// `defineProperty(target, 'm', ..)` or `Reflect.set(target, 'm', ..)`.
+/// `defineProperty(target, 'm', ..)` or `Reflect.set(target, 'm', ..)`, as
+/// `Target.m` with the last name of the target (`lib.Cart` gives `Cart.m`).
+/// A target that is not a plain path names nothing, and neither does a
+/// prototype, which `prototype_write_guard` reads.
 pub(crate) fn literal_key_writes(source: &str) -> Vec<String> {
     let mut named: Vec<String> = Vec::new();
     for callee in ["defineProperty", "Reflect.set"] {
@@ -118,16 +121,37 @@ pub(crate) fn literal_key_writes(source: &str) -> Vec<String> {
             let Some(args) = source[idx + callee.len()..].trim_start().strip_prefix('(') else {
                 continue;
             };
-            let arguments = &args[..balanced_close_offset(args).unwrap_or(args.len())];
-            if arguments.len() <= MAX_ARGUMENT_BYTES
-                && let Some(member) = second_argument_literal(arguments)
-                && !named.iter().any(|name| name == member)
+            let Some(end) = balanced_close_offset(args).filter(|end| *end <= MAX_ARGUMENT_BYTES)
+            else {
+                continue;
+            };
+            let arguments = &args[..end];
+            if let Some(member) = second_argument_literal(arguments)
+                && let Some(target) = top_level_arguments(arguments)
+                    .first()
+                    .and_then(|target| last_path_name(target))
+                && target != "prototype"
             {
-                named.push(member.to_string());
+                let entry = format!("{target}.{member}");
+                if !named.contains(&entry) {
+                    named.push(entry);
+                }
             }
         }
     }
     named
+}
+
+/// The last name of `target` when it is a plain path (`Cart`, `lib.Cart`),
+/// also in parentheses and under a cast (`(Cart as any)`).
+fn last_path_name(target: &str) -> Option<&str> {
+    let target = target.trim().trim_start_matches('(').trim_end_matches(')');
+    let path = target.split(" as ").next()?.trim().trim_end_matches('!');
+    path.chars()
+        .all(|ch| is_javascript_identifier_char(ch) || ch == '.')
+        .then(|| path.rsplit('.').next())
+        .flatten()
+        .filter(|name| !name.is_empty())
 }
 
 /// The identifier `before` (the text ahead of `assign`) qualifies it with,

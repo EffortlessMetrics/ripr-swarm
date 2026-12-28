@@ -952,17 +952,15 @@ pub(crate) fn assigns_member_named(text: &str, name: &str) -> bool {
             || deletes_prototype_member_at(text, idx)
     });
     assigned
-        || ["defineProperty(", "defineProperties(", "Reflect.set("]
-            .iter()
-            .any(|call| {
-                text.match_indices(call).any(|(idx, _)| {
-                    let window: String = text[idx..].chars().take(240).collect();
-                    ['\'', '"', '`']
-                        .iter()
-                        .any(|quote| window.contains(&format!("{quote}{name}{quote}")))
-                        || window.contains(&format!("{{ {name}:"))
-                })
+        || ["defineProperty(", "defineProperties("].iter().any(|call| {
+            text.match_indices(call).any(|(idx, _)| {
+                let window: String = text[idx..].chars().take(240).collect();
+                ['\'', '"', '`']
+                    .iter()
+                    .any(|quote| window.contains(&format!("{quote}{name}{quote}")))
+                    || window.contains(&format!("{{ {name}:"))
             })
+        })
 }
 
 /// `true` when the member expression that ends just before byte `dot` is the

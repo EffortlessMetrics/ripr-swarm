@@ -2945,8 +2945,9 @@ A static method is replaced on the class itself, so the same forms on an
 imported class (`Cart.total = ...`, `Object.assign(Cart, { ... })`) withhold
 the relation to a static method (#22263). Any imported object can be written
 that way (`state.total = 0`), so the write counts only when the exported name
-it was made on is the owner's class, or when the module does not show that
-name (a default import or a whole-module `require`). `Object.defineProperties`,
+it was made on is the owner's class. A default import or a whole-module
+`require` does not show that name; its write counts when the class is that
+export or the local name is the class's own. `Object.defineProperties`,
 `Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
 member as a string, and a binding from `await import('...')` are read for
 prototypes and static members alike.
@@ -2954,13 +2955,15 @@ prototypes and static members alike.
 A runner setup file counts as loaded by every test file under its config, by
 the same configs, bounds and hops as the setup-file mocks (#22263).
 
-In the test file itself, `Reflect.set(target, 'total', ...)` and
-`Object.defineProperty(target, 'total', ...)` name the member in a hook or at
-the top level as well as in the test body (#22263).
+In the test file itself, `Reflect.set(Cart, 'total', ...)` and
+`Object.defineProperty(Cart, 'total', ...)` replace the static method in a
+hook or at the top level as well as in the test body (#22263). The same call
+on another object replaces nothing here.
 
 Not read: a computed key, a spread source, a bare, aliased or computed
-specifier, a local name that aliases the class (`const D = Cart`), and a class
-a barrel exports under another name when the writer imports that name.
+specifier, a local name or a parameter that aliases the class
+(`const D = Cart`, `patch(Cart)`), and a class a barrel exports under another
+name when the writer imports that name.
 
 ### Observation guard
 
