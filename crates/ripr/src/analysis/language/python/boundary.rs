@@ -483,7 +483,11 @@ fn boundary_evidence_from_test_calls(
         mut rows,
         mut gaps,
         unread_inputs,
-    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    } = if wrapped_guard.is_some() {
+        inserted_guard::wrapped::call_rows(owner, &constants, related_candidates, focus)
+    } else {
+        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
+    };
     // A constructor dunder is reached by building its class (#17850).
     let constructor_dunder = rows.is_empty()
         && owner.owner_kind == Some(super::OwnerKind::Method)

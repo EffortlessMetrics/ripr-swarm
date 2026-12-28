@@ -261,3 +261,65 @@ fn one_request_names_both_inputs_and_only_the_complete_edit_closes() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_diagnostic_is_not_the_other_assertion() -> Result<()> {
+    for body in [
+        "assert pick(5) == 'a', pick(6)",
+        "assert pick(5) == 'a', (\n    pick(6)\n)",
+        "assert pick(5) == 'a'; pick(6)",
+        "assert pick(5) == 'a'\nassert pick(4) == 'a'",
+    ] {
+        check(OLD, NEW, 2, body, "weakly_exposed", "n == 6")?;
+    }
+    // Two observed calls can also share an assertion and carry a message.
+    check(
+        OLD,
+        NEW,
+        2,
+        "assert (pick(5), pick(6)) == ('a', 'c'), 'pair'",
+        "exposed",
+        "",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn the_request_uses_a_reachable_call_and_only_a_value_that_can_differ() -> Result<()> {
+    let setup = |s: &str| s.replace("(n):", "(n, skip):\n    if skip:\n        return 'z'");
+    check(
+        &setup(OLD),
+        &setup(NEW),
+        4,
+        "assert pick(6, True) == 'z'\nassert pick(5, False) == 'a'",
+        "weakly_exposed",
+        "n == 6",
+    )?;
+    let old = OLD.replace("'a'", "n");
+    let new = NEW.replace("'a'", "n").replace("'c'", "6");
+    check(
+        &old,
+        &new,
+        2,
+        "assert pick(5) == 5\nassert pick(6) == 6",
+        "weakly_exposed",
+        "n == 7",
+    )?;
+    check(
+        &old,
+        &new,
+        2,
+        "assert pick(5) == 5\nassert pick(7) == 6",
+        "exposed",
+        "",
+    )?;
+    check(
+        OLD,
+        NEW,
+        2,
+        "pick(4)",
+        "weakly_exposed",
+        "n == 5 and 6, one assertion each",
+    )?;
+    Ok(())
+}

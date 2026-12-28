@@ -3300,6 +3300,13 @@ fn classify_change_for_owner_inner<'a>(
                 // The first diagnostic belongs to the boundary producer. The
                 // typed cap lets renderers repeat it without parsing it.
                 gap.reason.clone()
+            } else if no_behavior.wrapped_guard {
+                let request = gap
+                    .discriminator
+                    .as_deref()
+                    .map(|value| format!(" Check `{value}`."))
+                    .unwrap_or_default();
+                format!("{}.{request}", gap.reason)
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
@@ -3803,6 +3810,9 @@ fn classify_change_for_owner_inner<'a>(
             branch.reason.clone()
         } else if matches!(class, ExposureClass::InfectionUnknown) {
             "Static evidence cannot determine whether the loop comparison reached its changed equality boundary.".to_string()
+        } else if boundary_downgraded && no_behavior.wrapped_guard {
+            "The tests do not establish both a call at the bound and one that skips the old body."
+                .to_string()
         } else if boundary_downgraded {
             if boundary_gap
                 .as_ref()

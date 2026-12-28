@@ -2,10 +2,12 @@
 //! condition lets the old body run. Keep the equality witness and require
 //! an observed call on the side where that body is now skipped too.
 
+use super::super::{PythonAssertionFocus, StrongOwnerCallRows, strong_owner_call_rows_detail};
 use super::{
-    Arm, BoundaryActivation, CallRow, Calls, ChangedFile, Entering, Expr, PythonModuleConstant,
-    PythonOwner, SourceText, Strict, ValueContext, ValueFact, Verdict, ast, compare, end_of,
-    nearest, parameters, resolve_gate_operand, start_of, static_operand,
+    Arm, BoundaryActivation, CallRow, Calls, ChangedFile, Entering, Expr, Mod,
+    PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest, SourceText, Stmt,
+    Strict, ValueContext, ValueFact, Verdict, ast, compare, end_of, nearest, parameters,
+    parse_module_shared, resolve_gate_operand, start_of, static_operand, visit_statements,
 };
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
 use std::collections::BTreeSet;
@@ -73,6 +75,64 @@ pub(super) fn old_body(
             .lines()
             .map(|line| strip_trailing_comment(line).trim())
             .filter(|line| !line.is_empty()))
+}
+
+/// The ordinary call reader already skips dead source ranges. Locally
+/// exclude calls used only as assertion diagnostics or bare calls next
+/// to an assertion on the same line. Otherwise the strong assertion on
+/// that line could supply both inputs in `assert f(5) == 'a', f(6)`.
+fn test_inputs(owner: &PythonOwner, test: &PythonTest) -> Option<Box<PythonTest>> {
+    let body = &test.body_text;
+    if !body.contains([',', ';']) {
+        return None;
+    }
+    let module = parse_module_shared(&test.file, body).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
+        return None;
+    };
+    let mut filtered = None;
+    visit_statements(&module.body, &mut |stmt| {
+        let ignored = match stmt {
+            Stmt::Assert(check) => check.msg.as_deref(),
+            Stmt::Expr(expression)
+                if matches!(expression.value.as_ref(), Expr::Call(call)
+                    if matches!(call.func.as_ref(), Expr::Name(name)
+                        if name.id.as_str() == owner.name))
+                    && (body[..start_of(stmt)]
+                        .trim_end_matches([' ', '\t'])
+                        .ends_with(';')
+                        || body[end_of(stmt)..]
+                            .trim_start_matches([' ', '\t'])
+                            .starts_with(';')) =>
+            {
+                Some(expression.value.as_ref())
+            }
+            _ => None,
+        };
+        if let Some(expr) = ignored {
+            let input = filtered.get_or_insert_with(|| Box::new(test.clone()));
+            input.dead_ranges.push((start_of(expr), end_of(expr)));
+        }
+    });
+    filtered
+}
+
+pub(in crate::analysis::language::python::boundary) fn call_rows(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> StrongOwnerCallRows {
+    let tests: Vec<_> = related.iter().map(|c| test_inputs(owner, c.test)).collect();
+    let candidates: Vec<_> = related
+        .iter()
+        .zip(&tests)
+        .map(|(c, input)| PythonRelatedCandidate {
+            test: input.as_deref().unwrap_or(c.test),
+            ..*c
+        })
+        .collect();
+    strong_owner_call_rows_detail(owner, constants, &candidates, focus, false)
 }
 
 /// Negating the one inclusive comparison gives the strict side. Reuse the
@@ -182,6 +242,12 @@ impl<'a> Wrapper<'a> {
                 _ => unread = true,
             }
         }
+        // Vary a call known to reach the header first. An earlier row
+        // can be turned away solely because of another argument.
+        let like = witnesses
+            .first()
+            .map(|(row, _)| *row)
+            .or_else(|| calls.rows.first().copied());
         let complete = at_bound && skipped;
         if complete {
             for (row, value) in witnesses {
@@ -205,9 +271,7 @@ impl<'a> Wrapper<'a> {
                 ),
             )
         } else {
-            let ask = calls
-                .rows
-                .first()
+            let ask = like
                 .filter(|_| !unread && (shown.result || !shown.attributes.is_empty()))
                 .and_then(|like| self.ask(arm, owner, calls, like, at_bound, skipped));
             (
