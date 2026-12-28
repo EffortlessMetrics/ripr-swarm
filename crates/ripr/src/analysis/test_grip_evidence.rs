@@ -964,6 +964,7 @@ impl<'index> EvidencePass<'index> {
         };
         let token = cancellation::current_token();
         let overlay = crate::analysis::committed_source::current_overlay();
+        let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
         let direct_calls = PoolDirectCalls::default();
         ordinals
             .par_iter()
@@ -975,18 +976,23 @@ impl<'index> EvidencePass<'index> {
                 if pool.is_empty() {
                     return false;
                 }
-                cancellation::with_optional_token(token.as_ref(), || {
-                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                        cancellation::checkpoint().is_err()
-                            || relates_to_pool_test(
-                                seam,
-                                context,
-                                pool,
-                                counts_relation,
-                                &direct_calls,
-                            )
-                    })
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                                cancellation::checkpoint().is_err()
+                                    || relates_to_pool_test(
+                                        seam,
+                                        context,
+                                        pool,
+                                        counts_relation,
+                                        &direct_calls,
+                                    )
+                            })
+                        })
+                    },
+                )
             })
             .collect()
     }
@@ -1120,6 +1126,7 @@ impl<'index> EvidencePass<'index> {
         // partial vector exactly as it did for the serial loop.
         let token = cancellation::current_token();
         let overlay = crate::analysis::committed_source::current_overlay();
+        let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
         // Capture the listener on this thread. Rayon workers do not inherit
         // the inventory-progress thread-local, so they must hold the Arc.
         let units_listener = super::inventory_progress::current_listener();
@@ -1156,38 +1163,45 @@ impl<'index> EvidencePass<'index> {
         let mut out: Vec<TestGripEvidence> = ordered_seams
             .par_iter()
             .map_init(crate::analysis::syntax::run_memo::enter, |_scope, &seam| {
-                cancellation::with_optional_token(token.as_ref(), || {
-                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                        cancellation::checkpoint().ok()?;
-                        let seam_started = cost_trace.as_ref().map(|_| Instant::now());
-                        let related = find_related_tests_with_context(seam, context);
-                        cancellation::checkpoint().ok()?;
-                        let evidence = evidence_for_seam_with_context(seam, context, related);
-                        cancellation::checkpoint().ok()?;
-                        if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
-                            trace.record(
-                                seam.id().as_str(),
-                                started.elapsed(),
-                                rayon::current_thread_index(),
-                            );
-                        }
-                        let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                        if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
-                            || processed == seams.len()
-                        {
-                            trace_latency_phase(
-                                "evidence_for_seams_progress",
-                                &format!("processed_{processed}_of_{}", seams.len()),
-                                evidence_started.elapsed(),
-                            );
-                            if let Some(listener) = units_listener.as_ref() {
-                                let completed = u64::try_from(processed).unwrap_or(u64::MAX);
-                                listener(completed, total_units);
-                            }
-                        }
-                        Some(evidence)
-                    })
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                                cancellation::checkpoint().ok()?;
+                                let seam_started = cost_trace.as_ref().map(|_| Instant::now());
+                                let related = find_related_tests_with_context(seam, context);
+                                cancellation::checkpoint().ok()?;
+                                let evidence =
+                                    evidence_for_seam_with_context(seam, context, related);
+                                cancellation::checkpoint().ok()?;
+                                if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
+                                    trace.record(
+                                        seam.id().as_str(),
+                                        started.elapsed(),
+                                        rayon::current_thread_index(),
+                                    );
+                                }
+                                let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                                if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
+                                    || processed == seams.len()
+                                {
+                                    trace_latency_phase(
+                                        "evidence_for_seams_progress",
+                                        &format!("processed_{processed}_of_{}", seams.len()),
+                                        evidence_started.elapsed(),
+                                    );
+                                    if let Some(listener) = units_listener.as_ref() {
+                                        let completed =
+                                            u64::try_from(processed).unwrap_or(u64::MAX);
+                                        listener(completed, total_units);
+                                    }
+                                }
+                                Some(evidence)
+                            })
+                        })
+                    },
+                )
             })
             .flatten()
             .collect();

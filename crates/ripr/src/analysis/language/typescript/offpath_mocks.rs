@@ -233,7 +233,7 @@ fn mock_is_off_owner_path(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Edge {
+pub(super) enum Edge {
     /// A workspace module with a module path.
     Module(String),
     /// Not a workspace TypeScript/JavaScript module: a package, a Node
@@ -251,16 +251,16 @@ enum Reach {
     Unknown,
 }
 
-struct ModuleGraph<'a> {
-    inputs: &'a ModuleGraphInputs<'a>,
+pub(super) struct ModuleGraph<'a> {
+    pub(super) inputs: &'a ModuleGraphInputs<'a>,
     /// module path -> workspace file.
-    files: HashMap<String, &'a PathBuf>,
+    pub(super) files: HashMap<String, &'a PathBuf>,
     /// workspace file (normalized) -> source.
-    sources: HashMap<String, &'a String>,
+    pub(super) sources: HashMap<String, &'a String>,
 }
 
 impl<'a> ModuleGraph<'a> {
-    fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
+    pub(super) fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
         let files = inputs
             .workspace_files
             .iter()
@@ -278,7 +278,7 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
+    pub(super) fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
         if specifier.contains('*') {
             // A glob (`import.meta.glob("./h/*.ts")`) names many modules.
             return Edge::Opaque(specifier.to_string());
@@ -311,6 +311,13 @@ impl<'a> ModuleGraph<'a> {
             // its text is kept for the tail match in [`ModuleGraph::reaches`].
             None => Edge::Opaque(specifier.to_string()),
         }
+    }
+
+    /// The file and text of a module path, when the run read it.
+    pub(super) fn module(&self, module: &str) -> Option<(&'a Path, &'a str)> {
+        let file = *self.files.get(module)?;
+        let source = *self.sources.get(&normalized_path(file))?;
+        Some((file.as_path(), source.as_str()))
     }
 
     /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that

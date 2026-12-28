@@ -25,6 +25,7 @@ pub(crate) fn oracle_test_files(related: &[TypeScriptRelatedCandidate<'_>]) -> H
 pub(crate) fn lazy_module_loaded_by_other_tests<'a>(
     owner_module: String,
     owner_name: String,
+    is_method: bool,
     all_tests: &'a [TypeScriptTest],
     read_files: HashSet<PathBuf>,
     module_graph: &'a ModuleGraphInputs<'a>,
@@ -35,6 +36,7 @@ pub(crate) fn lazy_module_loaded_by_other_tests<'a>(
             let read: HashSet<&Path> = read_files.iter().map(PathBuf::as_path).collect();
             module_loaded_by_other_tests(
                 (&owner_module, &owner_name),
+                is_method,
                 all_tests,
                 &read,
                 module_graph,

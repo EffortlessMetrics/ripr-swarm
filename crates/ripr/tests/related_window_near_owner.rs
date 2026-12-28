@@ -426,7 +426,11 @@ fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Resul
             "assert eligible(\n        n\n    ) == True",
             Some("test_target"),
         ),
-        ("10, 20", "eligible(n); assert eligible(20) == True", None),
+        (
+            "10, 20",
+            "eligible(n); assert eligible(20) == True",
+            Some("test_target"),
+        ),
         ("10, 10", "assert eligible(n) == True", Some("test_target")),
         // The discarded `eligible(n)` places no boundary input (#18243):
         // the case reads like `assert eligible(20) == True` alone, weakly
@@ -476,10 +480,14 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
             "assert eligible(10) == True  # boundary",
             Some("test_split"),
         ),
-        ("eligible(10); assert eligible(20) == True", None),
+        // A call that `;` joins is discarded as on its own line (#21506).
+        (
+            "eligible(10); assert eligible(20) == True",
+            Some("test_split"),
+        ),
         (
             "eligible(10); eligible(15)\n    assert eligible(20) == True",
-            None,
+            Some("test_split"),
         ),
         // A discarded boundary call places no input (#18243): these read
         // like the off-boundary assertion alone, weakly exposed, with the
@@ -495,7 +503,7 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
         ("assert eligible(20) == True", Some("test_split")),
     ] {
         let finding = python_boundary_finding(&format!("def test_split():\n    {body}\n"), None)?;
-        let discards = body.starts_with("eligible(10)\n") || body == "assert eligible(20) == True";
+        let discards = body.starts_with("eligible(10)") || body == "assert eligible(20) == True";
         assert_eq!(
             finding.class == ripr::ExposureClass::WeaklyExposed,
             discards,
@@ -520,7 +528,7 @@ fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), St
         "from src.score import eligible\ndef test_eligible():\n    assert eligible is not None\n";
     for (body, expected) in [
         ("assert eligible(10) == True", Some("tests/test_score.py")),
-        ("eligible(10); assert eligible(20) == True", None),
+        ("assert eligible(10) == True and eligible(20) == True", None),
         // A discarded boundary call reads weakly exposed (#18243); the
         // nearest row stays the located test, not the namesake.
         (

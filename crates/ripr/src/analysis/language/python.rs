@@ -335,6 +335,7 @@ mod derived_expectation;
 mod direct_none;
 mod doctest_eval;
 mod doctest_tests;
+mod forwarder_rows;
 pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
@@ -3082,6 +3083,7 @@ impl PythonAdapter {
                             && is_annotation_only_header_line_change(old, &added.text)
                     });
                 let no_behavior = PythonNoBehaviorContext {
+                    old_source: old_source.as_deref(),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3498,6 +3500,9 @@ mod raising_calls;
 mod raising_calls_tests;
 
 #[cfg(test)]
+mod apart_definitions_tests;
+
+#[cfg(test)]
 mod unreachable_assertion_tests;
 
 #[cfg(test)]
@@ -3638,6 +3643,8 @@ mod approx_behind_name_tests;
 #[cfg(test)]
 mod callee_patch_tests;
 #[cfg(test)]
+mod helper_inline_shape_tests;
+#[cfg(test)]
 mod helper_inline_tests;
 #[cfg(test)]
 mod literal_patch_tests;
@@ -3688,6 +3695,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod cross_module_forwarder_tests;
 #[cfg(test)]
 mod foreign_receiver_boundary_tests;
 #[cfg(test)]
