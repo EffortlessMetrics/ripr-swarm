@@ -428,6 +428,9 @@ impl Reader<'_> {
         if !self.stable(name) {
             return None;
         }
+        if self.container_may_change(name) {
+            return None;
+        }
         if let Some(&length) = self.row.lengths.get(name) {
             return Some(length > 0);
         }
@@ -458,7 +461,10 @@ impl Reader<'_> {
             return None;
         }
         let bound: usize = bound.parse().ok()?;
-        if !self.stable(name) || !builtin_names_intact(self.owner, self.owner_source, &["len"]) {
+        if !self.stable(name)
+            || self.container_may_change(name)
+            || !builtin_names_intact(self.owner, self.owner_source, &["len"])
+        {
             return None;
         }
         let length = if let Some(&length) = self.row.lengths.get(name) {

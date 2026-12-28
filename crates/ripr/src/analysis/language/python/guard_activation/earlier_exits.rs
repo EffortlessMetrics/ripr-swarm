@@ -350,7 +350,7 @@ fn pattern_matches(
                 _ => None,
             }
         }
-        Pattern::MatchMapping(mapping) => mapping_matches(mapping, value, source),
+        Pattern::MatchMapping(mapping) => mapping_matches(mapping, value, source, builtins),
         Pattern::MatchStar(_) => None,
     }
 }
@@ -359,6 +359,7 @@ fn mapping_matches(
     mapping: &ast::PatternMatchMapping,
     value: &RowSubject,
     source: &str,
+    builtins: bool,
 ) -> Option<bool> {
     let RowSubject::Scalar(display) = value else {
         return Some(false);
@@ -378,7 +379,7 @@ fn mapping_matches(
             continue;
         };
         let element = RowSubject::Scalar(entry_value.clone());
-        match pattern_matches(value_pattern, &element, source, true) {
+        match pattern_matches(value_pattern, &element, source, builtins) {
             Some(true) => {}
             Some(false) => return Some(false),
             None => unknown = true,
