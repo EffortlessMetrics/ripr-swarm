@@ -19,7 +19,7 @@ fn test_row(bindings: &[(&str, &str)]) -> CallRow {
         elements: std::collections::BTreeMap::new(),
         dict_keys: std::collections::BTreeMap::new(),
         lengths: Default::default(),
-        start: None,
+        call_start: None,
         bindings: bindings
             .iter()
             .map(|(parameter, value)| {
