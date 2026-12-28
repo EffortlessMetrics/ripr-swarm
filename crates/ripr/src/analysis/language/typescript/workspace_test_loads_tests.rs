@@ -1,0 +1,85 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+
+use super::WorkspaceTestLoads;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+fn loads(target: &str, files: &[(&str, &str)]) -> bool {
+    let sources: HashMap<PathBuf, String> = files
+        .iter()
+        .map(|(path, text)| (PathBuf::from(*path), (*text).to_string()))
+        .collect();
+    WorkspaceTestLoads::build(&sources).loads(target)
+}
+
+#[test]
+fn relative_and_template_imports_keep_credit() {
+    let target = "lib/calc.spec.js";
+    for entry in [
+        "require('../lib/calc.spec.js');",
+        "import \"../lib/calc.spec\";",
+        "await import(`../lib/calc.spec.js`);",
+        "require('./../lib/./calc.spec.js');",
+    ] {
+        let files = [(target, "test('price');"), ("test/all.test.js", entry)];
+        assert!(loads(target, &files), "{entry}");
+    }
+    for entry in [
+        "require('../lib/calc');",
+        "require('./calc.spec.js');",
+        "const name = 'calc.spec.js';",
+    ] {
+        let files = [(target, "test('price');"), ("test/all.test.js", entry)];
+        assert!(!loads(target, &files), "{entry}");
+    }
+}
+
+#[test]
+fn a_comment_apostrophe_does_not_break_the_import_on_the_same_line() {
+    let target = "test/parts/m.test.ts";
+    let loader = "/* it's all here */ import './parts/m.test';\n";
+    let files = [
+        (target, "it(\"x\", () => {});\n"),
+        ("test/index.test.ts", loader),
+    ];
+    assert!(loads(target, &files));
+}
+
+#[test]
+fn import_meta_glob_and_directory_index_keep_credit() {
+    let glob_target = "test/parts/m.test.ts";
+    let files = [
+        (glob_target, "it(\"x\", () => {});\n"),
+        (
+            "test/index.test.ts",
+            "import.meta.glob(\"./parts/*.test.ts\", { eager: true });\n",
+        ),
+    ];
+    assert!(loads(glob_target, &files));
+    let index_target = "test/__tests__/index.ts";
+    let index_files = [
+        (index_target, "it(\"x\", () => {});\n"),
+        ("test/entry.test.ts", "import \"./__tests__\";\n"),
+    ];
+    assert!(loads(index_target, &index_files));
+}
+
+#[test]
+fn alias_like_and_setup_file_paths_keep_credit() {
+    let alias_target = "test/parts/m.test.ts";
+    let alias_files = [
+        (alias_target, "it(\"x\", () => {});\n"),
+        ("test/index.test.ts", "import \"@parts/m.test\";\n"),
+    ];
+    assert!(loads(alias_target, &alias_files));
+    let setup_target = "test/m.test.ts";
+    let setup_files = [
+        (setup_target, "it(\"x\", () => {});\n"),
+        (
+            "vitest.config.ts",
+            "export default { test: { setupFiles: [\"test/m.test.ts\"] } };\n",
+        ),
+        ("package.json", "{}\n"),
+    ];
+    assert!(loads(setup_target, &setup_files));
+}

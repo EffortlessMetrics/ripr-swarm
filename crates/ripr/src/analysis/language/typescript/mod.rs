@@ -282,6 +282,7 @@ mod prototype_methods_tests;
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
 mod vitest_config_selection;
+mod workspace_test_loads;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -953,6 +954,7 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        let workspace_test_loads = workspace_test_loads::WorkspaceTestLoads::build(&source_cache);
         let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
@@ -1389,9 +1391,15 @@ impl TypeScriptAdapter {
                         .any(|import| import.source == "vitest")
                 });
                 let unselected = if loads_node_test {
-                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                    node_test_selection.unselected(&options.root, relative, &workspace_test_loads)
                 } else if loads_vitest {
-                    vitest_config_selection.unselected(&options.root, relative, &source_cache, true)
+                    vitest_config_selection.unselected(
+                        &options.root,
+                        relative,
+                        &source_cache,
+                        true,
+                        &workspace_test_loads,
+                    )
                 } else if !tests.is_empty()
                     && tests.iter().all(|test| {
                         test.imports_in_file.iter().all(|import| {
@@ -1406,6 +1414,7 @@ impl TypeScriptAdapter {
                         relative,
                         &source_cache,
                         false,
+                        &workspace_test_loads,
                     )
                 } else {
                     None
