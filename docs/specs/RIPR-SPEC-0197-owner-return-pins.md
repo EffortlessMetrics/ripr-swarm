@@ -1185,8 +1185,8 @@ wrong credits.
      attribute or derive. A `mod util;` that several test files mount is
      read from its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`,
      documentation tests and a nested module of edition 2015 keep the earlier
-     reading, and so does `assert!(T::f(..).unwrap().name())`: this rule reads
-     `assert_eq!` and a `let`-bound receiver.
+     reading. `assert!(T::f(..).unwrap().name())` on a bool owner is read
+     under Bool-owner pins below.
      A bare call of a function that declares the type it returns types its
      receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
      `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");
@@ -2789,6 +2789,18 @@ The assertion's `oracle_kind` stays the classifier's `relational_check`
 (RIPR-SPEC-0231 keeps `classify_assertion` the single kind authority). Only
 its strength relative to the probe rises to strong, the same probe-relative
 adjustment `probe_relative_oracle_strength` already makes per family.
+One reading changes kind first (#20447): the classifier reads `.unwrap(`,
+`.expect(` or a side check anywhere in the condition as `smoke_only`, also
+where it only builds an input, as in
+`assert!(Version::parse("1.0.0-a").unwrap().is_prerelease())` and
+`assert!(large("11".parse().unwrap()))`. Where this pin admits such an
+assertion, the condition is the owner's bool result, so for that probe alone it
+is read as `relational_check` / weak and then raised like any other bool pin,
+and boundary pairing reads it the same way.
+An assertion the pin refuses keeps `smoke_only`: a condition joined by `&&` or
+`||`, an owner call inside another call, a closure or a message argument, and
+`assert!(owner(..).unwrap())` on an `Option<bool>` owner, which is sound but
+read only as `assert_eq!(owner(..).unwrap(), true)` today.
 Predicate boundary pairing reads the same pin decision, with the same
 foreign-import and cross-package defeats reveal applies, so `exposed` still
 needs one test that feeds the boundary input and pins that call's result.
