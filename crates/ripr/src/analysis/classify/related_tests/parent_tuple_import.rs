@@ -1,15 +1,23 @@
-//! A test module's `use super::Name;` that names the tuple struct its file
-//! root declares (#18914).
+//! A test module's `use` that names the workspace's only tuple-struct
+//! constructor (`#18914`, `#21219`).
 //!
 //! The bare-head receiver readers (`Name(..).method()`, `let r = Name(..);`)
 //! refuse any enclosing-module `use` that binds the head, because the import
 //! may bring in a free function of that name instead of the tuple struct's
-//! constructor. One import provably cannot: `super::Name` from an inline
-//! module that is a direct item of the file root, when that root declares the
-//! tuple struct `Name`. The root's value namespace then holds the
-//! constructor, and Rust rejects a second value `Name` there (E0428), so the
-//! path names the constructor and nothing else.
+//! constructor. Two import shapes provably cannot:
+//!
+//! - `super::Name` from an inline module that is a direct item of the file
+//!   root, when that root declares the tuple struct `Name` (#18914). The
+//!   root's value namespace then holds the constructor, and Rust rejects a
+//!   second value `Name` there (E0428).
+//! - Any import that binds `Name` without renaming it to a foreign item when
+//!   the workspace holds exactly one tuple struct `Name` and nothing else may
+//!   give the name a different value meaning (`#21219`: `use crate::enc::E`,
+//!   `use crate::E`, `use crate::enc::*`, `use super::{E}`).
 
+use crate::analysis::classify::owner_pin::whole_word_offsets;
+use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::FunctionContainer;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
 
@@ -18,6 +26,157 @@ use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
 /// inline module that is a direct item of the file root, and that root
 /// declares a tuple struct `name`. Every other shape answers `false`, so the
 /// caller keeps its refusal.
+/// Whether `item` binds `name` only as the workspace's unique tuple-struct
+/// constructor: the `#18914` `super::name` shape, or any `use` (including
+/// `crate::..` paths and globs) that does not rename a foreign item to
+/// `name`, when [`workspace_tuple_constructor_name_is_unique`] holds.
+pub(super) fn import_may_bind_unique_tuple_constructor(
+    item: &ast::Use,
+    name: &str,
+    index: Option<&RustIndex>,
+) -> bool {
+    if imports_parent_tuple_struct(item, name) {
+        return true;
+    }
+    let Some(index) = index else {
+        return false;
+    };
+    if !use_item_binds_name(item, name) || use_item_renames_foreign_to(item, name) {
+        return false;
+    }
+    workspace_tuple_constructor_name_is_unique(name, index)
+}
+
+/// Whether the workspace has one tuple struct `name` and no other item may
+/// supply the name in the value namespace (#21219).
+pub(super) fn workspace_tuple_constructor_name_is_unique(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .memo_flag(format!("tuple_ctor_head_unique:{name}"), || {
+            workspace_tuple_constructor_name_is_unique_uncached(name, index)
+        })
+}
+
+fn workspace_tuple_constructor_name_is_unique_uncached(name: &str, index: &RustIndex) -> bool {
+    let name = name.trim_start_matches("r#");
+    if name.is_empty() {
+        return false;
+    }
+    if super::super::owner_pin::workspace_type_name_count(name, index) != 1 {
+        return false;
+    }
+    let mut tuple_decls = 0usize;
+    for facts in index.files().values() {
+        let masked = mask_comments_and_strings(&facts.source);
+        for offset in whole_word_offsets(&masked, "struct") {
+            if declares_tuple_struct_at(&masked, offset, name) {
+                tuple_decls += 1;
+            }
+        }
+    }
+    if tuple_decls != 1 {
+        return false;
+    }
+    if workspace_declares_free_function_named(name, index)
+        || workspace_declares_const_or_static_named(name, index)
+        || workspace_foreign_rename_binds(name, index)
+    {
+        return false;
+    }
+    true
+}
+
+/// Whether `masked` declares `struct name(..)` at a `struct` keyword offset.
+fn declares_tuple_struct_at(masked: &str, struct_offset: usize, name: &str) -> bool {
+    let rest = masked[struct_offset + "struct".len()..].trim_start();
+    strip_item_name(rest, name).is_some_and(|after| after.trim_start().starts_with('('))
+}
+
+fn strip_item_name<'a>(rest: &'a str, name: &str) -> Option<&'a str> {
+    let rest = rest.trim_start_matches("r#");
+    let after = rest.strip_prefix(name)?;
+    if after.starts_with(|character: char| {
+        crate::analysis::is_name_letter(character) || character == '_'
+    }) {
+        return None;
+    }
+    Some(after)
+}
+
+fn workspace_declares_free_function_named(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| index.functions().get(position))
+        .any(|function| {
+            function.name.trim_start_matches("r#") == name
+                && matches!(function.item.container, FunctionContainer::Free)
+                && !function.item.has_self_param
+        })
+}
+
+fn workspace_declares_const_or_static_named(name: &str, index: &RustIndex) -> bool {
+    index
+        .files()
+        .values()
+        .any(|facts| super::declares_value_named(&facts.source, name))
+}
+
+fn workspace_foreign_rename_binds(name: &str, index: &RustIndex) -> bool {
+    let plain = |text: &str| text.trim_start_matches("r#").to_string();
+    let name = name.trim_start_matches("r#");
+    index.files().values().any(|facts| {
+        super::super::reveal::flattened_use_paths(&facts.source)
+            .iter()
+            .any(|import| {
+                let alias = import.alias.as_deref().map(plain);
+                let leaf = import
+                    .path
+                    .rsplit("::")
+                    .next()
+                    .map(plain)
+                    .unwrap_or_default();
+                alias.as_deref() == Some(name) && leaf != name
+            })
+    })
+}
+
+/// Like [`super::use_item_binds`], duplicated so this module stays the
+/// authority for tuple-constructor import shapes.
+fn use_item_binds_name(item: &ast::Use, name: &str) -> bool {
+    let bare = |text: String| text.trim_start_matches("r#") == name;
+    item.syntax().descendants().any(|node| {
+        ast::UseTree::cast(node.clone()).is_some_and(|tree| tree.star_token().is_some())
+            || ast::NameRef::cast(node.clone()).is_some_and(|bound| bare(bound.text().to_string()))
+            || ast::Name::cast(node).is_some_and(|bound| bare(bound.text().to_string()))
+    })
+}
+
+/// Whether `item` binds `name` through `as` from a path whose last segment is
+/// not `name` (`use other::X as name`).
+fn use_item_renames_foreign_to(item: &ast::Use, name: &str) -> bool {
+    let bare = |text: &str| text.trim_start_matches("r#") == name;
+    item.syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| {
+            if leaf.use_tree_list().is_some() {
+                return false;
+            }
+            let Some(renamed) = leaf.rename().and_then(|rename| rename.name()) else {
+                return false;
+            };
+            if !bare(renamed.text()) {
+                return false;
+            }
+            leaf.path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|segment| !bare(segment.text()))
+        })
+}
+
 pub(super) fn imports_parent_tuple_struct(item: &ast::Use, name: &str) -> bool {
     let Some(tree) = item.use_tree() else {
         return false;
