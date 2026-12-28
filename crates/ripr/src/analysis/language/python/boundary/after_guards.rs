@@ -1,5 +1,5 @@
 //! Which test calls get to a changed condition that follows earlier guards
-//! (#20517).
+//! (#20517, #22370).
 //!
 //! `if value is None: return None` above `if value <= floor: value = floor`
 //! leaves the compared parameter as the call passed it, so the boundary can be
@@ -15,6 +15,7 @@
 //! known result that lets the call through; a call for which an earlier `if`
 //! holds must leave there. Without one such call the "rebound" answer stays.
 
+use super::super::guard_activation::name_rebound_in_owner;
 use super::guarded_rebinding::owner_function;
 use super::{Binding, CallRow, canonical_decimal, resolve_gate_operand};
 use crate::analysis::language::python::PythonOwner;
@@ -22,12 +23,16 @@ use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::connective_swap::compare;
 use crate::analysis::language::python::guard_activation::compare_literal_values;
 use crate::analysis::language::python::math_infinity::every_import_is_stdlib_math;
-use crate::analysis::language::python::module_constants::PythonModuleConstant;
+use crate::analysis::language::python::module_constants::{
+    PythonModuleConstant, visit_exprs_in_statements,
+};
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::SourceText;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
-use rustpython_parser::ast::{self, BoolOp, CmpOp, Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
+use rustpython_parser::ast::{
+    self, BoolOp, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp,
+};
 use std::path::Path;
 
 /// The number-shape functions of `math` a guard may call.
@@ -54,7 +59,7 @@ pub(super) struct Reach {
 /// Splits `rows`, or None when the shape is not read or no call is known to
 /// get to the changed condition while some call may. `operand` is the rebound
 /// parameter and `other` the side it is compared with.
-pub(super) fn split(
+pub(in crate::analysis::language::python::boundary) fn split(
     (line_text, old_line_text): (&str, Option<&str>),
     (operand, other): (&str, &str),
     owner: &PythonOwner,
@@ -93,9 +98,10 @@ pub(super) fn split(
     };
     // `if n is None: n = LIMIT` sets the value the comparison reads, so such a
     // call may be the one on the boundary.
-    if rows
-        .iter()
-        .any(|row| reads.runs_an_arm_that_stays(&place, row))
+    if name_rebound_in_owner(owner_source, owner, operand)
+        && rows
+            .iter()
+            .any(|row| reads.runs_an_arm_that_stays(&place, row))
     {
         return None;
     }
@@ -131,6 +137,38 @@ pub(super) fn split(
     }
     let decided = !reach.unreached.is_empty() && reach.unknown.is_empty();
     (!reach.reaching.is_empty() || decided).then_some(reach)
+}
+
+/// Call rows that are not sent away by a guard above the changed condition.
+/// `None` when the shape is not read, there is no earlier guard, or a staying
+/// guard arm cannot be decided.
+pub(in crate::analysis::language::python::boundary) fn rows_after_earlier_guards(
+    line_text: &str,
+    owner: &PythonOwner,
+    owner_source: &str,
+    rows: &[CallRow],
+    constants: &[PythonModuleConstant],
+) -> Option<Vec<CallRow>> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
+        return None;
+    };
+    let function = owner_function(&module.body, owner_source, owner)?;
+    let place = Place::find(function, owner, owner_source, line_text)?;
+    if place.earlier.is_empty() {
+        return None;
+    }
+    let reads = Reads {
+        source: owner_source,
+        owner,
+        constants,
+        math: false,
+    };
+    Some(
+        rows.iter()
+            .filter(|row| reads.reaches_changed_condition(&place, row))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// One part of a header as written, and for a single comparison its two sides
@@ -270,6 +308,23 @@ impl<'a> Place<'a> {
         for stmt in &function.body {
             match stmt {
                 Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
+                Stmt::Expr(_) => {
+                    let mut loads_parameter = false;
+                    visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |subexpr| {
+                        if let Expr::Name(name) = subexpr
+                            && matches!(name.ctx, ExprContext::Load)
+                            && owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == name.id.as_str())
+                        {
+                            loads_parameter = true;
+                        }
+                    });
+                    if loads_parameter {
+                        return None;
+                    }
+                }
                 Stmt::Import(import)
                     if import.names.iter().all(|alias| {
                         // `import a.b` binds `a`.
@@ -352,6 +407,19 @@ struct Reads<'a> {
 }
 
 impl Reads<'_> {
+    /// Whether the call may evaluate the changed condition: every earlier
+    /// guard is false, or holds on an arm that does not leave the owner.
+    fn reaches_changed_condition(&self, place: &Place<'_>, row: &CallRow) -> bool {
+        for (condition, leaves) in &place.earlier {
+            match self.holds(condition, row) {
+                Some(true) => return !leaves,
+                Some(false) => {}
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// Whether the call is known to run an earlier arm that does not leave.
     fn runs_an_arm_that_stays(&self, place: &Place<'_>, row: &CallRow) -> bool {
         for (condition, leaves) in &place.earlier {

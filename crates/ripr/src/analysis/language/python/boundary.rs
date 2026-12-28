@@ -69,6 +69,9 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod after_guards;
+
+#[cfg(test)]
+mod after_guards_tests;
 mod chained_comparison;
 mod guarded_rebinding;
 mod later_rebinding;
@@ -745,17 +748,22 @@ fn boundary_evidence_from_test_calls(
                 .and_then(|value| value.parse::<f64>().ok())
                 .is_some_and(|value| value.abs() < 9_007_199_254_740_992.0);
             let operand = operand_name(operand);
-            if owner
+            if !owner
                 .parameters
                 .iter()
                 .any(|parameter| parameter.name == operand)
-                && name_rebound_in_owner(source, owner, operand)
-                && !(moved_end.is_some()
-                    && chained_comparison::integer_kept_by_rebinding(source, owner, operand)
-                    && {
-                        coerced.push(operand.to_owned());
-                        true
-                    })
+            {
+                continue;
+            }
+            let rebound = name_rebound_in_owner(source, owner, operand);
+            if rebound
+                && moved_end.is_some()
+                && chained_comparison::integer_kept_by_rebinding(source, owner, operand)
+            {
+                coerced.push(operand.to_owned());
+                continue;
+            }
+            if rebound
                 && walk.is_none()
                 && inserted_guard
                     .is_none_or(|line| inserted_guard::binds_above(source, owner, line, operand))
@@ -765,7 +773,7 @@ fn boundary_evidence_from_test_calls(
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
                         && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
-                // A moved range end is read without the guards above it.
+                // A moved range end is read without the guards above it (#21999).
                 if moved_end.is_none()
                     && let Some(reach) = after_guards::split(
                         (line_text, old_line_text),
@@ -825,6 +833,25 @@ fn boundary_evidence_from_test_calls(
                     ),
                 });
             }
+        }
+        if !below_guards
+            && let Some(kept) =
+                after_guards::rows_after_earlier_guards(line_text, owner, source, &rows, &constants)
+        {
+            if kept.is_empty() {
+                return Some(PythonBoundaryEvidence {
+                    activation: BoundaryActivation::Missing,
+                    observed_calls: Default::default(),
+                    discriminator: discriminator.clone(),
+                    observed_values: Vec::new(),
+                    reason: format!(
+                        "no strong related test call to `{}` that static evidence can read gets to the changed boundary of `{condition}`: another condition decides the result for each of them",
+                        owner.name
+                    ),
+                });
+            }
+            below_guards = true;
+            rows = kept;
         }
     }
     let mut observed_values: Vec<ValueFact> = rows
