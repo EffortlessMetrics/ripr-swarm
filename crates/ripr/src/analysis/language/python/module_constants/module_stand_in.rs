@@ -127,7 +127,7 @@ pub(super) fn stand_ins_called(
     let Some(tokens) = name_tokens(source) else {
         return none();
     };
-    let uncalled = uncalled_functions(&module, &tokens);
+    let uncalled = uncalled_functions(&module, &tokens, &replaced);
     // A name some other code may rewire is not a stand-in, and a test that
     // spells it is then not closed either. Each round drops a name or ends.
     const ROUNDS: usize = 8;
@@ -796,8 +796,16 @@ fn name_tokens(source: &str) -> Option<Vec<NameToken>> {
 /// The functions nothing in the file runs: only their own `def`, or another
 /// such function, names them. A helper written into its tests is one: its
 /// statements are judged there (#21506). A hook or a base class may still run
-/// one, so only a plain call of a stand-in in it is set aside, not wiring.
-fn uncalled_functions(module: &ModuleReading<'_>, tokens: &[NameToken]) -> Vec<Range<usize>> {
+/// one, so it may name nothing else of the module that a stand-in could keep.
+fn uncalled_functions(
+    module: &ModuleReading<'_>,
+    tokens: &[NameToken],
+    replaced: &BTreeMap<&str, Replacement>,
+) -> Vec<Range<usize>> {
+    let known = |word: &str| {
+        let defines = |stmt: &Stmt| matches!(stmt, Stmt::FunctionDef(it) if it.name == *word);
+        replaced.contains_key(word) || module.statements.iter().any(defines)
+    };
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
     for token in tokens {
         named.entry(&token.name).or_default().push(token.at);
@@ -807,7 +815,7 @@ fn uncalled_functions(module: &ModuleReading<'_>, tokens: &[NameToken]) -> Vec<R
         if let Stmt::FunctionDef(function) = stmt
             && function.decorator_list.is_empty()
             && !function.name.starts_with("test")
-            && !named.contains_key("getattr")
+            && module.is_inert(module.text(stmt), &known)
         {
             let range = function.range();
             let range = usize::from(range.start())..usize::from(range.end());

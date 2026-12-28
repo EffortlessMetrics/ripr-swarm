@@ -45,11 +45,12 @@ fn check(rows: &[(&str, &str, &str)]) -> Result<(), String> {
 }
 
 /// Rows of `helper >> the lines of test_total => what they then read`, where
-/// `{PLAIN}` stands for that helper.
+/// `{PLAIN}` and `{LOCAL}` stand for those helpers.
 fn check_rows(rows: &[&str]) -> Result<(), String> {
     for row in rows {
         let (helper, call) = row.split_once(" >> ").ok_or("a row names its helper")?;
-        check_calls(&helper.replace("{PLAIN}", PLAIN), &[call])?;
+        let helper = helper.replace("{PLAIN}", PLAIN).replace("{LOCAL}", LOCAL);
+        check_calls(&helper, &[call])?;
     }
     Ok(())
 }
@@ -84,12 +85,9 @@ fn an_argument_is_placed_as_the_call_gives_it() -> Result<(), String> {
             "verify(\n    0,\n    (1, 2),\n)  # edge\nassert True => assert total(0) == (1, 2)|||# edge|assert True",
         ],
     )?;
-    check_calls(
-        LOCAL,
-        &[
-            "verify(\n    'a',\n    [Item('a', 1), Item('b', 2)],\n) => assert total('a') == [Item('a', 1), Item('b', 2)]",
-        ],
-    )
+    check_rows(&[
+        "{LOCAL} >> verify(\n    'a',\n    [Item('a', 1), Item('b', 2)],\n) => assert total('a') == [Item('a', 1), Item('b', 2)]",
+    ])
 }
 
 #[test]
@@ -99,11 +97,8 @@ fn a_name_bound_for_the_next_statement_is_folded_into_it() -> Result<(), String>
         // Something runs between the binding and its read.
         "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n >> verify([], 0) => verify([], 0)",
         "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n >> box = []\nverify(box, 0) => box = []|count = len(box); total(box); assert count == 0",
+        "{LOCAL} >> verify(0, False)\nverify(1, True) => assert total(0) == False|assert total(1) == True",
     ])?;
-    check_calls(
-        LOCAL,
-        &["verify(0, False)\nverify(1, True) => assert total(0) == False|assert total(1) == True"],
-    )?;
     check_calls(
         TWICE,
         &[
@@ -345,13 +340,8 @@ fn an_unrelated_class_or_comprehension_leaves_the_helper_readable() -> Result<()
     )])?;
     check_rows(&[
         " >> class TestTotal:\n    def setup_method(self):\n        self.__dict__.update(MORE)\n\n    def verify(self, size):\n        assert total(size)\n\n    def test_total(self):\n        self.verify(0) => self.verify(0)",
-    ])?;
-    check_calls(
-        PLAIN,
-        &[
-            "verify(0, False)\nassert [total for total in (1,)] == [1] => assert total(0) == False|assert [total for total in (1,)] == [1]",
-        ],
-    )
+        "{PLAIN} >> verify(0, False)\nassert [total for total in (1,)] == [1] => assert total(0) == False|assert [total for total in (1,)] == [1]",
+    ])
 }
 
 /// The assert, or the binding, computes from the result: as written, with the
@@ -510,10 +500,7 @@ fn several_statements_need_a_line_of_plain_statements() -> Result<(), String> {
             "verify(5); run(\n    1) => verify(5); run(|1)",
         ],
     )?;
-    check_calls(
-        PLAIN,
-        &["if READY: verify(5, 1) => if READY: assert total(5) == 1"],
-    )?;
+    check_rows(&["{PLAIN} >> if READY: verify(5, 1) => if READY: assert total(5) == 1"])?;
     for def in ["def", "async def"] {
         let source = module(TWICE, &format!("{def} test_total(): verify(5)\n"));
         let tests = extract_tests(Path::new("tests/test_core.py"), &source);

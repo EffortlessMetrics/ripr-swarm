@@ -3280,26 +3280,25 @@ exact-value oracles, but the code records all three as
 
 ## Helper Inlining Amendment (2026-10-22, #9636; widened 2026-12-27, #21506)
 
-A test that calls an assertion helper of its own file, such as
-`check_pass(50, True)` over `def check_pass(score, want): assert passes(score) == want`,
-reads as the helper's statements with each parameter replaced by its argument,
+A test that calls an assertion helper of its own file, such as `check_pass(50,
+True)` over `def check_pass(score, want): assert passes(score) == want`, reads
+as the helper's statements with each parameter replaced by its argument,
 `;`-joined where the call stood; every other line keeps its number. The rewrite
 is credit or unknown only: the substituted asserts pass through the ordinary
 oracle admission, so a weak or unrecognised assert is no stronger than when
 written inline; no new finding kind or repair rule is added and the ordinary
-classifier applies. It applies only to test files, and only where both
-spellings run the same code. All of these must hold; otherwise the call reads as
-before:
+classifier applies. It applies only to test files, and only where both spellings
+run the same code. All of these must hold; otherwise the call reads as before:
 
 - the helper is an undecorated, synchronous `def` of the module, or a method of
   the test's class called on the test's own `self`, with no `*args` or
   `**kwargs` and only literal defaults. Its class is the only one of its name
   and has no decorator but `pytest.mark`, and neither it nor a base of this file
   spells `__dict__`, `__getattribute__` or `vars(` or takes a keyword such as
-  `metaclass=`, nor is a base a name the module assigns or a call of its function; a base class in another
-  file that replaces its methods is not seen. A test that a class of another file
-  inherits keeps its `self.` calls, since that class may define the method
-  again. The file defines the name once, and
+  `metaclass=`, nor is a base a name the module assigns or a call of its
+  function; a base class in another file that replaces its methods is not seen.
+  A test that a class of another file inherits keeps its `self.` calls, since
+  that class may define the method again. The file defines the name once, and
   mentions it otherwise only in direct calls, comments and docstrings;
 - the helper's body, after an optional docstring, only binds plain names, each
   once and none a parameter, asserts, or calls something as a statement, with at
@@ -3318,8 +3317,8 @@ before:
 - the call is a whole statement of a `test*` function or method, nested blocks
   included. A call of several lines is alone on them but for a comment. Several
   statements are not written after `if ready:` or on the first line of a longer
-  statement. The test
-  holds no `match` and binds no name that the helper reads from the module;
+  statement. The test holds no `match` and binds no name that the helper reads
+  from the module;
 - each argument stands where it means the same. A literal can stand anywhere.
   Any other argument can raise, so the helper must read its parameter, and not
   only in an assert message: a plain name (that no function declares `global` or
@@ -3333,26 +3332,26 @@ before:
   call and attribute, a dict key or set element that is not a literal, and a
   name bound neither in the module nor earlier in the test, by an assignment,
   loop or `with` of the call's own block or one around it. A name that the test
-  deletes, or binds with `except ... as`, does not count.
-  A name that the test binds only later is not bound there, although the module
-  binds it too, and a `with` of several items binds its names in its own block.
+  deletes, or binds with `except ... as`, does not count. A name that the test
+  binds only later is not bound there, although the module binds it too, and a
+  `with` of several items binds its names in its own block.
 
-The names that a helper's kept bindings leave in the test are read with the
-rest of its bindings: `first = f(n)` and `assert f(n) == first` compare the
-function with itself, and stay a weak check.
+The names that a helper's kept bindings leave in the test are read with the rest
+of its bindings: `first = f(n)` and `assert f(n) == first` compare the function
+with itself, and stay a weak check.
 
-A helper that calls nothing but builtins and assertions, such as
-`assert obj.writes == want`, takes literal arguments only: `helper_assertions`
-(#9419, #9711) reads its other calls and also asks whether the object still
-holds what the test ran. A helper that calls another is read through up to three
-calls, and a call whose statements would make its line longer than 4,000 bytes
-is left as written. A rewrite that does not parse is discarded and the original
-source is read.
+A helper that calls nothing but builtins and assertions, such as `assert
+obj.writes == want`, takes literal arguments only: `helper_assertions` (#9419,
+#9711) reads its other calls and also asks whether the object still holds what
+the test ran. A helper that calls another is read through up to three calls, and
+a call whose statements would make its line longer than 4,000 bytes is left as
+written. A rewrite that does not parse is discarded and the original source is
+read.
 
 Statements that `;` joins on one line, by this rewrite or by hand, are read one
 by one when the boundary and removed-term rules look for what observes a call: a
-strong assertion beside a bare `total(0)` or `assertIsNotNone(total(0))` observes
-its own call only.
+strong assertion beside a bare `total(0)` or `assertIsNotNone(total(0))`
+observes its own call only.
 
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
