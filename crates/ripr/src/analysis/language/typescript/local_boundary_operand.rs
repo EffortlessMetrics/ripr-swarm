@@ -277,7 +277,7 @@ fn comparison_local_use_offset(
                 return Some(in_body);
             }
         }
-        from = rel + identifier.len();
+        from = at + identifier.len();
     }
     None
 }
@@ -372,11 +372,11 @@ fn loop_header_computed_local_binds(body: &str, name: &str, use_offset: usize) -
                 continue;
             }
         }
-        let Some(open) = rest.find('(') else {
+        if !rest.starts_with('(') {
             from = at + "for".len();
             continue;
-        };
-        let Some(header) = for_paren_content(&rest[open + 1..]) else {
+        }
+        let Some(header) = for_paren_content(&rest[1..]) else {
             from = at + "for".len();
             continue;
         };
@@ -386,8 +386,11 @@ fn loop_header_computed_local_binds(body: &str, name: &str, use_offset: usize) -
             from = at + "for".len();
             continue;
         }
-        let after_paren = at + (masked[at..].len() - rest.len()) + open + 1 + header.len() + 1;
-        let statement_end = for_body_statement_end(&masked, after_paren).unwrap_or(masked.len());
+        let after_paren = at + (masked[at..].len() - rest.len()) + 1 + header.len() + 1;
+        let Some(statement_end) = for_body_statement_end(&masked, after_paren) else {
+            from = at + "for".len();
+            continue;
+        };
         if at <= use_offset && use_offset < statement_end {
             return true;
         }
@@ -416,10 +419,24 @@ fn for_paren_content(paren: &str) -> Option<&str> {
 fn for_body_statement_end(text: &str, after_paren: usize) -> Option<usize> {
     let suffix = text.get(after_paren..)?;
     let tail = suffix.trim_start();
-    let trim_bytes = suffix.len() - tail.len();
-    let brace = tail.find('{')?;
-    let open = after_paren + trim_bytes + brace;
-    closing_brace_offset(text, open).map(|close| close + 1)
+    let body_start = after_paren + suffix.len() - tail.len();
+    if tail.starts_with('{') {
+        return closing_brace_offset(text, body_start).map(|close| close + 1);
+    }
+    braceless_statement_end(text, body_start)
+}
+
+/// End offset of a braceless single-statement body: through `;` or newline.
+fn braceless_statement_end(text: &str, start: usize) -> Option<usize> {
+    let rest = text.get(start..)?;
+    let semicolon = rest.find(';').map(|rel| start + rel + 1);
+    let newline = rest.find('\n').map(|rel| start + rel + 1);
+    match (semicolon, newline) {
+        (Some(semi), Some(line)) => Some(semi.min(line)),
+        (Some(semi), None) => Some(semi),
+        (None, Some(line)) => Some(line),
+        (None, None) => Some(text.len()),
+    }
 }
 
 fn closing_brace_offset(text: &str, open: usize) -> Option<usize> {

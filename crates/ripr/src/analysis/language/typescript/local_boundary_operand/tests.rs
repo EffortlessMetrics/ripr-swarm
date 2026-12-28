@@ -420,6 +420,43 @@ fn var_inside_a_block_binds_an_outer_comparison() {
 }
 
 #[test]
+fn identifier_scan_skips_a_longer_prefix_that_contains_the_name() {
+    let source = concat!(
+        "function f(s) {\n",
+        "  let depth = s;\n",
+        "  if (adepth > depth) {}\n",
+        "}"
+    );
+    let owner = owner_with_source(&["s"], source, Some(1));
+    let comparison = "  if (adepth > depth) {}";
+    let line = comparison_line(source, &owner, comparison);
+    assert!(line.is_some());
+    assert_eq!(
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison).as_deref(),
+        Some("depth")
+    );
+}
+
+#[test]
+fn a_braceless_for_loop_does_not_bind_a_comparison_after_it() {
+    let source = concat!(
+        "function f(items) {\n",
+        "  let sum = 0;\n",
+        "  for (let depth of items) sum += depth;\n",
+        "  if (depth > 5) {}\n",
+        "}"
+    );
+    let owner = owner_with_source(&["items"], source, Some(1));
+    let comparison = "  if (depth > 5) {}";
+    let line = comparison_line(source, &owner, comparison);
+    assert!(line.is_some());
+    assert_eq!(
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison),
+        None
+    );
+}
+
+#[test]
 fn a_nested_closure_parameter_does_not_bind_an_outer_comparison() {
     let source = concat!(
         "function f(s) {\n",
