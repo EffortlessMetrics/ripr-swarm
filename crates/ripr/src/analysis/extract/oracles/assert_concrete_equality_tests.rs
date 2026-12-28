@@ -40,6 +40,9 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
         "assert!(!(f(5) == std::cmp::Ordering::Less));",
         "assert!(f(5) == expected);",
         "assert!(a == b || c == d);",
+        "assert!(f(Mode::Fast) == other_fn(5));",
+        "assert!(f(Mode::Fast) == expected);",
+        "assert!(Some(f(Mode::Fast)) == g(5));",
     ] {
         require_classification(text, weak.0.clone(), weak.1.clone())?;
     }

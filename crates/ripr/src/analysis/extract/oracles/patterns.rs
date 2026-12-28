@@ -1576,20 +1576,28 @@ pub(super) fn equality_operand_is_concrete(operand: &str) -> bool {
     while let Some(inner) = super::arguments::parenthesized_contents(operand) {
         operand = inner.trim();
     }
-    if operand_is_literal_only(operand) || operand == "None" {
+    if operand_is_literal_only(operand) || is_const_path(operand) {
         return true;
     }
-    if contains_named_enum_variant(operand) {
-        return true;
-    }
-    if let Some((name, inner)) = operand.split_once('(') {
-        let name = name.trim();
-        if matches!(name, "Some" | "Ok" | "Err")
-            && inner
-                .strip_suffix(')')
-                .is_some_and(|inner| equality_operand_is_concrete(inner.trim()))
+    for name in ["Some", "Ok", "Err"] {
+        let Some(open_index) = operand.find('(') else {
+            continue;
+        };
+        let Some(head) = operand.get(..open_index) else {
+            continue;
+        };
+        if head.trim() != name {
+            continue;
+        }
+        let Some(inner) = super::arguments::delimited_contents_at(operand, open_index) else {
+            continue;
+        };
+        let close_index = open_index + inner.len() + 2;
+        if operand
+            .get(close_index..)
+            .is_some_and(|tail| tail.is_empty())
         {
-            return true;
+            return equality_operand_is_concrete(&inner);
         }
     }
     false
