@@ -454,15 +454,19 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         ..change
     };
     let exported = old_side(change, &seam(&source, "v >= MAX")?, &source);
-    // It takes the constant from elsewhere now, or it reads it for itself.
+    // It takes the constant from elsewhere now, or it only began to read it.
     let mut taken = Vec::new();
-    for visibility in ["pub ", ""] {
-        std::fs::write(&limits, format!("{visibility}use crate::high::MAX;\n"))
-            .map_err(|error| error.to_string())?;
+    for (old, new) in [
+        ("pub use crate::low::MAX;", "pub use crate::high::MAX;\n"),
+        ("use crate::low::MAX;", "use crate::high::MAX;\n"),
+        ("pub use crate::low::*;", "pub use crate::high::*;\n"),
+        ("// none", "use crate::high::MAX;\n"),
+        ("// none", "use super::*;\n"),
+    ] {
+        std::fs::write(&limits, new).map_err(|error| error.to_string())?;
         let mut index = diff("src/lib.rs", &source.replace(">=", ">"), &source);
         index.record("src/limits.rs".to_string(), [1]);
-        let old = format!("{visibility}use crate::low::MAX;");
-        index.record_removed_lines("src/limits.rs".to_string(), [(1, old)]);
+        index.record_removed_lines("src/limits.rs".to_string(), [(1, old.to_string())]);
         let change = ConditionChange {
             diff: Some(&index),
             ..change
@@ -506,7 +510,14 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     assert_eq!(side, OldSide::Unknown);
     assert_eq!(alias, OldSide::Unknown);
     assert_eq!(exported, OldSide::Unknown);
-    assert_eq!(taken, [OldSide::Unknown, was("v > MAX")]);
+    let expected = [
+        OldSide::Unknown,
+        OldSide::Unknown,
+        OldSide::Unknown,
+        was("v > MAX"),
+        was("v > MAX"),
+    ];
+    assert_eq!(taken, expected);
     // Another type's `const fn` of the same name changed too.
     let full = |limit: &str| {
         format!(

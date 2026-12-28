@@ -368,14 +368,20 @@ impl Constants<'_> {
                 .collect()
         });
         for (new, old) in others {
-            if !new.contains(&read_as) && !old.contains(&read_as) {
+            let glob = constant && old.contains("::*");
+            if !glob && !new.contains(&read_as) && !old.contains(&read_as) {
                 continue;
             }
             let new = Names::of(&parse_clean_source_file(new)?.tree(), None);
             let old = Names::of(&parse_clean_source_file(old)?.tree(), None);
             if new.declarations(name) != old.declarations(name)
                 || !new.aliases(name).eq(old.aliases(name))
-                || !new.exports(name).eq(old.exports(name))
+                // An import that is gone may have been how the function's file
+                // reached the constant. One that is only added was not.
+                || constant
+                    && !old
+                        .imports(name)
+                        .all(|import| new.imports(name).any(|kept| kept == import))
             {
                 return None;
             }
@@ -436,15 +442,6 @@ impl Names {
                 .collect::<Vec<_>>()
                 .windows(2)
                 .any(|pair| pair == ["as", name])
-        })
-    }
-
-    /// The imports of `name` that other files can read through this one.
-    fn exports<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a String> {
-        self.imports(name).filter(|text| {
-            identifiers(text)
-                .take_while(|word| *word != "use")
-                .any(|word| word == "pub")
         })
     }
 
