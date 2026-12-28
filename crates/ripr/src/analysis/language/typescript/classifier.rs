@@ -11237,7 +11237,8 @@ pub(crate) fn ts_push_raw_eligible(
             && candidate_observes_owner_call(candidate)
             && candidate.test.assertions.iter().any(|assertion| {
                 push_facts.withhold(candidate.test, assertion)
-                    && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    && (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                        || push_facts.withholds_payload(candidate.test, assertion))
                     && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
             })
     })
@@ -11327,7 +11328,11 @@ pub(crate) fn strongest_family_matching_oracle(
         for (assertion_index, assertion) in candidate.test.assertions.iter().enumerate() {
             let (kind, strength) = match (&assertion.error_payload, &assertion.mock_payload) {
                 _ if push_facts.withhold(candidate.test, assertion) => {
-                    (OracleKind::ExactValue, OracleStrength::Weak)
+                    let kind = match assertion.oracle_kind {
+                        OracleKind::MockExpectation => OracleKind::MockExpectation,
+                        _ => OracleKind::ExactValue,
+                    };
+                    (kind, OracleStrength::Weak)
                 }
                 // #18988: the edited predicate can be on a different line
                 // from the throw. A verified boundary call pins whether

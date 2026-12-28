@@ -328,8 +328,8 @@ fn check(root: &Path) -> Result<Value, String> {
         .map_err(|error| format!("parse ripr check JSON: {error}"))
 }
 
-/// The class of the changed line of every row, or what is wrong with it.
-fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
+/// The finding on the changed line of every row.
+fn findings(name: &str, rows: &[Row]) -> Result<Vec<Value>, String> {
     let root = std::env::temp_dir().join(format!("ripr-ts-callback-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
     let workspace = Workspace(root);
@@ -373,20 +373,18 @@ fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
                             .as_str()
                             .is_some_and(|path| path.replace('\\', "/").ends_with(&file))
                 })
-                .and_then(|finding| {
-                    let class = finding["classification"].as_str()?;
-                    Some(class.to_string())
-                })
+                .cloned()
                 .ok_or_else(|| format!("no finding in {file}"))
         })
         .collect()
 }
 
 fn assert_all(name: &str, rows: &[Row], expected: &str) -> Result<(), String> {
-    let wrong: Vec<String> = classes(name, rows)?
-        .into_iter()
+    let wrong: Vec<String> = findings(name, rows)?
+        .iter()
+        .map(|finding| finding["classification"].as_str().unwrap_or_default())
         .zip(rows)
-        .filter(|(class, _)| class != expected)
+        .filter(|(class, _)| *class != expected)
         .map(|(class, row)| format!("`{}`; test `{}` reads {class}", row.change[1], row.body))
         .collect();
     if wrong.is_empty() {
@@ -399,6 +397,33 @@ fn assert_all(name: &str, rows: &[Row], expected: &str) -> Result<(), String> {
 #[test]
 fn a_check_that_cannot_see_the_changed_argument_stays_a_gap() -> Result<(), String> {
     assert_all("gap", UNSEEN, "weakly_exposed")
+}
+
+/// The advice for a check of a mock is about that check. It must not ask for a
+/// value assertion.
+#[test]
+fn a_mock_check_that_cannot_see_the_change_is_named_as_one() -> Result<(), String> {
+    let rows = [
+        row(
+            CALL,
+            "const out = vi.fn(); f(0, out); expect(out).toHaveBeenCalledWith(0, 'x');",
+        ),
+        row(
+            CALL,
+            "const out = vi.fn(); f(0, out); expect(out).toHaveBeenCalledTimes(1);",
+        ),
+    ];
+    let texts: Vec<String> = findings("words", &rows)?
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    if !texts[0].contains("add an input on which they differ") {
+        return Err(format!("the input is not named: {}", texts[0]));
+    }
+    match texts.iter().find(|text| text.contains("exact_value")) {
+        Some(text) => Err(format!("a mock check is called a value check: {text}")),
+        None => Ok(()),
+    }
 }
 
 #[test]

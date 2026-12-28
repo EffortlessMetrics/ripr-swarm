@@ -332,6 +332,19 @@ impl PushArgumentFacts {
         }
     }
 
+    /// Whether `assertion` checks the arguments of a mock, in a test that cannot
+    /// see the changed argument of the callback.
+    pub(crate) fn withholds_payload(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+    ) -> bool {
+        assertion.mock_payload.is_some()
+            && self
+                .callback_blind
+                .contains_key(&(test as *const TypeScriptTest))
+    }
+
     /// Return true when this bounded witness cannot attribute the assertion to
     /// the appended value. Both rank and sink observation use this decision.
     pub(crate) fn withhold(&self, test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> bool {
