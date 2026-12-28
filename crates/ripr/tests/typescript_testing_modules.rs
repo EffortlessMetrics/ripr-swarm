@@ -426,6 +426,12 @@ fn an_angular_test_bed_that_may_give_another_object_stays_unrelated() -> Result<
                 providers("[{ provide: forwardRef(() => { return Users; }), useValue: {} }]"),
             ),
             (
+                "token-forward-loop",
+                hook(&format!(
+                    "for (const T of [Users]) TestBed.configureTestingModule({{ providers: [{{ provide: forwardRef(() => T), useValue: {{}} }}] }}); {inject}"
+                )),
+            ),
+            (
                 "token-forward",
                 providers("[{ provide: forwardRef(() => Users), useValue: {} }]"),
             ),
@@ -590,15 +596,32 @@ fn an_angular_test_bed_that_may_give_another_object_stays_unrelated() -> Result<
             ),
         ],
     )?;
-    expect_unrelated(
-        &format!("{ANGULAR}import {{ MockBuilder as buildMocks }} from 'ng-mocks';\n"),
-        &[(
+    for (label, import, setup) in [
+        (
             "builder-renamed",
-            format!(
-                "  beforeEach(() => buildMocks(Cart, CartModule));\n{}",
-                hook(inject)
-            ),
-        )],
-    )?;
+            "import { MockBuilder as buildMocks } from 'ng-mocks';",
+            "buildMocks(Cart, CartModule);",
+        ),
+        (
+            "builder-namespace",
+            "import * as mocks from 'ng-mocks';",
+            "const build = mocks.MockBuilder; build(Cart, CartModule);",
+        ),
+        (
+            "replace-as-get",
+            "import { get as stub } from './mocks';",
+            "stub(Users);",
+        ),
+        (
+            "replace-as-inject",
+            "import { replace as inject } from './mocks';",
+            "inject(Users, fake);",
+        ),
+    ] {
+        expect_unrelated(
+            &format!("{ANGULAR}{import}\n"),
+            &[(label, hook(&format!("{setup} {inject}")))],
+        )?;
+    }
     expect_unrelated("", &[("no-import", hook(inject))])
 }

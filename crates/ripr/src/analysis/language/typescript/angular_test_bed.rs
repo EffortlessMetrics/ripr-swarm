@@ -40,7 +40,8 @@ use super::nest_testing_module::member_call;
 use super::*;
 use oxc_ast::ast::{
     ArrayExpressionElement, AssignmentExpression, BindingIdentifier, CallExpression, Class,
-    ImportDeclaration, ObjectProperty, Program, VariableDeclarator,
+    IdentifierReference, ImportDeclaration, ObjectProperty, Program, StaticMemberExpression,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{HashMap, HashSet};
@@ -106,11 +107,6 @@ impl ModuleSetups {
             .iter()
             .any(|name| reader.is_bound(name) || !names_a_class(name))
             || reader.tokens.iter().any(|token| !reader.is_known(token));
-        // `const build = MockBuilder`
-        reader.setups.mock_builder |= imports.iter().any(|import| {
-            import.imported.as_deref() == Some("MockBuilder")
-                && reader.setups.renamed.contains(&import.local)
-        });
         reader.setups.angular &= !reader.is_bound("TestBed");
         reader.setups
     }
@@ -202,6 +198,20 @@ impl<'a> Visit<'a> for Reader<'_> {
     // Its local names are in `imports`.
     fn visit_import_declaration(&mut self, _: &ImportDeclaration<'a>) {}
 
+    // Any use of `MockBuilder`, under any name, may be the call.
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        let name = name.name.as_str();
+        self.setups.mock_builder |= name == "MockBuilder"
+            || self.imports.iter().any(|import| {
+                import.local == name && import.imported.as_deref() == Some("MockBuilder")
+            });
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.setups.mock_builder |= member.property.name == "MockBuilder";
+        walk::walk_static_member_expression(self, member);
+    }
+
     fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
         *self.bound.entry(name.name.to_string()).or_default() += 1;
     }
@@ -222,6 +232,13 @@ impl<'a> Visit<'a> for Reader<'_> {
                 self.setups.hidden |= !shows_its_token(&property.value);
                 let mut tokens = HashSet::new();
                 direct_names(&property.value, &mut tokens);
+                if let Expression::CallExpression(call) = property.value.get_inner_expression() {
+                    for argument in &call.arguments {
+                        if let Some(argument) = argument.as_expression() {
+                            direct_names(argument, &mut tokens);
+                        }
+                    }
+                }
                 self.tokens.extend(tokens.iter().cloned());
                 self.setups.replaced.extend(tokens);
                 // `import * as module`, `provide: module.Users`
@@ -249,13 +266,16 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = match call.callee.get_inner_expression() {
-            // `import { MockBuilder as build }`
-            Expression::Identifier(name) => self
-                .imports
-                .iter()
-                .find(|import| import.local == name.name.as_str())
-                .and_then(|import| import.imported.as_deref())
-                .unwrap_or(name.name.as_str()),
+            // `import { replace as inject }` is no `inject`.
+            Expression::Identifier(name)
+                if self.imports.iter().any(|import| {
+                    import.local == name.name.as_str()
+                        && import.imported.as_deref() != Some(name.name.as_str())
+                }) =>
+            {
+                ""
+            }
+            Expression::Identifier(name) => name.name.as_str(),
             Expression::StaticMemberExpression(member) => member.property.name.as_str(),
             _ => "",
         };
@@ -266,7 +286,6 @@ impl<'a> Visit<'a> for Reader<'_> {
                 _ => true,
             };
         } else if !READS_OF_A_CLASS.contains(&callee) {
-            self.setups.mock_builder |= callee == "MockBuilder";
             self.setups.hidden |= callee == "overrideProvider"
                 && !matches!(call.arguments.first(), Some(Argument::Identifier(token))
                     if self.imports.iter().any(|import| import.local == token.name.as_str()));
