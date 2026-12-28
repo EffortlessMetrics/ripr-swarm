@@ -170,6 +170,9 @@ pub(crate) struct CallIdentityMemos {
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
     /// outside those roots and the crate itself. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
+    /// #22068: what the reading of untouched parts asks of the workspace.
+    pub(super) part_read_workspace:
+        std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
     /// #19134: each indexed file's crate roots by the execution-context
     /// authority (`None` when its module ancestry is unresolved).
     crate_roots_by_file: std::sync::OnceLock<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,

@@ -703,6 +703,12 @@ impl RustIndex {
             order: Some(&self.function_order),
         }
     }
+    /// Read the doc examples of `other`, an index of the same files at another
+    /// time, as this index's own. Each is a crate of its own in `other`'s lines.
+    pub(crate) fn adopt_doctests_of(&mut self, other: &Self) {
+        self.doctest_sources = other.doctest_sources.clone();
+    }
+
     /// The synthetic source of `test` when it is a registered doc example
     /// (`facts::doctests`), else `None`. The source declares one `#[test]`
     /// function named [`super::DOCTEST_FUNCTION_NAME`] spanning the test's
