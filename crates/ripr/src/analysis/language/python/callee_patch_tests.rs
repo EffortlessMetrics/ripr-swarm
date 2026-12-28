@@ -322,6 +322,64 @@ fn a_conftest_top_level_store_is_not_set_aside_across_folders() -> Result<(), St
     Ok(())
 }
 
+/// #22187 review: a conftest top-level store still outlives the folder when the
+/// substituting sibling also uses per-test `monkeypatch` or `mock.patch`.
+#[test]
+fn a_conftest_store_outlives_even_when_the_substituting_test_mocks_too() -> Result<(), String> {
+    for (label, test_y) in [
+        (
+            "monkeypatch",
+            "import demo\n\n\ndef test_words_in_b(monkeypatch):\n    monkeypatch.setattr(demo, 'words', lambda n: 'tiny')\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "mock.patch",
+            "from unittest import mock\nimport demo\n\n\ndef test_words_in_b():\n    with mock.patch.object(demo, 'words', return_value='small'):\n        assert demo.words(3) == 'small'\n",
+        ),
+    ] {
+        let finding = words_finding(&[
+            ("demo.py", DEMO_NEW),
+            (
+                "tests/b/conftest.py",
+                "import demo\n\ndemo.words = lambda n: 'small'\n",
+            ),
+            ("tests/b/test_y.py", test_y),
+            (
+                "tests/a/test_x.py",
+                "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+            ),
+        ])?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #22187 review: a plain attribute store in the test module does not hide a
+/// co-located conftest top-level store that still reaches other folders.
+#[test]
+fn a_conftest_store_outlives_when_the_test_module_also_stores() -> Result<(), String> {
+    let finding = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\ndemo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\ndemo.words = lambda n: 'tiny'\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 /// Negative controls (#22187): per-test `monkeypatch`, a hook store, a lone
 /// mocked folder, and a restored body patch keep the intended sibling readings.
 #[test]

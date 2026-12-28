@@ -823,17 +823,15 @@ fn substitution_may_outlive_test(test: &PythonTest) -> bool {
     if test.body_text.contains(".start(") {
         return true;
     }
-    // `monkeypatch` and context-manager patches restore per test (#13633).
-    if test_has_mocked_module(test) {
-        return false;
-    }
-    let plain = &test.constant_rebinding.around_stores.plain;
     // A top-level `conftest.py` attribute store is not restored; pytest may
-    // import that conftest while collecting other folders (#22187).
-    !plain.is_empty()
-        && plain
-            .iter()
-            .all(|(file, _)| file.file_name().and_then(|name| name.to_str()) == Some("conftest.py"))
+    // import that conftest while collecting other folders (#22187). Per-test
+    // `monkeypatch` in the sibling does not undo that store, so this check is
+    // not gated on `test_has_mocked_module`.
+    test.constant_rebinding
+        .around_stores
+        .plain
+        .iter()
+        .any(|(file, _)| file.file_name().and_then(|name| name.to_str()) == Some("conftest.py"))
 }
 
 /// Whether there is at least one related test and every one of them replaces
