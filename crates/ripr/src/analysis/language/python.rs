@@ -3559,6 +3559,9 @@ mod known_equality_helpers_tests;
 mod collection_config_tests;
 
 #[cfg(test)]
+mod collection_config_nested_project_tests;
+
+#[cfg(test)]
 mod conftest_admission_tests;
 
 #[cfg(test)]

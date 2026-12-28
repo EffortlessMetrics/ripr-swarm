@@ -592,7 +592,8 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
         ("pytest.collection(__test__ = False)", next),
     ] {
         // An absent diagnosis reads as "" and fails the cause prefix below.
-        let missing = super::collection_control_missing("test_price", control).unwrap_or_default();
+        let missing =
+            super::collection_control_missing("test_price", control, None).unwrap_or_default();
         assert!(missing.starts_with(cause), "{control}: {missing}");
         assert!(
             missing.contains("test_price") && missing.contains(detail),
@@ -601,7 +602,7 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
     }
     for decorator in ["pytest.mark.skip", "custom.wrapper", "pytest.collection"] {
         assert_eq!(
-            super::collection_control_missing("test_price", decorator),
+            super::collection_control_missing("test_price", decorator, None),
             None
         );
     }

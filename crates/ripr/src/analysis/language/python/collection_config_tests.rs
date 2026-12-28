@@ -35,7 +35,7 @@ fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
 
 /// Controls on the only test of `test_file` after the collection pass over a
 /// scratch workspace holding `files`.
-fn controls_of(
+pub(super) fn controls_of(
     label: &str,
     files: &[(&str, &str)],
     test_file: &str,
@@ -1653,4 +1653,46 @@ fn an_annotated_collect_ignore_is_read_like_a_plain_one() -> Result<(), String> 
         )?;
     }
     Ok(())
+}
+
+/// #21908: nested projects resolve `testpaths` from their own pytest config.
+#[test]
+fn nested_project_testpaths_do_not_inherit_repository_root() -> Result<(), String> {
+    let root_config = "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n";
+    let shop_config = "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\npythonpath = [\".\"]\n";
+    let shop_test = "from shop import price\n\n\ndef test_price():\n    assert price(2) == 6\n";
+    let shop_owner = "def price(n):\n    return n * 3\n";
+    let credited = controls_of(
+        "nested-shop",
+        &[
+            ("pyproject.toml", root_config),
+            ("examples/shop/pyproject.toml", shop_config),
+            ("examples/shop/shop.py", shop_owner),
+            ("examples/shop/tests/test_shop.py", shop_test),
+        ],
+        "examples/shop/tests/test_shop.py",
+    )?;
+    if !credited.is_empty() {
+        return Err(format!("nested shop test should collect, got {credited:?}"));
+    }
+    let withheld = controls_of(
+        "nested-shop-unit",
+        &[
+            ("pyproject.toml", root_config),
+            (
+                "examples/shop/pyproject.toml",
+                "[tool.pytest.ini_options]\ntestpaths = [\"unit\"]\n",
+            ),
+            ("examples/shop/shop.py", shop_owner),
+            ("examples/shop/tests/test_shop.py", shop_test),
+        ],
+        "examples/shop/tests/test_shop.py",
+    )?;
+    if withheld
+        .iter()
+        .any(|name| name == "pytest.collection(testpaths)")
+    {
+        return Ok(());
+    }
+    Err(format!("expected testpaths withholding, got {withheld:?}"))
 }
