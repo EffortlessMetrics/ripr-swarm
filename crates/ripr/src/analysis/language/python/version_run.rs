@@ -7,7 +7,7 @@
 //! gives it a test's calls.
 //!
 //! Everything outside the model is `None`: a loop, a comprehension, `try`,
-//! `with`, `raise`, an attribute, an import, a write to anything but a local
+//! `with`, an attribute, an import, a write to anything but a local
 //! name, and any operation whose result here could differ from Python's.
 //! Values cannot be changed in place, so two names for one list are no
 //! concern. Text is ASCII, where Python's case and whitespace rules agree
@@ -19,10 +19,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod raised;
 mod telling_input;
+mod unnoticed;
 mod witness;
 
 pub(super) use equal_answers::equal_answers;
+pub(super) use unnoticed::unnoticed_edit;
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.
@@ -150,7 +153,7 @@ impl Value {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => float_text(*value)?,
             Self::Str(text) => {
-                if text.contains(['\'', '\\', '\n', '\t', '\r']) {
+                if text.contains(|sign: char| matches!(sign, '\'' | '\\') || sign.is_control()) {
                     return None;
                 }
                 format!("'{text}'")
@@ -281,6 +284,10 @@ struct Run<'m, 'a> {
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
+    /// What a test's own code may call besides; `None` for the function's.
+    test: Option<unnoticed::Calls<'m, 'a>>,
+    /// The error that ended the run.
+    raised: Option<raised::Raised>,
 }
 
 impl<'m, 'a> Run<'m, 'a> {
@@ -292,6 +299,8 @@ impl<'m, 'a> Run<'m, 'a> {
             nesting: 0,
             copied: 0,
             read: BTreeSet::new(),
+            test: None,
+            raised: None,
         }
     }
 
@@ -406,6 +415,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     };
                 }
                 Stmt::Pass(_) => {}
+                Stmt::Raise(raise) => {
+                    self.raise(raise, names, locals);
+                    return None;
+                }
                 _ => return None,
             }
         }
@@ -515,6 +528,9 @@ impl<'m, 'a> Run<'m, 'a> {
                 builtins::arithmetic(&binary.op, left, right)
             }
             Expr::Compare(compare) => {
+                if let Some(same) = self.compared_type(compare, names)? {
+                    return Some(Value::Bool(same));
+                }
                 let mut left = self.value(&compare.left, names)?;
                 for (op, right) in compare.ops.iter().zip(&compare.comparators) {
                     // `in {1, 2}`: a set is read only where it is searched.
@@ -582,7 +598,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                 }
             }
-            Expr::Call(call) => self.call_expression(call, names),
+            Expr::Call(call) => match self.test_call(call, names)? {
+                Some(value) => Some(value),
+                None => self.call_expression(call, names),
+            },
             _ => None,
         }
     }

@@ -203,6 +203,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
     /// reconstruct the old module and keeps the abstention.
     pub(super) sole_line_replacement: bool,
+    /// The file before the diff.
+    pub(super) old_source: Option<&'a str>,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
     /// The changed line is the header of an `if` / `elif` arm the diff
@@ -2296,6 +2298,7 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     let mut term_downgraded = false;
+    let mut asks_for_check = false;
     // Guarded-arm activation gate (#7392): a return-value change inside a
     // guarding `if` arm executes only when the guarding comparisons accept a
     // call's inputs. When every strong related call provably fails the guard,
@@ -2797,6 +2800,26 @@ fn classify_change_for_owner_inner<'a>(
                 line,
                 old_line_text: old_line_text?,
             },
+            &related_candidates,
+            (owners, all_tests),
+        )
+    });
+    // #22250: a test may call the function with an input that tells the
+    // versions apart and check something the result does not decide.
+    let inactive_term = inactive_term.or_else(|| {
+        if static_limit.is_some()
+            || boundary_gap.is_some()
+            || guarded_arm_gap.is_some()
+            || unvaried_table.is_some()
+            || band_gap.is_some()
+            || strongest_strength < OracleStrength::Strong.rank()
+        {
+            return None;
+        }
+        super::version_run::unnoticed_edit(
+            owner,
+            (no_behavior.old_source?, owner_source?),
+            line,
             &related_candidates,
             (owners, all_tests),
         )
@@ -3453,14 +3476,22 @@ fn classify_change_for_owner_inner<'a>(
         && let Some(term) = &inactive_term
     {
         term_downgraded = true;
+        asks_for_check = term.unchecked;
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
             vec![format!(
-                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
-                owner.name, term.reason, term.discriminator,
+                "A strong Python oracle reaches `{}`, but {}. {} `{}`.",
+                owner.name,
+                term.reason,
+                if term.unchecked {
+                    "Assert"
+                } else {
+                    "Add a test input where"
+                },
+                term.discriminator,
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
@@ -4741,6 +4772,16 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
+    // #22250: a test does pass the input; what no row has is the check.
+    if asks_for_check && let Some(fact) = missing_discriminators.first() {
+        for row in related
+            .iter_mut()
+            .filter(|row| row.miss == Some(crate::domain::RelatedTestMiss::MissingInput))
+        {
+            row.miss = Some(crate::domain::RelatedTestMiss::MissingExactAssertion);
+            row.miss_support = Some(crate::domain::RelatedTestMissSupport::from_fact(fact));
+        }
+    }
     // The rows just said which strong assertion ripr could not judge. The
     // reason must not claim that same assertion misses the output (#22151).
     if missing.first() == Some(&output_not_observed_missing(owner))

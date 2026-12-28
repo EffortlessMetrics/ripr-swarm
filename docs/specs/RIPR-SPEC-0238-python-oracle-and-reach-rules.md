@@ -3743,6 +3743,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     rule of RIPR-SPEC-0028 instead. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
 
+    A call with two answers still notices nothing when no check depends on the
+    answer: `assert isinstance(fee(5), str) is True`, `assert wrap(fee(5)) == "x"`
+    or `self.assertEqual(fee(1), "few", fee(5))` for `size > 5` made `size >= 5`
+    (#22250). Where the calls alone do not withhold the credit, ripr runs the
+    tests themselves, from the first statement to the last, on the old and on
+    the new file. When every test passes both times, the finding is
+    `weakly_exposed` and asks for a check of the call that did have two answers
+    (`fee(5) == 'many'`), or for another input when no call had. This also reads
+    an inserted line, such as a new guard, when the file's edits are one
+    unbroken block inside the function. The statements run are assignments,
+    `assert`, the common `self.assert*` methods, `if`, `for` over a list, small
+    helpers of the test file that end in `return`, and `pytest.raises` or
+    `assertRaises` of a built-in error that the function raises by that very
+    name. The credit stays when a test that calls the function holds anything
+    else (a comprehension, an attribute, a `match=` pattern with special signs), when a check fails on either version, and
+    in the cases listed above. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

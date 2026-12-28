@@ -64,6 +64,8 @@ pub(super) struct PythonValueHelper {
     pub(super) imports: Vec<PythonImport>,
     /// Every name the helper binds itself: parameters and assignment targets.
     pub(super) local_names: Vec<String>,
+    /// The whole `def`, for a function of the module; empty for a method.
+    pub(super) definition: String,
 }
 
 /// Attach to each test the value helpers its body calls by bare name.
@@ -242,6 +244,7 @@ fn collect_method_value_helpers(
                             body_text,
                             imports: test_imports(file, module_imports, &function.body),
                             local_names,
+                            definition: String::new(),
                         })
                     })
                 })
@@ -620,6 +623,10 @@ fn collect_value_helpers(
                 body_text,
                 imports: test_imports(file, module_imports, &function.body),
                 local_names: local_names(function),
+                definition: source
+                    .get(usize::from(function.range().start())..usize::from(function.range().end()))
+                    .unwrap_or_default()
+                    .to_string(),
             })
         })
         .collect()

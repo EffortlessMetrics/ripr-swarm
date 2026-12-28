@@ -31,6 +31,28 @@ pub(super) struct TellingInput {
     pub(super) results: String,
 }
 
+/// What one version does with an input.
+enum Answer {
+    Value(Value),
+    Raised(String),
+}
+
+impl Answer {
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::Value(_) => "returns",
+            Self::Raised(_) => "raises",
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::Value(value) => value.repr(),
+            Self::Raised(name) => Some(name.clone()),
+        }
+    }
+}
+
 pub(super) fn telling_input(
     owner: &PythonOwner,
     (old, new): (&Module<'_>, &Module<'_>),
@@ -60,7 +82,13 @@ pub(super) fn telling_input(
                     Some(at) => keywords.get_mut(at)?.1 = value.clone(),
                 }
                 let answer = |module| {
-                    Run::new(module).call(&owner.name, positional.clone(), keywords.clone())
+                    let mut run = Run::new(module);
+                    let value = run.call(&owner.name, positional.clone(), keywords.clone());
+                    match (value, run.raised) {
+                        (Some(value), _) => Some(Answer::Value(value)),
+                        (None, Some(raised)) => Some(Answer::Raised(raised.name)),
+                        (None, None) => None,
+                    }
                 };
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
                     unread += 1;
@@ -69,10 +97,24 @@ pub(super) fn telling_input(
                     }
                     continue;
                 };
-                if before.equals(&after) != Some(false) {
+                let apart = match (&before, &after) {
+                    (Answer::Value(before), Answer::Value(after)) => {
+                        before.equals(after) == Some(false)
+                    }
+                    (Answer::Raised(before), Answer::Raised(after)) => before != after,
+                    _ => true,
+                };
+                if !apart {
                     continue;
                 }
-                let texts = (value.repr(), before.repr(), after.repr(), {
+                let (verb, then) = (before.verb(), after.verb());
+                // `returns 1 with the old line and 2 with the new one`.
+                let then = if verb == then {
+                    String::new()
+                } else {
+                    format!("{then} ")
+                };
+                let texts = (value.repr(), before.text(), after.text(), {
                     let mut given = Vec::new();
                     given.extend(positional.iter().map(Value::repr));
                     given.extend(
@@ -95,7 +137,7 @@ pub(super) fn telling_input(
                 return Some(TellingInput {
                     input: format!("{name} == {value}"),
                     results: format!(
-                        "`{call}` returns `{before}` with the old line and `{after}` with the new one"
+                        "`{call}` {verb} `{before}` with the old line and {then}`{after}` with the new one"
                     ),
                 });
             }
