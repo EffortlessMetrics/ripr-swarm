@@ -302,7 +302,10 @@ impl HookUse<'_> {
             Expression::AwaitExpression(wait) => matches!(
                 wait.argument.get_inner_expression(),
                 Expression::ImportExpression(import)
-                    if import.options.is_none() && runner_source(&import.source)
+                    if import.options.is_none()
+                        && (matches!(import.source.get_inner_expression(), Expression::Identifier(_))
+                            || setup_file_mocks::literal_text(&import.source)
+                                .is_some_and(|name| admission::models_runner_source(&name)))
             ),
             _ => false,
         }
@@ -313,15 +316,14 @@ impl HookUse<'_> {
     }
 }
 
-fn runner_source(expr: &Expression<'_>) -> bool {
-    setup_file_mocks::literal_text(expr).is_some_and(|name| admission::models_runner_source(&name))
-}
-
 impl<'a> Visit<'a> for HookUse<'_> {
     fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
         // An awaited runner namespace can escape through a local alias
         // just like a static namespace import.
-        self.found |= runner_source(&import.source);
+        // A computed path may resolve to the runner too. A directly
+        // destructured, known non-hook property is handled separately.
+        self.found |= setup_file_mocks::literal_text(&import.source)
+            .is_none_or(|name| admission::models_runner_source(&name));
         walk::walk_import_expression(self, import);
     }
 

@@ -399,15 +399,16 @@ fn multiline_and_ambiguous_insertions_do_not_credit_the_strict_bound() -> Result
 
 #[test]
 fn a_later_observer_heads_the_card_and_retains_the_earlier_row() -> Result<(), String> {
-    let checks = "expect(f(0)).toBe(0);\n\nexpect(f(-1)).toBe(0);";
+    let checks = "expect(f(0)).toBe(0);\n\nexpect(f(-1)).toBe(0);\n\nexpect(f(2)).toBe(4);";
     for finding in added("v < 0", "0", "v * 2", checks)? {
         assert_eq!(finding["classification"], "exposed");
         let rows = finding["related_tests"]
             .as_array()
             .ok_or("missing test rows")?;
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["name"], "check1");
         assert_eq!(rows[1]["name"], "check0");
+        assert_eq!(rows[2]["name"], "check2");
         let evidence = finding["evidence"].as_array().ok_or("missing observer")?;
         assert!(
             evidence
@@ -418,6 +419,12 @@ fn a_later_observer_heads_the_card_and_retains_the_earlier_row() -> Result<(), S
             evidence
                 .iter()
                 .any(|line| line == "typescript_oracle_evidence_ref: f.test.ts:7")
+        );
+        assert!(
+            !evidence
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|line| line.starts_with("typescript_repair_") && line.contains("f(2)"))
         );
     }
     Ok(())
@@ -738,6 +745,8 @@ fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
         "import {aroundEach} from 'vitest'; aroundEach(async (run, ctx) => ctx.skip());",
         "import {aroundEach as wrap} from 'vitest'; wrap(() => {});",
         "import * as v from 'vitest'; v.aroundAll(() => { throw Error('stop'); });",
+        "const id = 'vitest'; const {beforeEach: init} = await import(id); init(ctx => ctx.skip());",
+        "const id = 'vitest'; const v = await import(id); const {beforeAll: init} = v; init(() => { throw Error(); });",
         "const {beforeEach: init} = await import('vitest'); init(ctx => ctx.skip());",
         "const v = await import('vitest'); const {beforeAll: init} = v; init(ctx => ctx.skip());",
         "beforeEach(ctx => ctx.skip());",
@@ -911,6 +920,7 @@ fn a_hook_in_another_suite_does_not_block_this_check() -> Result<(), String> {
         "import * as v from 'vitest'; const { expect: other } = v;",
         "import * as v from 'vitest'; const other = v['expect'];",
         "import * as v from 'vitest'; describe('elsewhere', () => {\n const {beforeEach: hook} = v; hook(ctx => ctx.skip());\n});",
+        "const id = 'vitest'; const { expect: other } = await import(id);",
         "const { expect: other } = await import('vitest');",
         "import {beforeEach as init} from 'vitest'; init(() => {});",
         "beforeEach(() => {});",

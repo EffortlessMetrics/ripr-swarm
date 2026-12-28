@@ -15432,6 +15432,9 @@ fn classify_resolved_owner_once(
     {
         evidence.extend(named_limit.evidence_lines());
     }
+    // Keep the assertion and any repair binding it supplied together.
+    // The exposed guard below can select a different assertion.
+    let assertion_evidence_start = evidence.len();
     // The packet projection must not read a call argument as the value of a
     // local the owner computes (#20482).
     if class == ExposureClass::WeaklyExposed
@@ -15453,12 +15456,17 @@ fn classify_resolved_owner_once(
         if let Some(prefix) = related.get_mut(..=index) {
             prefix.rotate_right(1);
         }
-        evidence.retain(|line| !line.starts_with("typescript_oracle_"));
+        // Drop the complete default selection, including the callable
+        // and witness from a different, equally strong assertion.
+        evidence.truncate(assertion_evidence_start);
         evidence.extend(oracle_metadata_evidence_lines(
             assertion,
             &test.file,
             test.evidence_line(assertion),
         ));
+        if boundary_may_reject {
+            evidence.push("typescript_repair_boundary_result: may_reject".to_string());
+        }
     }
     evidence.extend(actionability.evidence(typescript_raw_evidence_ref(
         file,

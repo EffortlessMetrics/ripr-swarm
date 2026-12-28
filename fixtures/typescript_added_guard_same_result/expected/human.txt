@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_added_guard_same_result/input
 config: <cwd>/fixtures/typescript_added_guard_same_result/input/ripr.toml
 
-Summary: 2 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 2 unclear
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 3 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,14 +46,11 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_added_guard_same_result/input --diff <cwd>/fixtures/typescript_added_guard_same_result/diff.patch --mode fast probe:src_f.ts:typescript_preview:322e0304
   ripr context --root <cwd>/fixtures/typescript_added_guard_same_result/input --diff <cwd>/fixtures/typescript_added_guard_same_result/diff.patch --mode fast --at probe:src_f.ts:typescript_preview:322e0304
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: see the Safe next action above for why and what to do
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
-    - src/f.ts:3 (unknown: infection unclear); kind: return_value; reason: An input on which an exact assertion distinguishes the new guarded return in `f` from the previous result is unconfirmed.
-  Hidden classes:
-    unknown: infection unclear = ripr could not tell what input makes the change take effect
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  Not listed: 1 ripr could not judge
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
