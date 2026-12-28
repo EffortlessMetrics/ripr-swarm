@@ -46,6 +46,7 @@ Linked issues:
 - #18939 (registration loops over literal tables read through their rows;
   rule 21b)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
+- #22263 (static method replaced by a loaded module or a setup file; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
@@ -1390,6 +1391,19 @@ For a fixed boolean expectation, regrade these actual expressions.
   with the required outcome turned around where the wrapper negates it:
   `!(get(x) === 2)` can discriminate 2, while `!(get(x) !== 4)` against
   `false` only rules 4 out.
+  Comparisons joined under such a wrapper keep the grade when the required
+  outcome needs all of them and each compares a plain call of the same function,
+  with no call among its arguments, with a written number, string or `null`. A
+  call of a built-in such as `String(..)` does not qualify: `Boolean(get(1) === 2
+  && get(2) === 3)` against `true`, `!(get(1) !== 2 || get(2) !== 3)` against
+  `true` (#21991). One clause of another form (`get(1) > 0 && n === 2`, `get(1)
+  === get(1)`, `get(1).length === 2`), or an outcome one clause alone can give,
+  reads smoke. So does a wrapped join held in a `const` of the test callback
+  or returned by a `.some(..)` or `.every(..)` callback: the readings that
+  withdraw a check passing on both versions do not follow it there. The same
+  holds where the test file mentions `Boolean` in any way but `Boolean(..)` and
+  `.filter(Boolean)`, since the name may then mean something else,
+  and where the checked expression holds a cast or a type argument.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after
@@ -1504,6 +1518,27 @@ for the credit and `respell_awaited` in
   its own is not read; one that declares such a class itself is not noticed.
   Pinned by
   `crates/ripr/tests/typescript_unseen_write.rs`.
+- A changed argument of a callback (#21920, #21921): the changed side-effect
+  line is one call of a parameter, `p(...)`, `p?.(...)` or `p.m(...)`, and
+  only its arguments change. An exact check of the test is withheld in two
+  cases. First, every owner call of the test gives each changed argument the
+  same value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`, and
+  the change does nothing else to the function but add lines. Second, the
+  check reads nothing that can hold the argument: `cb.mock.calls[0][1]` when
+  the first argument changed, a captured second argument, a call count, or an
+  expression that has nothing to do with the callback. The value is followed
+  into a mock or into the parameter of a function the test wrote, and on into
+  the names it is stored under. The reading stays as it was when the test uses
+  a name that is not accounted for, when the old file does not have exactly
+  one function of that name and kind, when the function returns or uses the
+  parameter in another way, when the callback writes into an object it was
+  handed or has a destructured parameter or a default that is not a literal,
+  when another callback of the test reads what this one stored, or when
+  another method of a handed object could read what this one kept. Two calls
+  that both reach `cb.mock.calls[0][0]`, and a value taken from `calls` by
+  destructuring, are known limits and keep their credit.
+  Pinned by
+  `crates/ripr/tests/typescript_callback_argument.rs`.
 - AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
   registered through AVA's own `test` import where every mention of the
   receiver in the test body is a `t.method(...)` call, reads `snapshot` /
@@ -1611,11 +1646,20 @@ strong:
   a missing expectation, a promise argument and `t.notThrows` /
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
 
-A changed `throw` or rejection that stays weak with no named missing check gets
-an error-shaped next step, never `toBe` / `toEqual` (#21337). With a related
-error assertion, it says to check by hand whether that test already notices the
-change; without one, it asks for a test that makes the line run and asserts the
-exact error. The class does not change.
+For a weak error path with no named missing check, first review any related
+error assertion (#21337). Exercise the changed line and check what reaches
+the caller. A handler can turn a throw or awaited rejection into a return
+value or another observable effect. A promise's `.catch(onRejected)` or
+`.then(ok, onRejected)` can handle a rejection of the receiver. An error
+thrown in the callback rejects the next promise. A local can receive that
+promise at declaration or by direct assignment. A later write replaces it
+and a block-local declaration can shadow it. Inside a `try` block,
+`return await pending` lets the local `catch` handle an earlier promise's
+rejection. Returning `pending` directly bypasses that handler. For an escaping error,
+compare the changed property exactly (full message, code or constructor).
+A Jest or Vitest string matcher can also match the old message. Check that
+the assertion passes on the new version and fails on the old one. This
+advice changes neither the class nor packet readiness (#22005).
 
 Rule 4's message-only guard applies to all of them: on a message-only
 change, a chai string (also the message of a chai class and message
@@ -2947,9 +2991,49 @@ file cannot change a committed-history result. The member name joins the
 test file's replacement names, so the method-replacement guard refuses the
 relation as it does for a write in the test file itself; the method keeps
 its relations to tests of files that do not load the writer. A patch that
-still calls the original withholds too. Not read: a static write
-(`Cart.total = ...`) from another module, a computed key, a bare, aliased or
-computed specifier, and a writer only a runner setup file loads.
+still calls the original withholds too.
+
+A static method is replaced on the class itself, so the same forms on an
+imported class (`Cart.total = ...`, `Object.assign(Cart, { ... })`) withhold
+the relation to a static method (#22263). Any imported object can be written
+that way (`state.total = 0`), so the write counts only when the exported name
+it was made on is the owner's class and the module it was imported from leads
+to the owner's file through its loads. A default import or a whole-module
+`require` does not show that name; its write counts when its module leads to
+the owner's file and the class is a default export or has the local name. A
+module that cannot be followed (a package, an alias), or that loads one and
+does not otherwise lead to the owner's file, is judged by the name alone.
+`Object.defineProperties`, `Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
+member as a string, and a binding from `await import('...')` are read for
+prototypes and static members alike. A prototype write is still kept by member
+name alone, so it also withholds a static method of the same name. What a
+module leads to is every file it loads, not the binding it exports: a class of
+the same name in a module that loads the owner's file withholds too.
+
+A runner setup file counts as loaded by every test file under its config, by
+the same configs as the setup-file mocks (#22263). It is the first of the four
+hops above, and only files this analysis read are followed. As for the mocks,
+a path is looked up beside the config and under every root the config names,
+because one config file can hold several projects.
+
+In the test file itself, `Reflect.set(Cart, 'total', ...)` and
+`Object.defineProperty(Cart, 'total', ...)` replace the static method in a
+hook or at the top level as well as in the test body (#22263). The target is
+read by its last name (`lib.Cart` is `Cart`) from the text of the file, so a
+call in a comment or on another object of that name withholds too. A default
+or whole-module import counts when it names the owner's file and the class is
+that export. The same
+call on a target of another name replaces nothing here.
+
+Not read: a computed key, a spread source, a bare, aliased or computed
+specifier, a local name or a parameter that aliases the class
+(`const D = Cart`, `patch(Cart)`), a binding from `vi.importActual` or
+`jest.requireActual`, a `require` assigned to a declared name, a default
+export the test file itself takes from `await import('...')` or from a barrel
+and then writes by key, a write through `vi.mocked(Cart)`, a cast or a
+destructuring pattern on the written member itself, a default import of a
+class its module exports by name as well, unless it has the class's name, and
+a class a barrel exports under another name when the writer imports that name.
 
 ### Observation guard
 
@@ -4707,8 +4791,9 @@ tells the versions apart, with both results.
 The reading covers literals, operators, arrays, objects, defaults, `const`
 and `let` locals, `if`, and other functions and constants of the same file,
 over ASCII text. In the test it follows locals, module constants and table
-rows. Everything else ends the reading and the class stays as it was: a
-built-in function or method, a template, a spread, a destructured name, a
+rows. A call of `Boolean(...)` is read like `!!(...)` unless a file declares or
+writes that name (#21991). Everything else ends the reading and the class stays as it
+was: any other built-in function or method, a template, a spread, a destructured name, a
 loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
 state that is written or exported, a test file that mocks the module or
 rebinds the function, an expected side that is not written down, and an
@@ -6015,6 +6100,9 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
+- #22263 (rule 29, static method replaced by a loaded module, a setup file or
+  `Reflect.set`): `crates/ripr/tests/typescript_loaded_static_member_write.rs`
+  runs `ripr check` on each form and on writes that cannot reach the call.
 - #18873 (rule 29, prototype write in a loaded module):
   `crates/ripr/tests/typescript_loaded_module_prototype_write.rs` runs
   `ripr check` on a class whose method a plugin module patches, loaded by a
@@ -7324,6 +7412,10 @@ keys); do not take the next number.
   asked by the Jest, AVA and chai assertion builders in `oracle.rs`.
 - #21457: `crates/ripr/src/analysis/language/typescript/unseen_write.rs`,
   asked by `push_argument_guard.rs`.
+- #21920, #21921: `CallbackChange` in
+  `crates/ripr/src/analysis/language/typescript/callback_argument.rs`,
+  asked by `push_argument_guard.rs`, and by `mock_payload_guard.rs` for
+  #21918 (RIPR-SPEC-0247 rule 1). `old_owner.rs` reads the old function.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #12459: `crates/ripr/src/analysis/language/typescript/added_guard_witness.rs`
   finds the assertion that holds only because of an added guard

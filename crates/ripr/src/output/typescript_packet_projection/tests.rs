@@ -2732,3 +2732,58 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
         Err(error) => Err(format!("the reason must name the local: {error}")),
     }
 }
+
+/// #22023: the exact check ripr can read is named before one it cannot.
+#[test]
+fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
+    let blocker = |checks: Option<&str>| {
+        let mut finding =
+            boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+        finding.evidence.extend([
+            "actionability_category: incomplete_repair_packet".to_string(),
+            "typescript_boundary_local: user".to_string(),
+            "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:4".to_string(),
+        ]);
+        finding
+            .evidence
+            .extend(checks.map(|checks| format!("typescript_boundary_local_checks: {checks}")));
+        typescript_advisory_blocker(&finding)
+    };
+    for (checks, expected) in [
+        (
+            Some("1 at a.ts:9"),
+            "; the exact check it can read is at `a.ts:9`",
+        ),
+        (
+            Some("2 at a.ts:9, a.ts:4"),
+            "; the exact checks it can read are at `a.ts:9` and `a.ts:4`",
+        ),
+        (
+            Some("5 at a.ts:9, a.ts:4, a.ts:2"),
+            "; the exact checks it can read are at `a.ts:9`, `a.ts:4`, `a.ts:2` and 2 more",
+        ),
+        (
+            Some("2 at a, b/c.ts:9, a, b/c.ts:4"),
+            "; the exact checks it can read are at `a, b/c.ts:9` and `a, b/c.ts:4`",
+        ),
+        (None, "the test at `test/a.test.ts:4` covers"),
+        (Some("0 at a.ts:9"), "the test at `test/a.test.ts:4` covers"),
+        (Some("unread"), "the test at `test/a.test.ts:4` covers"),
+    ] {
+        let text = blocker(checks).unwrap_or_default();
+        assert!(text.contains(expected), "{checks:?}: {text}");
+    }
+}
+
+/// #22023: the surfaces that send the reader to the existing tests first do so
+/// for a readable check on a computed local, and only because of it.
+#[test]
+fn a_readable_check_on_a_computed_local_counts_as_an_existing_check() {
+    use crate::output::gap_vocabulary::existing_check_unread;
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    assert!(!existing_check_unread(&finding));
+    finding
+        .evidence
+        .push("typescript_boundary_local_checks: 1 at a.ts:9".to_string());
+    assert!(existing_check_unread(&finding));
+}
