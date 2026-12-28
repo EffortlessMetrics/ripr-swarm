@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::unique_line_hidden_row_stays_file_line_only",
+  "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::shared_line_hidden_row_prints_finding_id",
+  "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::multiple_hidden_rows_on_the_same_line_each_print_an_id",
+  "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::hidden_row_sharing_a_line_with_a_visible_finding_prints_id",
+  "crates/ripr/tests/hidden_explain_shared_line.rs::hidden_row_id_reaches_explain_in_one_step",
+]
+code = ["crates/ripr/src/output/human/triage/possible_gaps.rs::block"]

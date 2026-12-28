@@ -4,7 +4,8 @@
 //! The rows name the other possible gaps: one row per file and class with
 //! every line (or their span), best first when they do not all fit. One line then counts the
 //! rest by kind. A row carries no reason, because `ripr explain FILE:LINE`
-//! gives it; JSON and `human-full` keep every finding whole.
+//! gives it when that selector is unique, or the row's finding id when the
+//! line is shared (#22376); JSON and `human-full` keep every finding whole.
 
 use super::{LOWER_PRIORITY_CANDIDATE, hidden_bullet_currentness};
 use crate::domain::{ExposureClass, Finding};
@@ -78,8 +79,14 @@ pub(super) struct Block {
 }
 
 /// `commands_shown` is whether the screen printed an `ripr explain` command
-/// whose flags the reader can reuse.
-pub(super) fn block(root: &Path, findings: &[&Finding], commands_shown: bool) -> Block {
+/// whose flags the reader can reuse. `all_findings` is the full analyzed set
+/// so shared `FILE:LINE` selectors can name a finding id when needed (#22376).
+pub(super) fn block(
+    root: &Path,
+    all_findings: &[Finding],
+    findings: &[&Finding],
+    commands_shown: bool,
+) -> Block {
     let mut rows: Vec<Vec<&Finding>> = Vec::new();
     // The shared check-JSON priority order decides which rows fit.
     let gaps: Vec<&Finding> = findings
@@ -107,19 +114,27 @@ pub(super) fn block(root: &Path, findings: &[&Finding], commands_shown: bool) ->
 
     let mut text = String::new();
     let mut classes: Vec<ExposureClass> = Vec::new();
+    let mut any_row_needs_finding_id = false;
     for row in &rows {
-        let Some(first) = row.first() else { continue };
-        text.push_str(&format!(
-            "    - {} ({})\n",
-            place(root, row),
-            first.class.plain_label_with_stage()
-        ));
-        classes.push(first.class.clone());
+        let bullets = row_bullets(root, row, all_findings);
+        for bullet in bullets {
+            if bullet.shows_finding_id {
+                any_row_needs_finding_id = true;
+            }
+            text.push_str(&bullet.text);
+            classes.push(bullet.class);
+        }
     }
     if commands_shown && !rows.is_empty() {
-        text.push_str(
-            "  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id\n",
-        );
+        if any_row_needs_finding_id {
+            text.push_str(
+                "  For the reason behind a row: run the `explain` command above with the row's `id:` when shown, or with FILE:LINE when that line names one finding\n",
+            );
+        } else {
+            text.push_str(
+                "  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id\n",
+            );
+        }
     }
     let mut rest: Vec<String> = Vec::new();
     if unlisted > 0 {
@@ -142,6 +157,100 @@ pub(super) fn block(root: &Path, findings: &[&Finding], commands_shown: bool) ->
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
+}
+
+struct RowBullet {
+    text: String,
+    class: ExposureClass,
+    shows_finding_id: bool,
+}
+
+fn row_bullets(root: &Path, row: &[&Finding], all_findings: &[Finding]) -> Vec<RowBullet> {
+    let split = row.len() > 1
+        && row
+            .iter()
+            .any(|finding| finding_needs_explain_id(finding, all_findings, root));
+    if split {
+        row.iter()
+            .filter_map(|finding| row_bullet(root, std::slice::from_ref(finding), all_findings))
+            .collect()
+    } else {
+        row_bullet(root, row, all_findings).into_iter().collect()
+    }
+}
+
+fn row_bullet(root: &Path, row: &[&Finding], all_findings: &[Finding]) -> Option<RowBullet> {
+    let first = row.first().copied()?;
+    let shows_finding_id = row.len() == 1 && finding_needs_explain_id(first, all_findings, root);
+    let mut line = format!(
+        "    - {} ({})\n",
+        place(root, row),
+        first.class.plain_label_with_stage()
+    );
+    if shows_finding_id {
+        line = format!(
+            "    - {} ({}); id: {}\n",
+            place(root, row),
+            first.class.plain_label_with_stage(),
+            first.id
+        );
+    }
+    Some(RowBullet {
+        text: line,
+        class: first.class.clone(),
+        shows_finding_id,
+    })
+}
+
+fn finding_needs_explain_id(finding: &Finding, all_findings: &[Finding], root: &Path) -> bool {
+    for line in lines_to_check(finding) {
+        if location_selector_is_ambiguous(finding, line, all_findings, root) {
+            return true;
+        }
+    }
+    false
+}
+
+fn lines_to_check(finding: &Finding) -> Vec<usize> {
+    if let Some(base_line) = finding.base_line {
+        return vec![base_line];
+    }
+    super::finding_lines(finding).collect::<Vec<_>>()
+}
+
+fn location_selector_is_ambiguous(
+    finding: &Finding,
+    line: usize,
+    all_findings: &[Finding],
+    root: &Path,
+) -> bool {
+    for selector in location_selectors_for_explain(root, finding, line) {
+        let matches = all_findings
+            .iter()
+            .filter(|candidate| crate::app::selector_matches_location(&selector, candidate))
+            .count();
+        if matches > 1 {
+            return true;
+        }
+    }
+    false
+}
+
+fn location_selectors_for_explain(root: &Path, finding: &Finding, line: usize) -> Vec<String> {
+    let displayed = crate::output::path::human_location_text(root, &finding.probe.location.file);
+    let mut selectors = vec![format!("{displayed}:{line}")];
+    if let Some(rest) = displayed.strip_prefix("./") {
+        selectors.push(format!("{rest}:{line}"));
+    }
+    let stable = crate::analysis::stable_path_text(&finding.probe.location.file);
+    let stable_selector = format!("{stable}:{line}");
+    if !selectors
+        .iter()
+        .any(|selector| selector == &stable_selector)
+    {
+        selectors.push(stable_selector);
+    }
+    selectors
 }
 
 /// `path:lines` for one row. A finding on a removed line is named by its old

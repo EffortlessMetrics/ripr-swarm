@@ -19,9 +19,14 @@ fn old(id: &str, line: usize) -> Finding {
     finding
 }
 
-fn text(findings: &[Finding]) -> String {
-    let findings: Vec<&Finding> = findings.iter().collect();
-    block(Path::new("."), &findings, true).text
+fn text(scope: &[Finding]) -> String {
+    let refs: Vec<&Finding> = scope.iter().collect();
+    block(Path::new("."), scope, &refs, true).text
+}
+
+fn text_with_all(scope: &[Finding], all: &[Finding]) -> String {
+    let refs: Vec<&Finding> = scope.iter().collect();
+    block(Path::new("."), all, &refs, true).text
 }
 
 #[test]
@@ -120,4 +125,49 @@ fn a_row_with_many_separate_lines_gives_the_span_and_the_count() {
         spanned.contains("src/a.rs:3-39 (13 distinct lines) (weak)\n"),
         "{spanned}"
     );
+}
+
+#[test]
+fn unique_line_hidden_row_stays_file_line_only() {
+    let hidden = [finding(
+        "w1",
+        "src/only.rs",
+        4,
+        ExposureClass::WeaklyExposed,
+    )];
+    let shown = text(&hidden);
+    assert!(shown.contains("src/only.rs:4 (weak)\n"), "{shown}");
+    assert!(
+        !shown.contains("; id:"),
+        "a unique line needs no finding id: {shown}"
+    );
+}
+
+#[test]
+fn shared_line_hidden_row_prints_finding_id() {
+    let on_line = finding("hidden", "src/lib.rs", 2, ExposureClass::NoStaticPath);
+    let sibling = finding("visible", "src/lib.rs", 2, ExposureClass::NoStaticPath);
+    let shown = text_with_all(&[on_line.clone()], &[on_line, sibling]);
+    assert!(shown.contains("; id: hidden\n"), "{shown}");
+    assert!(shown.contains("row's `id:` when shown"), "{shown}");
+}
+
+#[test]
+fn multiple_hidden_rows_on_the_same_line_each_print_an_id() {
+    let first = finding("h1", "src/lib.rs", 2, ExposureClass::WeaklyExposed);
+    let second = finding("h2", "src/lib.rs", 2, ExposureClass::NoStaticPath);
+    let sibling = finding("shown", "src/lib.rs", 2, ExposureClass::ReachableUnrevealed);
+    let scope = [first.clone(), second.clone()];
+    let all = [first, second, sibling];
+    let shown = text_with_all(&scope, &all);
+    assert!(shown.contains("; id: h1\n"), "{shown}");
+    assert!(shown.contains("; id: h2\n"), "{shown}");
+}
+
+#[test]
+fn hidden_row_sharing_a_line_with_a_visible_finding_prints_id() {
+    let hidden = finding("hidden", "src/lib.rs", 2, ExposureClass::NoStaticPath);
+    let visible = finding("visible", "src/lib.rs", 2, ExposureClass::WeaklyExposed);
+    let shown = text_with_all(&[hidden.clone()], &[hidden, visible]);
+    assert!(shown.contains("; id: hidden\n"), "{shown}");
 }
