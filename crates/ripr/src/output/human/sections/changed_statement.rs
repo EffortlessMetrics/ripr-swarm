@@ -6,9 +6,10 @@
 //! ripr analyzed; a statement whose next line has no finding ends with `…`.
 //!
 //! Joining two statements would be a false claim, so a line whose brackets
-//! cannot be counted for certain (a comment, a regular expression, a template
-//! or an unclosed quote) joins nothing, and only Python, TypeScript and
-//! JavaScript lines are read: a Rust finding can hold part of its line.
+//! cannot be counted for certain (a comment, a regular expression, a template,
+//! a prefixed or triple-quoted string or an unclosed quote) joins nothing, nor
+//! does a call that takes a block. Only Python, TypeScript and JavaScript lines
+//! are read: a Rust finding can hold part of its line.
 
 use crate::domain::Finding;
 use std::fmt::Write as _;
@@ -96,7 +97,11 @@ impl Syntax {
 /// quoted text. Braces open a block, not a longer expression. `None` when the
 /// line holds text whose brackets may not count.
 fn open_brackets(line: &str, syntax: Syntax) -> Option<i32> {
+    if line.contains("\"\"\"") || line.contains("'''") {
+        return None;
+    }
     let mut depth = 0;
+    let mut previous: Option<char> = None;
     let mut quote: Option<char> = None;
     let mut escaped = false;
     for character in line.chars() {
@@ -110,7 +115,10 @@ fn open_brackets(line: &str, syntax: Syntax) -> Option<i32> {
             }
             continue;
         }
+        let before = previous.replace(character);
         match character {
+            // `f"{d["("]}"` holds quotes of its own.
+            '"' | '\'' if before.is_some_and(char::is_alphabetic) => return None,
             '"' | '\'' => quote = Some(character),
             '(' | '[' => depth += 1,
             ')' | ']' => depth -= 1,
@@ -118,7 +126,9 @@ fn open_brackets(line: &str, syntax: Syntax) -> Option<i32> {
             _ => {}
         }
     }
-    quote.is_none().then_some(depth)
+    // A block in an open call holds statements of its own.
+    let block = depth > 0 && line.trim_end().ends_with('{');
+    (quote.is_none() && !block).then_some(depth)
 }
 
 #[cfg(test)]

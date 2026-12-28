@@ -12,6 +12,7 @@ fn lines(first: usize, texts: &[&str]) -> Vec<Finding> {
             let mut finding = sample_finding();
             finding.probe.location.file = PathBuf::from("src/replace.py");
             finding.probe.location.line = first + index;
+            finding.probe.before = None;
             finding.probe.after = None;
             finding.probe.expression = format!("    {text}");
             finding
@@ -78,6 +79,9 @@ fn a_line_that_cannot_be_counted_joins_nothing() {
     for (file, first) in [
         ("src/a.py", "a = n > 10  # (see docs"),
         ("src/a.py", "text = max(\"(\"\"\""),
+        ("src/a.py", "log(\"\"\"he said \"(\" loudly\"\"\")"),
+        ("src/a.py", "log(f\"{d[\"(\"]}\")"),
+        ("src/a.ts", "useEffect(() => {"),
         ("src/a.ts", "const b = n > 10; // (see docs"),
         (
             "src/a.ts",

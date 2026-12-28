@@ -134,8 +134,9 @@ statement on one line with its range (`Changed behavior (lines 87-91): if (
 isinstance(src, Set) and chain ):`). The text holds only lines ripr analyzed;
 a statement whose next line has no finding ends with `…`. Only Python,
 TypeScript and JavaScript lines are joined, and only when the brackets of every
-line can be counted: a comment, a regular expression, a template or an
-unclosed quote leaves the first line as it is (#21212).
+line can be counted: a comment, a regular expression, a template, a prefixed
+or triple-quoted string, an unclosed quote or a call that takes a block leaves
+the first line as it is (#21212).
 
 When the action line says ripr cannot tell whether the test at one location
 covers the change, `Related test` shows the row holding that location, so both
@@ -1211,7 +1212,7 @@ completeness, with the shared repair-packet validator as the only authority:
   actionable repair packet is emitted", alone or "until verify, receipt, and
   edit-boundary fields are available", is not printed here, because the screen
   already says that no repair starts (#20589). A closing clause that names
-  another cause stays, and `human-full`, JSON and SARIF print the whole text.
+  another cause, or a sentence of its own, stays, and `human-full`, JSON and SARIF print the whole text.
 
 ### Exhaustive human output
 
