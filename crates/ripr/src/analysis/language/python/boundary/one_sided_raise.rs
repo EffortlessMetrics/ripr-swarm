@@ -43,12 +43,18 @@ pub(super) fn is_checked(
                     && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
             })
             .is_some_and(|test| {
-                raised_on_one_side(owner, source, line_text, checks_the_message(test, row.line))
-                    .is_some_and(|raised| {
-                        [raised.as_str(), "Exception", "BaseException"]
-                            .iter()
-                            .any(|class| mentions_word(&test.body_text, class))
-                    })
+                let reads_message = checks_the_message(test, row.line);
+                let names = |class: &str| mentions_word(&test.body_text, class);
+                let catch_all = names("Exception") || names("BaseException");
+                raised_on_one_side(owner, source, line_text, reads_message).is_some_and(|raised| {
+                    if reads_message {
+                        catch_all || names(&raised)
+                    } else {
+                        // A sum or an ordering of two unlike values raises
+                        // `TypeError` on the other side.
+                        names(&raised) && !catch_all && !names("TypeError")
+                    }
+                })
             })
 }
 

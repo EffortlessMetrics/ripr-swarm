@@ -1322,6 +1322,10 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "self.assertEqual((abs(pick(9)), pick(None)), (4, \"none\"))",
             "weakly_exposed",
         ),
+        (
+            "self.assertEqual({\"a\": pick(9), \"a\": pick(None)}, {\"a\": \"none\"})",
+            "weakly_exposed",
+        ),
         ("self.assertEqual([pick(9), pick(3)], [4, 1])", "exposed"),
         (
             "self.assertEqual({\"a\": pick(9), \"b\": pick(3)}, {\"a\": 4, \"b\": 1})",
@@ -1378,6 +1382,14 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         (
             below(big, "    return int(value)\n"),
             "ValueError",
+            "weakly_exposed",
+        ),
+        (
+            below(
+                "        raise TypeError(\"big\")\n",
+                "    return \"v\" + value\n",
+            ),
+            "TypeError",
             "weakly_exposed",
         ),
         (

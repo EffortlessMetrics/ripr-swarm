@@ -26,7 +26,7 @@ use super::super::{PythonAssertion, PythonOwner, PythonTest};
 use super::{CallRow, PARAMETRIZE_ROW_MARKER, owner_call_names};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{
-    BoolOp, CmpOp, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
+    BoolOp, CmpOp, Constant, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
 };
 use std::path::Path;
 
@@ -356,13 +356,14 @@ fn holds_whole_calls(item: &Expr, text: &str, owner_names: &[String]) -> bool {
         item if calls(item) == 0 => true,
         Expr::Tuple(tuple) => tuple.elts.iter().all(holds),
         Expr::List(list) => list.elts.iter().all(holds),
-        // Two equal values under swapped keys are the same dict, and `**f(9)`
-        // has no key.
+        // Two equal values under swapped keys are the same dict, `**f(9)` has
+        // no key, and a repeated key drops the first value.
         Expr::Dict(dict) => {
-            dict.keys
-                .iter()
-                .all(|key| key.as_ref().is_some_and(|key| calls(key) == 0))
-                && dict.values.iter().all(holds)
+            let mut seen = std::collections::BTreeSet::new();
+            dict.keys.iter().all(|key| {
+                matches!(key, Some(Expr::Constant(key))
+                    if matches!(&key.value, Constant::Str(text) if seen.insert(text.as_str())))
+            }) && dict.values.iter().all(holds)
         }
         item => calls(item) == 1 && is_owner_call(item, owner_names),
     }
