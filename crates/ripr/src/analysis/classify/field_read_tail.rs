@@ -126,7 +126,8 @@ pub(in crate::analysis) fn adds_owner(
 /// before the diff (#22220): a free function of its name for a free owner,
 /// or a method of its name on a type of its type's name. A re-export, glob,
 /// macro or `include!` can put such a function where a new module now stands,
-/// and those routes are not enumerated here.
+/// and those routes are not enumerated here. A test is often named after the
+/// function it tests and supplies no call, so it does not count.
 pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustIndex) -> bool {
     index.functions().iter().any(|function| {
         function.name == owner.name
@@ -136,6 +137,10 @@ pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustInd
                 (FunctionImplContext::Free, _) => true,
                 _ => may_share_the_type(function, owner),
             }
+            && !index
+                .tests()
+                .iter()
+                .any(|test| test.file == function.file && test.start_line == function.start_line)
     })
 }
 

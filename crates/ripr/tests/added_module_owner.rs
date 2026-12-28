@@ -21,6 +21,17 @@ const CONSTANT: &str = "pub fn read() -> u64 {
     7
 }
 ";
+const CONSTANT_WITH_ITS_TEST: &str = "pub fn read() -> u64 {
+    7
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn read() {
+        assert_eq!(super::read(), 7);
+    }
+}
+";
 const NAMED: &str = "pub fn read(value: u64) -> u64 {
     value
 }
@@ -210,6 +221,13 @@ fn a_new_function_in_a_new_file_is_exposed_by_a_test_that_pins_it() -> Result<()
                 files: NEW_CONSTANT,
                 module: ITEM,
                 test: CONSTANT_TEST,
+            },
+            Row {
+                name: "unit test named after the function",
+                root: ("", "pub mod item;\n"),
+                files: &[(ITEM_FILE, "", CONSTANT_WITH_ITS_TEST)],
+                module: ITEM,
+                test: "",
             },
             Row {
                 name: "bare name",
