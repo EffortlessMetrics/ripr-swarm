@@ -1,12 +1,14 @@
 //! Related test candidate discovery for the TypeScript preview adapter.
 
+use super::build_output::{BuildOutput, BuildOutputLayouts};
 use super::call_lexer::has_unclosed_quote_or_template;
-use super::tsconfig::{TsAliasMap, TsOutDirMap, config_file_owns_paths, load_out_dir_map};
+use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
+mod own_default_namespaces;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 
@@ -56,6 +58,8 @@ pub(crate) struct CrossModuleEntries {
 pub(crate) struct ReExportIndex {
     /// Direct, source-verified receivers of literal default-export spies (#7814).
     default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
+    /// Resolved imports of the test files that replace a `default` (#21730).
+    own_default_imports: HashMap<PathBuf, own_default_namespaces::OwnDefaultImports>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
@@ -327,6 +331,7 @@ impl ReExportIndex {
         let mut class_heritage = Vec::new();
         let mut prototype_writing_modules: HashSet<String> = HashSet::new();
         let mut rebound_classes: HashSet<(String, String)> = HashSet::new();
+        let mut settled: HashMap<String, String> = HashMap::new();
         for file in workspace_files {
             let module = normalized_module_path(file);
             let path = normalized_path(file);
@@ -352,7 +357,7 @@ impl ReExportIndex {
             // that file instead of every non-test source in the workspace.
             // Facts depend on the workspace root and the tsconfig alias map,
             // both carried by the cache key.
-            let Some(file_facts) = known.get(relative).cloned().or_else(|| {
+            let Some(mut file_facts) = known.get(relative).cloned().or_else(|| {
                 super::extraction_cache::export_facts_cached(
                     relative,
                     source.as_str(),
@@ -363,6 +368,12 @@ impl ReExportIndex {
                 indexed_modules.remove(&module);
                 continue;
             };
+            file_facts.each_target(|target| {
+                let settled = settled
+                    .entry(target.clone())
+                    .or_insert_with_key(|target| settled_export_target(workspace_root, target));
+                target.clone_from(settled);
+            });
             for (key, value) in file_facts.entries {
                 entries.entry(key).or_insert_with(|| value);
             }
@@ -450,6 +461,7 @@ impl ReExportIndex {
             entry_names_by_module: std::sync::OnceLock::new(),
             class_barrel_locals: std::sync::OnceLock::new(),
             default_spy_modules: HashMap::new(),
+            own_default_imports: HashMap::new(),
             outbound_calls,
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
@@ -1617,7 +1629,7 @@ impl ReExportIndex {
     /// reaches `owner` through the bounded re-export chain (or through a
     /// directory specifier that resolves to the owner's `index` module). A
     /// mock of any module on the chain breaks it.
-    fn resolve_to_owner(
+    pub(super) fn resolve_to_owner(
         &self,
         test: &TypeScriptTest,
         import_source: &str,
@@ -2826,6 +2838,19 @@ pub(crate) struct ModuleExportFacts {
 }
 
 impl ModuleExportFacts {
+    /// Run `each` on the module every forwarded export comes from.
+    fn each_target(&mut self, each: impl FnMut(&mut String)) {
+        let named = self.entries.iter_mut().chain(&mut self.commonjs_entries);
+        let named = named.chain(&mut self.import_forwards);
+        let whole = self.star_edges.iter_mut();
+        let whole = whole.chain(&mut self.commonjs_forwards);
+        named
+            .map(|(_, (_, target))| target)
+            .chain(whole.map(|(_, target)| target))
+            .chain(self.namespace_exports.iter_mut().map(|(_, target)| target))
+            .for_each(each);
+    }
+
     /// Approximate retained bytes, for the export-facts cache bound.
     pub(crate) fn approx_bytes(&self) -> usize {
         type StringPair = (String, String);
@@ -3006,8 +3031,7 @@ pub(crate) fn module_export_facts(
         let Some((source, imported)) = import_bindings.get(local) else {
             return;
         };
-        let Some(resolved) =
-            normalized_relative_import_module(relative, source, alias_map, Some(workspace_root))
+        let Some(resolved) = export_target_module(relative, source, alias_map, workspace_root)
         else {
             return;
         };
@@ -3034,12 +3058,9 @@ pub(crate) fn module_export_facts(
                 }
                 facts.re_exports_from_source = true;
                 let star_source = export_all.source.value.to_string();
-                let Some(resolved) = normalized_relative_import_module(
-                    relative,
-                    &star_source,
-                    alias_map,
-                    Some(workspace_root),
-                ) else {
+                let Some(resolved) =
+                    export_target_module(relative, &star_source, alias_map, workspace_root)
+                else {
                     continue;
                 };
                 match &export_all.exported {
@@ -3143,12 +3164,9 @@ pub(crate) fn module_export_facts(
                 // Resolve the source module relative to the intermediate
                 // file's dir. Pass alias_map so tsconfig-aliased paths can be
                 // followed.
-                let Some(resolved) = normalized_relative_import_module(
-                    relative,
-                    &source_str,
-                    alias_map,
-                    Some(workspace_root),
-                ) else {
+                let Some(resolved) =
+                    export_target_module(relative, &source_str, alias_map, workspace_root)
+                else {
                     continue;
                 };
                 for specifier in &export.specifiers {
@@ -3743,7 +3761,7 @@ pub(crate) fn sort_related_candidates(
 /// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
 /// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
 /// a Windows-shaped path ranks the same as its POSIX form.
-fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+pub(super) fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
     let owner = normalized_path(owner_file);
     let test = normalized_path(test_file);
     let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -5182,6 +5200,12 @@ pub(crate) fn method_call_receivers(
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
         || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
     {
         return None;
     }
@@ -6199,7 +6223,14 @@ pub(crate) fn class_method_owner_call_relation(
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name) {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
+    {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -7125,11 +7156,23 @@ pub(crate) fn test_fabricates_owner_spy(
     owner: &TypeScriptOwner,
     graph: &ReExportIndex,
 ) -> bool {
+    fabricates_owner_spy_beside(test, owner, &|receiver| {
+        graph.is_other_default_spy(test, owner, receiver)
+    })
+}
+
+/// [`test_fabricates_owner_spy`], where `other_default` names the receivers
+/// whose `default` is the export of another module.
+pub(crate) fn fabricates_owner_spy_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> bool {
     fabricated_spy(test, &owner.name, |args| {
         owner.exported_as_default
-            && !args.split_once(',').is_some_and(|(receiver, _)| {
-                graph.is_other_default_spy(test, owner, receiver.trim())
-            })
+            && !args
+                .split_once(',')
+                .is_some_and(|(receiver, _)| other_default(receiver.trim()))
     })
 }
 
@@ -9365,7 +9408,7 @@ fn relative_owner_file(
 
 /// Probe the same committed view that supplied the owner. Cache a lookup
 /// only across the current analysis and never treat an I/O error as absence.
-fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
+pub(super) fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
     use crate::analysis::committed_source::{CommittedSourceRead, lookup};
     run_memoized(
         &(root.to_path_buf(), path.to_path_buf()),
@@ -9931,8 +9974,13 @@ pub(crate) fn normalized_relative_import_module(
     if let Some(resolved) = cached {
         return resolved;
     }
-    let resolved =
-        normalized_relative_import_module_uncached(test_file, source, alias_map, workspace_root);
+    let resolved = normalized_relative_import_module_uncached(
+        test_file,
+        source,
+        alias_map,
+        workspace_root,
+        true,
+    );
     RUN_RESOLVER_CACHE.with(|cache| {
         if let Ok(mut cache) = cache.try_borrow_mut()
             && let Some(cache) = cache.as_mut()
@@ -9964,11 +10012,36 @@ pub(crate) fn normalized_relative_import_module(
     resolved
 }
 
+/// Where a module's `export ... from` points inside the workspace, as cached
+/// facts keep it for [`settled_export_target`]: the module, a NUL and extension.
+pub(super) fn export_target_module(
+    importer: &Path,
+    source: &str,
+    alias_map: Option<&TsAliasMap>,
+    root: &Path,
+) -> Option<String> {
+    let resolved =
+        normalized_relative_import_module_uncached(importer, source, alias_map, Some(root), false)?;
+    let extension = &source[strip_typescript_module_extension(source).len()..];
+    let target = format!("{resolved}\0{extension}");
+    Some(target.trim_end_matches('\0').to_string())
+}
+
+/// The module `target` names now, build output tied to its source.
+fn settled_export_target(root: &Path, target: &str) -> String {
+    let (module, extension) = target.split_once('\0').unwrap_or((target, ""));
+    match build_output_at(root, &format!("{module}{extension}"), module).1 {
+        BuildOutput::Source(source) if !module.starts_with('/') => source,
+        _ => module.to_string(),
+    }
+}
+
 fn normalized_relative_import_module_uncached(
     test_file: &Path,
     source: &str,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    ties_build_output: bool,
 ) -> Option<String> {
     #[cfg(test)]
     IMPORT_MODULES_COMPUTED.with(|count| count.set(count.get() + 1));
@@ -9999,6 +10072,21 @@ fn normalized_relative_import_module_uncached(
         }
         let joined = parts.join("/");
         let module = strip_typescript_module_extension(&joined);
+        if escaped_root && !ties_build_output {
+            return None;
+        }
+        // Build output maps back to its source where the project establishes
+        // it (#4551, #21707). An entry the repository keeps wins (#4800); an
+        // ignored, untracked one reads as absent (#17559). This comes before
+        // the directory module: `dist/types/index.js` is build output too.
+        if ties_build_output
+            && let Some(root) = workspace_root
+            && !escaped_root
+            && !absolute
+            && let (_, BuildOutput::Source(source_module)) = build_output_at(root, &joined, &module)
+        {
+            return Some(source_module);
+        }
         // Directory resolution only for an extensionless specifier whose
         // join stayed inside the workspace root; otherwise the historical
         // lexical module is kept.
@@ -10019,25 +10107,6 @@ fn normalized_relative_import_module_uncached(
             if let Some(resolved) = resolve_directory_module(root, &module) {
                 return Some(resolved);
             }
-        }
-        // A relative import of `tsc` build output whose target does not
-        // exist maps back to its TypeScript source through the root
-        // tsconfig.json `outDir`/`rootDir` (#4551). Any entry at the join
-        // wins and keeps the lexical module: a tracked or unignored file, a
-        // directory, or a symlink to something else (#4800 review). An
-        // emitted file the repository ignores and does not track is build
-        // output and reads as absent (#17559).
-        if let Some(root) = workspace_root
-            && !escaped_root
-            && !absolute
-            && let Some(out_dir_map) = out_dir_map_for(root)
-            && out_dir_map.contains(&joined)
-            && ((std::fs::symlink_metadata(root.join(&joined)).is_err()
-                && !file_module_exists(root, &module))
-                || super::ignored_emit::join_holds_only_ignored_emit(root, &joined, &module))
-            && let Some(source_module) = out_dir_map.source_module_for(root, &joined)
-        {
-            return Some(source_module);
         }
         return Some(if absolute {
             format!("/{module}")
@@ -10145,34 +10214,31 @@ fn resolve_directory_module(root: &Path, module: &str) -> Option<String> {
     resolved
 }
 
-/// The root tsconfig.json `outDir` mapping (#4551), read once per analysis
-/// run while a [`DirectoryModuleCacheScope`] is open and on every call
-/// outside one, so a config edit is seen by the next run (#4800 review).
-fn out_dir_map_for(root: &Path) -> Option<TsOutDirMap> {
-    let cached = RUN_RESOLVER_CACHE.with(|cache| {
-        cache.try_borrow().ok().and_then(|cache| {
-            cache
-                .as_ref()
-                .and_then(|cache| cache.out_dir_maps.get(root).cloned())
-        })
+/// What the workspace-relative import target `joined` (`module` without its
+/// extension) says about build output, with the project directory it belongs
+/// to, when nothing the repository keeps exists there. Each project's layouts
+/// are read once per analysis run while a [`DirectoryModuleCacheScope`] is
+/// open and on every call outside one, so a config edit is seen by the next
+/// run (#4800 review).
+pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (String, BuildOutput) {
+    let located = super::build_output::locate_in_workspace(root, joined, |project| {
+        run_memoized(
+            &root.join(project),
+            |cache| &mut cache.build_output_layouts,
+            || std::sync::Arc::new(BuildOutputLayouts::load(root, project)),
+        )
     });
-    if let Some(map) = cached {
-        return map;
+    if located.1 != BuildOutput::Elsewhere
+        && !super::ignored_emit::join_is_free_or_ignored_emit(root, joined, module)
+    {
+        return (String::new(), BuildOutput::Elsewhere);
     }
-    let map = load_out_dir_map(root);
-    RUN_RESOLVER_CACHE.with(|cache| {
-        if let Ok(mut cache) = cache.try_borrow_mut()
-            && let Some(cache) = cache.as_mut()
-        {
-            cache.out_dir_maps.insert(root.to_path_buf(), map.clone());
-        }
-    });
-    map
+    located
 }
 
 /// Per-run resolver answers, alive only while a [`DirectoryModuleCacheScope`]
 /// is open on this thread: directory-module answers keyed by
-/// `(workspace root, module)` and the outDir mapping keyed by root. Outside
+/// `(workspace root, module)` and the build layouts keyed by project. Outside
 /// a scope nothing is cached, so no answer outlives the run that computed it
 /// (an LSP session sees filesystem changes on its next run).
 #[derive(Default)]
@@ -10181,7 +10247,7 @@ struct RunResolverCache {
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
-    out_dir_maps: HashMap<PathBuf, Option<TsOutDirMap>>,
+    build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
     alias_resolutions: HashMap<((u64, u64), String), Option<PathBuf>>,
     /// The committed-snapshot reader's verdict per config directory
@@ -10207,6 +10273,8 @@ struct RunResolverCache {
     /// Per-package alias maps (#12754), keyed by the root map digest and the
     /// owning config directory; `None` is the fail-closed verdict.
     nested_alias_maps: HashMap<((u64, u64), PathBuf), NestedAliasVerdict>,
+    /// What each text says to `owner_mentions/callers.rs`.
+    caller_texts: HashMap<CallerTextKey, std::rc::Rc<super::classifier::CallerText>>,
     /// Per-body shadow indexes (#10925), keyed by the body text itself so a
     /// hit can never answer for different source. Bounded by
     /// `MAX_RUN_SHADOW_INDEXES`; past it bodies fall back to the exact
@@ -10353,6 +10421,16 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// The alias map in force, the file, and a hash of its text.
+type CallerTextKey = (Option<(u64, u64)>, PathBuf, u64);
+
+pub(super) fn caller_text_memoized(
+    key: &CallerTextKey,
+    compute: impl FnOnce() -> std::rc::Rc<super::classifier::CallerText>,
+) -> std::rc::Rc<super::classifier::CallerText> {
+    run_memoized(key, |cache| &mut cache.caller_texts, compute)
 }
 
 /// Names with exactly one binding anywhere in a parsed test file. Counting

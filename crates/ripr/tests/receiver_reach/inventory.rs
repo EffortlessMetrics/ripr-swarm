@@ -16,7 +16,7 @@ const ORIGINAL_CASES: &[&str] = &[
     "receiver_reach::crate_qualified_receiver::local_module_shadowing_the_crate_name_keeps_no_direct_call",
     "receiver_reach::crate_qualified_receiver::own_crate_qualified_constructor_receiver_is_a_direct_owner_call",
     "receiver_reach::crate_qualified_receiver::renamed_import_of_the_crate_name_keeps_no_direct_call",
-    "receiver_reach::crate_qualified_receiver::test_module_child_file_keeps_no_direct_call",
+    "receiver_reach::crate_qualified_receiver::test_module_child_file_needs_the_library_to_own_the_name",
     "receiver_reach::local_receiver_helper_reach::constructor_of_another_type_mentioning_the_owner_type_stays_unrelated",
     "receiver_reach::local_receiver_helper_reach::control_direct_call_in_the_test_body_is_related",
     "receiver_reach::local_receiver_helper_reach::direct_call_on_a_foreign_imported_same_named_type_stays_unrelated",
@@ -37,7 +37,7 @@ const ORIGINAL_CASES: &[&str] = &[
     "receiver_reach::method_helper_reach::self_computed_entry_expectation_is_not_credited",
     "receiver_reach::method_helper_reach::smoke_assertion_through_entry_stays_weak",
     "receiver_reach::method_helper_reach::transformed_tail_method_result_is_not_credited",
-    "receiver_reach::method_helper_reach::variable_receiver_entry_is_not_credited",
+    "receiver_reach::method_helper_reach::variable_receiver_entry_lends_reach_and_no_credit",
     "receiver_reach::method_helper_reach::wrong_owner_method_is_not_credited",
     "receiver_reach::method_helper_reach::wrong_receiver_tail_forwarding_is_not_credited",
 ];
