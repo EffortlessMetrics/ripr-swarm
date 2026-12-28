@@ -157,6 +157,14 @@ const UNSEEN: &[Row] = &[
 
 /// These pass on the new version only.
 const SEEN: &[Row] = &[
+    // Reading `first` writes `observed`.
+    row(
+        [
+            "cb(out.first, out.observed);",
+            "cb(out.second, out.observed);",
+        ],
+        "const o = { observed: 0, get first() { o.observed = 1; return 5; }, second: 5 }; const cb = vi.fn(); f(0, cb, o); expect(cb.mock.calls[0][1]).toBe(0);",
+    ),
     row(
         CALL,
         "const cb = vi.fn(); f(2, cb); expect(cb).toHaveBeenCalledWith(6, 'x');",
@@ -542,6 +550,65 @@ fn the_old_call_comes_from_the_old_version_of_the_function() -> Result<(), Strin
         let class = class_of_change(&format!("change{index}"), old, new, test)?;
         if class != *expected {
             wrong.push(format!("{old}->\n{new}reads {class}, not {expected}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+/// A renamed mock is credited for what the test hands over, and for what the
+/// functions of the file really give.
+#[test]
+fn a_literal_input_decides_only_where_its_place_and_the_reader_are_right() -> Result<(), String> {
+    let head = "export function f(send: any, label: string, n: number, extra?: number) {\n";
+    let own =
+        "const Math = { floor: (_: number) => 0 };\nexport function f(n: number, send: any) {\n";
+    let built_in = "export function f(n: number, send: any) {\n";
+    let floor = [
+        "  send(Math.floor(n * 2));\n",
+        "  send(Math.floor(n * 3));\n",
+    ];
+    let double = ["  send(n * 2, 'x');\n", "  send(n * 3, 'x');\n"];
+    let rows = [
+        // `n` is 0, from the spread.
+        (
+            head,
+            double,
+            "const out = vi.fn(); f(out, ...(['label', 0] as const), 2); expect(out).toHaveBeenCalledWith(0, 'x');",
+            "weakly_exposed",
+        ),
+        (
+            head,
+            double,
+            "const out = vi.fn(); f(out, 'label', 2, ...[1]); expect(out).toHaveBeenCalledWith(6, 'x');",
+            "exposed",
+        ),
+        (
+            own,
+            floor,
+            "const out = vi.fn(); f(2, out); expect(out).toHaveBeenCalledWith(0);",
+            "weakly_exposed",
+        ),
+        (
+            built_in,
+            floor,
+            "const out = vi.fn(); f(2, out); expect(out).toHaveBeenCalledWith(6);",
+            "exposed",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (index, (head, [old, new], test, expected)) in rows.iter().enumerate() {
+        let class = class_of_change(
+            &format!("input{index}"),
+            &format!("{head}{old}"),
+            &format!("{head}{new}"),
+            test,
+        )?;
+        if class != *expected {
+            wrong.push(format!("{head}{new}`{test}` reads {class}, not {expected}"));
         }
     }
     if wrong.is_empty() {

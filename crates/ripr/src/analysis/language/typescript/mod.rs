@@ -2204,7 +2204,12 @@ impl TypeScriptAdapter {
                                 .get_or_insert_with(|| {
                                     let source = source_by_normalized.get(&changed_norm)?;
                                     let (_, facts) = ast_probe_facts.as_ref()?;
-                                    old_owner::OldFile::read(changed, source, &facts.owners)
+                                    old_owner::OldFile::read(changed, source, &facts.owners, || {
+                                        math_patched_elsewhere
+                                            || source_cache.values().any(|source| {
+                                                literal_eval::may_replace_math(source)
+                                            })
+                                    })
                                 })
                                 .as_ref()
                                 .map(|file| {

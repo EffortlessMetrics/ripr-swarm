@@ -27,9 +27,10 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentOperator, AssignmentTarget, BinaryOperator,
     BindingIdentifier, BindingPattern, CallExpression, Class, ComputedMemberExpression, Expression,
     FormalParameters, Function, FunctionBody, IdentifierReference, ImportExpression, MetaProperty,
-    NewExpression, ObjectExpression, ObjectPropertyKind, Statement, StaticMemberExpression, TSType,
-    TSTypeAnnotation, TSTypeParameterInstantiation, TaggedTemplateExpression, ThisExpression,
-    UnaryOperator, VariableDeclaration, VariableDeclarationKind, VariableDeclarator, WithStatement,
+    NewExpression, ObjectExpression, ObjectProperty, ObjectPropertyKind, PropertyKind, Statement,
+    StaticMemberExpression, TSType, TSTypeAnnotation, TSTypeParameterInstantiation,
+    TaggedTemplateExpression, ThisExpression, UnaryOperator, VariableDeclaration,
+    VariableDeclarationKind, VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -173,9 +174,16 @@ impl CallbackChange {
             .imports
             .iter()
             .any(|import| VALUE_GLOBALS.contains(&import.local.as_str()));
+        let reads_math = changed.iter().any(|(_, before, after)| {
+            before
+                .iter()
+                .chain([after])
+                .any(|text| !identifier_offsets(text, "Math").is_empty())
+        });
         // Both versions take the same arguments, reach the call once, and
         // write none of the parameters it reads.
         let inputs_decide = !shadowed_global
+            && (!reads_math || before_change.math_is_built_in())
             && runs_changed_line_once(source, &owner.name, new)
             && before_change
                 .known()
@@ -813,9 +821,11 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         found.next().is_none().then_some(first)
     }
 
+    /// The literal arguments of `call`. No position is known after a spread.
     fn literals(&self, call: &CallExpression<'_>) -> Vec<Option<String>> {
         call.arguments
             .iter()
+            .take_while(|argument| !matches!(argument, Argument::SpreadElement(_)))
             .map(|argument| self.literal(argument.as_expression()?))
             .collect()
     }
@@ -1284,9 +1294,22 @@ impl<'a> Visit<'a> for Names<'_> {
         }
         self.refused |= matches!(
             member.property.name.as_str(),
-            "constructor" | "__proto__" | "prototype"
+            "constructor"
+                | "__proto__"
+                | "prototype"
+                | "__defineGetter__"
+                | "create"
+                | "defineProperties"
+                | "defineProperty"
+                | "setPrototypeOf"
         );
         walk::walk_static_member_expression(self, member);
+    }
+
+    // Reading a member can then run code that changes another argument.
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        self.refused |= property.kind != PropertyKind::Init;
+        walk::walk_object_property(self, property);
     }
 
     fn visit_new_expression(&mut self, made: &NewExpression<'a>) {

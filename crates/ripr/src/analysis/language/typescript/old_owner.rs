@@ -4,7 +4,7 @@
 //! helper is written above a function, or the function moves, its old lines
 //! stand anywhere in the file (#21918).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use super::comment_whitespace_only::reconstruct_old_source;
@@ -17,22 +17,34 @@ pub(crate) struct OldFile {
     owners: Vec<Arc<TypeScriptOwner>>,
     /// The new file lacks one of them, so a new name can be a new name for it.
     lost_one: bool,
+    /// `Math` is the object of the language in both versions of the file.
+    math_is_built_in: bool,
 }
 
 impl OldFile {
     /// `None` when the diff does not fit `source`, the new text of the file.
+    /// `math_is_patched` says whether a file of the workspace may replace a
+    /// member of `Math`.
     pub(crate) fn read(
         changed: &ChangedFile,
         source: &str,
         new_owners: &[TypeScriptOwner],
+        math_is_patched: impl FnOnce() -> bool,
     ) -> Option<Self> {
+        let new_source = source;
         let source = reconstruct_old_source(source, &changed.added_lines, &changed.removed_lines)?;
         let owners = extract_owners(&changed.path, &source);
-        let lost_one = owners
-            .iter()
-            .any(|old| !new_owners.iter().any(|new| is_same(old, new)));
+        let kept: HashSet<_> = new_owners.iter().map(identity).collect();
+        let lost_one = owners.iter().any(|old| !kept.contains(&identity(old)));
+        let versions = [new_source, source.as_str()];
+        let math_is_built_in = versions.iter().any(|text| text.contains("Math"))
+            && versions
+                .iter()
+                .all(|text| literal_eval::math_is_untouched(text))
+            && !math_is_patched();
         Some(Self {
             lost_one,
+            math_is_built_in,
             code: ts_mask_literals_and_comments(&source),
             owners: owners.into_iter().map(Arc::new).collect(),
         })
@@ -42,7 +54,10 @@ impl OldFile {
     pub(crate) fn owner(&self, new: &TypeScriptOwner, elsewhere: &BTreeSet<String>) -> OldOwner {
         let mut same = self.owners.iter().filter(|old| is_same(old, new));
         match (same.next(), same.next()) {
-            (Some(old), None) if old.source_text.is_some() => OldOwner::Known(Arc::clone(old)),
+            (Some(old), None) if old.source_text.is_some() => OldOwner::Known {
+                owner: Arc::clone(old),
+                math_is_built_in: self.math_is_built_in,
+            },
             // `export const f = g;` names it too.
             (None, _)
                 if !self.lost_one
@@ -58,7 +73,15 @@ impl OldFile {
 }
 
 fn is_same(old: &TypeScriptOwner, new: &TypeScriptOwner) -> bool {
-    old.name == new.name && old.class_name == new.class_name && old.owner_kind == new.owner_kind
+    identity(old) == identity(new)
+}
+
+fn identity(owner: &TypeScriptOwner) -> (&str, Option<&str>, &str) {
+    (
+        &owner.name,
+        owner.class_name.as_deref(),
+        owner.owner_kind.as_str(),
+    )
 }
 
 fn twin_key(owner: &TypeScriptOwner) -> String {
@@ -100,15 +123,30 @@ pub(crate) enum OldOwner {
     /// The old file has nothing of that name, and nothing that could have been
     /// renamed to it.
     Absent,
-    Known(Arc<TypeScriptOwner>),
+    Known {
+        owner: Arc<TypeScriptOwner>,
+        /// See [`OldFile`].
+        math_is_built_in: bool,
+    },
 }
 
 impl OldOwner {
     pub(super) fn known(&self) -> Option<(&TypeScriptOwner, &str)> {
         match self {
-            Self::Known(old) => Some((old, old.source_text.as_deref()?)),
+            Self::Known { owner, .. } => Some((owner, owner.source_text.as_deref()?)),
             Self::Unknown | Self::Absent => None,
         }
+    }
+
+    /// Whether a call of `Math` in the function gives what the language says.
+    pub(super) fn math_is_built_in(&self) -> bool {
+        matches!(
+            self,
+            Self::Known {
+                math_is_built_in: true,
+                ..
+            }
+        )
     }
 
     /// Whether the old version did nothing with the argument that `new` takes
