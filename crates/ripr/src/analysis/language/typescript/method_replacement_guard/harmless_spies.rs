@@ -15,10 +15,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
-    BindingProperty, CallExpression, ComputedMemberExpression, Expression, ExpressionStatement,
-    IdentifierReference, ImportDeclaration, Program, Statement, StaticMemberExpression,
-    VariableDeclarationKind, VariableDeclarator,
+    Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
+    BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Expression,
+    ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration, Program,
+    Statement, StaticMemberExpression, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -67,12 +67,14 @@ const KEEPS_REAL: [&str; 4] = ["mockRestore", "mockClear", "mockName", "getMockN
 
 /// Calls, however they are reached, that replace the member their second
 /// argument names.
-const REPLACES: [&str; 5] = [
+const REPLACES: [&str; 7] = [
     "spyOn",
     "stub",
     "replaceProperty",
     "replaceGetter",
     "replaceSetter",
+    "defineProperty",
+    "defineProperties",
 ];
 
 /// Registrars that ignore what a callback returns, but for a promise.
@@ -148,14 +150,17 @@ struct Spies {
     /// Spies whose value goes nowhere, or to this name.
     settled: BTreeMap<u32, Option<String>>,
     bindings: BTreeMap<String, usize>,
-    /// Names that hold an object literal (`const`) or a Node module.
+    /// Names that hold an object or array literal (`const`) or a Node module.
     other_objects: BTreeSet<String>,
     /// Objects read by a key that is not written out: `cart[name]`.
     read_by_key: BTreeSet<String>,
     /// `cart[name].mockReturnValue(..)`: any spy may be the one given a value.
     given_a_value_by_key: bool,
-    /// Names bound to `cart[name]`, and names that are given a mock value.
-    bound_by_key: BTreeSet<String>,
+    /// Names bound to `cart[name]` or by a function's parameters, and names
+    /// that are given a mock value.
+    bound_elsewhere: BTreeSet<String>,
+    /// Roots of `cart[name] = ..`.
+    written_by_key: BTreeSet<String>,
     given_a_value: BTreeSet<String>,
     /// Members named in a [`REPLACES`] call that is not a known spy.
     replaced_otherwise: BTreeSet<String>,
@@ -178,7 +183,12 @@ impl Spies {
     /// `for (const name of names) vi.spyOn(cart, name).mockReturnValue(1)`.
     fn may_replace_any_member(&self) -> bool {
         self.replaces_unnamed
-            || !self.bound_by_key.is_disjoint(&self.given_a_value)
+            || self.used_as_value.contains("spyOn")
+            || self
+                .written_by_key
+                .iter()
+                .any(|root| !self.is_other_object(root))
+            || !self.bound_elsewhere.is_disjoint(&self.given_a_value)
             || self
                 .found
                 .iter()
@@ -196,11 +206,17 @@ impl Spies {
             },
             _ => return,
         };
-        if !REPLACES.contains(&name) {
+        let known = match name {
+            // `text.replace(a, b)` has two arguments, sinon's `replace` three.
+            "replace" => call.arguments.len() > 2,
+            "set" | "get" => matches!(root(&call.callee).as_deref(), Some("Reflect")),
+            _ => REPLACES.contains(&name),
+        };
+        if !known {
             return;
         }
         match call.arguments.as_slice() {
-            [] => {}
+            [] | [Argument::StringLiteral(_), ..] => {}
             [_, Argument::StringLiteral(member), ..] => {
                 self.replaced_otherwise.insert(member.value.to_string());
             }
@@ -208,14 +224,19 @@ impl Spies {
         }
     }
 
+    /// Whether `name` holds a global, a Node module or a literal.
+    fn is_other_object(&self, name: &str) -> bool {
+        match self.bindings.get(name) {
+            None => GLOBAL_OBJECTS.contains(&name),
+            Some(count) => *count == 1 && self.other_objects.contains(name),
+        }
+    }
+
     fn is_harmless(&self, spy: &Spy) -> bool {
-        let on_other_object =
-            spy.target
-                .as_ref()
-                .is_some_and(|target| match self.bindings.get(target) {
-                    None => GLOBAL_OBJECTS.contains(&target.as_str()),
-                    Some(count) => *count == 1 && self.other_objects.contains(target),
-                });
+        let on_other_object = spy
+            .target
+            .as_ref()
+            .is_some_and(|target| self.is_other_object(target));
         let read_by_key = spy
             .root
             .as_ref()
@@ -380,10 +401,10 @@ impl<'a> Visit<'a> for Spies {
             self.calls_or_checks.insert(checked.span());
             self.record_reads.insert(checked.span());
         }
-        if names_mocked(&call.callee) {
-            if let Some(mocked) = call.arguments.first().and_then(Argument::as_expression) {
-                self.note_given_a_value(mocked);
-            }
+        if names_mocked(&call.callee)
+            && let Some(mocked) = call.arguments.first().and_then(Argument::as_expression)
+        {
+            self.note_given_a_value(mocked);
         }
         if is_check(&call.callee) {
             self.check_arguments(call);
@@ -395,6 +416,27 @@ impl<'a> Visit<'a> for Spies {
                 .extend(call.arguments.iter().map(GetSpan::span));
         }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        match &assignment.left {
+            AssignmentTarget::AssignmentTargetIdentifier(name)
+                if reads_by_key(&assignment.right) =>
+            {
+                self.bound_elsewhere.insert(name.name.to_string());
+            }
+            AssignmentTarget::ComputedMemberExpression(member)
+                if !matches!(
+                    member.expression,
+                    Expression::StringLiteral(_) | Expression::NumericLiteral(_)
+                ) =>
+            {
+                self.written_by_key
+                    .insert(root(&member.object).unwrap_or_default());
+            }
+            _ => {}
+        }
+        walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
@@ -429,12 +471,12 @@ impl<'a> Visit<'a> for Spies {
         {
             self.settle(value, Some(&name.name));
             if reads_by_key(value) {
-                self.bound_by_key.insert(name.name.to_string());
+                self.bound_elsewhere.insert(name.name.to_string());
             }
             if declarator.kind == VariableDeclarationKind::Const
                 && matches!(
                     value.get_inner_expression(),
-                    Expression::ObjectExpression(_)
+                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
                 )
             {
                 self.other_objects.insert(name.name.to_string());
@@ -493,6 +535,17 @@ impl<'a> Visit<'a> for Spies {
             );
         }
         walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        self.bound_elsewhere.extend(
+            parameter
+                .pattern
+                .get_binding_identifiers()
+                .iter()
+                .map(|name| name.name.to_string()),
+        );
+        walk::walk_formal_parameter(self, parameter);
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {

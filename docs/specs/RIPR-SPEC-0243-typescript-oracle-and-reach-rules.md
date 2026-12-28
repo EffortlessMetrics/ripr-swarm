@@ -2499,9 +2499,15 @@ The file must also read the member only to call it, to check it with `expect` or
 to read a member of it, since `vi.mocked(cart.apply)` may give the spy a value,
 and must not read the spied object by a key that is not written out
 (`cart[name]`) or give any member read that way a value
-(`proto[name].mockReturnValue(..)`). A spy or stub whose member is not a plain
-string (`vi.spyOn(cart, name)`, `sinon.stub(cart)`) may be on any name, so it
-withholds unless it calls through or is on another object.
+(`proto[name].mockReturnValue(..)`). A spy whose member is not a plain
+string (`vi.spyOn(cart, name)`) may be on any name, so it withholds unless it
+calls through or is on another object. So do, wherever they stand, a `stub`, a
+three-argument `replace`, a `replaceProperty`, `defineProperty` or `Reflect.set`
+that does not write its member out, a write `cart[name] = ..` to anything but
+such another object, a name bound to `cart[name]` or by a function's
+parameters that is given a mock value, and `spyOn` read as a value. `defineProperties` and
+`Reflect.get` count as such calls. Not seen: a method faked after a computed
+destructuring (`const { [name]: one } = cart`).
 
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read

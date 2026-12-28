@@ -406,7 +406,7 @@ fn a_spy_that_leaves_the_method_running_keeps_the_relation() -> Result<(), Strin
         sibling("const spy = vi.spyOn(Cart.prototype, 'apply'); spy.mockClear(); const row = { apply: 'x' }; expect('x').toBe(row.apply); expect(row.apply.length).toBe(1);"),
         "import fs from 'node:fs';\nbeforeEach(() => { vi.spyOn(fs as any, 'apply').mockReturnValue(1); mock.method(console, 'apply', () => 1); });\n".to_string(),
         "beforeEach(() => { for (const name of ['log', 'warn'] as const) vi.spyOn(console, name).mockImplementation(() => {}); vi.spyOn(Cart.prototype, 'apply'); });\n".to_string(),
-        "const rows = [1];\nbeforeEach(() => { const row = rows[rows.length - 1]; use(row, sinon.stub()); vi.spyOn(Cart.prototype, 'apply'); });\n".to_string(),
+        "const rows = [1];\nbeforeEach(() => { const row = rows[rows.length - 1]; const seen: any = {}; seen[row] = 'a'.replace(String(row), 'b'); use(row, sinon.stub()); vi.spyOn(Cart.prototype, 'apply'); });\n".to_string(),
         sibling("const spy = mock.method(Cart.prototype, 'apply'); new Cart().apply(1, 2); expect(spy.mock.callCount()).toBe(1);"),
     ];
     for (index, preamble) in preambles.iter().enumerate() {
@@ -480,6 +480,12 @@ fn a_spy_that_may_be_given_a_value_withholds() -> Result<(), String> {
         "for (const name of ['apply'] as const) vi.spyOn(c, name).mockReturnValue(90);",
         "['apply'].forEach((name) => { vi.spyOn(c, name as any).mockReturnValue(90); });",
         "vi.spyOn(c, 'apply' as any).mockReturnValue(90);",
+        "for (const name of ['apply']) Object.defineProperty(c, name, { value: () => 90 });",
+        "for (const name of ['apply']) sinon.replace(c, name, () => 90);",
+        "for (const name of ['apply']) (c as any)[name] = () => 90;",
+        "Reflect.set(c, 'apply', () => 90);",
+        "['apply'].map((name) => (Cart.prototype as any)[name]).forEach((one) => one.mockReturnValue(90));",
+        "const spy = vi.spyOn; for (const name of ['apply'] as const) spy(c, name).mockReturnValue(90);",
         "Object.defineProperty(c, 'x', { value: 1 }); vi.spyOn(c, `apply`).mockReturnValue(90);",
         "Object.defineProperty(c, 'x', { value: 1 }); vi['spyOn'](c, 'apply').mockReturnValue(90);",
     ]
