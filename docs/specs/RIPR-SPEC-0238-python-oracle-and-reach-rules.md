@@ -2017,8 +2017,7 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `importlib.import_module(...)`, through a call or a subscript (`current().price =
    fake`), a fixture's value, or an object built from it
    (`Swapper(prices).start()`); a write of `vars(prices)` at module level or in a
-   hook, or through `monkeypatch.setitem`; `functools.partial(swap, prices)()`;
-   `vars(prices)` handed to `patch.dict`; a string handed to another function
+   hook, or through `monkeypatch.setitem`; `functools.partial(swap, prices)()`; a string handed to another function
    (`install("src.prices")`); a path put together from parts
    (`patch(f"{MODULE}.price")`); a teardown hook that a setup hook calls; a method
    inherited from a class of another file (`self.swap(prices)`); a module one helper

@@ -155,8 +155,15 @@ pub(in super::super) fn attach_setup_replacements(
         .iter()
         .map(|test| test.qualified_name.clone())
         .collect();
+    let package = tests.first().map(|test| {
+        let file = super::super::source_utils::normalized_path(&test.file);
+        let mut package: Vec<String> = file.split('/').map(str::to_string).collect();
+        package.pop();
+        package
+    });
     let mut outside = Outside {
         source,
+        package: package.unwrap_or_default(),
         fixture_aliases: fixture_aliases(imports),
         test_names,
         modules: BTreeMap::new(),
@@ -166,6 +173,7 @@ pub(in super::super) fn attach_setup_replacements(
         own: BTreeMap::new(),
         functions: BTreeMap::new(),
         bases: BTreeMap::new(),
+        hand_on: Vec::new(),
         read_functions: 0,
     };
     super::super::module_constants::visit_statements(module, &mut |stmt| {
@@ -195,6 +203,8 @@ enum Runs<'a> {
 
 struct Outside<'a> {
     source: &'a str,
+    /// The directories that hold the file.
+    package: Vec<String>,
     fixture_aliases: Vec<String>,
     test_names: BTreeSet<String>,
     /// The modules the imports of the file, at any depth, bind a name from.
@@ -214,8 +224,21 @@ struct Outside<'a> {
     functions: BTreeMap<String, (BTreeSet<ParameterWrite>, BTreeSet<String>)>,
     /// The bases of each class of the file, with its metaclass.
     bases: BTreeMap<String, BTreeSet<String>>,
+    /// The names each function goes by in `functions`, with the calls that may
+    /// hand its parameters on.
+    hand_on: Vec<(Vec<String>, CodeFacts)>,
     /// How many functions were read.
     read_functions: usize,
+}
+
+impl ParameterWrite {
+    /// Of any name, on the object itself.
+    fn anything() -> Self {
+        Self {
+            below: String::new(),
+            name: None,
+        }
+    }
 }
 
 /// The functions the runner calls around tests. `setup_prices` is a helper.
@@ -280,12 +303,24 @@ impl Outside<'_> {
                 }
             }
             Stmt::ImportFrom(import) => {
-                let relative = import.level.is_some_and(|level| level.to_u32() > 0);
-                let module = format!(
-                    "{}{}",
-                    if relative { "." } else { "" },
-                    import.module.as_deref().unwrap_or_default()
-                );
+                // A path that starts with a dot is relative to the root.
+                let level = import.level.map_or(0, |level| level.to_usize());
+                let kept = (self.package.len() + 1).saturating_sub(level);
+                let mut module = String::new();
+                if level > 0 {
+                    for directory in self.package.iter().take(kept) {
+                        module.push('.');
+                        module.push_str(directory);
+                    }
+                    module.push('.');
+                }
+                module.push_str(import.module.as_deref().unwrap_or_default());
+                let module = module.trim_end_matches('.');
+                let module = if level > 0 && module.is_empty() {
+                    "."
+                } else {
+                    module
+                };
                 for name in &import.names {
                     let bound = name.asname.as_ref().unwrap_or(&name.name).to_string();
                     if bound != name.name.as_str() {
@@ -420,8 +455,12 @@ impl Outside<'_> {
                     "__init__" | "__post_init__" | "__enter__" | "__call__"
                 )
         });
-        for name in std::iter::once(name).chain(class) {
-            let (writes, words) = self.functions.entry(name.to_string()).or_default();
+        let names: Vec<String> = std::iter::once(name)
+            .chain(class)
+            .map(str::to_string)
+            .collect();
+        for name in &names {
+            let (writes, words) = self.functions.entry(name.clone()).or_default();
             writes.extend(written.iter().cloned());
             words.extend(facts.words.union(&facts.attributes).cloned());
         }
@@ -430,6 +469,7 @@ impl Outside<'_> {
         } else if fixture.is_some() || SETUP_HOOKS.contains(&name) {
             facts.leave_to_fixture_rules(&self.modules);
         }
+        self.hand_on.push((names, facts.what_it_hands_on()));
         self.read_functions += 1;
         facts.keep_names_apart(stmt, self.read_functions, &self.modules);
         // The runner calls a hook, and a decorator may call what it wraps. A
@@ -471,6 +511,14 @@ impl Outside<'_> {
         let hands_on = std::iter::once(&self.shared)
             .chain(self.on_request.iter().map(|fixture| &fixture.facts))
             .any(|facts| facts.hands_parameters_on(&self.modules, &self.shared));
+        for (names, facts) in std::mem::take(&mut self.hand_on) {
+            if facts.hands_parameters_on(&self.modules, &self.shared) {
+                for name in names {
+                    let (writes, _) = self.functions.entry(name).or_default();
+                    writes.insert(ParameterWrite::anything());
+                }
+            }
+        }
         let shared = Arc::new(self.answer(&[&self.shared], hands_on));
         let every_request = {
             let facts: Vec<&CodeFacts> = self
@@ -574,18 +622,17 @@ impl Outside<'_> {
             let mut received: BTreeMap<Runs<'_>, BTreeSet<&str>> = BTreeMap::new();
             for call in &facts.calls {
                 let runs_this_file = call.may_run_this_file(&self.modules, &self.defined);
-                let any_name = (hands_on && runs_this_file)
-                    || facts.may_write(call, &self.modules, &self.shared);
-                if any_name {
+                let out_of_sight = facts.may_write(call, &self.modules, &self.shared);
+                if out_of_sight || (hands_on && runs_this_file) {
                     answer
                         .handed
                         .extend(call.handed.iter().chain(&call.spelled).cloned());
                 }
-                if !any_name && !runs_this_file {
+                if !out_of_sight && !runs_this_file {
                     continue;
                 }
                 if !call.objects.is_empty() {
-                    let runs = if any_name {
+                    let runs = if out_of_sight {
                         Runs::OutOfSight
                     } else {
                         self.run_by(call, facts)
@@ -605,10 +652,7 @@ impl Outside<'_> {
                     continue;
                 }
                 let writes = match runs {
-                    Runs::OutOfSight => BTreeSet::from([ParameterWrite {
-                        below: String::new(),
-                        name: None,
-                    }]),
+                    Runs::OutOfSight => BTreeSet::from([ParameterWrite::anything()]),
                     Runs::AnyFunction => self.written_by(self.functions.keys().map(String::as_str)),
                     Runs::Functions(functions) => self.written_by(functions),
                 };

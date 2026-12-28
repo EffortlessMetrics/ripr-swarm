@@ -1236,6 +1236,11 @@ impl Replaced {
             }
             None => self.unreadable = true,
         }
+        self.write_on(object, name);
+    }
+
+    /// Note the write for the object alone.
+    fn write_on(&mut self, object: Option<&Expr>, name: Option<&str>) {
         let mut on = |object: Option<String>, is_path: bool, name: Option<&str>| {
             self.on.insert(Write {
                 object,
@@ -1319,10 +1324,11 @@ impl Replaced {
             _ => call.args.first().or_else(|| {
                 call.keywords
                     .iter()
-                    .find(|keyword| keyword.arg.as_deref() == Some("target"))
+                    .find(|keyword| matches!(keyword.arg.as_deref(), Some("target" | "in_dict")))
                     .map(|keyword| &keyword.value)
             }),
         };
+        let instance_dict = object.is_some_and(is_instance_dict);
         // `patch.dict(c.__dict__, {"add": f})`.
         let object = object.map(|object| {
             object_of_dict(object)
@@ -1333,9 +1339,18 @@ impl Replaced {
         // keyword (other patch keywords such as `patch.dict(d, clear=True)`
         // are options), and `setattr(c, name, f)` hides it behind a name ripr
         // cannot read, as `patch(TARGET)` does.
-        if callee.rsplit('.').next() == Some("multiple") {
+        let api = callee.rsplit('.').next().unwrap_or(&callee);
+        if api == "multiple" {
             for keyword in &call.keywords {
                 self.write(object, keyword.arg.as_deref());
+            }
+        }
+        // `patch.dict(c.__dict__, add=f)`.
+        if api == "dict" && instance_dict {
+            for keyword in &call.keywords {
+                if !matches!(keyword.arg.as_deref(), Some("in_dict" | "values" | "clear")) {
+                    self.write(object, keyword.arg.as_deref());
+                }
             }
         }
         if unreadable_setattr_name(&callee, &call.args, &call.keywords)
@@ -1343,16 +1358,38 @@ impl Replaced {
         {
             self.write(object, None);
         }
-        for argument in call
+        // `setattr(c, "label", "add")` writes `label` alone.
+        let names_at = |at: usize| match api {
+            "setattr" | "__setattr__" | "delattr" | "object" => at < 2,
+            "multiple" => at < 1,
+            _ => true,
+        };
+        let names_under = |keyword: Option<&str>| match api {
+            "setattr" | "delattr" | "object" | "multiple" => {
+                matches!(keyword, None | Some("target" | "name" | "attribute"))
+            }
+            _ => true,
+        };
+        for (argument, is_name) in call
             .args
             .iter()
-            .chain(call.keywords.iter().map(|k| &k.value))
+            .enumerate()
+            .map(|(at, argument)| (argument, names_at(at)))
+            .chain(
+                call.keywords
+                    .iter()
+                    .map(|keyword| (&keyword.value, names_under(keyword.arg.as_deref()))),
+            )
         {
             walk_expr(argument, &mut |inner| {
                 if let Expr::Constant(constant) = inner
                     && let Constant::Str(text) = &constant.value
                 {
-                    self.write(object, text.rsplit('.').next());
+                    let name = text.rsplit('.').next();
+                    self.names.extend(name.map(str::to_string));
+                    if is_name {
+                        self.write_on(object, name);
+                    }
                 }
             });
         }

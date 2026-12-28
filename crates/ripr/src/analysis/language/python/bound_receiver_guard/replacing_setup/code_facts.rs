@@ -30,6 +30,7 @@ pub(super) struct CodeFacts {
     globals: BTreeSet<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct Call {
     callee: String,
     /// The names it hands over: bare ones, last names of dotted ones and those
@@ -345,6 +346,16 @@ impl CodeFacts {
         false
     }
 
+    /// What [`Self::hands_parameters_on`] reads.
+    pub(super) fn what_it_hands_on(&self) -> Self {
+        Self {
+            calls: self.calls.clone(),
+            aliases: self.aliases.clone(),
+            parameters: self.parameters.clone(),
+            ..Self::default()
+        }
+    }
+
     /// The dotted names `object`, a dotted name, may stand for, itself
     /// included, by the bindings of the code and of `shared`, the module.
     fn stands_for(&self, object: &str, shared: &Self) -> BTreeSet<String> {
@@ -392,10 +403,14 @@ impl CodeFacts {
         for object in self.stands_for(object, shared) {
             let root = object.split('.').next().unwrap_or(&object);
             for module in modules.get(root).into_iter().flatten() {
-                found.insert(format!("{module}{}", &object[root.len()..]));
-                // `import src.prices` binds `src`.
-                if module.split('.').next() == Some(root) {
+                // `import src.prices` binds `src`; `from src import src` and
+                // `import src` bind what they name.
+                let binds_package = module.split('.').next() == Some(root);
+                if binds_package {
                     found.insert(object.clone());
+                }
+                if !binds_package || module.rsplit('.').next() == Some(root) {
+                    found.insert(format!("{module}{}", &object[root.len()..]));
                 }
             }
         }

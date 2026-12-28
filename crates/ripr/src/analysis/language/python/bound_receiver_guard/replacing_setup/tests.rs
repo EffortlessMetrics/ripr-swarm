@@ -274,6 +274,8 @@ fn a_function_replaced_on_its_module_withholds() -> Result<(), String> {
         "def swap(module, name):\n    setattr(module, name, fake)\n\n\nswap(prices, \"price\")\n",
         "def swap(module):\n    pytest.MonkeyPatch().setattr(target=module, name=\"price\", value=fake)\n\n\nswap(prices)\n",
         "from unittest import mock\n\n\ndef swap(module):\n    mock.patch.dict(module.__dict__, {\"price\": fake}).start()\n\n\nswap(prices)\n",
+        "from unittest import mock\n\n\ndef swap(module):\n    mock.patch.dict(module.__dict__, price=fake).start()\n\n\nswap(prices)\n",
+        "def bridge(module):\n    install(module)\n\n\nbridge(prices)\n",
         "class Base:\n    module = prices\n\n    def setup_method(self):\n        self.module.price = fake\n",
         // On the imported name, where the fixture rules do not look.
         "def swap():\n    prices.price = fake\n\n\nswap()\n",
@@ -332,6 +334,13 @@ fn a_write_on_another_object_leaves_the_function_alone() -> Result<(), String> {
         "def restore():\n    prices.price = kept\n\n\nclass Kit:\n    def teardown_method(self):\n        restore()\n",
         "TARGET = \"src.prices.price\"\n\n\nclass TestOther:\n    @pytest.fixture(autouse=True)\n    def swapped(self):\n        pytest.MonkeyPatch().setattr(TARGET, fake)\n\n    def test_other(self):\n        assert prices.price(1) == 5\n",
         "from unittest import mock\n\n\n@mock.patch(\"src.prices.price\", fake)\nclass TestOther:\n    def test_other(self):\n        assert prices.price(1) == 5\n",
+        // The package, not the module, and a module of the tests.
+        "target = src\ntarget.price = fake\n",
+        "from . import prices as samples\n\ntarget = samples\ntarget.price = fake\n",
+        // The name is a value.
+        "def mark(module):\n    setattr(module, \"label\", \"price\")\n\n\nmark(prices)\n",
+        // One helper hands its module on, another is handed this one.
+        "def bridge(module):\n    install(module)\n\n\ndef describe(module):\n    return module.__name__\n\n\ndescribe(prices)\n",
         // A file named like the module.
         "@pytest.fixture(autouse=True)\ndef rows():\n    install(\"prices.json\")\n",
         // Another function of the module, and another module.
