@@ -185,6 +185,9 @@ fn writes_no_type(
         && !workspace.defines_macros
         && !workspace.defined.contains(&name)
         && !workspace.aliases.contains(&name)
+        // A plain import of the name counts unless it names the standard
+        // one. A glob that could bring a macro in already refuses the file
+        // (`file_rebinds_prelude_name`).
         && !uses.iter().any(|import| {
             let last = import.path.rsplit("::").next().unwrap_or("");
             let first = import
@@ -193,10 +196,7 @@ fn writes_no_type(
                 .split("::")
                 .next()
                 .unwrap_or("");
-            // A glob may bring a macro of the name in; a plain import of it
-            // counts unless it names the standard one.
-            (last == "*" && !matches!(first, "std" | "core"))
-                || (import.alias.is_none() && last == name && !matches!(first, "std" | "core"))
+            import.alias.is_none() && last == name && !matches!(first, "std" | "core")
         })
 }
 
