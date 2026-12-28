@@ -323,16 +323,13 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
         "{check}"
     );
 
-    // A test file ripr could not parse may hold the missing path, so the words
-    // stay undecided.
+    // A changed test file ripr could not parse may hold the missing path, so the
+    // words stay undecided.
     let broken = "#[test]\nfn other() {\n    assert_eq!(1, 1);\n";
-    let repo = Repo::create_with_base_files(
-        &source(">"),
-        &source(">="),
-        test,
-        true,
-        &[("tests/broken.rs", broken)],
-    )?;
+    let repo = Repo::create(&source(">"), &source(">="), test)?;
+    repo.write("tests/broken.rs", broken)?;
+    repo.git(&["add", "tests/broken.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "--amend", "--no-edit"])?;
     let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
     assert!(check.contains("analysis incomplete"), "{check}");
     assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
