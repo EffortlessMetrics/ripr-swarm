@@ -292,6 +292,70 @@ fn mention_only_tests(count: usize) -> String {
     source
 }
 
+fn unrelated_tests(count: usize) -> String {
+    let mut source = String::from("import unrelated\n\n");
+    for index in 0..count {
+        source.push_str(&format!("def test_{index}():\n    assert 1 == 1\n\n"));
+    }
+    source
+}
+
+
+#[test]
+fn unrelated_tests_are_not_parsed() -> Result<(), String> {
+    let owners = extract_owners(Path::new("src/routes.py"), &cap_routes_source());
+    let mut owners = owners;
+    apply_class_facts(&mut owners);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.class_path == "Spec.P" && owner.name == "go")
+        .ok_or_else(|| "missing Spec.P.go".to_string())?;
+    let tests = extract_tests(Path::new("tests/test_routes.py"), &unrelated_tests(120));
+    reset_uncached_test_body_parses();
+    let _ = nested_class_candidates(owner, &owners, &tests, &[]);
+    let parses = uncached_test_body_parses();
+    if parses != 0 {
+        return Err(format!(
+            "nested_class_candidates parsed {parses} unrelated test bodies, expected 0"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cached_unparseable_body_is_not_reparsed_per_entry() -> Result<(), String> {
+    let owners = extract_owners(Path::new("src/routes.py"), &cap_routes_source());
+    let mut owners = owners;
+    apply_class_facts(&mut owners);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.class_path == "Spec.P" && owner.name == "go")
+        .ok_or_else(|| "missing Spec.P.go".to_string())?;
+    if owner.class_facts.nested_class_entries.len() < 4 {
+        return Err("fixture should exercise several entries".to_string());
+    }
+    let mut tests = extract_tests(
+        Path::new("tests/test_routes.py"),
+        "from src.routes import Spec\n\ndef test_broken():\n    assert Spec\n",
+    );
+    let test = tests
+        .pop()
+        .ok_or_else(|| "the fixture must collect a test".to_string())?;
+    let mut test = test;
+    test.body_text = "    assert Spec\n    (+)\n".to_string();
+    let tests = vec![test];
+    reset_uncached_test_body_parses();
+    let _ = nested_class_candidates(owner, &owners, &tests, &[]);
+    let parses = uncached_test_body_parses();
+    if parses != 1 {
+        return Err(format!(
+            "expected one parse for a cached refusal, parsed {parses} times across {} entries",
+            owner.class_facts.nested_class_entries.len()
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn each_test_is_parsed_once_across_many_nested_class_entries() -> Result<(), String> {
     let owners = extract_owners(Path::new("src/routes.py"), &cap_routes_source());

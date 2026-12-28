@@ -370,7 +370,7 @@ pub(in super::super) fn calls_caller_on_class_bound_receiver_scoped(
 ) -> bool {
     let class = owner.class_path.as_str();
     let parsed_scope;
-    let scope_ref: &(Vec<String>, Vec<rustpython_parser::ast::Stmt>) = match scope {
+    let scope_ref: &(Vec<String>, Vec<Stmt>) = match scope {
         Some(pair) => pair,
         None => {
             let Some(parsed) =
@@ -382,7 +382,7 @@ pub(in super::super) fn calls_caller_on_class_bound_receiver_scoped(
             &parsed_scope
         }
     };
-    let (parameters, statements) = (&scope_ref.0, &scope_ref.1);
+    let (parameters, statements) = scope_ref;
     let is_parameter = |name: &str| parameters.iter().any(|parameter| parameter == name);
     let mut spellings = owner_class_locals(test, caller, class);
     spellings.retain(|spelling| {

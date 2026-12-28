@@ -27,6 +27,28 @@ use std::collections::BTreeMap;
 
 type ParsedTestScope = (Vec<String>, Vec<Stmt>);
 
+/// Parsed test bodies for one [`nested_class_candidates`] pass; a cached
+/// refusal is not parsed again (#21965).
+struct ParsedTestScopeCache(BTreeMap<*const PythonTest, Option<ParsedTestScope>>);
+
+impl ParsedTestScopeCache {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn get_or_parse(&mut self, test: &PythonTest) -> Option<&ParsedTestScope> {
+        use std::collections::btree_map::Entry;
+        match self.0.entry(test as *const _) {
+            Entry::Occupied(slot) => slot.into_mut().as_ref(),
+            Entry::Vacant(slot) => slot
+                .insert(
+                    super::super::super::sink_alignment::parse_test_function_scope(&test.body_text),
+                )
+                .as_ref(),
+        }
+    }
+}
+
 /// The weak candidates for `owner` through its nested-class entries, for the
 /// tests `related` does not hold yet. The first entry to reach a test wins.
 pub(in super::super) fn nested_class_candidates<'a>(
@@ -36,21 +58,18 @@ pub(in super::super) fn nested_class_candidates<'a>(
     related: &[HelperOwnerCallCandidate<'a>],
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
     let mut found: Vec<HelperOwnerCallCandidate<'a>> = Vec::new();
-    let mut scopes: BTreeMap<*const PythonTest, Option<ParsedTestScope>> = BTreeMap::new();
+    let mut scopes = ParsedTestScopeCache::new();
     for entry in &owner.class_facts.nested_class_entries {
         let Some(caller) = entry_caller(owner, owners, entry) else {
             continue;
         };
         for test in all_tests {
-            let scope = scopes.entry(test as *const _).or_insert_with(|| {
-                super::super::super::sink_alignment::parse_test_function_scope(&test.body_text)
-            });
             if related
                 .iter()
                 .chain(&found)
                 .any(|seen| std::ptr::eq(seen.candidate.test, test))
-                || !runs_entry_scoped(test, scope.as_ref(), &caller)
                 || may_replace_route(test, owner, entry)
+                || !runs_entry_scoped(test, &mut scopes, &caller)
             {
                 continue;
             }
@@ -105,7 +124,7 @@ fn entry_caller(
 
 fn runs_entry_scoped(
     test: &PythonTest,
-    scope: Option<&ParsedTestScope>,
+    scopes: &mut ParsedTestScopeCache,
     caller: &PythonOwner,
 ) -> bool {
     if !test.body_text.contains(caller.class_path.as_str())
@@ -118,10 +137,13 @@ fn runs_entry_scoped(
     {
         return false;
     }
+    let Some(scope) = scopes.get_or_parse(test) else {
+        return false;
+    };
     if caller.name == "__init__" {
         constructs_class_of_scoped(test, caller, scope)
     } else {
-        super::calls_caller_on_class_bound_receiver_scoped(test, caller, caller, scope)
+        super::calls_caller_on_class_bound_receiver_scoped(test, caller, caller, Some(scope))
     }
 }
 
@@ -130,7 +152,7 @@ fn runs_entry_scoped(
 fn constructs_class_of_scoped(
     test: &PythonTest,
     caller: &PythonOwner,
-    scope: Option<&ParsedTestScope>,
+    scope: &ParsedTestScope,
 ) -> bool {
     let class = caller.class_path.as_str();
     let mut spellings = owner_class_locals(test, caller, class);
@@ -148,20 +170,7 @@ fn constructs_class_of_scoped(
     {
         return true;
     }
-    let parsed_scope;
-    let scope_ref: &(Vec<String>, Vec<Stmt>) = match scope {
-        Some(pair) => pair,
-        None => {
-            let Some(parsed) =
-                super::super::super::sink_alignment::parse_test_function_scope(&test.body_text)
-            else {
-                return false;
-            };
-            parsed_scope = parsed;
-            &parsed_scope
-        }
-    };
-    let (parameters, statements) = (&scope_ref.0, &scope_ref.1);
+    let (parameters, statements) = (&scope.0, &scope.1);
     spellings.retain(|spelling| {
         let root = spelling.split('.').next().unwrap_or_default();
         !parameters.iter().any(|parameter| parameter == root)
