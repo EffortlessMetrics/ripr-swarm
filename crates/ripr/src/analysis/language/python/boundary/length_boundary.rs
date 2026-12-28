@@ -67,6 +67,100 @@ pub(super) fn display_length(text: &str) -> Option<usize> {
     (!items.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(items.len())
 }
 
+/// A collection length static evidence can read without running the test:
+/// a list/tuple/set display, a dict-literal `.keys()` / `.values()` / `.items()`,
+/// or an unfiltered generator over one of those iterables (`#22302`).
+pub(super) fn static_length(text: &str) -> Option<usize> {
+    display_length(text)
+        .or_else(|| set_display_length(text))
+        .or_else(|| range_literal_length(text))
+        .or_else(|| dict_view_length(text))
+        .or_else(|| generator_length(text))
+}
+
+fn strip_outer_parens(text: &str) -> &str {
+    let mut trimmed = text.trim();
+    loop {
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .map(str::trim);
+        let Some(inner) = inner else {
+            break;
+        };
+        if parse_expression(inner).is_none() {
+            break;
+        }
+        trimmed = inner;
+    }
+    trimmed
+}
+
+fn set_display_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    if !text.starts_with('{') {
+        return None;
+    }
+    let Expr::Set(set) = parse_expression(text)? else {
+        return None;
+    };
+    (!set.elts.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(set.elts.len())
+}
+
+fn dict_view_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    for suffix in [".keys()", ".values()", ".items()"] {
+        let Some(dict) = text.strip_suffix(suffix) else {
+            continue;
+        };
+        let keys = super::super::call_variant::literal_dict_keys(dict.trim())?;
+        let unique: std::collections::BTreeSet<String> = keys.into_iter().collect();
+        return Some(unique.len());
+    }
+    None
+}
+
+fn generator_length(text: &str) -> Option<usize> {
+    let mut text = text.trim();
+    if text.starts_with("async ") {
+        return None;
+    }
+    if text.starts_with('(') && text.ends_with(')') {
+        text = text.get(1..text.len().checked_sub(1)?)?.trim();
+    }
+    let (elt, rest) = text.split_once(" for ")?;
+    if elt.contains(" for ") {
+        return None;
+    }
+    let (_, iterable) = rest.split_once(" in ")?;
+    if iterable.contains(" if ") || iterable.contains(" for ") {
+        return None;
+    }
+    static_length(iterable.trim().trim_end_matches(','))
+}
+
+fn range_literal_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    let Expr::Call(call) = parse_expression(text)? else {
+        return None;
+    };
+    let Expr::Name(func) = call.func.as_ref() else {
+        return None;
+    };
+    if func.id.as_str() != "range" || !call.keywords.is_empty() {
+        return None;
+    }
+    match call.args.as_slice() {
+        [end] => integer(end),
+        [start, end] => {
+            let start = integer(start)?;
+            let end = integer(end)?;
+            end.checked_sub(start)
+        }
+        _ => None,
+    }
+}
+
 /// Whether the test body, below its header, names `name` exactly once. The
 /// keyword of a `name=name` argument is not a mention.
 pub(super) fn named_once(test_text: &str, name: &str) -> bool {
@@ -233,7 +327,7 @@ impl LengthGuard {
     ) -> Option<Self> {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
-        let old = match old_line_text {
+        let old = match old_line_text.filter(|old| !old.trim().is_empty()) {
             Some(old) => Some(
                 LengthTest::read(&header_condition(old)?)
                     .filter(|old| old.is_relational() && old.name == new.name)?,
