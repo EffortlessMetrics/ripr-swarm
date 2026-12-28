@@ -1696,3 +1696,28 @@ fn nested_project_testpaths_do_not_inherit_repository_root() -> Result<(), Strin
     }
     Err(format!("expected testpaths withholding, got {withheld:?}"))
 }
+
+#[test]
+fn blank_nested_pytest_ini_blocks_parent_testpaths() -> Result<(), String> {
+    let shop_test = "from shop import price\n\n\ndef test_price():\n    assert price(2) == 6\n";
+    let shop_owner = "def price(n):\n    return n * 3\n";
+    let credited = controls_of(
+        "blank-nested-ini",
+        &[
+            (
+                "pyproject.toml",
+                "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+            ),
+            ("examples/shop/pytest.ini", "[pytest]\n"),
+            ("examples/shop/shop.py", shop_owner),
+            ("examples/shop/tests/test_shop.py", shop_test),
+        ],
+        "examples/shop/tests/test_shop.py",
+    )?;
+    if credited.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "blank nested pytest.ini should stop root testpaths, got {credited:?}"
+    ))
+}

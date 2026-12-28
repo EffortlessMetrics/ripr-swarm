@@ -177,7 +177,7 @@ pub(super) fn apply_collection_config(
                 .then_some(collection_item_filter::CONTROL)
         });
         if let Some(reason) = reason {
-            let control = match nested_config_verify_detail(root, &collected, reason) {
+            let control = match nested_config_verify_detail(root, nearest_config, reason) {
                 Some(detail) => {
                     collection_control_with_detail(reason, DeclarationSite::Module, detail)
                 }
@@ -199,7 +199,7 @@ pub(super) fn apply_collection_config(
 fn nearest_config_on_chain(
     chain: &[(PathBuf, Arc<DirRules>)],
 ) -> Option<&(PathBuf, Arc<DirRules>)> {
-    chain.iter().find(|(_, rules)| !rules.configs.is_empty())
+    chain.iter().find(|(_, rules)| rules.has_inifile)
 }
 
 /// When a collection control comes from a nested project's pytest config,
@@ -207,7 +207,7 @@ fn nearest_config_on_chain(
 /// root by mistake (#21908).
 fn nested_config_verify_detail(
     root: &Path,
-    test_file: &Path,
+    nearest_config: Option<&(PathBuf, Arc<DirRules>)>,
     reason: &'static str,
 ) -> Option<String> {
     if reason == COLLECT_IGNORE
@@ -219,10 +219,7 @@ fn nested_config_verify_detail(
     if !reason.starts_with("pytest.collection(") {
         return None;
     }
-    let config_dir = test_file
-        .parent()?
-        .ancestors()
-        .find(|dir| has_inifile(root, dir))?;
+    let (config_dir, _) = nearest_config?;
     let config_rel = relative_to(config_dir, root);
     if config_rel.is_empty() {
         return None;
@@ -636,6 +633,9 @@ fn read_source(root: &Path, relative: &Path) -> Source {
 struct DirRules {
     conftest: Option<ConftestRules>,
     configs: Vec<IniRules>,
+    /// Whether pytest would read an inifile in this directory, including an
+    /// empty `pytest.ini` that sets no options (#21908 review).
+    has_inifile: bool,
 }
 
 impl DirRules {
@@ -645,14 +645,18 @@ impl DirRules {
             Source::Unreadable => Some(ConftestRules::unevaluated()),
             Source::Text(text) => Some(ConftestRules::parse(&text)),
         };
+        let (has_inifile, configs) = directory_inifile(root, dir);
         Self {
             conftest,
-            configs: read_directory_configs(root, dir),
+            configs,
+            has_inifile,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
+        !self.has_inifile
+            && self.configs.is_empty()
+            && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
 
     fn warning_may_fail(&self) -> bool {
@@ -1029,10 +1033,14 @@ fn inifile_matches_by_presence(name: &str) -> bool {
 }
 
 fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
+    directory_inifile(root, dir).1
+}
+
+fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>) {
     match select_directory_inifile(root, dir) {
-        ConfigCandidate::Selected(configs) => configs,
-        ConfigCandidate::Absent => Vec::new(),
-        ConfigCandidate::Unsure => union_directory_configs(root, dir),
+        ConfigCandidate::Absent => (false, Vec::new()),
+        ConfigCandidate::Unsure => (true, union_directory_configs(root, dir)),
+        ConfigCandidate::Selected(configs) => (true, configs),
     }
 }
 

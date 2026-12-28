@@ -38,11 +38,11 @@ fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|err| format!("write {relative}: {err}"))
 }
 
-fn analyze_shop_from_repo_root(
+fn analyze_shop_finding(
     label: &str,
     shop_pyproject: &str,
     extra: &[(&str, &str)],
-) -> Result<ExposureClass, String> {
+) -> Result<crate::domain::Finding, String> {
     let root = scratch(label)?;
     write(&root, "pyproject.toml", ROOT_PYPROJECT)?;
     write(&root, "examples/shop/pyproject.toml", shop_pyproject)?;
@@ -88,12 +88,19 @@ fn analyze_shop_from_repo_root(
         PythonDiffWalkLimits::from_env(),
     )?;
     let _ = std::fs::remove_dir_all(&root);
-    let finding = result
+    result
         .findings
         .into_iter()
         .find(|finding| finding.probe.location.file == Path::new("examples/shop/shop.py"))
-        .ok_or_else(|| "expected a finding for examples/shop/shop.py".to_string())?;
-    Ok(finding.class)
+        .ok_or_else(|| "expected a finding for examples/shop/shop.py".to_string())
+}
+
+fn analyze_shop_from_repo_root(
+    label: &str,
+    shop_pyproject: &str,
+    extra: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
+    Ok(analyze_shop_finding(label, shop_pyproject, extra)?.class)
 }
 
 #[test]
@@ -110,6 +117,23 @@ fn nested_shop_unit_testpaths_withholds() -> Result<(), String> {
     let class = analyze_shop_from_repo_root("nested-unit", SHOP_PYPROJECT_UNIT_ONLY, &[])?;
     if class != ExposureClass::StaticUnknown {
         return Err(format!("expected static_unknown, got {class:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_unit_testpaths_limit_names_nested_config_and_root() -> Result<(), String> {
+    let finding = analyze_shop_finding("nested-unit-msg", SHOP_PYPROJECT_UNIT_ONLY, &[])?;
+    let text = finding.missing.join(" ");
+    for needle in [
+        "examples/shop/pyproject.toml",
+        "ripr check --root examples/shop",
+    ] {
+        if !text.contains(needle) {
+            return Err(format!(
+                "missing limit text should name `{needle}`; got: {text}"
+            ));
+        }
     }
     Ok(())
 }
