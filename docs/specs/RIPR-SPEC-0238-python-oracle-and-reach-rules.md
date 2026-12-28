@@ -3757,7 +3757,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     helpers of the test file that end in `return`, and `pytest.raises` or
     `assertRaises` of a built-in error that the function raises by that very
     name. The credit stays when a test that calls the function holds anything
-    else (a comprehension, an attribute, a `match=` pattern with special signs), when a check fails on either version, and
+    else (a comprehension, an attribute, a `match=` pattern with special signs,
+    a table with an `xfail` row), when the test file spells a built-in that was
+    run anywhere outside its tests and so may bind it, when the edit is longer
+    than 40 lines, when a check fails on either version, and
     in the cases listed above. The tests are
     `crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs`.
 
