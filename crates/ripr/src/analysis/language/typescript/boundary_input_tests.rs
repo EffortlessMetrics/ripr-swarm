@@ -331,7 +331,6 @@ fn written_or_rebound_parameters_stay_unresolved() {
         ("postfix update", "  amount++;"),
         ("prefix update", "  --amount;"),
         ("var redeclaration", "  var amount = 2;"),
-        ("nested block let", "  { let amount = 2; log(amount); }"),
         ("array destructuring write", "  [amount] = [1];"),
         ("object destructuring write", "  ({ amount } = settings);"),
         ("for-of write", "  for (amount of [1]) { log(); }"),
@@ -1083,8 +1082,11 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         );
         let owners = extract_owners(Path::new("src/keep.ts"), &source);
         let owner = owners.iter().find(|owner| owner.name == "keep")?;
+        // A body may hold a line break, which moves the changed line down.
+        let changed = 2 + body.split('\n').count();
+        assert_eq!(source.lines().nth(changed - 1), Some(line), "{body}");
         Some(ts_boundary_keyword_in_source(
-            &source, 3, line, old, missing, owner,
+            &source, changed, line, old, missing, owner,
         ))
     };
     let named = |keyword: &str, replaced: &str| {
@@ -1112,6 +1114,29 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         fact("  value = first;", old, line, "value == null"),
         Some(None)
     );
+    // Another `value` in a block that ends before the comparison (#22166).
+    for block in [
+        "  for (const value of ['z']) { if (value === first) { return true; } }",
+        "  { const value = first; log(value); }",
+    ] {
+        assert_eq!(
+            fact(block, old, line, "value == null"),
+            named("null", "undefined"),
+            "{block}"
+        );
+    }
+    for block in [
+        "  for (const other of ['z']) { value = other; }",
+        "  { var value = first; }",
+        "  { const value = first; } value = first;",
+        "  if (first) { const k = 'x' as const\n value = k }",
+    ] {
+        assert_eq!(
+            fact(block, old, line, "value == null"),
+            Some(None),
+            "{block}"
+        );
+    }
     // The module on disk is not the diff's post-image.
     let stale = "export function keep(value: unknown): boolean {\n  return value === 'a';\n}\n";
     let owners = extract_owners(Path::new("src/keep.ts"), stale);

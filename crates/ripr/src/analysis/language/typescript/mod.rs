@@ -156,6 +156,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod observed_local_call;
 mod one_value_check;
 mod passed_closure_guard;
 mod pending_promise_guard;
@@ -257,7 +258,7 @@ mod omitted_default_flow;
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
-pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
+pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call, whole_call};
 mod oracle;
 mod overwritten_methods;
 mod owner_export_line;

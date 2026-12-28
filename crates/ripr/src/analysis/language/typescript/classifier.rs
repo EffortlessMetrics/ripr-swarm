@@ -8068,6 +8068,10 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
 pub(super) struct ObservedInitializer {
     pub(super) text: String,
     pub(super) normalized_call: bool,
+    /// Where the local's name stands in the test's body, and its last use in
+    /// the assertion.
+    pub(super) name_start: usize,
+    pub(super) last_use: usize,
 }
 
 /// The initializer of the one visible, unchanged local read by the assertion.
@@ -8112,6 +8116,8 @@ pub(super) fn observed_local_initializer(
     let call = super::local_initializer::normalized_call(test, &init.initializer);
     Some(ObservedInitializer {
         normalized_call: call.is_some(),
+        name_start: init.name_start,
+        last_use: assertion_uses.iter().copied().max()?,
         text: call.unwrap_or(init.initializer),
     })
 }

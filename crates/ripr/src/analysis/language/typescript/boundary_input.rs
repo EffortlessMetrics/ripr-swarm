@@ -1010,6 +1010,26 @@ fn parameter_is_read_only(
     let Some(close) = matching_close(tokens, open) else {
         return false;
     };
+    let changed_line_start = line_starts
+        .get(request.changed_line.saturating_sub(1))
+        .copied()
+        .unwrap_or(span_end);
+    let changed_line_end = line_starts
+        .get(request.changed_line)
+        .copied()
+        .unwrap_or(source.len());
+    // In such a scope the name means something else, and the changed line is
+    // outside of it.
+    let inner_scopes: Vec<std::ops::Range<usize>> = owner_tokens
+        .iter()
+        .filter(|&&at| {
+            at > close
+                && tokens[at].kind.is_identifier_name()
+                && tokens[at].text(source) == parameter
+        })
+        .filter_map(|&at| inner_block_scope(tokens, at))
+        .filter(|scope| scope.end <= changed_line_start || scope.start >= changed_line_end)
+        .collect();
     let mut in_signature = 0usize;
     for &at in &owner_tokens {
         let token = &tokens[at];
@@ -1030,11 +1050,49 @@ fn parameter_is_read_only(
             in_signature += 1;
             continue;
         }
+        if inner_scopes
+            .iter()
+            .any(|scope| scope.contains(&token.start))
+        {
+            continue;
+        }
         if !occurrence_is_plain_read(source, tokens, at) {
             return false;
         }
     }
     in_signature == 1
+}
+
+/// The text in which the `const` or `let` name at `at` hides an outer one: the
+/// block that declares it, or the whole `for (const name of ...) { ... }`. Any
+/// other binding form, and a loop without a block, is `None`.
+fn inner_block_scope(tokens: &[Tok], at: usize) -> Option<std::ops::Range<usize>> {
+    let keyword = at.checked_sub(1)?;
+    // `'x' as const` or `o.const`, then a line that starts with the name,
+    // declares nothing.
+    if !matches!(tokens[keyword].kind, Kind::Const | Kind::Let)
+        || matches!(
+            tokens[keyword.checked_sub(1)?].kind,
+            Kind::As | Kind::Dot | Kind::QuestionDot
+        )
+    {
+        return None;
+    }
+    let open = enclosing_open(tokens, at)?;
+    match tokens[open].kind {
+        Kind::LCurly => Some(tokens[open].start..tokens[matching_close(tokens, open)?].end),
+        Kind::LParen => {
+            let before = open.checked_sub(1)?;
+            let head = match tokens[before].kind {
+                Kind::Await => before.checked_sub(1)?,
+                _ => before,
+            };
+            let body = matching_close(tokens, open)? + 1;
+            (tokens[head].kind == Kind::For && tokens.get(body)?.kind == Kind::LCurly)
+                .then_some(tokens[head].start..tokens[matching_close(tokens, body)?].end)
+        }
+        _ => None,
+    }
 }
 
 /// Whether every call of the owner evaluates the changed line: the line

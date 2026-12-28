@@ -52,6 +52,7 @@ pub(crate) use typescript::{
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+    whole_call,
 };
 
 pub(crate) use adapter::{
