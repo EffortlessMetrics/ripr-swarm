@@ -369,6 +369,23 @@ fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
             "tests/test_core.py",
             "TestFlat.setUp",
         ),
+        (
+            "a setup that extends the one of its base class",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/base.py",
+                    "import unittest\n\nfrom core import flatten\n\n\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.flat = flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def setUp(self):\n        super().setUp()\n\n    def test_flatten(self):\n        self.assertEqual(self.flat, \"a.b\")\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "TestFlat.setUp",
+        ),
     ];
     for (name, files, test, caller) in cases {
         let (class, missing, related) = finding(files)?;
@@ -587,6 +604,54 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
                 (
                     "tests/test_core.py",
                     "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def test_other(self):\n        self.assertEqual(len(\"a\"), 1)\n",
+                ),
+            ],
+        ),
+        (
+            "the class that asks for the fixture is skipped",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\n\n@pytest.mark.skip\n@pytest.mark.usefixtures(\"flat\")\nclass TestFlat:\n    def test_flatten(self):\n        assert len(\"a\") == 1\n\n\ndef test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+        ),
+        (
+            "the caller calls a function of that name in another module",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tool.py",
+                    "from core import flatten\n\n\nclass Tool:\n    def run(self):\n        return flatten(\"dot\")\n",
+                ),
+                ("app/__init__.py", ""),
+                ("app/other.py", "def run():\n    return 1\n"),
+                (
+                    "use.py",
+                    "from app import other\nfrom tool import Tool\n\n\ndef make():\n    isinstance(None, Tool)\n    return other.run()\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import use\n\n\ndef test_make():\n    assert use.make() == 1\n",
+                ),
+            ],
+        ),
+        (
+            "a setup of its own takes the place of the one of its base class",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/base.py",
+                    "import unittest\n\nfrom core import flatten\n\n\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.flat = flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def setUp(self):\n        self.flat = \"a.b\"\n\n    def test_flatten(self):\n        self.assertEqual(self.flat, \"a.b\")\n",
                 ),
             ],
         ),

@@ -55,6 +55,8 @@ pub(super) struct CallerReach {
 #[derive(Debug, Default)]
 struct ModuleNames {
     definitions: Vec<Defined>,
+    /// The definitions that mention a name, by their index.
+    touching: HashMap<String, Vec<usize>>,
     /// What the other top-level statements use.
     loose: Uses,
     /// Imports anywhere in the file. One inside a function has a spelling of
@@ -126,7 +128,8 @@ pub(super) struct CallerReachIndex<'a> {
     /// Test files with a test that asserts something, and what those tests
     /// take from fixtures.
     asserting: BTreeMap<PathBuf, Requests<'a>>,
-    /// Qualified names of the tests that never run.
+    /// Qualified names of the tests that never run, and of the classes that
+    /// have only such tests.
     idle: HashSet<(&'a Path, &'a str)>,
     /// Dotted module path to its file.
     modules: HashMap<String, &'a PathBuf>,
@@ -143,24 +146,25 @@ impl<'a> CallerReachIndex<'a> {
         let (mut running, mut idle) = (HashSet::new(), HashSet::new());
         for test in tests.iter().filter(|test| !test.doctest_example) {
             let named = (test.file.as_path(), test.qualified_name.as_str());
+            let class = test.qualified_name.split_once('.').map(|it| it.0);
+            let of_class = class.map(|class| (test.file.as_path(), class));
             if super::test_activation::never_runs(test).is_some() {
-                idle.insert(named);
+                idle.extend([named].into_iter().chain(of_class));
                 continue;
             }
-            running.insert(named);
+            running.extend([named].into_iter().chain(of_class));
             if test.assertions.is_empty() {
                 continue;
             }
-            let class = test
-                .qualified_name
-                .split_once('.')
-                .map_or("", |(class, _)| class);
             let requests = asserting.entry(test.file.clone()).or_default();
             // `parametrize` supplies a parameter in place of its fixture.
             for name in test.fixtures.iter().filter(|name| {
                 !test.direct_parametrized.contains(name) || test.unsettled_indirect.contains(name)
             }) {
-                requests.entry(name.as_str()).or_default().insert(class);
+                requests
+                    .entry(name.as_str())
+                    .or_default()
+                    .insert(class.unwrap_or_default());
             }
         }
         // Of two tests with one name the later runs.
@@ -238,12 +242,15 @@ impl<'a> CallerReachIndex<'a> {
         let words = path_words(&owner.file);
         while let Some(place) = queue.pop_front() {
             let mut tests = Vec::new();
-            // Methods on the way: a subclass that replaces one runs its own.
+            // Methods of this class on the way: a subclass that replaces one
+            // runs its own.
             let mut own = BTreeSet::new();
             let mut at = Some(&place);
             while let Some(step) = at {
                 own.extend(step.member.clone());
-                at = seen.get(step).and_then(Option::as_ref);
+                at = seen.get(step).and_then(Option::as_ref).filter(|from| {
+                    from.name == step.name || (step.member.is_some() && from.member == step.member)
+                });
             }
             for next in self.users(&place, &own)? {
                 match next {
@@ -425,7 +432,14 @@ impl<'a> CallerReachIndex<'a> {
         let read = (local.to_string(), name.to_string());
         let hands_on = |uses: &Uses| uses.bare.contains(local) && !uses.reads.contains(&read);
         // A test file that only hands the module on does not name `name`.
-        self.each_using(module, file, &hands_on, &|_| false, Some(dotted), users);
+        self.each_using(
+            (module, local),
+            file,
+            &hands_on,
+            &|_| false,
+            Some(dotted),
+            users,
+        );
     }
 
     /// Definitions of `file` that use one of its names.
@@ -437,7 +451,7 @@ impl<'a> CallerReachIndex<'a> {
         let read = name
             .module
             .map(|module| (module.to_string(), name.local.to_string()));
-        for defined in &module.definitions {
+        for defined in module.touching(name.local) {
             // `def b(self): self.a()` of the class, and of one that extends it.
             let own = name.module.is_none() && defined.name == name.local;
             let inherits = defined.extends.contains(&extended);
@@ -447,13 +461,12 @@ impl<'a> CallerReachIndex<'a> {
             let Some(member) = name.member.filter(|_| own || inherits) else {
                 continue;
             };
-            let mut runs = inherits && is_run_by_name(member);
+            let mut runs = inherits
+                && is_run_by_name(member)
+                && !self.idle.contains(&(file, defined.name.as_str()));
             for (key, uses) in &defined.members {
                 if key != member && uses.own.contains(member) {
-                    runs |= is_run_by_name(key)
-                        && !self
-                            .idle
-                            .contains(&(file, format!("{}.{key}", defined.name).as_str()));
+                    runs |= is_run_by_name(key) && !self.never_runs(file, defined, key);
                     users.push(place_in(file, &defined.name, Some(key)));
                 }
             }
@@ -472,19 +485,47 @@ impl<'a> CallerReachIndex<'a> {
                 |it| uses.reads.contains(it),
             ) && name
                 .member
-                .is_none_or(|member| module.reads_member(uses, member))
+                .is_none_or(|member| self.reads_member(module, uses, member))
         };
         let replaced =
             |defined: &Defined| defined.extends.contains(&extended) && name.replaced_by(defined);
-        self.each_using(module, file, &reads, &replaced, None, users);
+        self.each_using((module, name.local), file, &reads, &replaced, None, users);
     }
 
+    /// Whether the test `key` of the class `defined` never runs.
+    fn never_runs(&self, file: &Path, defined: &Defined, key: &str) -> bool {
+        self.idle.contains(&(file, defined.name.as_str()))
+            || self
+                .idle
+                .contains(&(file, format!("{}.{key}", defined.name).as_str()))
+    }
+
+    /// Whether `uses` may read the method `member` off an object: `os.remove`
+    /// is not a method where `os` is an imported module.
+    fn reads_member(&self, module: &ModuleNames, uses: &Uses, member: &str) -> bool {
+        let is_module = |import: &Imported| match &import.name {
+            None => true,
+            Some(name) => self
+                .modules
+                .contains_key(&format!("{}.{name}", import.module)),
+        };
+        uses.attributes.contains(member)
+            || uses.reads.iter().any(|(base, attribute)| {
+                attribute == member
+                    && !module
+                        .imports
+                        .iter()
+                        .any(|import| import.local == *base && is_module(import))
+            })
+    }
+
+    /// Of the definitions that use `local`, those that `reads` accepts.
     /// `named` is what a test file uses where that is not the place itself. A
     /// helper there that no test calls does not make it a use, nor does a test
     /// that never runs; a helper is followed to the test that calls it.
     fn each_using(
         &self,
-        module: &ModuleNames,
+        (module, local): (&ModuleNames, &str),
         file: &Path,
         reads: &dyn Fn(&Uses) -> bool,
         skipped: &dyn Fn(&Defined) -> bool,
@@ -492,7 +533,7 @@ impl<'a> CallerReachIndex<'a> {
         users: &mut Vec<User>,
     ) {
         let mut used = reads(&module.loose);
-        for defined in module.definitions.iter().filter(|it| !skipped(it)) {
+        for defined in module.touching(local).filter(|it| !skipped(it)) {
             if reads(&defined.uses) {
                 used |= !self.idle.contains(&(file, defined.name.as_str()))
                     && (!defined.plain || is_run_by_name(&defined.name));
@@ -500,8 +541,7 @@ impl<'a> CallerReachIndex<'a> {
             }
             for (key, uses) in &defined.members {
                 if reads(uses) {
-                    let test = format!("{}.{key}", defined.name);
-                    used |= !self.idle.contains(&(file, test.as_str()));
+                    used |= !self.never_runs(file, defined, key);
                     users.push(place_in(file, &defined.name, Some(key)));
                 }
             }
@@ -555,13 +595,12 @@ impl<'a> CallerReachIndex<'a> {
             let marked = || {
                 module.loose.fixtures.contains(name)
                     || module.definitions.iter().any(|defined| {
-                        let idle = |test: &str| self.idle.contains(&(file.as_path(), test));
                         defined.fixture.is_none()
-                            && !idle(&defined.name)
+                            && !self.idle.contains(&(file.as_path(), defined.name.as_str()))
                             && (defined.uses.fixtures.contains(name)
                                 || defined.members.iter().any(|(key, uses)| {
                                     uses.fixtures.contains(name)
-                                        && !idle(&format!("{}.{key}", defined.name))
+                                        && !self.never_runs(file, defined, key)
                                 }))
                     })
             };
@@ -654,8 +693,12 @@ struct Name<'n> {
 }
 
 impl Name<'_> {
+    /// `super().run()` still runs the method that `run` replaces.
     fn replaced_by(&self, class: &Defined) -> bool {
-        class.members.iter().any(|(key, _)| self.own.contains(key))
+        class.members.iter().any(|(key, uses)| {
+            let calls_it = uses.names.contains("super") && uses.attributes.contains(key);
+            self.own.contains(key) && !calls_it
+        })
     }
 }
 
@@ -726,17 +769,37 @@ fn relative_module(file: &Path, level: usize, module: &str) -> String {
 }
 
 impl ModuleNames {
-    /// Whether `uses` may read the method `member` off an object: `os.remove`
-    /// is not a method where `os` is an imported module.
-    fn reads_member(&self, uses: &Uses, member: &str) -> bool {
-        uses.attributes.contains(member)
-            || uses.reads.iter().any(|(base, attribute)| {
-                attribute == member
-                    && !self
-                        .imports
-                        .iter()
-                        .any(|import| import.name.is_none() && import.local == *base)
-            })
+    /// The definitions that mention `name`: as their own, as a base, in their
+    /// code or as an attribute of a name there.
+    fn touching(&self, name: &str) -> impl Iterator<Item = &Defined> {
+        self.touching
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| self.definitions.get(*index))
+    }
+
+    fn index(&mut self) {
+        for (index, defined) in self.definitions.iter().enumerate() {
+            let bases = defined.extends.iter();
+            let mut names: BTreeSet<&str> = bases
+                .map(|base| base.rsplit('.').next().unwrap_or(base))
+                .collect();
+            names.insert(&defined.name);
+            for uses in [&defined.uses]
+                .into_iter()
+                .chain(defined.members.iter().map(|(_, uses)| uses))
+            {
+                names.extend(uses.names.iter().map(String::as_str));
+                names.extend(uses.reads.iter().map(|(_, read)| read.as_str()));
+            }
+            for name in names {
+                self.touching
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(index);
+            }
+        }
     }
 
     fn read(file: &Path, source: &str) -> Option<Self> {
@@ -747,6 +810,7 @@ impl ModuleNames {
         let mut names = Self::default();
         names.define(file, &module.body);
         names.import(file, &module.body);
+        names.index();
         Some(names)
     }
 
@@ -1040,7 +1104,14 @@ fn defined_class(file: &Path, class: &ast::StmtClassDef) -> Defined {
         name: class.name.to_string(),
         uses,
         members,
-        extends: class.bases.iter().filter_map(dotted_path).collect(),
+        extends: class
+            .bases
+            .iter()
+            .filter_map(|base| match base {
+                Expr::Subscript(generic) => dotted_path(&generic.value),
+                base => dotted_path(base),
+            })
+            .collect(),
         own_fixtures,
         ..Defined::default()
     }
@@ -1301,6 +1372,9 @@ impl Uses {
                     if matches!(base.id.as_str(), "self" | "cls") {
                         self.own.insert(read.clone());
                     }
+                }
+                if !matches!(attribute.ctx, ast::ExprContext::Load) {
+                    return;
                 }
                 match dotted_path_at(&attribute.value) {
                     Some((base, at)) => loads.reads.push((base, at, read)),

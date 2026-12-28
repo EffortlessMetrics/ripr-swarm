@@ -234,16 +234,18 @@ that test file and what the file uses:
 > No test calls `dot` directly, but `tests/test_flat.py` uses `flatten`, whose
 > code leads to it. ripr cannot tell whether that test would notice this change.
 
-What it names stands in the test file: a file that only hands the module on uses
-`app.show`, not the function inside it, and a fixture goes by the name the test
-asks for.
+What it names stands in the test file, or is what the runner runs for its tests:
+a file that only hands the module on uses `app.show`, not the function inside
+it, a fixture goes by the name a test asks for, and an inherited method by the
+test class.
 
 This relates no test, gives no credit and offers no repair: nothing shows that
 the call runs. The value-reference trigger above keeps `no_static_path` where
 this walk finds no test. The walk does not arrive
 
 - through a name that a parameter or a local binding hides;
-- through a subclass that replaces the method, or a method on the way to it;
+- through a subclass that replaces the method, or a method of that class on the
+  way to it, without calling it on `super()`;
 - at a test file that patches a name on the way;
 - through an attribute of something else: `demo.dot` and `d.get("dot")` are not
   the same `dot`, and `subprocess.run` is not `Tool.run`;
