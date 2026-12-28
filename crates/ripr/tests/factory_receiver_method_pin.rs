@@ -1044,6 +1044,45 @@ fn a_crate_name_another_item_may_supply_is_not_credited() -> Result<(), String> 
     Ok(())
 }
 
+/// `extern crate .. as name` at a crate's root names the crate in every module
+/// of it, and the test may sit in another file than the root.
+#[test]
+fn a_crate_renamed_to_the_library_at_the_root_is_not_credited() -> Result<(), String> {
+    let run = |root: &str, library: &str| {
+        let kid = format!(
+            "#[test]\nfn reads_the_answer() {{\n    {RELATE}assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);\n}}\n"
+        );
+        TempRepo::create(
+            library,
+            &[
+                ("tests/answer.rs", &format!("{root}\nmod kid;\n")),
+                ("tests/kid/mod.rs", &kid),
+            ],
+        )?
+        .class()
+    };
+    for (root, library) in [
+        ("", ""),
+        ("extern crate factory_receiver as lib;", ""),
+        ("", "extern crate self as factory_receiver;\n"),
+    ] {
+        assert_eq!(
+            run(root, library)?,
+            ExposureClass::Exposed,
+            "{root}{library}"
+        );
+    }
+    for root in [
+        "extern crate self as factory_receiver;",
+        "extern crate self as r#factory_receiver;",
+        "#[cfg(unix)]\nextern crate core as factory_receiver;",
+        "extern crate core as factory_receiver;",
+    ] {
+        assert_ne!(run(root, "")?, ExposureClass::Exposed, "{root}");
+    }
+    Ok(())
+}
+
 #[test]
 fn an_unwrapped_call_that_builds_another_type_is_not_credited() -> Result<(), String> {
     let import = "use factory_receiver::Version;\n";

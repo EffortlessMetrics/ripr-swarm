@@ -33,8 +33,8 @@
 
 use super::{
     FreeOwnerBinding, OwnerPinSyntax, ScopeContext, composed_root, contains_as_whole_word,
-    has_cfg_that_may_drop, partition_name_uses, pop_super_across_files, split_binding_use,
-    split_glob_prefix, strip_raw, workspace_type_name_count,
+    has_cfg_that_may_drop, parse_clean_source_file, partition_name_uses, pop_super_across_files,
+    split_binding_use, split_glob_prefix, strip_raw, workspace_type_name_count,
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -181,12 +181,45 @@ pub(super) fn declaration_bound_in_scope(
     walk.visibility_in(walk.from, HOPS).is_some()
 }
 
+/// Whether a file of the workspace holds an `extern crate .. as krate`. At a
+/// crate's root that name reaches every module of the crate, and the root of a
+/// file is not always known. `extern crate self as krate` at the root of the
+/// library `library` gives the library its own name.
+fn crate_name_is_an_alias(krate: &str, library: &Path, index: &RustIndex) -> bool {
+    index.files().iter().any(|(file, facts)| {
+        let source = facts.data().source.as_ref();
+        if !["extern", "crate", krate]
+            .iter()
+            .all(|word| source.contains(word))
+        {
+            return false;
+        }
+        let Some(parse) = parse_clean_source_file(source) else {
+            return true;
+        };
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::ExternCrate::cast)
+            .any(|item| {
+                let renamed = item
+                    .rename()
+                    .and_then(|rename| rename.name())
+                    .is_some_and(|name| strip_raw(name.text()) == krate);
+                let own =
+                    file == library && item.name_ref().is_some_and(|name| name.text() == "self");
+                renamed && !own
+            })
+    })
+}
+
 /// Whether the path `krate::Type`, spelled in a body of `test`, means the
 /// declaration through the library named `krate`.
 ///
 /// An expression looks the crate's name up in the test's module before the
 /// crates it links, so an import, an item, or a glob that may supply another
-/// `krate` refuses.
+/// `krate` refuses. So does an `extern crate` that gives the name to another.
 pub(super) fn crate_path_names_type(
     declaration: &Declaration,
     krate: &str,
@@ -218,6 +251,9 @@ pub(super) fn crate_path_names_type(
             return None;
         }
         let (file, modules) = walk.used_module(krate, &[], context)?;
+        if crate_name_is_an_alias(krate, &file, index) {
+            return None;
+        }
         let library = Place {
             file: &file,
             modules: &modules,

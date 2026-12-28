@@ -1079,7 +1079,12 @@ wrong credits.
      import of `krate`, glob, module or macro call that spells `use`, and the
      test's module holds no item, import or macro call that may supply
      `krate`, nor a glob import of a module that may, followed for at most
-     three steps. A `mod util;` that several test files mount is read from
+     three steps. An `extern crate .. as krate` in any file of the workspace
+     refuses too, with or without a `cfg`, because at a crate's root it names
+     the crate for every module; `extern crate self as krate` in the
+     library's own root does not. `assert!(T::f(..).unwrap().name())` keeps the
+     earlier reading; the rule reads `assert_eq!` and a `let`-bound receiver.
+     A `mod util;` that several test files mount is read from
      its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`
      and documentation tests keep the earlier reading.
      A bare call of a function that declares the type it returns types its
