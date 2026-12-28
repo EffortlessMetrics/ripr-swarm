@@ -47,13 +47,16 @@ const REMOVED_ROW_LIMIT: usize = 3;
 /// "what was removed, and do tests appear to check it" without a rerun.
 /// `None` for any mix `removal_only_safe_action_line` also declines.
 ///
+/// The flag is true when the block names every removed line, so a second list
+/// of the same lines would add nothing (#20589).
+///
 /// The rows restate each finding's class in removal words. They add no
 /// verdict, select nothing for repair and claim no runtime outcome.
 pub(super) fn removal_only_rows(
     root: &std::path::Path,
     omitted: &[&Finding],
     rerun: &str,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     if !is_removal_only(omitted) {
         return None;
     }
@@ -96,7 +99,7 @@ pub(super) fn removal_only_rows(
             rows.len() - REMOVED_ROW_LIMIT
         ));
     }
-    Some(out)
+    Some((out, rows.len() <= REMOVED_ROW_LIMIT))
 }
 
 /// What a class says about a removed line. The class was computed for the
