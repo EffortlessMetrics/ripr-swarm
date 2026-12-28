@@ -1509,7 +1509,7 @@ fn normalize_ts_comparison_operands(expression: &str) -> (String, bool) {
 /// Every comparison operator in the code spans of `expression`, as a byte
 /// offset and the operator. String literals are skipped, so `"a>=b"` holds no
 /// comparison; `=>` is an arrow, not a comparison.
-fn comparison_operators_in_code(expression: &str) -> Vec<(usize, &'static str)> {
+pub(super) fn comparison_operators_in_code(expression: &str) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;

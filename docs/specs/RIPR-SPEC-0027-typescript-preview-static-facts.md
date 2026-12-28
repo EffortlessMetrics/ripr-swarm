@@ -742,6 +742,60 @@ need a negative input, name no boundary. Where the versions disagree at the valu
 itself, that value stays the boundary, and an edit between `==` and `===` is not
 read here.
 
+A strictness-only edit (#20481) makes the selected equality strict or loose
+(`==` to `===`, `!=` to `!==`, or back) and changes nothing else on the line.
+Both versions agree at the written constant, so a test there earns no credit.
+Only a value that is loosely but not strictly equal to it tells them apart, and
+the adapter looks for the plain ones: `undefined` for `null` and `null` for
+`undefined`; `"0"`, `""` or `false` for `0`; `"1"` or `true` for `1`; `"7"` for
+`7` and `7` for `"7"`; `1` or `"1"` for `true`; `0`, `""` or `"0"` for `false`;
+`0` or `false` for `""`. The first one that can decide is the named boundary
+(`value == undefined`). Other spellings (`"0.0"`, `" "`, an object) also tell
+some versions apart; they earn no credit here.
+
+A call witnesses the edit when all of these are read:
+
+- The compared parameter, or a field of an object literal passed for it, holds
+  one of the inputs. An argument left out is `undefined`, a default replaces
+  `undefined`, a field an object literal does not have is `undefined`, and a
+  cast (`undefined as any`) is looked through.
+- Nothing above the comparison writes that parameter. A write through
+  parentheses, a cast or `!` (`(d as any) = 5`, `(d.kind)++`) withholds credit
+  wherever it stands in the function, for that parameter and for one that a
+  condition on the way or another clause of the line reads. For a field, nothing
+  above it writes a field of the object or hands it on (`fill(o)`,
+  `o.init()`, `const p = o`). A field another condition reads is held to the
+  same rule.
+- The call reaches the comparison: each `if` above it that may leave the
+  function, and each `if` around it, has a test these arguments decide the
+  right way. A loop, `switch`, `try` or nested function around the comparison,
+  an arm of `?:` or the right side of `??` that holds it, and any other exit
+  above it, is not read. A call above the line that throws
+  is not seen, as for every other boundary.
+- In a joined condition, every other clause permits it (#19510).
+
+An input is dropped, neither named nor credited, when it cannot decide: the
+declared primitive types rule it out (`"0"` for `n: number`), a default
+replaces it, the owner writes the value first, or an `if` above the line or
+another clause of the line is known to answer for it on both versions
+(`!value || value == null`). `null` and
+`undefined` are kept whatever the declared type, because the setting that keeps
+them out (`strictNullChecks`) is not read.
+A destructured parameter (`f({ d })`) is not read, so a test that passes the
+input through one still reads weak.
+The boundary is withheld, and the change reads weak, when no input is left, for
+a `.length`, for two values that both come from the call, and when another line
+of the file was also edited. A `typeof` comparison, a returned equality
+(`return a == null`), one inside a larger returned value
+(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
+value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
+the reading they have without this rule, so a test at the written constant can
+still earn credit there.
+As for every other boundary, code after the comparison is not read: when it
+gives the input the same result on both versions
+(`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
+`crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
@@ -882,6 +936,10 @@ boundary without changing the guards (#4104 E):
   A module whose line is not the diff's new line emits nothing.
   It says which argument the comparison reads. It does not say that a call with
   either value reaches the comparison.
+- **Strictness evidence** (#20481): where the whole edit makes one equality
+  strict or loose and a discriminating input is named, the adapter emits
+  `typescript_boundary_strictness: inputs=<literals>`, the plain inputs it looks
+  for, separated by spaces. No repair packet repeats a call for such an edit.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have

@@ -105,6 +105,7 @@ fn evaluate_owner(
         witness_literals: None,
         operator_differs: None,
         only_new_returns: None,
+        strictness: None,
     };
     Ok(Some(Row {
         relation: candidate.relation,

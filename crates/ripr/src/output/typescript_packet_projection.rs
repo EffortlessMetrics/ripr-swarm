@@ -249,6 +249,36 @@ fn typescript_boundary_parameters_fact(
         .and_then(TypeScriptBoundaryParametersFact::parse)
 }
 
+/// #20481: for an edit of `==` to `===`, a complete packet would repeat
+/// `isBlank("a")` where the missing check is `value == undefined`, a call that
+/// both versions answer alike. Even a call that passes `undefined` may leave
+/// before the comparison, so no observed call is repeated for such an edit.
+fn refuse_repeat_for_strictness_edit(
+    finding: &Finding,
+    shape: TargetAssertionShape,
+    observed: &str,
+    missing_discriminator: Option<&str>,
+    callable: Option<&str>,
+) -> TargetAssertionShape {
+    let (Some(_), Some(discriminator), Some(callable)) = (
+        evidence_value(finding, "typescript_boundary_strictness: "),
+        missing_discriminator,
+        callable,
+    ) else {
+        return shape;
+    };
+    if shape.packet_ineligibility_reason().is_some() {
+        return shape;
+    }
+    TargetAssertionShape::Unreachable {
+        shape: format!(
+            "expect({callable}(/* boundary input for {discriminator} */)).toBe(expected)"
+        ),
+        observed_call: observed.to_string(),
+        discriminator: discriminator.to_string(),
+    }
+}
+
 /// #20482: the owner computes the compared value itself, so a call argument
 /// that equals the boundary literal is not shown to hit it. #22276: nor is one
 /// that no reading of both versions confirmed. A shape that would
@@ -1600,9 +1630,13 @@ fn bare_throw_variant_target(
     finding: &Finding,
     related_test: &crate::domain::RelatedTest,
 ) -> Option<String> {
-    if finding.probe.family != ProbeFamily::ErrorPath
-        || related_test.oracle_kind != OracleKind::BroadError
-    {
+    if finding.probe.family != ProbeFamily::ErrorPath {
+        return None;
+    }
+    if let Some(class) = swapped_class_target(finding, related_test) {
+        return Some(class);
+    }
+    if related_test.oracle_kind != OracleKind::BroadError {
         return None;
     }
     let oracle = related_test.oracle.as_deref()?;
@@ -1617,6 +1651,25 @@ fn bare_throw_variant_target(
             evidence_value(finding, "typescript_error_message_pin: "),
         )
     })
+}
+
+/// The class a test that already checks the message of the changed `throw` can
+/// name as well (#22006). The analyzer states it only when the change swaps one
+/// built-in class for a sibling and the call of every such test certainly runs
+/// the changed `throw`.
+fn swapped_class_target(
+    finding: &Finding,
+    related_test: &crate::domain::RelatedTest,
+) -> Option<String> {
+    let class = single_evidence_value(finding, "typescript_error_class_pin: ")?;
+    let discriminator = &finding.activation.missing_discriminators.first()?.value;
+    let reference = single_evidence_value(finding, "typescript_oracle_evidence_ref: ")?;
+    let named = proof_row(finding, reference)?;
+    (named.file == related_test.file
+        && named.line == related_test.line
+        && related_test.oracle_kind == OracleKind::ExactErrorVariant
+        && thrown_error_variant(discriminator).as_deref() == Some(class))
+    .then(|| class.to_string())
 }
 
 /// The quoted message literal a bare `toThrow()` can be strengthened to pin
@@ -1730,7 +1783,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // not the row the delegation rules were established on: the target row
     // and verify command below are chosen by row strength. Fail closed so no
     // card becomes agent-packet eligible because of family selection.
-    if has_moved_assertion_selection(finding) {
+    // A test that checks only what the function returns is no such choice when
+    // another one already checks the changed `throw` (#22006): the rows that
+    // check no error are never chosen below.
+    let selection_moved = has_moved_assertion_selection(finding);
+    if selection_moved
+        && (single_evidence_value(finding, "typescript_error_class_pin: ").is_none()
+            || finding
+                .evidence
+                .iter()
+                .filter_map(|line| line.strip_prefix("typescript_assertion_selection: "))
+                .any(|line| !line.starts_with("no_error_path_relevant_assertion ")))
+    {
         return None;
     }
 
@@ -1762,6 +1826,10 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // discriminator names a specific thrown variant (#12953): that variant
     // is the concrete repair target, so no borrowed expected value is needed.
     let bare_variant = bare_throw_variant_target(finding, related_test);
+    let adds_class = swapped_class_target(finding, related_test).is_some();
+    if selection_moved && !adds_class {
+        return None;
+    }
     let oracle_expected = evidence_value(finding, "typescript_oracle_expected: ");
     if oracle_expected.is_none_or(|value| value.is_empty()) && bare_variant.is_none() {
         return None;
@@ -1873,6 +1941,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
     let target_shape = refuse_boundary_on_local(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+    );
+    let target_shape = refuse_repeat_for_strictness_edit(
         finding,
         target_shape,
         observed,
@@ -2011,7 +2086,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     if let Some(boundary_stop) = target_shape.boundary_stop_condition() {
         stop_conditions.push(boundary_stop);
     }
-    if call_result == Some("promise")
+    if adds_class {
+        stop_conditions.push(
+            "Stop if the edit would drop the message the test already checks: add the class as a \
+             second assertion."
+                .to_string(),
+        );
+    } else if call_result == Some("promise")
         && let Some(owner) = callable
         && assertion_shape
             .as_deref()
