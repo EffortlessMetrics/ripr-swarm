@@ -655,9 +655,9 @@ fn ref_write_facts<'a>(
         .collect();
     let owner_module = normalized_module_path(&owner.file);
     // A test loads a method with its class or object.
-    let owner_name = match owner.owner_kind {
-        OwnerKind::ClassMethod => owner.class_name.clone()?,
-        _ => owner.name.clone(),
+    let (owner_name, method) = match owner.owner_kind {
+        OwnerKind::ClassMethod => (owner.class_name.clone()?, Some(owner.name.clone())),
+        _ => (owner.name.clone(), None),
     };
     let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
@@ -673,6 +673,7 @@ fn ref_write_facts<'a>(
             *answer.get_or_init(|| {
                 offpath_mocks::module_loaded_by_other_tests(
                     (&owner_module, &owner_name),
+                    method.as_deref(),
                     all_tests,
                     &read_files,
                     module_graph,

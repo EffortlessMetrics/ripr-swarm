@@ -317,6 +317,18 @@ fn check_writes(table: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A member that reads the ref on one side of the edit alone shows it.
+#[test]
+fn a_member_that_reads_the_ref_on_one_side_shows_it() -> Result<(), String> {
+    check_writes(
+        r"
+    count.value = 1\n =>     count.value = 0\n | exposed | a setter that reads it before it writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const seen = ref(0)\n  const both = computed({ get: () => seen.value, set: () => {\n    seen.value = count.value\n    count.value = 1\n  } })\n  const bump = () => {\n    both.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
+    count.value = 1\n =>     count.value = +!count.value\n | weakly_exposed | one call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump() | //
+    count.value = 1\n =>     count.value = +!count.value\n | exposed | a second call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
+    count.value = +!count.value\n =>     count.value = 1\n | exposed | a second call, the other way | const next = 2\n    count.value = next ==> count.value = +!count.value | const { bump } = useCount(log); bump(); log.pop(); bump() | //",
+    )
+}
+
 /// The line alone parses as a write; in its file it is part of something else.
 #[test]
 fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<(), String> {
@@ -663,6 +675,60 @@ fn a_static_method_reached_another_way_keeps_the_credit() -> Result<(), String> 
         let found = findings(source, from, to, &test, &more)?;
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0]["classification"], "exposed", "{reach}");
+    }
+    Ok(())
+}
+
+/// Each of these puts a wrapper that runs `toggle` in the method's place, so
+/// the test of the starting value sees the edit.
+#[test]
+fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), String> {
+    let install = "static install() { const code = (this as any).code; (this as any).code = () => { const s = code(); s.toggle(); return s }; return this }";
+    let named = "import { ref } from 'vue'\n";
+    let (class, end) = STATIC_METHOD;
+    let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\ntest('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(2) })\ntest('u', () => { expect(def.code().drawer.value).toBe(false) })\n";
+    let patch = "import { def } from './m'\nexport function install() { const code = def.code; def.code = () => { const s = code(); s.toggle(); return s } }\n";
+    let own = class.replace("static code", &format!("{install}\n  static code"));
+    let derived = class.replace(
+        "class def {",
+        "class def extends Base {\n  static kept = super.install()",
+    );
+    for (name, source, more) in [
+        (
+            "its own default export",
+            format!("{named}{own}{METHOD_BODY}{end}export default def.install()\n"),
+            vec![],
+        ),
+        (
+            "a field that calls `super`",
+            format!("{named}class Base {{ {install} }}\n{derived}{METHOD_BODY}{end}"),
+            vec![],
+        ),
+        (
+            "a module it loads",
+            format!(
+                "{named}import {{ install }} from './patch'\n{class}{METHOD_BODY}{end}install()\n"
+            ),
+            vec![("src/patch.ts", patch)],
+        ),
+        (
+            "control",
+            format!("{named}{class}{METHOD_BODY}{end}export default def\n"),
+            vec![("src/other.ts", "export const other = { code: 1 }\n")],
+        ),
+    ] {
+        let (from, to) = (
+            "      drawer.value = false\n",
+            "      drawer.value = !drawer.value\n",
+        );
+        let found = findings(&source, from, to, test, &more)?;
+        assert_eq!(found.len(), 1, "{name}: {found:?}");
+        let expected = if name == "control" {
+            "weakly_exposed"
+        } else {
+            "exposed"
+        };
+        assert_eq!(found[0]["classification"], expected, "{name}");
     }
     Ok(())
 }

@@ -40,8 +40,12 @@ const MAX_ENTRIES: usize = 200_000;
 /// An import that does not resolve is followed to every module whose path ends
 /// with it. In a project with auto-imports, a name counts as an import of each
 /// module that exports it, and a component's tag as an import of its file.
+///
+/// For a static `method` of the class `owner_name`, so may a test that calls it
+/// by name when a module puts another function there.
 pub(crate) fn module_loaded_by_other_tests(
     (owner_module, owner_name): (&str, &str),
+    method: Option<&str>,
     all_tests: &[TypeScriptTest],
     read_files: &HashSet<&Path>,
     inputs: &ModuleGraphInputs<'_>,
@@ -49,6 +53,16 @@ pub(crate) fn module_loaded_by_other_tests(
     let Some(project) = Project::new(inputs) else {
         return true;
     };
+    if let Some(method) = method
+        && project.texts.iter().any(|(module, (file, text))| {
+            assigns_member(text, method)
+                || module != owner_module
+                    && !is_test_file(file)
+                    && replaces_member(text, owner_name, method)
+        })
+    {
+        return true;
+    }
     let mut seen: HashSet<String> = inputs
         .workspace_files
         .iter()
@@ -136,6 +150,31 @@ pub(crate) fn module_loaded_by_other_tests(
         }
     }
     false
+}
+
+/// Whether `source` holds `anything.member = ..`.
+fn assigns_member(source: &str, member: &str) -> bool {
+    source
+        .match_indices(&format!(".{member}"))
+        .any(|(at, name)| {
+            let rest = source[at + name.len()..].trim_start();
+            rest.starts_with('=') && !rest.starts_with("==")
+        })
+}
+
+/// Whether `source` names the class, and may write its member by other means.
+fn replaces_member(source: &str, class: &str, member: &str) -> bool {
+    words(source).any(|word| word == class)
+        && [
+            "assign(",
+            "defineProperty",
+            "defineProperties",
+            "Reflect.set",
+            &format!("'{member}'"),
+            &format!("\"{member}\""),
+        ]
+        .iter()
+        .any(|form| source.contains(form))
 }
 
 /// Whether a file runs with the tests though it is not named as one: a setup

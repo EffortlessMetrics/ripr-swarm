@@ -627,6 +627,19 @@ fn later_read<'p>(
         return None;
     }
 
+    // A setter that reads the ref shows it to whoever writes the `computed`.
+    let is_read =
+        |found: &NameUse| shown.contains(&found.name) && !(found.overwrites && is_ref(&found.name));
+    if units.iter().any(|unit| match &unit.value {
+        UnitValue::Derived {
+            setter: Some(setter),
+            ..
+        } => uses.within(setter.span).any(is_read),
+        _ => false,
+    }) {
+        return None;
+    }
+
     // The functions that run the write, each with the place it runs at.
     let mut runs: BTreeMap<String, (Span, u32, u32)> = BTreeMap::new();
     let written_until = if place.deleted {

@@ -34,8 +34,8 @@ use oxc_ast::ast::{
     BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Declaration,
     Expression, ExpressionStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
     JSXElement, MethodDefinitionKind, ObjectPropertyKind, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, ThisExpression, UpdateExpression,
-    VariableDeclarator,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, ThisExpression,
+    UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -319,7 +319,11 @@ pub(crate) fn hands_on(source: &str, holder: &str) -> bool {
         let part_of_a_name = before.ends_with(is_name_character)
             || masked[at + holder.len()..].starts_with(is_name_character);
         let before = before.trim_end();
-        let declared = before.ends_with("class") || before.ends_with("export default");
+        // `export default def.install()` runs code of the class.
+        let used = masked[at + holder.len()..]
+            .trim_start()
+            .starts_with(['.', '(', '[', '`', '?', ',']);
+        let declared = before.ends_with("class") || before.ends_with("export default") && !used;
         let listed = before.rsplit_once('{').is_some_and(|(head, names)| {
             head.trim_end().ends_with("export") && !names.contains('}')
         });
@@ -449,7 +453,7 @@ fn declared_function<'p, 'a>(
 }
 
 /// The static method around the change. A static block, a decorator and a
-/// static field that uses `this` can each replace it.
+/// static field that uses `this` or `super` can each replace it.
 fn static_method<'p, 'a>(class: &'p Class<'a>, place: Place) -> Option<OwnerFunction<'p, 'a>> {
     let members = &class.body.body;
     let may_replace = |member: &ClassElement<'_>| {
@@ -774,10 +778,15 @@ impl<'a> Visit<'a> for NameUses<'_> {
 
 // ---- A closure the owner only returns ----
 
+/// Finds a `this`, or a `super` that hands it on.
 struct ThisUse(bool);
 
 impl<'a> Visit<'a> for ThisUse {
     fn visit_this_expression(&mut self, _this: &ThisExpression) {
+        self.0 = true;
+    }
+
+    fn visit_super(&mut self, _base: &Super) {
         self.0 = true;
     }
 }

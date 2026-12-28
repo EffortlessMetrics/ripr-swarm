@@ -775,11 +775,13 @@ start from the written value, and a call of `close` that sets `false` does not.
 A function that only calls such functions shows nothing either.
 A member that reads the ref on one side of the edit alone (`= true` made
 `= !name.value`) shows it too.
-A `computed` shows the ref only when its getter reads it.
+A `computed` shows the ref only when its getter reads it; one whose setter reads
+it keeps the ladder result.
 The owner may be a static method that the tests call as `Class.method(..)`
 (#22351), unless its class has a decorator, a static block or a static field
-that uses `this`, or its file names the class other than to declare or export
-it. Rule 13 itself does not read methods.
+that uses `this` or `super`, its file names the class other than to declare or
+export it, or a module of the project may write that member of it. Rule 13
+itself does not read methods.
 The advice names the ref when it is returned, else a `computed`, else a
 function that returns a value read from the ref and writes none of them; with none of these the ladder
 result stands. The call it names is the function that holds the write when that
