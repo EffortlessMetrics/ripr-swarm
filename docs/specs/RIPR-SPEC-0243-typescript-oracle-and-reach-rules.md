@@ -1504,6 +1504,27 @@ for the credit and `respell_awaited` in
   its own is not read; one that declares such a class itself is not noticed.
   Pinned by
   `crates/ripr/tests/typescript_unseen_write.rs`.
+- A changed argument of a callback (#21920, #21921): the changed side-effect
+  line is one call of a parameter, `p(...)`, `p?.(...)` or `p.m(...)`, and
+  only its arguments change. An exact check of the test is withheld in two
+  cases. First, every owner call of the test gives each changed argument the
+  same value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`, and
+  the change does nothing else to the function but add lines. Second, the
+  check reads nothing that can hold the argument: `cb.mock.calls[0][1]` when
+  the first argument changed, a captured second argument, a call count, or an
+  expression that has nothing to do with the callback. The value is followed
+  into a mock or into the parameter of a function the test wrote, and on into
+  the names it is stored under. The reading stays as it was when the test uses
+  a name that is not accounted for, when the old file does not have exactly
+  one function of that name and kind, when the function returns or uses the
+  parameter in another way, when the callback writes into an object it was
+  handed or has a destructured parameter or a default that is not a literal,
+  when another callback of the test reads what this one stored, or when
+  another method of a handed object could read what this one kept. Two calls
+  that both reach `cb.mock.calls[0][0]`, and a value taken from `calls` by
+  destructuring, are known limits and keep their credit.
+  Pinned by
+  `crates/ripr/tests/typescript_callback_argument.rs`.
 - AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
   registered through AVA's own `test` import where every mention of the
   receiver in the test body is a `t.method(...)` call, reads `snapshot` /
@@ -7348,6 +7369,10 @@ keys); do not take the next number.
   asked by the Jest, AVA and chai assertion builders in `oracle.rs`.
 - #21457: `crates/ripr/src/analysis/language/typescript/unseen_write.rs`,
   asked by `push_argument_guard.rs`.
+- #21920, #21921: `CallbackChange` in
+  `crates/ripr/src/analysis/language/typescript/callback_argument.rs`,
+  asked by `push_argument_guard.rs`, and by `mock_payload_guard.rs` for
+  #21918 (RIPR-SPEC-0247 rule 1). `old_owner.rs` reads the old function.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #12459: `crates/ripr/src/analysis/language/typescript/added_guard_witness.rs`
   finds the assertion that holds only because of an added guard
