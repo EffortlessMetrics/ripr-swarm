@@ -57,7 +57,8 @@ const CLASSIFY_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
-    /// Worker count a test pins for the classify pool on this thread.
+    /// Worker count a test pins for the classify pool on this thread; with
+    /// `Some(0)` the pool cannot be built.
     static CLASSIFY_THREADS_FOR_TEST: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
@@ -4377,9 +4378,11 @@ impl RustAdapter {
             let builder = rayon::ThreadPoolBuilder::new()
                 .stack_size(CLASSIFY_WORKER_STACK_BYTES)
                 .thread_name(|worker| format!("ripr-classify-{worker}"));
+            let builder = Some(builder);
             #[cfg(test)]
             let builder = match CLASSIFY_THREADS_FOR_TEST.with(std::cell::Cell::get) {
-                Some(threads) => builder.num_threads(threads),
+                Some(0) => None,
+                Some(threads) => builder.map(|builder| builder.num_threads(threads)),
                 None => builder,
             };
             // Each worker keeps one syntax memo for the whole pass. rayon
@@ -4390,56 +4393,79 @@ impl RustAdapter {
                 let _run_memo = crate::analysis::syntax::run_memo::enter();
                 thread.run();
             };
-            let classified = builder.build_scoped(worker, |pool| {
-                pool.install(|| {
-                    // #9211: the first probe to need the workspace macro-site
-                    // scan would run it in line on one worker while the rest
-                    // sleep on the memo lock. Pay it here, before any probe
-                    // is queued, so it fans out over this pool.
+            let classified = builder.and_then(|builder| {
+                builder
+                    .build_scoped(worker, |pool| {
+                        pool.install(|| {
+                            // #9211: the first probe to need the workspace macro-site
+                            // scan would run it in line on one worker while the rest
+                            // sleep on the memo lock. Pay it here, before any probe
+                            // is queued, so it fans out over this pool.
+                            let primed =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    cancellation::with_optional_token(token.as_ref(), || {
+                                        committed_source::with_overlay(overlay.clone(), || {
+                                            #[cfg(test)]
+                                            injected_classify_panic::fire(
+                                                &options.root,
+                                                &options.root,
+                                            );
+                                            related_test_candidate_index
+                                                .prime_workspace_macro_scan(&index);
+                                            // The call-identity shape scan has the same
+                                            // shape: one worker scans, the rest wait. A
+                                            // run cancelled by now drops every probe, so
+                                            // it skips the scan.
+                                            if !seeded_probes.is_empty()
+                                                && cancellation::checkpoint().is_ok()
+                                            {
+                                                classify::prime_call_identity_shapes(&index);
+                                                related_test_candidate_index
+                                                    .changed_consts()
+                                                    .prime_old_build(&index);
+                                            }
+                                        });
+                                    });
+                                }));
+                            if primed.is_err() {
+                                // The shared scan may have left its memo incomplete or
+                                // poisoned. Do not classify against it: every queued
+                                // probe depends on the same workspace scan.
+                                seeded_probes
+                                    .iter()
+                                    .map(|_| ClassifiedProbe::Panicked)
+                                    .collect()
+                            } else {
+                                seeded_probes.par_iter().map(classify_one).collect()
+                            }
+                        })
+                    })
+                    .ok()
+            });
+            match classified {
+                Some(classified) => classified,
+                None => {
+                    let _run_memo = crate::analysis::syntax::run_memo::enter();
+                    // The other scans above run when a probe first asks. This
+                    // one does not, and answers no until it has run. As on the
+                    // pool, no probe is classified against a scan that failed.
                     let primed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cancellation::with_optional_token(token.as_ref(), || {
-                            committed_source::with_overlay(overlay.clone(), || {
-                                #[cfg(test)]
-                                injected_classify_panic::fire(&options.root, &options.root);
-                                related_test_candidate_index.prime_workspace_macro_scan(&index);
-                                // The call-identity shape scan has the same
-                                // shape: one worker scans, the rest wait. A
-                                // run cancelled by now drops every probe, so
-                                // it skips the scan.
-                                if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
-                                    classify::prime_call_identity_shapes(&index);
-                                    related_test_candidate_index
-                                        .changed_consts()
-                                        .prime_old_build(&index);
-                                }
-                            });
-                        });
+                        #[cfg(test)]
+                        injected_classify_panic::fire(&options.root, &options.root);
+                        if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                            related_test_candidate_index
+                                .changed_consts()
+                                .prime_old_build(&index);
+                        }
                     }));
                     if primed.is_err() {
-                        // The shared scan may have left its memo incomplete or
-                        // poisoned. Do not classify against it: every queued
-                        // probe depends on the same workspace scan.
                         seeded_probes
                             .iter()
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        seeded_probes.iter().map(classify_one).collect()
                     }
-                })
-            });
-            match classified {
-                Ok(classified) => classified,
-                Err(_) => {
-                    let _run_memo = crate::analysis::syntax::run_memo::enter();
-                    // The other scans above run when a probe first asks. This
-                    // one does not, and answers no until it has run.
-                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
-                        related_test_candidate_index
-                            .changed_consts()
-                            .prime_old_build(&index);
-                    }
-                    seeded_probes.iter().map(classify_one).collect()
                 }
             }
         };

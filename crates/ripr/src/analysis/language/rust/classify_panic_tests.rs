@@ -35,6 +35,18 @@ impl Fixture {
     }
 
     fn run(&self) -> Result<LanguageDiffResult, String> {
+        self.run_diff(DIFF)
+    }
+
+    /// `run_diff` where the worker pool cannot be built.
+    fn run_without_pool(&self, diff: &str) -> Result<LanguageDiffResult, String> {
+        super::CLASSIFY_THREADS_FOR_TEST.with(|pinned| pinned.set(Some(0)));
+        let result = self.run_diff(diff);
+        super::CLASSIFY_THREADS_FOR_TEST.with(|pinned| pinned.set(None));
+        result
+    }
+
+    fn run_diff(&self, diff: &str) -> Result<LanguageDiffResult, String> {
         RustAdapter.analyze_diff(
             &AnalysisOptions {
                 root: self.0.clone(),
@@ -55,7 +67,7 @@ impl Fixture {
                 scip_manifest_path: None,
             },
             &OraclePolicy::default(),
-            &diff::parse_unified_diff(DIFF),
+            &diff::parse_unified_diff(diff),
         )
     }
 }
@@ -206,5 +218,44 @@ fn a_panicking_macro_prime_fails_all_affected_probes_closed() -> Result<(), Stri
             .iter()
             .all(|finding| !is_stand_in(finding))
     );
+    Ok(())
+}
+
+/// Without a worker pool a failed read of the old project is contained too.
+#[test]
+fn a_panicking_prime_without_a_pool_fails_all_probes_closed() -> Result<(), String> {
+    let fixture = Fixture::new("prime-in-line")?;
+    let control = fixture.run_without_pool(DIFF)?;
+    assert!(!control.findings.is_empty());
+    assert!(control.findings.iter().all(|finding| !is_stand_in(finding)));
+    let _armed = injected_classify_panic::arm(&fixture.0, &fixture.0);
+    let result = fixture.run_without_pool(DIFF)?;
+    assert_eq!(result.findings.len(), control.findings.len());
+    assert!(
+        result
+            .findings
+            .iter()
+            .all(|finding| is_stand_in(finding) && finding.class == ExposureClass::StaticUnknown)
+    );
+    Ok(())
+}
+
+/// #21255: a test of a changed constant's new value earns the same credit
+/// whether or not the worker pool could be built.
+#[test]
+fn a_changed_constant_reads_the_same_without_a_pool() -> Result<(), String> {
+    let fixture = Fixture::new("const-in-line")?;
+    fs::write(
+        fixture.0.join("src/lib.rs"),
+        "pub const FACTOR: u32 = 5;\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn scales() {\n        assert_eq!(scale(2), 10);\n    }\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub const FACTOR: u32 = 3;\n+pub const FACTOR: u32 = 5;\n pub fn scale(n: u32) -> u32 {\n";
+    for result in [fixture.run_diff(diff)?, fixture.run_without_pool(diff)?] {
+        assert!(!result.findings.is_empty());
+        for finding in &result.findings {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+    }
     Ok(())
 }
