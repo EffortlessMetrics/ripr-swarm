@@ -6982,7 +6982,7 @@ pub(crate) fn root_relative_mock_names_module(source: &str, module: &str) -> boo
 
 /// Fabrication method shapes that replace a spy's observed value (#4103
 /// shape 4).
-const SPY_FABRICATION_SHAPES: [&str; 15] = [
+const SPY_FABRICATION_SHAPES: [&str; 21] = [
     ".mockReturnValue(",
     ".mockImplementation(",
     ".mockResolvedValue(",
@@ -7000,6 +7000,13 @@ const SPY_FABRICATION_SHAPES: [&str; 15] = [
     ".and.throwError(",
     ".and.resolveTo(",
     ".and.rejectWith(",
+    // ubq: `spy.impl = () => 2`, `spy.next.push(() => 3)` (#21703).
+    ".impl =",
+    ".impl=",
+    ".next =",
+    ".next=",
+    ".next.push(",
+    ".next.unshift(",
 ];
 
 /// #4103 shape 4: `true` when the test body spies on the owner name
@@ -7203,6 +7210,14 @@ pub(crate) fn owner_spy_call_fabricated(body: &str, call_start: usize, after_ope
     let Some(close_rel) = spy_call_close_offset(after_open) else {
         return false;
     };
+    // ubq's `spyOn(object, 'name', impl)` runs `impl` instead of the method. In
+    // Jest and Vitest the third argument is the accessor kind (`'get'`).
+    if super::function_replacement::top_level_arguments(&after_open[..close_rel])
+        .get(2)
+        .is_some_and(|third| !third.trim_start().starts_with(['\'', '"', '`']))
+    {
+        return true;
+    }
     let tail = after_open[close_rel + 1..].trim_start();
     let tail = tail.strip_prefix('?').unwrap_or(tail).trim_start();
     if SPY_FABRICATION_SHAPES
@@ -7353,11 +7368,14 @@ fn spy_variable_fabricates(body: &str, variable: &str) -> bool {
 /// Whether the argument list after `spyOn(` names `owner_name` as the spied
 /// method. Only the spyOn call's own argument list is scanned (up to its
 /// matching close paren), so a `.mockReturnValue("...")` chained after the
-/// call can never be mistaken for the spied name. The method name is the LAST
-/// string literal of the argument list — `spyOn(module, 'name')` and
-/// `spyOn(require('path'), 'name')` both put it there. Bounded so an
+/// call can never be mistaken for the spied name. The method name is the
+/// second argument when that is a string literal, whatever strings a third
+/// argument holds; otherwise the last string literal of the list. Bounded so an
 /// unterminated call cannot run away.
 fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
+    if let Some(name) = spied_name_argument(after_open) {
+        return name == owner_name;
+    }
     let bounded: String = after_open.chars().take(500).collect();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -7401,6 +7419,25 @@ fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
         .rev()
         .find(|literal| !literal.is_empty())
         .is_some_and(|name| name == owner_name)
+}
+
+/// The second argument of a `spyOn(` call when it is a plain string literal.
+/// A third argument may hold string literals of its own. A list that may hold
+/// a comment is not split: a comma inside the comment would shift the count.
+fn spied_name_argument(after_open: &str) -> Option<&str> {
+    let arguments = &after_open[..spy_call_close_offset(after_open)?];
+    if arguments.contains("/*") || arguments.contains("//") {
+        return None;
+    }
+    let name = super::function_replacement::top_level_arguments(arguments)
+        .get(1)
+        .copied()?
+        .trim();
+    let quote = name
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '\'' | '"' | '`'))?;
+    name.strip_prefix(quote)?.strip_suffix(quote)
 }
 
 /// Initializer text of every body-local destructuring that binds the owner
@@ -9408,7 +9445,7 @@ fn relative_owner_file(
 
 /// Probe the same committed view that supplied the owner. Cache a lookup
 /// only across the current analysis and never treat an I/O error as absence.
-fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
+pub(super) fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
     use crate::analysis::committed_source::{CommittedSourceRead, lookup};
     run_memoized(
         &(root.to_path_buf(), path.to_path_buf()),

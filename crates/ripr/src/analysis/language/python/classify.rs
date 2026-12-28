@@ -156,6 +156,14 @@ pub(super) fn classify_change_with_source(
     all_tests: &[PythonTest],
     owner_source: Option<&str>,
 ) -> Option<Finding> {
+    // The file before a one-line edit is the new one with the line put back.
+    let old_source = owner_source.zip(old_line_text).map(|(source, old)| {
+        let mut lines: Vec<&str> = source.lines().collect();
+        if let Some(changed) = line.checked_sub(1).and_then(|at| lines.get_mut(at)) {
+            *changed = old;
+        }
+        lines.join("\n")
+    });
     classify_change_full(
         file,
         line,
@@ -163,7 +171,10 @@ pub(super) fn classify_change_with_source(
         old_line_text,
         owners,
         all_tests,
-        PythonNoBehaviorContext::default(),
+        PythonNoBehaviorContext {
+            old_source: old_source.as_deref(),
+            ..PythonNoBehaviorContext::default()
+        },
         owner_source,
         None,
         None,
@@ -203,6 +214,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
     /// reconstruct the old module and keeps the abstention.
     pub(super) sole_line_replacement: bool,
+    /// The file before the edit, when it could be rebuilt (#21999).
+    pub(super) old_source: Option<&'a str>,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
     /// The changed line is the header of an `if` / `elif` arm the diff
@@ -938,6 +951,7 @@ fn classify_change_for_owner_inner<'a>(
             &mut related_candidates,
             owner,
             owner_source.unwrap_or(""),
+            no_behavior.old_source,
             old_line_text,
             line_text,
             &focus,
@@ -1641,6 +1655,7 @@ fn classify_change_for_owner_inner<'a>(
         owner,
         PythonBandSource {
             text: owner_source.unwrap_or(""),
+            old_text: no_behavior.old_source,
             sole_line_replacement: no_behavior.sole_line_replacement,
         },
         &related_candidates,
@@ -2036,6 +2051,21 @@ fn classify_change_for_owner_inner<'a>(
             )
         });
     let property_member_gap = property_member_gap.or(identity_gap);
+    // Calls through a function that only hands its arguments on enter the
+    // changed code, yet may get the same answer from both lines (#21491).
+    let forwarded_tell_nothing = |forwarded: &[PythonRelatedCandidate<'_>]| {
+        no_behavior.sole_line_replacement
+            && owner_source
+                .zip(old_line_text)
+                .is_some_and(|(source, old_line_text)| {
+                    let site = super::version_run::WitnessSite {
+                        source,
+                        line,
+                        old_line_text,
+                    };
+                    super::version_run::forwarded_answers_alike(owner, site, forwarded, owners)
+                })
+    };
     let boundary = membership_gap.or(property_member_gap).or_else(|| {
         (static_limit.is_none()
             && !connective_swap_only
@@ -2083,6 +2113,14 @@ fn classify_change_for_owner_inner<'a>(
                     no_behavior.added_code(line),
                 )
             };
+            let misses_the_boundary = |found: &super::boundary::PythonBoundaryEvidence| {
+                matches!(
+                    found.activation,
+                    BoundaryActivation::Missing
+                        | BoundaryActivation::UnreadInput
+                        | BoundaryActivation::UnplacedOperand
+                )
+            };
             let evidence = read(&related_candidates);
             // #19441: the boundary rows come from owner calls in related tests
             // only. A strong test that calls a pure forwarder of the owner
@@ -2090,27 +2128,18 @@ fn classify_change_for_owner_inner<'a>(
             // holds, so a miss is read again with that test's forwarder calls
             // as owner rows, as the guarded-arm readers do (#19203).
             match (evidence, owner_source) {
-                (Some(found), Some(source))
-                    if matches!(
-                        found.activation,
-                        BoundaryActivation::Missing
-                            | BoundaryActivation::UnreadInput
-                            | BoundaryActivation::UnplacedOperand
-                    ) =>
-                {
+                (Some(found), Some(source)) if misses_the_boundary(&found) => {
                     let forwarded = super::caller_rows::forwarded_caller_candidates(
                         owner, owners, all_tests, source, &focus,
                     );
-                    if forwarded.is_empty() {
-                        Some(found)
-                    } else {
-                        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
-                            .iter()
-                            .copied()
-                            .chain(forwarded)
-                            .collect();
-                        read(&with_forwarded)
-                    }
+                    super::forwarder_rows::read_with_forwarded(
+                        Some(found),
+                        &related_candidates,
+                        forwarded,
+                        read,
+                        |evidence| evidence.as_ref().is_some_and(misses_the_boundary),
+                        forwarded_tell_nothing,
+                    )
                 }
                 (evidence, _) => evidence,
             }
@@ -2485,16 +2514,14 @@ fn classify_change_for_owner_inner<'a>(
             let forwarded = super::caller_rows::forwarded_caller_candidates(
                 owner, owners, all_tests, source, &focus,
             );
-            if forwarded.is_empty() {
-                Some(gap)
-            } else {
-                let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
-                    .iter()
-                    .copied()
-                    .chain(forwarded)
-                    .collect();
-                read_guarded_arm(&with_forwarded)
-            }
+            super::forwarder_rows::read_with_forwarded(
+                Some(gap),
+                &related_candidates,
+                forwarded,
+                read_guarded_arm,
+                Option::is_some,
+                forwarded_tell_nothing,
+            )
         }
         (gap, _) => gap,
     };
@@ -2775,6 +2802,7 @@ fn classify_change_for_owner_inner<'a>(
                 owner,
                 PythonBandSource {
                     text: owner_source.unwrap_or(""),
+                    old_text: no_behavior.old_source,
                     sole_line_replacement: no_behavior.sole_line_replacement,
                 },
                 &related_candidates,
@@ -2805,16 +2833,12 @@ fn classify_change_for_owner_inner<'a>(
         {
             return None;
         }
-        super::version_run::equal_answers(
-            owner,
-            super::version_run::WitnessSite {
-                source: owner_source?,
-                line,
-                old_line_text: old_line_text?,
-            },
-            &related_candidates,
-            (owners, all_tests),
-        )
+        let site = super::version_run::WitnessSite {
+            source: owner_source?,
+            line,
+            old_line_text: old_line_text?,
+        };
+        super::version_run::equal_answers(owner, site, &related_candidates, (owners, all_tests))
     });
     // #9226: an integer-literal edit on a line the imported-symbol limit would
     // abstain on. The callee is not evaluated, so a strong exact oracle that
