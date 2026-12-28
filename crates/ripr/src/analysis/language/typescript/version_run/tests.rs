@@ -326,3 +326,28 @@ fn a_runaway_call_ends_the_reading() {
         assert!(quickest.as_secs() < 1, "{name}: {quickest:?}");
     }
 }
+
+#[test]
+fn two_returned_functions_are_not_read_as_a_difference() {
+    let differ = |old: &str, new: &str| {
+        results_differ(
+            OwnerVersions {
+                file: PathBuf::from("m.ts"),
+                name: "f".to_string(),
+                old_source: old.to_string(),
+                new_source: new.to_string(),
+                old_line: 0..old.len() as u32,
+                new_line: 0..new.len() as u32,
+            },
+            &["11".to_string()],
+        )
+    };
+    let source = |operator: &str, value: &str| {
+        format!("export function f(x: number) {{ return x {operator} 10 ? {value} : 0; }}")
+    };
+    let versions = |value: &str| differ(&source(">", value), &source(">=", value));
+    assert_eq!(versions("1"), Some(false));
+    assert_eq!(versions("(() => 1)"), None);
+    assert_eq!(versions("{ run: () => 1 }"), None);
+    assert_eq!(differ(&source("===", "1"), &source(">=", "1")), Some(true));
+}

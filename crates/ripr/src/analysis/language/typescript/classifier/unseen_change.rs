@@ -4,6 +4,7 @@
 //! The reading only withdraws credit. It needs one replaced line inside a
 //! plain function, every assertion of every oracle-eligible related test, and
 //! no owner call in test code that ripr did not extract.
+//! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
@@ -15,7 +16,7 @@ use super::{
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen,
+    Observed, ObservingFile, OwnerVersions, change_is_unseen, results_differ,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -167,6 +168,30 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
         owner.name
     ))
+}
+
+/// Whether a call of `owner` with these written arguments returns another
+/// value on the old line than on the new one. `None` when that is not read.
+pub(super) fn ts_call_tells_versions_apart(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    workspace_root: Option<&Path>,
+) -> Option<bool> {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) {
+        return None;
+    }
+    let versions = owner_versions(
+        line.number,
+        line.text,
+        line.old_text?,
+        owner,
+        workspace_root?,
+    )?;
+    results_differ(versions, arguments)
 }
 
 /// The text the analysis read `file` as.

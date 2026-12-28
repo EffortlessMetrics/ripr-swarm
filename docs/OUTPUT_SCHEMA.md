@@ -4070,6 +4070,12 @@ JSON fields:
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails
   closed with the boundary placeholder.
+  Unconfirmed boundary (#22276): `typescript_boundary_unconfirmed: <name>` says
+  that the named input lies beside a changed operator (`x == 11` for `x === 10` to
+  `x >= 10`) and that no `typescript_boundary_input` was kept for it: running both
+  versions did not show them to differ there, or the owner's module does not pin
+  the input.
+  The packet fails closed the same way.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command

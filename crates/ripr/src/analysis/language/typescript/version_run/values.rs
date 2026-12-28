@@ -181,6 +181,17 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether the value is, or holds, a function. [`Value::same`] calls two
+    /// functions different, which proves no difference.
+    pub(super) fn holds_function(&self) -> bool {
+        match self {
+            Value::Func(_) => true,
+            Value::Arr(items) => items.iter().any(Value::holds_function),
+            Value::Obj(members) => members.iter().any(|(_, member)| member.holds_function()),
+            _ => false,
+        }
+    }
+
     /// `a === b`; `None` when it would compare two identities.
     pub(super) fn strictly_equals(&self, other: &Self) -> Option<bool> {
         Some(match (self, other) {

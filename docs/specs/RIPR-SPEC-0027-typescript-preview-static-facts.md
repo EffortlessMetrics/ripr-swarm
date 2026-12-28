@@ -720,6 +720,25 @@ the other constant, when another line of the file was also edited
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
 
+An operator-only edit (#22276) replaces the operator of the selected comparison
+and nothing else on the line, with no other edit in the file. Where both versions
+agree at the compared value (`x === 10` to `x >= 10`, `<` to `>`), the inputs that
+tell them apart lie beside it, so the value is neither named nor credited. An
+exact assertion on a whole owner call earns credit when both versions of the
+function, run on that call's written arguments, return different values. A
+function or an argument that this reading does not follow to the end (an import, a
+loop, a method, a write through a cast) earns nothing. The named
+boundary is the next integer on a side where the operators differ (`x == 11`), the
+upper one first. Both versions run on every tested call with that input in the
+compared parameter's place. An input on which they always agree (`if (x > 10)
+return 2;` stands above) is not named. The module boundary-input fact is kept only
+for one on which they always differ; when no fact is emitted,
+`typescript_boundary_unconfirmed: <name>` is emitted and the repair stays open.
+A compared value that is not an unsigned decimal integer, and a side that would
+need a negative input, name no boundary. Where the versions disagree at the value
+itself, that value stays the boundary, and an edit between `==` and `===` is not
+read here.
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits

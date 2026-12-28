@@ -250,7 +250,8 @@ fn typescript_boundary_parameters_fact(
 }
 
 /// #20482: the owner computes the compared value itself, so a call argument
-/// that equals the boundary literal is not shown to hit it. A shape that would
+/// that equals the boundary literal is not shown to hit it. #22276: nor is one
+/// that no reading of both versions confirmed. A shape that would
 /// be ready becomes an unbound operand; a shape already refused keeps its own
 /// reason.
 fn refuse_boundary_on_local(
@@ -260,7 +261,9 @@ fn refuse_boundary_on_local(
     missing_discriminator: Option<&str>,
     callable: Option<&str>,
 ) -> TargetAssertionShape {
-    let Some(local) = evidence_value(finding, "typescript_boundary_local: ") else {
+    let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
+    else {
         return shape;
     };
     let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
