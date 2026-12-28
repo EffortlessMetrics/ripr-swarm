@@ -4895,8 +4895,9 @@ default 1,000,000. When the budget engages (#10093), findings render in a
 deterministic priority order and the kept set is emitted in the unchanged
 pipeline order; the rest is disclosed rather than rendered. Priority is
 candidate-current before base-side or unresolved-currentness findings, then
-`reachable_unrevealed`, `weakly_exposed`, `no_static_path`, the unknown classes
-and `exposed` last, then a recommended next step, then the pipeline order as the
+Rust `no_static_path` findings without a named limit (#21212),
+`reachable_unrevealed`, `weakly_exposed`, other `no_static_path`, the unknown
+classes and `exposed` last, then a recommended next step, then the pipeline order as the
 tiebreak. Priority only chooses what renders; it never changes a class, count or
 currentness. A budget that does not engage emits every finding in pipeline
 order, byte-identical to before. The highest-priority finding always renders,
@@ -4981,7 +4982,7 @@ Example (budget engaged after the first of 61 findings):
     "run_status": "limited_findings_bound",
     "basis": "check_findings_byte_budget",
     "downstream_consumable": false,
-    "message": "rendered 1 of 61 findings within the findings-array byte budget (RIPR_CHECK_FINDINGS_BYTES=1; raise it or set =0 for the full set); kept the highest-priority findings (candidate-current first, then reachable_unrevealed, weakly_exposed, no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; omitted 60: by class weakly_exposed=20, exposed=40; by file src/lib.rs=60",
+    "message": "rendered 1 of 61 findings within the findings-array byte budget (RIPR_CHECK_FINDINGS_BYTES=1; raise it or set =0 for the full set); kept the highest-priority findings (candidate-current first, then no_static_path without a named limit, reachable_unrevealed, weakly_exposed, other no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; omitted 60: by class weakly_exposed=20, exposed=40; by file src/lib.rs=60",
     "repair_route": "output/check-findings-budget"
   }
 ]
