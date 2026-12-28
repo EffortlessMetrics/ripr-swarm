@@ -19297,6 +19297,10 @@ fn check_dependencies() -> Result<(), String> {
     policy::check_post_0_11_dependency_defer_tracking(Path::new(
         "docs/releases/0.11.0-dependency-graphs.md",
     ))?;
+    policy::check_dependency_receipt_bound_files(
+        Path::new("docs/releases/0.11.0-dependency-graphs.md"),
+        Path::new("."),
+    )?;
     let allowlist = read_glob_allowlist("policy/dependency_allowlist.txt")?;
     let mut violations = Vec::new();
 

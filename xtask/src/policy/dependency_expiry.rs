@@ -4,6 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const EXPIRY_MARKER: &str = "expires:";
 
+const BOUND_FILES_HEADING: &str = "## Bound files";
+
 const POST_0_11_DEFER_OWNER: &str = "#5084";
 const POST_0_11_DEFER_LINKED_REVISIT: &str = "#3811";
 const POST_0_11_DEFER_SECTION_MARKER: &str = "Post-0.11 dependency refresh tracker";
@@ -81,6 +83,89 @@ pub(crate) fn check_dependency_suppression_expiry(path: &Path) -> Result<(), Str
         .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
     let today = utc_date_string();
     check_dependency_suppression_expiry_text(&text, &today)
+}
+
+/// The receipt states that any later change to one of its bound files
+/// invalidates it, and nothing read that claim: the digests were recorded once
+/// and never recomputed, so a receipt whose files had all moved on still
+/// passed every gate that touched it.
+///
+/// Every row of the receipt's `## Bound files` table is recomputed here, so a
+/// drifted receipt is red and names the file. Re-recording the receipt is a
+/// cut-time action; this check only reads it.
+pub(crate) fn check_dependency_receipt_bound_files(
+    receipt: &Path,
+    root: &Path,
+) -> Result<(), String> {
+    let text = fs::read_to_string(receipt)
+        .map_err(|error| format!("failed to read {}: {error}", receipt.display()))?;
+    let path_label = receipt.display();
+    let rows = bound_file_rows(&text).ok_or_else(|| {
+        format!("{path_label}: missing `{BOUND_FILES_HEADING}` table of bound file digests")
+    })?;
+    if rows.is_empty() {
+        return Err(format!(
+            "{path_label}: `{BOUND_FILES_HEADING}` binds no file, so the receipt claims nothing"
+        ));
+    }
+
+    let mut drifted = Vec::new();
+    for (file, recorded) in rows {
+        let bytes = match fs::read(root.join(&file)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                drifted.push(format!("{file}: unreadable ({error})"));
+                continue;
+            }
+        };
+        let observed = crate::blind_journey::sha256_hex(&bytes);
+        if !observed.eq_ignore_ascii_case(&recorded) {
+            drifted.push(format!(
+                "{file}: receipt records {recorded}, file is {observed}"
+            ));
+        }
+    }
+    if drifted.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{path_label}: bound file digests no longer match the working tree, so this receipt is invalid:\n  {}",
+            drifted.join("\n  ")
+        ))
+    }
+}
+
+/// `(file, recorded digest)` for every row of the receipt's bound-file table.
+///
+/// A row is a line whose first two cells are both backtick-quoted, which skips
+/// the header row and the `|---|---|` separator without matching on their text.
+fn bound_file_rows(text: &str) -> Option<Vec<(String, String)>> {
+    let start = text.find(BOUND_FILES_HEADING)?;
+    let rest = &text[start + BOUND_FILES_HEADING.len()..];
+    let section = match rest.find("\n## ") {
+        Some(offset) => &rest[..offset],
+        None => rest,
+    };
+    let mut rows = Vec::new();
+    for line in section.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            continue;
+        }
+        let mut cells = trimmed.trim_matches('|').split('|').map(str::trim);
+        let (Some(file), Some(digest)) = (cells.next(), cells.next()) else {
+            continue;
+        };
+        let (Some(file), Some(digest)) = (backticked(file), backticked(digest)) else {
+            continue;
+        };
+        rows.push((file.to_string(), digest.to_string()));
+    }
+    Some(rows)
+}
+
+fn backticked(cell: &str) -> Option<&str> {
+    cell.strip_prefix('`')?.strip_suffix('`')
 }
 
 pub(super) fn check_dependency_suppression_expiry_text(
@@ -243,11 +328,12 @@ pub(super) fn utc_date_string() -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{
-        check_dependency_suppression_expiry, check_dependency_suppression_expiry_text,
-        check_post_0_11_dependency_defer_tracking, check_post_0_11_dependency_defer_tracking_text,
+        check_dependency_receipt_bound_files, check_dependency_suppression_expiry,
+        check_dependency_suppression_expiry_text, check_post_0_11_dependency_defer_tracking,
+        check_post_0_11_dependency_defer_tracking_text,
     };
 
     #[test]
@@ -440,5 +526,84 @@ mod tests {
                 .err()
                 .is_some_and(|message| message.contains("Owner issue:"))
         );
+    }
+
+    /// A receipt that records the digests of the files as they stand.
+    fn bound_file_fixture(name: &str) -> Result<PathBuf, String> {
+        let root =
+            std::env::temp_dir().join(format!("ripr-bound-files-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("crates/ripr")).map_err(|error| error.to_string())?;
+        fs::write(root.join("Cargo.toml"), "workspace\n").map_err(|error| error.to_string())?;
+        fs::write(root.join("crates/ripr/Cargo.toml"), "package\n")
+            .map_err(|error| error.to_string())?;
+        fs::write(root.join("Cargo.lock"), "lock\n").map_err(|error| error.to_string())?;
+
+        let mut text =
+            String::from("# receipt\n\n## Bound files\n\n| File | SHA-256 |\n|---|---|\n");
+        for file in ["Cargo.toml", "crates/ripr/Cargo.toml", "Cargo.lock"] {
+            let bytes = fs::read(root.join(file)).map_err(|error| error.to_string())?;
+            text.push_str(&format!(
+                "| `{file}` | `{}` |\n",
+                crate::blind_journey::sha256_hex(&bytes)
+            ));
+        }
+        text.push_str(
+            "\nCheck with `sha256sum` on the three paths above.\n\n## Cargo graph\n\nbody\n",
+        );
+        fs::write(root.join("receipt.md"), text).map_err(|error| error.to_string())?;
+        Ok(root)
+    }
+
+    #[test]
+    fn bound_file_digests_that_still_match_are_accepted() -> Result<(), String> {
+        let root = bound_file_fixture("match")?;
+        let result = check_dependency_receipt_bound_files(&root.join("receipt.md"), &root);
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
+    /// The receipt's own claim: any later change to a bound file invalidates it.
+    /// Before this reader existed nothing recomputed the digests, so a receipt
+    /// whose every bound file had moved on still passed.
+    #[test]
+    fn a_changed_bound_file_invalidates_the_receipt_and_is_named() -> Result<(), String> {
+        let root = bound_file_fixture("drift")?;
+        fs::write(root.join("Cargo.lock"), "moved on\n").map_err(|error| error.to_string())?;
+        let result = check_dependency_receipt_bound_files(&root.join("receipt.md"), &root);
+        let _ = fs::remove_dir_all(&root);
+        let error = result
+            .err()
+            .ok_or("a changed bound file must invalidate the receipt")?;
+        assert!(error.contains("Cargo.lock"), "{error}");
+        assert!(!error.contains("crates/ripr/Cargo.toml"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_bound_file_that_no_longer_exists_is_named() -> Result<(), String> {
+        let root = bound_file_fixture("missing")?;
+        fs::remove_file(root.join("Cargo.toml")).map_err(|error| error.to_string())?;
+        let result = check_dependency_receipt_bound_files(&root.join("receipt.md"), &root);
+        let _ = fs::remove_dir_all(&root);
+        let error = result
+            .err()
+            .ok_or("a bound file that is gone must invalidate the receipt")?;
+        assert!(error.contains("Cargo.toml"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_receipt_without_a_bound_file_table_is_refused() -> Result<(), String> {
+        let root = bound_file_fixture("no-table")?;
+        fs::write(root.join("receipt.md"), "# receipt\n\n## Proof\n\nbody\n")
+            .map_err(|error| error.to_string())?;
+        let result = check_dependency_receipt_bound_files(&root.join("receipt.md"), &root);
+        let _ = fs::remove_dir_all(&root);
+        let error = result
+            .err()
+            .ok_or("a receipt that binds nothing must be refused")?;
+        assert!(error.contains("Bound files"), "{error}");
+        Ok(())
     }
 }
