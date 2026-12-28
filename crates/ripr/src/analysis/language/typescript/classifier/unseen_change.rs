@@ -206,7 +206,7 @@ fn checks_nothing(test: &TypeScriptTest, owner: &str) -> bool {
 }
 
 /// Whether `test` starts by ending itself as skipped (`t.skip("why")`), so no
-/// check in it fails the run. `test.skip(slow)` may not be taken, and `t.skip`
+/// check in it fails the run. `slow && t.skip()` may not be taken, and `t.skip`
 /// of `tape` skips one check alone.
 fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
     let text = test.body_text.as_str();
@@ -216,21 +216,22 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
         let (head, body) = text.split_at_checked(start.min()?)?;
         let (call, reason) = body.trim_start().split_once('(')?;
         let reason = reason.split_once(')')?.0.trim();
-        // `slow && t.skip()` is no plain call.
         let is_plain = call.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
         let is_skip = matches!(call.rsplit('.').next()?, "skip" | "todo" | "fixme");
         let receiver = call.split('.').next()?;
         // `(t) => {`, or `"title", t => {`.
         let has_brackets = head.ends_with(") => {") || head.ends_with(") {");
         let params = head.rsplit(if has_brackets { '(' } else { ',' }).next()?;
-        let is_context = matches!(receiver, "this" | "test")
-            || !identifier_offsets(params, receiver).is_empty()
-                && ["node:test", "vitest"]
-                    .iter()
-                    .any(|name| source.contains(name));
+        let names = |runner: &str| source.contains(runner);
+        let is_context = receiver == "this"
+            || receiver == "test" && names("@playwright/test")
+            || (names("node:test") || names("vitest"))
+                && !identifier_offsets(params, receiver).is_empty();
         let quote = reason.chars().next().unwrap_or('"');
-        let is_text = "\"'`".contains(quote)
-            && (reason.is_empty() || reason.len() > 1 && reason.ends_with(quote));
+        let is_text = reason.is_empty()
+            || "\"'`".contains(quote)
+                && reason.ends_with(quote)
+                && reason.matches(quote).count() == 2;
         Some(is_plain && is_skip && is_context && is_text)
     };
     let guard = test.conditional_registration.as_deref();
