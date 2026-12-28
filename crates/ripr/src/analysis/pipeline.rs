@@ -1838,13 +1838,13 @@ fn run_pipeline_for_diff_text_with_language_config(
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
-        && own_artifact_files.is_empty();
+        && own_artifact_files.is_empty()
+        && !diff::has_a_rust_binary_patch(diff_text);
     let diff_coverage = DiffCoverage {
         whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
         // #21350: a deleted file is on no path in the new sources, and an
         // image holds no name.
         every_source_edit: every_text_edit_is_seen
-            && !diff::has_a_rust_binary_patch(diff_text)
             && !binary_paths.iter().any(|path| {
                 path.extension()
                     .is_none_or(|extension| extension == "rs" || extension == "toml")
