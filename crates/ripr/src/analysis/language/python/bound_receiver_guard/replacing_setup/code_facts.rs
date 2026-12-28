@@ -3,7 +3,7 @@
 use super::super::super::module_constants::{
     visit_exprs_in_statements, visit_statement_exprs, visit_statements, walk_expr,
 };
-use super::super::{Replaced, callee_text, is_python_identifier_char};
+use super::super::{Replaced, callee_text, dotted_name, is_python_identifier_char};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,6 +14,10 @@ pub(super) struct CodeFacts {
     /// The names each name may be bound to: by an assignment, a loop or a
     /// parameter's default.
     pub(super) aliases: BTreeMap<String, BTreeSet<String>>,
+    /// The dotted names each name may be bound to, with a dot before the name
+    /// of an attribute (`self.target = src.prices` binds `.target`). Unlike
+    /// `aliases`, a loop over `prices.catalog()` does not bind `prices`.
+    bound: BTreeMap<String, BTreeSet<String>>,
     /// The names the code spells, its parameters and the words of its strings:
     /// each may name a fixture or a helper.
     pub(super) words: BTreeSet<String>,
@@ -22,10 +26,23 @@ pub(super) struct CodeFacts {
 
 pub(super) struct Call {
     callee: String,
-    /// The names it hands over: bare ones, last names of dotted ones, those in
-    /// a literal container and, in a call made only for its effect, the words
-    /// of its strings.
+    /// The names it hands over: bare ones, last names of dotted ones and those
+    /// in a literal container.
     pub(super) handed: Vec<String>,
+    /// The same as dotted names, as far as they are.
+    pub(super) objects: Vec<String>,
+    /// In a call made only for its effect, the words of its strings: they can
+    /// name a class, while `load("prices.json")` names no module.
+    pub(super) spelled: Vec<String>,
+}
+
+/// A write a function makes on an object it receives.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ParameterWrite {
+    /// Where below the parameter: empty, or `.Stats` for `module.Stats`.
+    pub(super) below: String,
+    /// The attribute, or none when it can be any.
+    pub(super) name: Option<String>,
 }
 
 /// The modules each imported name may come from, as dotted paths that end in
@@ -35,6 +52,25 @@ pub(super) type Modules = BTreeMap<String, BTreeSet<String>>;
 impl Call {
     fn root(&self) -> &str {
         self.callee.split('.').next().unwrap_or(&self.callee)
+    }
+
+    /// The last name of what it calls, and what `code` binds that to.
+    pub(super) fn may_name<'a>(&'a self, code: &[&'a CodeFacts]) -> BTreeSet<&'a str> {
+        let name = self.callee.rsplit('.').next().unwrap_or(&self.callee);
+        let mut seen = BTreeSet::from([name]);
+        let mut pending = vec![name];
+        while let Some(name) = pending.pop() {
+            for value in code
+                .iter()
+                .filter_map(|facts| facts.aliases.get(name))
+                .flatten()
+            {
+                if seen.insert(value) {
+                    pending.push(value);
+                }
+            }
+        }
+        seen
     }
 
     /// Whether the call may run a function of this file: not one it imports,
@@ -102,8 +138,14 @@ impl CodeFacts {
             .chain(&args.kwonlyargs)
         {
             let name = arg.def.arg.to_string();
-            for value in arg.default.iter().flat_map(|default| names_in(default)) {
-                self.bind_name(&name, value);
+            if let Some(default) = &arg.default {
+                for value in names_in(default) {
+                    self.bind_name(&name, value);
+                }
+                self.bound
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(dotted_names_in(default));
             }
             self.words.insert(name.clone());
             self.parameters.insert(name);
@@ -119,6 +161,9 @@ impl CodeFacts {
         for (alias, values) in other.aliases {
             self.aliases.entry(alias).or_default().extend(values);
         }
+        for (name, values) in other.bound {
+            self.bound.entry(name).or_default().extend(values);
+        }
         self.words.extend(other.words);
         self.parameters.extend(other.parameters);
     }
@@ -130,6 +175,51 @@ impl CodeFacts {
             .insert(value);
     }
 
+    /// Bind a loop's target to the names its iterable may hold as elements.
+    fn bind_elements(&mut self, target: &Expr, iterable: &Expr) {
+        match iterable {
+            // `zip(names, [prices])`, and `MODULES.values()`.
+            Expr::Call(call) => {
+                if let Expr::Attribute(method) = call.func.as_ref()
+                    && matches!(method.attr.as_str(), "copy" | "items" | "values")
+                {
+                    self.bind_elements(target, &method.value);
+                }
+                for argument in &call.args {
+                    self.bind_elements(target, argument);
+                }
+            }
+            Expr::Tuple(ast::ExprTuple { elts, .. })
+            | Expr::List(ast::ExprList { elts, .. })
+            | Expr::Set(ast::ExprSet { elts, .. }) => {
+                for element in elts {
+                    self.bind_elements(target, element);
+                }
+            }
+            _ => self.bind_only(target, iterable),
+        }
+    }
+
+    /// Bind the names of `target` in `bound` alone.
+    fn bind_only(&mut self, target: &Expr, value: &Expr) {
+        let key = match target {
+            Expr::Name(name) => name.id.to_string(),
+            Expr::Attribute(attribute) => format!(".{}", attribute.attr),
+            Expr::Starred(starred) => return self.bind_only(&starred.value, value),
+            Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
+                for target in elts {
+                    self.bind_only(target, value);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.bound
+            .entry(key)
+            .or_default()
+            .extend(dotted_names_in(value));
+    }
+
     /// Whether a parameter, under any alias, is handed to a function that may
     /// write it. `shared` holds the aliases of the module.
     pub(super) fn hands_parameters_on(&self, modules: &Modules, shared: &Self) -> bool {
@@ -137,7 +227,7 @@ impl CodeFacts {
             .calls
             .iter()
             .filter(|call| self.may_write(call, modules, shared))
-            .flat_map(|call| &call.handed)
+            .flat_map(|call| call.handed.iter().chain(&call.spelled))
             .collect();
         let mut seen: BTreeSet<&String> = BTreeSet::new();
         while let Some(name) = pending.pop() {
@@ -151,12 +241,113 @@ impl CodeFacts {
         false
     }
 
+    /// The dotted names `object`, a dotted name, may stand for, itself
+    /// included, by the bindings of the code and of `shared`, the module.
+    fn stands_for(&self, object: &str, shared: &Self) -> BTreeSet<String> {
+        const MOST: usize = 256;
+        /// `node = node.next` names a longer object each time.
+        const MOST_DOTS: usize = 8;
+        let mut seen = BTreeSet::from([object.to_string()]);
+        let mut pending = vec![object.to_string()];
+        while let Some(object) = pending.pop() {
+            let mut end = 0;
+            for (at, segment) in object.split('.').enumerate() {
+                end += segment.len() + usize::from(at > 0);
+                // `self.target` can also be a name its class body binds.
+                let attribute = (at > 0).then(|| format!(".{segment}"));
+                for value in [&self.bound, &shared.bound]
+                    .into_iter()
+                    .flat_map(|bound| {
+                        std::iter::once(segment)
+                            .chain(attribute.as_deref())
+                            .filter_map(|key| bound.get(key))
+                    })
+                    .flatten()
+                {
+                    let value = format!("{value}{}", &object[end..]);
+                    if seen.len() < MOST
+                        && value.matches('.').count() <= MOST_DOTS
+                        && seen.insert(value.clone())
+                    {
+                        pending.push(value);
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    /// The dotted import paths of what `object`, a dotted name, may be.
+    pub(super) fn imported_as(
+        &self,
+        object: &str,
+        modules: &Modules,
+        shared: &Self,
+    ) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for object in self.stands_for(object, shared) {
+            let root = object.split('.').next().unwrap_or(&object);
+            for module in modules.get(root).into_iter().flatten() {
+                found.insert(format!("{module}{}", &object[root.len()..]));
+                // `import src.prices` binds `src`.
+                if module.split('.').next() == Some(root) {
+                    found.insert(object.clone());
+                }
+            }
+        }
+        found
+    }
+
+    /// The attributes the code writes on a parameter or on what it holds.
+    pub(super) fn written_on_parameters(&self) -> BTreeSet<ParameterWrite> {
+        let mut found = BTreeSet::new();
+        for write in self.replaced.on.iter().filter(|write| !write.is_path) {
+            for object in write
+                .object
+                .iter()
+                .flat_map(|object| self.stands_for(object, self))
+            {
+                let root = object.split('.').next().unwrap_or(&object);
+                if self.parameters.contains(root) {
+                    found.insert(ParameterWrite {
+                        below: object[root.len()..].to_string(),
+                        name: write.name.clone(),
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// Mark the writes on an imported name (`prices.price = fake`), which the
+    /// fixture rules read in this code.
+    pub(super) fn leave_to_fixture_rules(&mut self, modules: &Modules) {
+        self.replaced.on = std::mem::take(&mut self.replaced.on)
+            .into_iter()
+            .map(|mut write| {
+                write.in_fixture_rules = write.is_path
+                    || write
+                        .object
+                        .as_deref()
+                        .and_then(|object| object.split('.').next())
+                        .is_some_and(|root| modules.contains_key(root));
+                write
+            })
+            .collect();
+    }
+
+    /// Drop the writes on named objects: this code runs after the test, and
+    /// puts back what other code replaced.
+    pub(super) fn runs_after_the_test(&mut self) {
+        self.replaced.on.clear();
+    }
+
     /// Whether `call` runs a function of another test file, which may replace
     /// what it is handed: one imported from a module that is named like test
     /// support, under any alias of the code or of `shared`, the module, or one
     /// the code receives as a parameter.
     pub(super) fn may_write(&self, call: &Call, modules: &Modules, shared: &Self) -> bool {
-        if call.handed.is_empty() {
+        if call.handed.is_empty() && call.spelled.is_empty() {
             return false;
         }
         let root = call.root();
@@ -274,6 +465,11 @@ impl CodeFacts {
     }
 
     fn bind(&mut self, target: &Expr, value: &Expr) {
+        self.bind_aliases(target, value);
+        self.bind_only(target, value);
+    }
+
+    fn bind_aliases(&mut self, target: &Expr, value: &Expr) {
         match target {
             Expr::Name(name) => {
                 for value in names_in(value) {
@@ -285,11 +481,11 @@ impl CodeFacts {
                     self.bind_name(&attribute.attr, value);
                 }
             }
-            Expr::Starred(starred) => self.bind(&starred.value, value),
+            Expr::Starred(starred) => self.bind_aliases(&starred.value, value),
             // Element by element would be exact; any may hold the class.
             Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
                 for target in elts {
-                    self.bind(target, value);
+                    self.bind_aliases(target, value);
                 }
             }
             _ => {}
@@ -299,7 +495,8 @@ impl CodeFacts {
     /// Bind a loop's target to every name of its iterable
     /// (`enumerate([Stats])`).
     fn bind_each(&mut self, target: &Expr, iterable: &Expr) {
-        walk_expr(iterable, &mut |expr| self.bind(target, expr));
+        walk_expr(iterable, &mut |expr| self.bind_aliases(target, expr));
+        self.bind_elements(target, iterable);
     }
 
     fn bind_generators(&mut self, generators: &[ast::Comprehension]) {
@@ -313,20 +510,28 @@ impl CodeFacts {
             return;
         };
         let mut handed = Vec::new();
+        let mut objects = Vec::new();
+        let mut spelled = Vec::new();
         for argument in call
             .args
             .iter()
             .chain(call.keywords.iter().map(|keyword| &keyword.value))
         {
             handed.extend(names_in(argument));
+            objects.extend(dotted_names_in(argument));
             if for_effect
                 && let Expr::Constant(constant) = argument
                 && let Constant::Str(text) = &constant.value
             {
-                handed.extend(words(text));
+                spelled.extend(words(text));
             }
         }
-        self.calls.push(Call { callee, handed });
+        self.calls.push(Call {
+            callee,
+            handed,
+            objects,
+            spelled,
+        });
     }
 }
 
@@ -413,15 +618,33 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 /// The names `expr` holds: itself, the last name of a dotted one, or those of
 /// a literal container.
 fn names_in(expr: &Expr) -> Vec<String> {
+    objects_in(expr)
+        .into_iter()
+        .filter_map(|object| match object {
+            Expr::Name(name) => Some(name.id.to_string()),
+            Expr::Attribute(attribute) => Some(attribute.attr.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The same as dotted names, without those that hold a call or a subscript.
+fn dotted_names_in(expr: &Expr) -> Vec<String> {
+    objects_in(expr)
+        .into_iter()
+        .filter_map(dotted_name)
+        .collect()
+}
+
+fn objects_in(expr: &Expr) -> Vec<&Expr> {
     match expr {
-        Expr::Name(name) => vec![name.id.to_string()],
-        Expr::Attribute(attribute) => vec![attribute.attr.to_string()],
-        Expr::Starred(starred) => names_in(&starred.value),
-        Expr::IfExp(choice) => [names_in(&choice.body), names_in(&choice.orelse)].concat(),
+        Expr::Name(_) | Expr::Attribute(_) => vec![expr],
+        Expr::Starred(starred) => objects_in(&starred.value),
+        Expr::IfExp(choice) => [objects_in(&choice.body), objects_in(&choice.orelse)].concat(),
         Expr::Tuple(ast::ExprTuple { elts, .. })
         | Expr::List(ast::ExprList { elts, .. })
-        | Expr::Set(ast::ExprSet { elts, .. }) => elts.iter().flat_map(names_in).collect(),
-        Expr::Dict(dict) => dict.values.iter().flat_map(names_in).collect(),
+        | Expr::Set(ast::ExprSet { elts, .. }) => elts.iter().flat_map(objects_in).collect(),
+        Expr::Dict(dict) => dict.values.iter().flat_map(objects_in).collect(),
         _ => Vec::new(),
     }
 }
