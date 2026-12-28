@@ -1270,7 +1270,7 @@ Closed form. Outside it the finding keeps its ordinary reading:
   one, and compares the `Result`, or the value behind `unwrap()`, `expect(..)` or
   `?`. `T` is followed to its declaration by the Names rule of
   RIPR-SPEC-0297. The same path is followed through the code before the
-  diff, with the files under `tests/` as they are now, and must end at the type that
+  diff, with the files under `tests/` and the `#[cfg(test)]` modules as they are now, and must end at the type that
   this `from_str` belonged to, or at a name that is certainly not there or private:
   such a test did not build before. A path that the Names rule cannot follow gives no
   answer. `T::from_str` is not read when any other function of that name

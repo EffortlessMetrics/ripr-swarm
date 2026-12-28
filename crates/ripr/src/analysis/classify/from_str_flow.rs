@@ -1277,7 +1277,7 @@ impl<'a> Before<'a> {
         &mut self,
         path: &[String],
         here: &Module,
-        names: &Names,
+        names: &Rc<Names<'a>>,
         index: &'a RustIndex,
     ) -> bool {
         let key = (here.key(), path.to_vec());
@@ -1291,24 +1291,12 @@ impl<'a> Before<'a> {
             let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
             let target = implementing_type(&item, self.file, STANDARD, &old)?;
             let asking = old.module_like(here)?;
-            // The old text of a file with unit tests lacks what the diff adds to
-            // them, so their own import is read from the new one.
-            let imported = (!names.is_test_target())
-                .then(|| names.imported(here, path))
-                .flatten();
-            let certain = names.is_test_target() || imported.is_some();
-            let mut path = imported.unwrap_or_else(|| path.to_vec());
-            for _ in asking.depth()..here.depth() {
-                match path.first().map(String::as_str) {
-                    Some("super") => drop(path.remove(0)),
-                    // `use super::*` in a test module reads the one around it.
-                    Some("self") => return None,
-                    _ => {}
-                }
-            }
             old.restart();
-            let named = old.type_named(&asking, &path);
-            Some(named.map_or_else(|| certain && old.found_nothing(), |named| named == target))
+            let named = old.type_named(&asking, path);
+            Some(named.map_or_else(
+                || old.is_test_code(&asking) && old.found_nothing(),
+                |named| named == target,
+            ))
         };
         let same = read().unwrap_or(false);
         self.same.insert(key, same);

@@ -43,6 +43,8 @@ pub(in crate::analysis::classify) struct Module {
     /// The directory its out-of-line child modules load from.
     directory: PathBuf,
     items: SyntaxNode,
+    /// Whether it or a module around it is `#[cfg(test)]`.
+    test_only: bool,
     parent: Option<Rc<Module>>,
     bindings: OnceCell<Bindings>,
 }
@@ -75,11 +77,6 @@ struct Glob {
 impl Module {
     pub(in crate::analysis::classify) fn key(&self) -> ModuleKey {
         (self.root.clone(), self.segments.clone())
-    }
-
-    /// How many modules are around it.
-    pub(in crate::analysis::classify) fn depth(&self) -> usize {
-        self.segments.len()
     }
 
     fn holds(&self, other: &Module) -> bool {
@@ -167,6 +164,7 @@ pub(in crate::analysis::classify) struct Builds<'a> {
     by_root: BTreeMap<PathBuf, Rc<Names<'a>>>,
     /// The changed files as they were, for names before the diff.
     old_sources: Option<&'a OldSources>,
+    after: Option<Rc<Names<'a>>>,
 }
 
 impl<'a> Builds<'a> {
@@ -175,6 +173,7 @@ impl<'a> Builds<'a> {
         Self {
             by_root: BTreeMap::new(),
             old_sources: Some(old_sources),
+            after: None,
         }
     }
 
@@ -182,8 +181,9 @@ impl<'a> Builds<'a> {
     pub(in crate::analysis::classify) fn like(
         &mut self,
         index: &'a RustIndex,
-        names: &Names,
+        names: &Rc<Names<'a>>,
     ) -> Rc<Names<'a>> {
+        self.after = Some(Rc::clone(names));
         self.of_root(index, &names.test_root, names.is_test_target)
     }
 
@@ -214,11 +214,12 @@ impl<'a> Builds<'a> {
         root: &Path,
         is_test_target: bool,
     ) -> Rc<Names<'a>> {
-        let old_sources = self.old_sources;
+        let (old_sources, after) = (self.old_sources, self.after.clone());
         let names = self.by_root.entry(root.to_path_buf()).or_insert_with(|| {
             Rc::new(Names {
                 index,
                 old_sources,
+                after,
                 absent: Cell::new(false),
                 test_root: root.to_path_buf(),
                 is_test_target,
@@ -240,8 +241,11 @@ pub(in crate::analysis::classify) type ModuleKey = (PathBuf, Vec<String>);
 pub(in crate::analysis::classify) struct Names<'a> {
     index: &'a RustIndex,
     old_sources: Option<&'a OldSources>,
+    /// The same build after the diff, for names before it.
+    after: Option<Rc<Names<'a>>>,
     /// Whether the path that failed last ended at a name that is certainly not
-    /// there, or not to be named from there. A path that is found clears it.
+    /// there, or not to be named from there. A path that is found clears it. Only
+    /// a path in test code can end so: other code compiled before the diff.
     absent: Cell<bool>,
     /// The root of the tests' crate, the only one built with `cfg(test)`.
     test_root: PathBuf,
@@ -415,6 +419,7 @@ impl Names<'_> {
                 file: root.to_path_buf(),
                 directory: root.parent().map(Path::to_path_buf).unwrap_or_default(),
                 items,
+                test_only: false,
                 parent: None,
                 bindings: OnceCell::new(),
             })
@@ -428,31 +433,18 @@ impl Names<'_> {
         }
     }
 
-    /// The path that the one import of the first name of `path` in `module`
-    /// spells, with the rest of `path`.
-    pub(in crate::analysis::classify) fn imported(
-        &self,
-        module: &Module,
-        path: &[String],
-    ) -> Option<Vec<String>> {
-        let (first, rest) = path.split_first()?;
-        match self.bindings(module).named.get(first)?.as_slice() {
-            [Binding { import, .. }] => Some([import.as_ref()?, rest].concat()),
-            _ => None,
-        }
-    }
-
-    /// The module that was where `module` is; for a module that is new, the
-    /// innermost one around it.
+    /// The module of this build with the root and the names of `module`.
     pub(in crate::analysis::classify) fn module_like(&self, module: &Module) -> Option<Rc<Module>> {
         let mut found = self.root_module(&module.root)?;
         for name in &module.segments {
-            match self.child(&found, name) {
-                Some(child) => found = child,
-                None => break,
-            }
+            found = self.child(&found, name)?;
         }
         Some(found)
+    }
+
+    /// Whether `module` holds only test code. The rest compiled before the diff.
+    pub(in crate::analysis::classify) fn is_test_code(&self, module: &Module) -> bool {
+        module.test_only || self.is_test_target && module.root == self.test_root
     }
 
     /// Whether the last path was not found because a name on it is not there, or
@@ -480,6 +472,25 @@ impl Names<'_> {
         name: &str,
         segments: &[String],
     ) -> Option<Rc<Module>> {
+        // The unit tests of the diff run against its old code as they are now.
+        if let Some(after) = &self.after {
+            let twin = after
+                .module_like(parent)
+                .and_then(|parent| after.child(&parent, name))
+                .filter(|twin| twin.test_only);
+            if let Some(twin) = twin {
+                return Some(Rc::new(Module {
+                    root: twin.root.clone(),
+                    segments: segments.to_vec(),
+                    file: twin.file.clone(),
+                    directory: twin.directory.clone(),
+                    items: twin.items.clone(),
+                    test_only: true,
+                    parent: Some(Rc::clone(parent)),
+                    bindings: OnceCell::new(),
+                }));
+            }
+        }
         let mut declared = parent
             .items
             .children()
@@ -509,6 +520,8 @@ impl Names<'_> {
                 file,
                 directory,
                 items,
+                test_only: parent.test_only
+                    || attributes(declaration.syntax()).any(|attr| spelled(&attr) == "cfg(test)"),
                 parent: Some(Rc::clone(parent)),
                 bindings: OnceCell::new(),
             })
@@ -531,11 +544,6 @@ impl Names<'_> {
         module: &Module,
     ) -> bool {
         self.is_built(item, &module.root)
-    }
-
-    /// Whether the tests are in a crate of their own, not in the library.
-    pub(in crate::analysis::classify) fn is_test_target(&self) -> bool {
-        self.is_test_target
     }
 
     fn attributes_admit(&self, node: &SyntaxNode, root: &Path) -> bool {
@@ -616,9 +624,7 @@ impl Names<'_> {
                     Lookup::Unknown | Lookup::Absent => {
                         // `use name::*;` is the only crate named alone.
                         if rest.is_empty() && spelled != Spelled::Glob {
-                            if absent {
-                                self.absent.set(true);
-                            }
+                            self.absent.set(absent && self.is_test_code(module));
                             return None;
                         }
                         // It may be a crate outside the workspace.
@@ -644,10 +650,14 @@ impl Names<'_> {
                             target
                         }
                         Lookup::Absent => {
-                            self.absent.set(true);
+                            self.absent.set(self.is_test_code(module));
                             return None;
                         }
-                        Lookup::Unknown => return None,
+                        Lookup::Unknown => {
+                            self.absent
+                                .set(self.absent.get() && self.is_test_code(module));
+                            return None;
+                        }
                     }
                 }
                 Target::Standard(mut path) => {
@@ -818,10 +828,6 @@ impl Names<'_> {
                 return self.search_globs(module, &bindings.globs, wanted, viewers, open, visited);
             }
             ([item], _) | ([], [(_, item)]) => {
-                // `pub(in path)` is not read, so it may be visible after all.
-                let read = ast::AnyHasVisibility::cast(item.syntax().clone())
-                    .and_then(|item| item.visibility())
-                    .is_none_or(|visibility| visibility.syntax().text() == "pub(crate)");
                 // An import may be of the other namespace only.
                 let is_this = match imports.as_slice() {
                     [(path, _)] if items.is_empty() => self
@@ -829,7 +835,8 @@ impl Names<'_> {
                         .is_some(),
                     _ => true,
                 };
-                self.absent.set(read && is_this && !gated);
+                self.absent
+                    .set(is_private(item.syntax()) && is_this && !gated);
                 None
             }
             _ => None,
@@ -952,7 +959,11 @@ impl Names<'_> {
             match self.search(&inner, wanted, &through, open, visited) {
                 Lookup::Found(target) if reexported => return Lookup::Found(target),
                 Lookup::Absent => {}
-                Lookup::Found(_) | Lookup::Unknown => {
+                Lookup::Found(_) => {
+                    unknown = true;
+                    certain &= is_private(glob.item.syntax());
+                }
+                Lookup::Unknown => {
                     unknown = true;
                     certain &= self.absent.get();
                 }
@@ -1142,6 +1153,14 @@ pub(in crate::analysis::classify) fn visible_from(
     from: &Module,
 ) -> bool {
     module.holds(from) || visible_outside(item, module.root == from.root)
+}
+
+/// Whether an item that [`visible_from`] refuses is certainly not visible:
+/// `pub(in path)` and `pub(super)` are not followed.
+fn is_private(item: &SyntaxNode) -> bool {
+    ast::AnyHasVisibility::cast(item.clone())
+        .and_then(|item| item.visibility())
+        .is_none_or(|visibility| visibility.syntax().text() == "pub(crate)")
 }
 
 /// `r#name` and `name` are one name.

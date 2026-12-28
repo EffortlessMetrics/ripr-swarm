@@ -206,6 +206,21 @@ fn a_pinned_parse_notices_the_changed_arm() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "a new unit test that globs the crate",
+                below: &[
+                    " pub type Size = Unit;",
+                    "+#[cfg(test)]",
+                    "+mod tests {",
+                    "+    use crate::*;",
+                    "+    #[test]",
+                    "+    fn parses() { assert_eq!(\"byte\".parse::<Size>().unwrap(), Size::Byte); }",
+                    "+}",
+                ],
+                imports: "",
+                body: "",
+                ..ROW
+            },
+            Row {
                 name: "the whole result",
                 body: r#"assert_eq!("byte".parse::<Unit>(), Ok(Unit::Byte));"#,
                 ..ROW
@@ -418,6 +433,23 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
                 extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
                 imports: "use demo::Size;",
                 body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a new unit test whose glob gave another type",
+                below: &[
+                    "-pub type Size = v1::Unit;",
+                    "+pub type Size = Unit;",
+                    "+#[cfg(test)]",
+                    "+mod tests {",
+                    "+    use crate::*;",
+                    "+    #[test]",
+                    "+    fn parses() { assert_eq!(\"byte\".parse::<Size>().unwrap(), Size::Byte); }",
+                    "+}",
+                ],
+                extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
+                imports: "",
+                body: "",
                 ..ROW
             },
             Row {
