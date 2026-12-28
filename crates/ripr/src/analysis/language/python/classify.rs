@@ -183,6 +183,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// break, or the file could not be lexed to rule that out. A spacing or
     /// comment-looking change there edits the string (#10706).
     pub(super) new_line_in_multiline_string: bool,
+    /// Predicate boundary readers abstain only on a strict physical interior
+    /// line of a multiline string, not a delimiter line that also holds code
+    /// (#22316).
+    pub(super) multiline_string_boundary_abstain: bool,
     /// Bracket-continuation facts for the changed line (#13875).
     pub(super) brackets: BracketLine<'a>,
     /// The changed line is the first line of its enclosing owner, and that
@@ -251,7 +255,7 @@ impl PythonNoBehaviorContext<'_> {
     /// String content inside a multiline literal is data, not a predicate the
     /// boundary readers may read as code (#22316).
     pub(super) fn abstain_boundary_readers(&self) -> bool {
-        self.new_line_in_multiline_string
+        self.multiline_string_boundary_abstain
     }
 }
 

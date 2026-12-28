@@ -88,3 +88,21 @@ fn string_content_lines_are_found_from_the_whole_file() {
     // A file that does not lex yields no answer, so the caller fails closed.
     assert_eq!(multi_line_string_line_ranges("x = '''open\n"), None);
 }
+
+#[test]
+fn strict_interior_lines_skip_string_open_and_close_physical_lines() {
+    use super::no_behavior::line_is_strict_multiline_string_interior;
+    let source = "def pick(n):\n    return \"small\" if n < 1 else \"\"\"\nrest\n\"\"\"\n";
+    assert_eq!(
+        line_is_strict_multiline_string_interior(source, 2),
+        Some(false)
+    );
+    assert_eq!(
+        line_is_strict_multiline_string_interior(source, 3),
+        Some(true)
+    );
+    assert_eq!(
+        line_is_strict_multiline_string_interior(source, 4),
+        Some(false)
+    );
+}

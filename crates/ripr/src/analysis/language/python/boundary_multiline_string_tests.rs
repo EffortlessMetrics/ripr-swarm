@@ -2,17 +2,19 @@
 //! Boundary readers must not treat string content as predicate code (#22316).
 
 use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
-use super::no_behavior::multi_line_string_line_ranges;
+use super::no_behavior::boundary_readers_abstain_multiline_string;
 use super::owners_tests::{extract_owners, extract_tests};
-use super::workspace::line_is_in_ranges;
 use super::*;
 use std::path::Path;
 
 fn no_behavior_in_string(source: &str, line: usize) -> PythonNoBehaviorContext<'static> {
-    let new_line_in_multiline_string =
-        multi_line_string_line_ranges(source).is_none_or(|ranges| line_is_in_ranges(line, &ranges));
     PythonNoBehaviorContext {
-        new_line_in_multiline_string,
+        multiline_string_boundary_abstain: boundary_readers_abstain_multiline_string(
+            source,
+            line,
+            Some(source),
+            Some(line),
+        ),
         sole_line_replacement: true,
         ..PythonNoBehaviorContext::default()
     }
@@ -121,21 +123,32 @@ fn string_content_without_a_return_value_assertion_stays_weak() -> Result<(), St
 }
 
 #[test]
+fn a_predicate_on_the_string_opening_line_stays_a_boundary() -> Result<(), String> {
+    let owner = "def pick(n):\n    return \"small\" if n < 1 else \"\"\"\nrest\n\"\"\"\n";
+    let finding = classify_string_edit(
+        owner,
+        2,
+        "    return \"small\" if n < 1 else \"\"\"",
+        "    return \"small\" if n <= 1 else \"\"\"",
+        "from src.check import pick\n\n\ndef test_pick():\n    assert pick(0) == \"small\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
 fn old_line_inside_a_closing_string_span_abstains_on_both_sides() -> Result<(), String> {
-    // Edit moves the closing delimiter: old inner line was string content on
-    // both sides of the diff pairing.
-    let old_owner = "def check(a, b):\n    return \"\"\"\\nif b == 1:\n\"\"\"\n";
+    let old_owner = "def check(a, b):\n    return \"\"\"\nif b == 1:\n\"\"\"\n";
     let new_owner = "def check(a, b):\n    return \"\"\"\nif b == 2:\n\"\"\"\n";
-    let no_behavior = {
-        let new_in = multi_line_string_line_ranges(new_owner)
-            .is_none_or(|ranges| line_is_in_ranges(3, &ranges));
-        let old_in = multi_line_string_line_ranges(old_owner)
-            .is_none_or(|ranges| line_is_in_ranges(3, &ranges));
-        PythonNoBehaviorContext {
-            new_line_in_multiline_string: new_in || old_in,
-            sole_line_replacement: true,
-            ..PythonNoBehaviorContext::default()
-        }
+    let no_behavior = PythonNoBehaviorContext {
+        multiline_string_boundary_abstain: boundary_readers_abstain_multiline_string(
+            new_owner,
+            3,
+            Some(old_owner),
+            Some(3),
+        ),
+        sole_line_replacement: true,
+        ..PythonNoBehaviorContext::default()
     };
     let owners = extract_owners(Path::new("src/check.py"), new_owner);
     let tests = extract_tests(

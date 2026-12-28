@@ -3091,6 +3091,17 @@ impl PythonAdapter {
                                 .as_deref()
                                 .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
                         }),
+                    multiline_string_boundary_abstain: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .is_some_and(|source| {
+                            no_behavior::boundary_readers_abstain_multiline_string(
+                                source,
+                                added.line,
+                                old_source.as_deref(),
+                                old_line.map(|removed| removed.line),
+                            )
+                        }),
                     old_line_in_docstring: old_line.is_some_and(|removed| {
                         line_is_in_ranges(removed.line, &old_docstring_ranges)
                     }),

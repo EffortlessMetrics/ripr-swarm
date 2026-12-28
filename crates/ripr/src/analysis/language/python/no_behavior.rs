@@ -586,6 +586,34 @@ pub(super) fn multi_line_string_line_ranges(
     Some(spans)
 }
 
+/// Whether `line` lies strictly between the opening and closing physical
+/// lines of a multiline string literal. Delimiter lines that also hold
+/// executable code stay false (#22316).
+pub(super) fn line_is_strict_multiline_string_interior(source: &str, line: usize) -> Option<bool> {
+    let ranges = multi_line_string_line_ranges(source)?;
+    Some(ranges.iter().any(|span| {
+        let start = *span.start();
+        let end = *span.end();
+        start < line && line < end
+    }))
+}
+
+/// Boundary readers abstain on a diff line only when the new or paired old
+/// physical line is strict multiline-string interior content.
+pub(super) fn boundary_readers_abstain_multiline_string(
+    new_source: &str,
+    new_line: usize,
+    old_source: Option<&str>,
+    old_line: Option<usize>,
+) -> bool {
+    let new_abstain =
+        line_is_strict_multiline_string_interior(new_source, new_line).unwrap_or(false);
+    let old_abstain = old_line.zip(old_source).is_some_and(|(line, source)| {
+        line_is_strict_multiline_string_interior(source, line).unwrap_or(false)
+    });
+    new_abstain || old_abstain
+}
+
 /// A line that only opens, continues, or closes a block or bracket and holds
 /// no expression of its own: `)`, `):`, `],`, `}`, `else:`, `try:`,
 /// `finally:`. Structural is not ignorable: a lone inserted `else:` or `try:`
