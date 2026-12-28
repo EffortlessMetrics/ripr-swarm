@@ -45,7 +45,7 @@ impl ReExportIndex {
             })
             .map(|test| &test.file)
             .collect();
-        if files.is_empty() || super::super::gap_reach::has_hidden_resolution(root, aliases) {
+        if files.is_empty() || super::super::gap_reach::runner_may_remap(root, aliases) {
             return;
         }
         let modules: HashMap<_, _> = sources
@@ -118,10 +118,6 @@ impl ReExportIndex {
         let Some(imports) = self.own_default_imports.get(&test.file) else {
             return false;
         };
-        // `raf.default` is the function itself, not the module.
-        if target.contains('.') {
-            return false;
-        }
         if super::super::function_replacement::root_identifier(target)
             .is_none_or(|local| !imports.namespaces.contains_key(local))
         {
@@ -156,7 +152,8 @@ struct Uses {
     bindings: HashMap<String, usize>,
     writes: HashSet<String>,
     /// Identifiers read as `x.member` for a member other than `default`, or
-    /// as `x[key]`.
+    /// as `x[key]`, and those whose `x.default` may have a member replaced
+    /// (`spyOn(x.default, "default")`, `x.default.default = f`).
     member_reads: HashSet<String>,
     /// The file can replace a module or its exports object.
     replaces_modules: bool,
@@ -189,15 +186,32 @@ impl<'a> Visit<'a> for Uses {
     }
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
-        if let Expression::Identifier(id) = member.object().get_inner_expression()
-            && member.static_property_name() != Some("default")
-        {
-            self.member_reads.insert(id.name.to_string());
+        let object = member.object().get_inner_expression();
+        let default = member.static_property_name() == Some("default");
+        match object {
+            Expression::Identifier(id) if !default => {
+                self.member_reads.insert(id.name.to_string());
+            }
+            _ if default => {
+                self.member_reads
+                    .extend(default_member_root(object).map(str::to_string));
+            }
+            _ => {}
         }
         walk::walk_member_expression(self, member);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `spyOn(x.default, ...)`, `Object.assign(x.default, ...)`.
+        if call.arguments.len() > 1 {
+            self.member_reads.extend(
+                call.arguments
+                    .first()
+                    .and_then(oxc_ast::ast::Argument::as_expression)
+                    .and_then(default_member_root)
+                    .map(str::to_string),
+            );
+        }
         if let Some(member) = call.callee.get_inner_expression().as_member_expression() {
             self.replaces_modules |= matches!(
                 member.static_property_name(),
@@ -215,6 +229,17 @@ impl<'a> Visit<'a> for Uses {
             );
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+/// `x` for `x.default`.
+fn default_member_root<'a>(value: &Expression<'a>) -> Option<&'a str> {
+    let member = value.get_inner_expression().as_member_expression()?;
+    match member.object().get_inner_expression() {
+        Expression::Identifier(id) if member.static_property_name() == Some("default") => {
+            Some(id.name.as_str())
+        }
+        _ => None,
     }
 }
 

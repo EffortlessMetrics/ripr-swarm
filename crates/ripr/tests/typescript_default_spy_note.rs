@@ -252,6 +252,16 @@ fn a_module_that_may_hand_over_this_owner_keeps_the_note() -> Result<(), String>
             "jest.spyOn(used.default, 'default').mockReturnValue(17);",
         ),
         (
+            m("import x from './useFlag';\nexport default class M {\n  static default = x;\n}\n"),
+            SPIES_ON_M,
+            "used.default.default = () => 17;",
+        ),
+        (
+            m("import x from './useFlag';\nexport default class M {\n  static default = x;\n}\n"),
+            SPIES_ON_M,
+            "jest.spyOn(used, 'default').mockReturnValue(1);\n});\nbeforeEach(() => {\n  jest.spyOn(used.default, 'default').mockReturnValue(17);",
+        ),
+        (
             m("let useM = () => 1;\nuseM = require('./useFlag').default;\nexport default useM;\n"),
             SPIES_ON_M,
             SPY,
@@ -321,6 +331,14 @@ fn a_module_that_may_hand_over_this_owner_keeps_the_note() -> Result<(), String>
                 "jest.config.js",
                 "module.exports = { moduleNameMapper: { useRaf: '<rootDir>/src/useFlag' } };\n"
                     .to_string(),
+            )],
+            "import * as used from '../src/useRaf';",
+            SPY,
+        ),
+        (
+            vec![(
+                "jest.config.js",
+                "module.exports = { resolver: '<rootDir>/resolve.cjs' };\n".to_string(),
             )],
             "import * as used from '../src/useRaf';",
             SPY,
