@@ -60,6 +60,24 @@ fn logical_or_is_not_closure_syntax() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn distinct_string_literals_fail_complete_direct_witness_against_another_sink() {
+    let sinks = vec![sink(
+        FlowSinkKind::ReturnValue,
+        "\"--depth=2\".to_string(),",
+        4,
+    )];
+    let probe = probe_at(ProbeFamily::ReturnValue, "\"--depth=2\".to_string(),", 4);
+    let witness =
+        current_path_witness(&probe, &sinks).expect("matching literal fixture witness was absent");
+    assert!(complete_direct_witness(&probe, Some(&witness)));
+    let wrong = probe_at(ProbeFamily::ReturnValue, "\"--depth=1\".to_string(),", 4);
+    assert!(
+        !complete_direct_witness(&wrong, Some(&witness)),
+        "distinct string literals must not complete through `.to_string` overlap alone"
+    );
+}
+
 /// #6673: `Insufficient` contains the letters `ffi`; only an `ffi`
 /// identifier word names an FFI boundary.
 #[test]

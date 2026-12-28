@@ -1664,6 +1664,7 @@ pub(in crate::analysis) fn complete_direct_witness(
         && witness.edges[0].from == witness.source.identity
         && witness.edges[0].to == witness.sink.identity
         && complete_direct_edge(probe, witness)
+        && changed_behavior_string_literals_reach_sink(probe, &witness.sink.identity)
         && witness.sink.kind != FlowSinkKind::Unknown.as_str()
 }
 
@@ -3814,6 +3815,23 @@ pub(in crate::analysis) fn changed_behavior_identity(probe: &Probe) -> String {
 
 pub(in crate::analysis) fn flow_sink_identity(text: &str) -> String {
     normalize_semantic_text(&super::flow::strip_trailing_line_comments(text))
+}
+
+/// When a changed behavior spells string literals, at least one must survive
+/// in the sink text; `.to_string` overlap alone is not enough (#21935 review).
+fn changed_behavior_string_literals_reach_sink(probe: &Probe, sink_identity: &str) -> bool {
+    let source = super::flow::strip_trailing_line_comments(&probe.expression);
+    let sink = super::flow::strip_trailing_line_comments(sink_identity);
+    let mut literals = Vec::new();
+    for (open, close, _) in crate::analysis::extract::string_literal_spans(&source) {
+        if let Some(literal) = source.get(open + 1..close) {
+            literals.push(literal.to_string());
+        }
+    }
+    if literals.is_empty() {
+        return true;
+    }
+    literals.iter().any(|literal| sink.contains(literal))
 }
 
 impl PropagationWitnessV1 {
