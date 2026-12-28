@@ -66,7 +66,9 @@ mod judged_uses;
 mod sealed_assertion;
 mod unmoved_argument;
 mod unowned_literal;
+mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
+pub(in crate::analysis) use untouched_part_read::ReturnedParts;
 
 // Equalities the diff itself lets hold on both versions (#21140, #20444).
 pub(in crate::analysis) use judged_uses::every_use_is_judged;
@@ -116,6 +118,7 @@ mod slice_counter_boundary;
 mod stop_reason_contract;
 mod targeted_calls;
 mod text;
+mod text_boundary;
 mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
@@ -184,8 +187,9 @@ pub(in crate::analysis) use call_identity::{
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
 pub(in crate::analysis) use const_flow::{
-    ChangedConsts, ConstFlow, associated_const_binding, const_value_changes, evaluate_const_flow,
-    module_scopes, shares_module_scope,
+    ChangedConsts, ConstFlow, TestRules, associated_const_binding, const_items_are_plain,
+    const_value_changes, evaluate_const_flow, mentions_call, module_scopes, readers_are_unedited,
+    shares_module_scope, test_calls_the_readers, test_declares_its_own,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
@@ -383,6 +387,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
+pub(in crate::analysis) use text_boundary::refine_text_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_written_field};
