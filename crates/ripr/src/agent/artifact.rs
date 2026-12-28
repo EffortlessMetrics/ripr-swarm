@@ -1024,6 +1024,7 @@ pub(crate) fn validate_issued_check_findings_commitment(
     raw: &str,
     label: &str,
     recorded_producer_version: &str,
+    focus_gap_id: Option<&str>,
 ) -> Result<IssuedCheckFindingsCommitment, String> {
     let CheckFindingsDocument {
         artifact: identity,
@@ -1041,7 +1042,7 @@ pub(crate) fn validate_issued_check_findings_commitment(
     }
     validate_artifact_commitment(root, raw, label, &identity, &CHECK_FINDINGS_IDENTITY_SPEC)?;
     check_findings_run_is_whole(label, analysis_scope.as_ref(), run_limitations.as_deref())?;
-    check_findings_gaps(label, analysis_outcome, &findings, None)?;
+    check_findings_gaps(label, analysis_outcome, &findings, focus_gap_id)?;
     Ok(IssuedCheckFindingsCommitment {
         repository_head: identity.repository.head,
         base_revision: identity.analysis.base_revision,
@@ -2727,6 +2728,39 @@ fn replace_content_commitment(
     replaced.push_str(new_value);
     replaced.push_str(&raw[value_end..]);
     Ok(replaced)
+}
+
+/// Seal a minimal complete `check-findings-json` document for cross-module tests.
+#[cfg(test)]
+pub(crate) fn seal_test_check_findings_document(
+    root: &Path,
+    producer: &str,
+    repository_head: &str,
+    findings: serde_json::Value,
+) -> Result<String, String> {
+    let input = format!("input:{CHECK_FINDINGS_INPUT_IDENTITY_VERSION}:fnv1a64:0123456789abcdef");
+    let document = serde_json::json!({
+        "schema_version": "1",
+        "artifact": {
+            "kind": "check_findings",
+            "schema_version": ARTIFACT_IDENTITY_SCHEMA_VERSION,
+            "canonicalization": CONTENT_COMMITMENT_CANONICALIZATION,
+            "producer": {"tool": "ripr", "version": producer},
+            "repository": {"root": root.to_string_lossy(), "head": repository_head},
+            "analysis": {
+                "format": CHECK_FINDINGS_ANALYSIS_FORMAT, "mode": "draft", "profile": "draft",
+                "command": CHECK_FINDINGS_PRODUCER_COMMAND, "input_identity": input,
+                "base_revision": repository_head, "worktree": "clean"
+            },
+            "snapshot_identity": repo_exposure_snapshot_identity(&input, repository_head),
+            "content_sha256": CONTENT_SHA256_PLACEHOLDER
+        },
+        "analysis_outcome": {"analysis_complete": true, "document_complete": true},
+        "findings": findings,
+    });
+    let raw = serde_json::to_string(&document).map_err(|error| error.to_string())?;
+    let commitment = recompute_content_commitment(&raw)?;
+    replace_content_commitment(&raw, &commitment).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

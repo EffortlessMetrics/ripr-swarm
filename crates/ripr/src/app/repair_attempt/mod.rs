@@ -630,6 +630,14 @@ pub(crate) fn attempt_gap_binding_from(
     Ok(manifest.gap_binding)
 }
 
+/// The canonical gap id a gap-bound attempt binds, if any.
+pub(crate) fn manifest_focus_gap_id(manifest: &RepairAttemptManifest) -> Option<&str> {
+    manifest
+        .gap_binding
+        .as_ref()
+        .map(|_| manifest.seam_id.as_str())
+}
+
 /// Recompute the edit-cage delta from the live worktree under the admitting
 /// rule and compare it with the after verdict the finish bound. Shared by
 /// receipt issuance and the read-only currentness reading so `status` cannot
@@ -1100,7 +1108,7 @@ pub(crate) fn validate_verify_binding_from(
         &root,
         &before_snapshot,
         crate::agent::artifact::RETAINED_BEFORE_SUBJECT,
-        None,
+        manifest_focus_gap_id(&manifest),
     )?;
     if verify_before_sha256 != validated.content_sha256 {
         return Err(format!(
@@ -1391,13 +1399,14 @@ fn validate_retained_gap_after(
     }
     let raw = std::str::from_utf8(after_bytes)
         .map_err(|error| format!("retained gap snapshot is not UTF-8: {error}; restore the retained snapshot, or start a new attempt with `ripr agent repair`"))?;
+    let focus_gap_id = manifest_focus_gap_id(manifest);
     let snapshot = match usage {
         RetainedGapAfterUse::CurrentEvidence => {
             let live = crate::agent::artifact::validate_check_findings_artifact(
                 root,
                 raw,
                 "retained after",
-                None,
+                focus_gap_id,
             )?
             .artifact;
             crate::agent::artifact::IssuedCheckFindingsCommitment {
@@ -1412,6 +1421,7 @@ fn validate_retained_gap_after(
                 raw,
                 "retained after",
                 &manifest.producer_version,
+                focus_gap_id,
             )?
         }
     };
