@@ -1614,8 +1614,10 @@ strong:
 For a weak error path with no named missing check, first review any related
 error assertion (#21337). Exercise the changed line and check what reaches
 the caller. A handler can turn a throw or awaited rejection into a return
-value or another observable effect. Returning a rejected promise directly
-does not send its rejection through the local `catch`. For an escaping error,
+value or another observable effect. A promise's `.catch(onRejected)` or
+`.then(ok, onRejected)` can handle a rejection of the receiver. An error
+thrown in the callback rejects the next promise. Returning a rejected
+promise directly bypasses the local `try` block's `catch`. For an escaping error,
 compare the changed property exactly (full message, code or constructor).
 A Jest or Vitest string matcher can also match the old message. Check that
 the assertion passes on the new version and fails on the old one. This

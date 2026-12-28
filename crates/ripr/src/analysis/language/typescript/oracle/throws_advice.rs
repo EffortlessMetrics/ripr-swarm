@@ -149,7 +149,7 @@ fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
     let Some(source) = owner.source_text.as_deref() else {
         return true;
     };
-    if !source.contains("try") {
+    if !source.contains("try") && !source.contains("catch") && !source.contains("then") {
         return false;
     }
     let Some(index) = line.checked_sub(owner.source_start_line()) else {
@@ -173,6 +173,7 @@ fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
             caught: false,
             returned_rejection: false,
             replaced: false,
+            local_receivers: Vec::new(),
         };
         oxc_ast_visit::Visit::visit_program(&mut handlers, &parsed.program);
         handlers.replaced || (handlers.caught && !handlers.returned_rejection)
@@ -186,6 +187,7 @@ struct ErrorHandlers<'s> {
     caught: bool,
     returned_rejection: bool,
     replaced: bool,
+    local_receivers: Vec<String>,
 }
 
 impl ErrorHandlers<'_> {
@@ -196,6 +198,37 @@ impl ErrorHandlers<'_> {
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'_> {
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+        // A later `await p.catch(...)` may handle the changed initializer.
+        if decl
+            .init
+            .as_ref()
+            .is_some_and(|init| self.covers(init.span()))
+            && let BindingPattern::BindingIdentifier(binding) = &decl.id
+        {
+            self.local_receivers.push(binding.name.to_string());
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, decl);
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        // A rejection handler can replace its receiver's failure. A throw
+        // inside the handler itself rejects the *next* promise instead.
+        if let Some(member) = call.callee.get_inner_expression().as_member_expression()
+            && match member.static_property_name() {
+                Some("catch") => !call.arguments.is_empty(),
+                Some("then") => call.arguments.len() >= 2,
+                _ => false,
+            }
+        {
+            let receiver = member.object().get_inner_expression();
+            self.replaced |= self.covers(receiver.span())
+                || matches!(receiver, Expression::Identifier(id)
+                    if self.local_receivers.iter().any(|name| name == id.name.as_str()));
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
     fn visit_try_statement(&mut self, stmt: &oxc_ast::ast::TryStatement<'a>) {
         let in_body = self.covers(stmt.block.span);
         self.caught |= in_body

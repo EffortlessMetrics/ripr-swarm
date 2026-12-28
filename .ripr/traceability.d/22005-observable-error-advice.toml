@@ -3,5 +3,6 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_error_path_advice.rs::a_handler_can_change_what_reaches_the_caller",
   "crates/ripr/tests/typescript_error_path_advice.rs::check_the_error_property_that_changed",
+  "crates/ripr/tests/typescript_error_path_advice.rs::a_rejection_handler_observes_its_receiver_not_its_own_callback",
 ]
 code = ["crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::may_handle_failure"]

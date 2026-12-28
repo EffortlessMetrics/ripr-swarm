@@ -236,3 +236,60 @@ export function load(x: number) {{
     }
     Ok(())
 }
+
+#[test]
+fn a_rejection_handler_observes_its_receiver_not_its_own_callback() -> Result<(), String> {
+    for (start, end, handled) in [
+        (
+            "return Promise.resolve().then(() => {",
+            "}).catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "return Promise.resolve().then(() => {",
+            "}).then(undefined, (e: Error) => e.message)",
+            true,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  return await p.catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "return Promise.resolve().then(() => {",
+            "}).then(value => value)",
+            false,
+        ),
+        ("return Promise.reject(1).catch(() => {", "})", false),
+    ] {
+        let source = format!(
+            r#"function mk(message: string) {{ return new Error(message) }}
+export async function load() {{
+  {start}
+    throw mk("new")
+  {end}
+}}
+"#
+        );
+        let (class, step) = advice(
+            &source,
+            r#"    throw mk("old")"#,
+            r#"    throw mk("new")"#,
+            VITEST,
+            if handled {
+                "expect(await load()).toBeTruthy()"
+            } else {
+                "try { await load() } catch (e) { expect(e).toBeTruthy() }"
+            },
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed);
+        assert_eq!(step.contains("return value"), handled, "{source}: {step}");
+        assert_eq!(
+            step.contains("asserts the exact error"),
+            !handled,
+            "{source}: {step}"
+        );
+        assert!(step.contains("fails on the old version"), "{step}");
+    }
+    Ok(())
+}
