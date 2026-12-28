@@ -47,7 +47,9 @@ body. All of this must be read:
    helper, a local, another test or another source, keeps the reading, and so
    does a status compared inside a `.then((r) => { .. })` block. In a table
    whose rows are read (`it.each([1, 2])`), the check must write the owner call
-   right inside `expect(`, on one line and with no callback after it.
+   right inside `expect(`, with no callback after it on that line. One row that
+   meets this answers for the line, so a `headers.get(name)` table with an
+   `etag` row beside an ordinary one is read too.
 
 Any other shape keeps its reading. Not covered: a test file that mocks a module
 (`vi.mock`), an `export default` owner, an owner whose name another file also
