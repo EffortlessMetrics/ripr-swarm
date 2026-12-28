@@ -708,6 +708,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             owner_file_source: None,
             receiver_discriminants: None,
             receiver_constructors: None,
+            receiver_constructors_baseline: None,
             fold_helpers: None,
             index: &crate::analysis::RustIndex::default(),
         },
@@ -756,6 +757,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #18865: the constructors of the owner's tuple-struct self type, when
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    /// #22396: the constructors before the diff on the owner's file.
+    pub(in crate::analysis) receiver_constructors_baseline:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
 }
@@ -1047,6 +1051,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        receiver_constructors_baseline,
         index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
@@ -1486,6 +1491,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         crate::analysis::test_grip_evidence::ReceiverReadings {
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
+                            constructors_baseline: receiver_constructors_baseline,
                             helpers: fold_helpers,
                         },
                         !integer_names_rebound,

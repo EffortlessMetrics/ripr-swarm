@@ -75,6 +75,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         ..
     } = sole_replaced_line(owner, changed, line)?;
     let constructors = receiver_constructors(owner, index);
+    let constructors_baseline = receiver_constructors_baseline(owner, index, changed);
     let agreement = if matches!(
         owner_change_visibility_at_receiver(
             owner,
@@ -82,6 +83,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
             tests,
             false,
             constructors.as_ref(),
+            constructors_baseline.as_ref(),
             Some(index),
         ),
         RangeChangeVisibility::EveryAssertedInputAgrees(_)
@@ -220,6 +222,19 @@ fn receiver_constructors(
     ReceiverConstructors::beside_owner(&file.source, owner)
 }
 
+fn receiver_constructors_baseline(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    changed: &crate::analysis::diff::ChangedFile,
+) -> Option<ReceiverConstructors> {
+    if !owner.body.as_str().contains("self.") {
+        return None;
+    }
+    let file = index.files().get(&owner.file)?;
+    let baseline = crate::analysis::diff::reconstruct_old_source(&file.source, changed)?;
+    ReceiverConstructors::beside_owner(&baseline, owner)
+}
+
 /// The weak infection that replaces a credited one when every related test
 /// asserts the owner where both versions agree, or when the changed count
 /// itself operates on an identical primitive range.
@@ -236,13 +251,15 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         }
         OwnerBaseline::EquivalentRangeCount => return None,
         OwnerBaseline::AgreeingInputs(baseline) => {
+            let constructors = receiver_constructors(owner, index);
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(
                     owner,
                     baseline,
                     tests,
                     owner_has_other_callers,
-                    receiver_constructors(owner, index).as_ref(),
+                    constructors.as_ref(),
+                    None,
                     Some(index),
                 )
             else {

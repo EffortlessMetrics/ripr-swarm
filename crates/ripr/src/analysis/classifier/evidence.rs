@@ -979,6 +979,21 @@ impl ClassifiedProbeEvidence {
                     owner,
                 )
             });
+        let receiver_constructors_baseline = context
+            .owner_fn
+            .zip(context.owner_file_diff)
+            .filter(|(owner, _)| {
+                context.probe.family == ProbeFamily::ReturnValue
+                    && owner.body.as_str().contains("self.")
+            })
+            .and_then(|(owner, changed)| {
+                let file = context.index.files().get(&owner.file)?;
+                let baseline =
+                    crate::analysis::diff::reconstruct_old_source(&file.source, changed)?;
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &baseline, owner,
+                )
+            });
         let reached_tests: Vec<&TestSummary> = test_summaries
             .iter()
             .zip(&reached_views)
@@ -1014,6 +1029,7 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                receiver_constructors_baseline: receiver_constructors_baseline.as_ref(),
                 index: context.index,
             },
             owner_has_other_callers,

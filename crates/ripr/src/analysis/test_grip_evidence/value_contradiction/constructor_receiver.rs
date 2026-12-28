@@ -32,6 +32,11 @@ use std::collections::BTreeMap;
 
 use super::{Value, declared_integer_range, fold_expression, fold_function_value_within};
 
+/// Field expressions for one `from_str` string-literal arm (#22396).
+type StringArmFields = Vec<Option<(String, String)>>;
+/// `from_str` arms keyed by their string literal.
+type StringArmMap = BTreeMap<String, StringArmFields>;
+
 /// The integer types a field may declare. The rewritten function returns the
 /// field at this type, so the fold holds the stored value to its width; any
 /// other spelling (an alias, a newtype, a generic) leaves the field unread.
@@ -68,6 +73,9 @@ struct Constructor {
     /// declaration order; `None` for a field whose declared type the fold
     /// does not read.
     fields: Vec<Option<(String, String)>>,
+    /// #22396: when the sole parameter is a string, each asserted literal
+    /// maps to the field expressions of its matching `match` arm.
+    string_arms: Option<StringArmMap>,
     /// The narrowest width a parameter or field declares. A binding without
     /// a declared type has a type the compiler infers and this reading does
     /// not, so its value is held to this range: a value inside it overflows
@@ -76,6 +84,13 @@ struct Constructor {
 }
 
 impl Constructor {
+    /// The receiver fields at a string literal argument (#22396).
+    fn fields_at_string(&self, key: &str) -> Option<BTreeMap<String, i128>> {
+        let arms = self.string_arms.as_ref()?;
+        let fields = arms.get(key)?;
+        Self::fold_fields(fields, &[])
+    }
+
     /// The receiver fields at `arguments`, keyed by position.
     fn fields_at(&self, arguments: &[i128]) -> Option<BTreeMap<String, i128>> {
         if arguments.len() != self.parameters.len() {
@@ -97,13 +112,20 @@ impl Constructor {
                 names.push((binding.name.clone(), ty.to_string(), value));
             }
         }
+        Self::fold_fields(&self.fields, &names)
+    }
+
+    fn fold_fields(
+        fields: &[Option<(String, String)>],
+        names: &[(String, String, i128)],
+    ) -> Option<BTreeMap<String, i128>> {
         Some(
-            self.fields
+            fields
                 .iter()
                 .enumerate()
                 .filter_map(|(index, field)| {
                     let (ty, value) = field.as_ref()?;
-                    Some((index.to_string(), fold_at(&names, Some(ty), value)?))
+                    Some((index.to_string(), fold_at(names, Some(ty), value)?))
                 })
                 .collect(),
         )
@@ -139,6 +161,9 @@ fn fold_at(names: &[(String, String, i128)], ty: Option<&str>, value: &str) -> O
 pub(in crate::analysis) struct ReceiverConstructors {
     self_type: String,
     constructors: BTreeMap<String, Constructor>,
+    /// #22396: inherent fns that forward their sole argument to another
+    /// constructor (`parse` -> `from_str`).
+    delegates: BTreeMap<String, String>,
 }
 
 impl ReceiverConstructors {
@@ -239,12 +264,34 @@ impl ReceiverConstructors {
                 constructors.insert(name, constructor);
             }
         }
+        // Register trait `from_str` before delegation targets so inherent fns
+        // such as `parse` can forward to it (#22396).
+        if let Some(from_str) = from_str_function(root.syntax(), self_type, &field_types) {
+            constructors
+                .entry("from_str".to_string())
+                .or_insert(from_str);
+        }
+        let mut delegates = BTreeMap::new();
+        for function in &functions {
+            let Some(name) = function.name().map(|name| name.text().to_string()) else {
+                continue;
+            };
+            if constructors.contains_key(&name) {
+                continue;
+            }
+            if let Some(target) = delegation_target(function, self_type)
+                && constructors.contains_key(&target)
+            {
+                delegates.insert(name, target);
+            }
+        }
         if constructors.is_empty() {
             return None;
         }
         Some(Self {
             self_type: self_type.clone(),
             constructors,
+            delegates,
         })
     }
 
@@ -260,20 +307,24 @@ impl ReceiverConstructors {
         };
         let path = callee.path()?;
         let segment = path.segment()?;
-        let qualifier = path.qualifier()?;
-        if segment.generic_arg_list().is_some()
-            || qualifier.qualifier().is_some()
-            || qualifier.segment()?.generic_arg_list().is_some()
-            || qualifier.syntax().text() != self.self_type.as_str()
-        {
+        if segment.generic_arg_list().is_some() || !path_names_type(&path, &self.self_type) {
             return None;
         }
         let name = segment.name_ref()?.text().to_string();
-        let constructor = self.constructors.get(&name)?;
+        let constructor = self.constructors.get(&name).or_else(|| {
+            self.delegates
+                .get(&name)
+                .and_then(|target| self.constructors.get(target))
+        })?;
+        let arguments: Vec<_> = call.arg_list()?.args().collect();
+        if arguments.len() == 1
+            && let Some(key) = string_literal_text(&arguments[0])
+        {
+            return constructor.fields_at_string(&key);
+        }
         let environment = BTreeMap::new();
-        let arguments = call
-            .arg_list()?
-            .args()
+        let arguments = arguments
+            .into_iter()
             .map(|argument| fold_expression(&argument.syntax().text().to_string(), &environment))
             .collect::<Option<Vec<i128>>>()?;
         constructor.fields_at(&arguments)
@@ -398,8 +449,10 @@ fn constructor_form(
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    let ast::Expr::CallExpr(tail) = body.tail_expr()? else {
-        return None;
+    let tail = body.tail_expr()?;
+    let tail = match tail {
+        ast::Expr::CallExpr(call) => call,
+        _ => ok_wrapped_tuple_call(&tail)?,
     };
     let ast::Expr::PathExpr(callee) = tail.expr()? else {
         return None;
@@ -437,8 +490,263 @@ fn constructor_form(
         parameters,
         bindings,
         fields,
+        string_arms: None,
         binding_range,
     })
+}
+
+/// Whether `path` names `self_type` or `qualifier::self_type` (#22396).
+fn path_names_type(path: &ast::Path, self_type: &str) -> bool {
+    let segment = match path.segment() {
+        Some(segment) if segment.name_ref().is_some() => segment,
+        _ => return false,
+    };
+    if segment.generic_arg_list().is_some() {
+        return false;
+    }
+    let Some(qualifier) = path.qualifier() else {
+        return false;
+    };
+    let qualifier = qualifier.syntax().text().to_string();
+    if qualifier.starts_with("crate::") || qualifier.starts_with("self::") {
+        return false;
+    }
+    qualifier == self_type || qualifier.ends_with(&format!("::{self_type}"))
+}
+
+/// The text of a string literal argument, when it is exactly one.
+fn string_literal_text(argument: &ast::Expr) -> Option<String> {
+    let ast::Expr::Literal(literal) = argument else {
+        return None;
+    };
+    let ast::LiteralKind::String(text) = literal.kind() else {
+        return None;
+    };
+    text.value().ok().map(|text| text.into_owned())
+}
+
+/// An `Ok(Self(..))` / `Ok(Type(..))` tail around a tuple constructor.
+fn ok_wrapped_tuple_call(expr: &ast::Expr) -> Option<ast::CallExpr> {
+    let ast::Expr::CallExpr(outer) = expr else {
+        return None;
+    };
+    let ast::Expr::PathExpr(callee) = outer.expr()? else {
+        return None;
+    };
+    let segment = callee.path()?.segment()?;
+    if segment.generic_arg_list().is_some() || segment.syntax().text() != "Ok" {
+        return None;
+    }
+    let mut args = outer.arg_list()?.args();
+    let payload = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    if let Some(ast::Expr::CallExpr(inner)) = super::strip_parens(payload) {
+        Some(inner)
+    } else {
+        None
+    }
+}
+
+/// `fn from_str` on `impl FromStr for self_type`, read as string-keyed arms.
+fn from_str_function(
+    root: &SyntaxNode,
+    self_type: &str,
+    field_types: &[String],
+) -> Option<Constructor> {
+    let from_str = root.descendants().find_map(|node| {
+        let imp = ast::Impl::cast(node)?;
+        if !imp
+            .trait_()
+            .is_some_and(|path| path.syntax().text().to_string().contains("FromStr"))
+        {
+            return None;
+        }
+        if imp.self_ty()?.syntax().text().to_string().trim() != self_type {
+            return None;
+        }
+        imp.assoc_item_list()?
+            .assoc_items()
+            .find_map(|item| match item {
+                ast::AssocItem::Fn(function) => {
+                    function.name().filter(|name| name.text() == "from_str")?;
+                    Some(function)
+                }
+                _ => None,
+            })
+    })?;
+    let param_list = from_str.param_list()?;
+    if param_list.self_param().is_some()
+        || from_str.generic_param_list().is_some()
+        || from_str.attrs().next().is_some()
+    {
+        return None;
+    }
+    let parameters = param_list
+        .params()
+        .map(|param| {
+            let name = plain_binding_name(&param.pat()?)?;
+            Some((name, param.ty()?.syntax().text().to_string()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if parameters.len() != 1 {
+        return None;
+    }
+    let (subject, _) = &parameters[0];
+    let body = from_str.body()?;
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::MatchExpr(match_expr) = body.tail_expr()? else {
+        return None;
+    };
+    let ast::Expr::PathExpr(subject_path) = match_expr.expr()? else {
+        return None;
+    };
+    let subject_segment = subject_path.path()?.segment()?;
+    if subject_segment.syntax().text() != subject.as_str() {
+        return None;
+    }
+    let mut string_arms = BTreeMap::new();
+    let arm_list = match_expr.match_arm_list()?;
+    for arm in arm_list.arms() {
+        if arm.guard().is_some() {
+            return None;
+        }
+        let Some(key) = match_single_string_pat(&arm.pat()?) else {
+            continue;
+        };
+        let Some(fields) = ok_self_tuple_fields(&arm.expr()?, self_type, field_types) else {
+            continue;
+        };
+        string_arms.insert(key, fields);
+    }
+    if string_arms.is_empty() {
+        return None;
+    }
+    let binding_range = field_types
+        .iter()
+        .filter_map(|ty| declared_integer_range(ty))
+        .reduce(|(low, high), (other_low, other_high)| (low.max(other_low), high.min(other_high)))
+        .unwrap_or(NARROWEST_FALLBACK_RANGE);
+    Some(Constructor {
+        parameters,
+        bindings: Vec::new(),
+        fields: field_types
+            .iter()
+            .map(|ty| {
+                FIELD_INTEGER_TYPES
+                    .contains(&ty.as_str())
+                    .then(|| (ty.clone(), "0".to_string()))
+            })
+            .collect(),
+        string_arms: Some(string_arms),
+        binding_range,
+    })
+}
+
+/// One string-literal pattern in a `match` arm.
+fn match_single_string_pat(pattern: &ast::Pat) -> Option<String> {
+    let text = pattern.syntax().text().to_string();
+    let text = text.trim();
+    if text.len() < 2 || !text.starts_with('"') || !text.ends_with('"') {
+        return None;
+    }
+    crate::analysis::classify::rust_string_literals(text)
+        .into_iter()
+        .next()
+}
+
+/// Field expressions from `Ok(Self(..))` or `Ok(Type(..))`.
+fn ok_self_tuple_fields(
+    expr: &ast::Expr,
+    self_type: &str,
+    field_types: &[String],
+) -> Option<Vec<Option<(String, String)>>> {
+    let inner = ok_wrapped_tuple_call(expr)?;
+    let ast::Expr::PathExpr(callee) = inner.expr()? else {
+        return None;
+    };
+    let path = callee.path()?;
+    let segment = path.segment()?;
+    let spelled = segment.syntax().text();
+    if path.qualifier().is_some()
+        || segment.generic_arg_list().is_some()
+        || !(spelled == "Self" || spelled == self_type)
+    {
+        return None;
+    }
+    let values: Vec<ast::Expr> = inner.arg_list()?.args().collect();
+    if values.len() != field_types.len() {
+        return None;
+    }
+    Some(
+        values
+            .iter()
+            .zip(field_types)
+            .map(|(value, ty)| {
+                FIELD_INTEGER_TYPES
+                    .contains(&ty.as_str())
+                    .then(|| (ty.clone(), value.syntax().text().to_string()))
+            })
+            .collect(),
+    )
+}
+
+/// A sole-parameter fn whose whole body is `Self::from_str(param)`.
+fn delegation_target(function: &ast::Fn, self_type: &str) -> Option<String> {
+    let param_list = function.param_list()?;
+    if param_list.self_param().is_some()
+        || function.generic_param_list().is_some()
+        || function.attrs().next().is_some()
+    {
+        return None;
+    }
+    let parameters: Vec<String> = param_list
+        .params()
+        .filter_map(|param| plain_binding_name(&param.pat()?))
+        .collect();
+    if parameters.len() != 1 {
+        return None;
+    }
+    let body = function.body()?;
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::CallExpr(call) = body.tail_expr()? else {
+        return None;
+    };
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let path = callee.path()?;
+    let segment = path.segment()?;
+    if segment.syntax().text() != "from_str" {
+        return None;
+    }
+    match path
+        .qualifier()
+        .map(|qualifier| qualifier.syntax().text().to_string())
+    {
+        None => {}
+        Some(qualifier) if qualifier == "Self" || qualifier == self_type => {}
+        Some(qualifier) if qualifier.ends_with(&format!("::{self_type}")) => {}
+        Some(_) => return None,
+    }
+    let mut args = call.arg_list()?.args();
+    let argument = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    let ast::Expr::PathExpr(argument) = argument else {
+        return None;
+    };
+    if argument.path()?.segment()?.syntax().text() == parameters[0].as_str() {
+        Some("from_str".to_string())
+    } else {
+        None
+    }
 }
 
 /// The name `pattern` binds when it is one plain identifier: no `mut`, no

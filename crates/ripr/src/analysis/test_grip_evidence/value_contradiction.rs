@@ -847,6 +847,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         tests,
         ReceiverReadings {
             helpers,
+            constructors_baseline: None,
             ..ReceiverReadings::default()
         },
         integer_names_trusted,
@@ -862,6 +863,8 @@ pub(in crate::analysis) struct ReceiverReadings<'a> {
     pub(in crate::analysis) discriminants: Option<&'a ReceiverDiscriminants>,
     /// #18865: the constructors of a tuple-struct self type.
     pub(in crate::analysis) constructors: Option<&'a ReceiverConstructors>,
+    /// #22396: the constructors before the diff, when the owner's file changed.
+    pub(in crate::analysis) constructors_baseline: Option<&'a ReceiverConstructors>,
     /// #18353: the helpers the owner's body calls.
     pub(in crate::analysis) helpers: Option<&'a FoldHelpers>,
 }
@@ -882,6 +885,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     let receiver = ReceiverReadings {
         discriminants,
         constructors: None,
+        constructors_baseline: None,
         helpers,
     };
     change_is_invisible_at_receiver(owner, before, after, tests, receiver, true, None)
@@ -930,6 +934,7 @@ pub(in crate::analysis) fn change_is_invisible_through_wrapper(
         tests,
         ReceiverReadings {
             helpers,
+            constructors_baseline: None,
             ..ReceiverReadings::default()
         },
         owner_separates,
@@ -1043,6 +1048,7 @@ fn change_is_invisible_given(
     let ReceiverReadings {
         discriminants,
         constructors,
+        constructors_baseline,
         helpers,
     } = receiver;
     // #20262: a struct or array literal tail is read one leaf at a time, and
@@ -1224,7 +1230,9 @@ fn change_is_invisible_given(
             let (Some(held), None) = (holding.next(), holding.next()) else {
                 return false;
             };
-            let actual = held.text.as_str();
+            let expanded_operand =
+                let_bound_method_operand(held.text.as_str(), test.body.as_str(), &oracle.text);
+            let actual = expanded_operand.as_str();
             let mentions = count_name_tokens(actual, &owner.name);
             if mentions > 1 && discriminants.is_none() && !current_fold.has_receiver() {
                 // #19069: a nested owner call (`owner(owner(0))`) folds the
@@ -1293,6 +1301,17 @@ fn change_is_invisible_given(
                 // would misstate that, so it takes the assertion-outcome one.
                 relational_seen |= collapsed;
                 return collapsed;
+            };
+            let receiver_baseline = match (receiver.as_ref(), self_type, constructors_baseline) {
+                (Some(_), Some(self_type), Some(baseline)) => receiver_call(
+                    actual,
+                    self_type,
+                    &owner.name,
+                    Some(baseline),
+                )
+                .map(|(baseline_receiver, _)| baseline_receiver)
+                .or_else(|| receiver.clone()),
+                _ => receiver.clone(),
             };
             // #17956: `let n = 0; assert_eq!(owner(n), 0)` is the call
             // `owner(0)`.
@@ -1429,7 +1448,10 @@ fn change_is_invisible_given(
                 };
                 match (
                     current_fold.at(receiver.as_ref(), &current_values),
-                    baseline_fold.at(receiver.as_ref(), &baseline_values),
+                    baseline_fold.at(
+                        receiver_baseline.as_ref().or(receiver.as_ref()),
+                        &baseline_values,
+                    ),
                 ) {
                     // A bare boolean result stays unread here, as before; a
                     // peeled boolean payload is read only under its
@@ -2015,6 +2037,7 @@ pub(in crate::analysis) fn owner_change_visibility(
         tests,
         owner_has_other_callers,
         None,
+        None,
         index,
     )
 }
@@ -2029,6 +2052,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
     constructors: Option<&ReceiverConstructors>,
+    constructors_baseline: Option<&ReceiverConstructors>,
     index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
     let current = owner.body.as_str();
@@ -2071,10 +2095,20 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     }
                 },
             };
+            let receiver_baseline = match (receiver.as_ref(), self_type, constructors_baseline) {
+                (Some(_), Some(self_type), Some(baseline_constructors)) => {
+                    receiver_call(called, self_type, &owner.name, Some(baseline_constructors))
+                        .map(|(baseline_receiver, _)| baseline_receiver)
+                        .or_else(|| receiver.clone())
+                }
+                _ => receiver.clone(),
+            };
             let changed =
                 current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
-            let unchanged =
-                baseline_fold.at(receiver.as_ref(), &baseline_fold.call_values(&arguments)?)?;
+            let unchanged = baseline_fold.at(
+                receiver_baseline.as_ref().or(receiver.as_ref()),
+                &baseline_fold.call_values(&arguments)?,
+            )?;
             let call = operand.trim().to_string();
             Some(if changed == unchanged {
                 CallReading::Agrees(call)
@@ -2836,6 +2870,27 @@ struct ResolvedOperand {
 /// block does not (#14569). An initializer that reads `name` itself
 /// (`let got = got.unwrap();`) is not resolved. Without a single anchor, only
 /// a sole plain binding resolves, as before.
+/// When `operand` is `name.suffix` and `name` has one initializer, the fold
+/// reads `initializer.suffix` (#22396).
+fn let_bound_method_operand(operand: &str, test_body: &str, oracle_text: &str) -> String {
+    let trimmed = operand.trim();
+    let Some(dot) = trimmed.find('.') else {
+        return trimmed.to_string();
+    };
+    let (name, suffix) = trimmed.split_at(dot);
+    if !is_local_name(name.trim()) {
+        return trimmed.to_string();
+    }
+    let Some(initializer) = let_initializer(test_body, name.trim(), oracle_text).or_else(|| {
+        // A single `let` in the test may bind the name when the assertion
+        // anchor is unavailable (#22396).
+        let_initializer_at(test_body, name.trim(), None)
+    }) else {
+        return trimmed.to_string();
+    };
+    format!("{initializer}{suffix}")
+}
+
 fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
     // Most operands are calls or literals: finding the assertion reads the
     // whole body, so only a name asks for it.

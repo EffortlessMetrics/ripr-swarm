@@ -470,6 +470,7 @@ test = [
   { name = "rebound_assertion_root", path = "tests/rebound_assertion_root.rs", test = false },
   { name = "receipt_cross_ref_advice", path = "tests/receipt_cross_ref_advice.rs", test = false },
   { name = "receipt_ledger_round_trip", path = "tests/receipt_ledger_round_trip.rs", test = false },
+  { name = "constructor_cochange_invisibility_22396", path = "tests/constructor_cochange_invisibility_22396.rs", test = false },
   { name = "receiver_constructor_boundary", path = "tests/receiver_constructor_boundary.rs", test = false },
   { name = "receiver_unestablished_limit", path = "tests/receiver_unestablished_limit.rs", test = false },
   { name = "record_literal_argument_field_inputs", path = "tests/record_literal_argument_field_inputs.rs", test = false },
