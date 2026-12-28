@@ -505,6 +505,34 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
         })
 }
 
+/// `true` when every call of `names` in `body` is dropped and each
+/// `expect`-style assertion names nothing that could notice them (#21353).
+pub(crate) fn entry_calls_only_plain_assertions(body: &str, names: &BTreeSet<String>) -> bool {
+    only_runs(body, names)
+}
+
+/// `true` when `body` drops the result of a call to one of `names` (`g(5);`).
+/// `true` when `body` contains a call of one of `names` (`f(0)`).
+pub(crate) fn body_calls_names(body: &str, names: &[&str]) -> bool {
+    let code = code_with_ascii_spaces(body);
+    names.iter().any(|name| {
+        identifier_offsets(&code, name).into_iter().any(|at| {
+            code.get(at + name.len()..)
+                .is_some_and(|after| after.trim_start().starts_with('('))
+        })
+    })
+}
+
+pub(crate) fn has_dropped_calls_to_names(body: &str, names: &[&str]) -> bool {
+    let code = code_with_ascii_spaces(body);
+    names.iter().any(|name| {
+        identifier_offsets(&code, name).into_iter().any(|at| {
+            let end = at.saturating_add(name.len());
+            matches!(held(&code, at, end), Held::Dropped)
+        })
+    })
+}
+
 /// `true` when the test file at `path` replaces the module of `owner` for
 /// everything it loads: `vi.mock("./m", () => ({ f: () => 1 }))`. A factory
 /// that names anything of its own, and a manual mock beside the module, may
