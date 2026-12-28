@@ -779,9 +779,10 @@ assigned value or object property (`r = d == null ? 1 : 2`, also when the
 comparison stands on a line of its own). These earn no credit there, also when a
 test passes the input:
 
-- a value joined with `&&` or `||`, except when the whole returned value or
-  arrow body is that condition and stands on one line; a group of clauses inside
-  it, a call or a template around it is not read;
+- a value joined with `&&` or `||`, except when the equality is itself a
+  clause of the whole returned value or arrow body, on one line
+  (`return e || d == null;`); a clause that wraps it (`e || (d == null ? 1 : 2)`),
+  a group of clauses, a call or a template around it is not read;
 - a method of an object literal, whose parameters are not read;
 - a comparison after a `?.` in the same chain (`y?.f(d == null)`), or in the default of a destructured name;
 - the default of a parameter (for an inner function, its call can replace it);
@@ -800,7 +801,8 @@ reading it has without this rule; an assigned one is withheld, as in a condition
 An equality in the argument of a call that is only made for its effect
 (`log(d == null)`) keeps the reading it has without this rule.
 
-As for every other boundary, code after the comparison is not read: when it
+As for every other boundary, code after the comparison is not read, also in the
+same expression (a comma, an index, a later spread): when it
 gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.

@@ -463,7 +463,9 @@ fn equalities_in_owner(
     }
     impl<'a> Visit<'a> for Equalities<'_> {
         fn visit_logical_expression(&mut self, expression: &oxc_ast::ast::LogicalExpression<'a>) {
-            self.joined |= self.holds_one(expression.span);
+            // The left side of `??` always runs, and `SkippedArms` refuses the right.
+            self.joined |= expression.operator != oxc_syntax::operator::LogicalOperator::Coalesce
+                && self.holds_one(expression.span);
             oxc_ast_visit::walk::walk_logical_expression(self, expression);
         }
 
@@ -1124,13 +1126,13 @@ impl PathReader<'_> {
         None
     }
 
-    /// The statement that holds the comparison.
+    /// The statement that holds the comparison. [`SkippedArms`] reads where in it.
     fn enter(&self, statement: &Statement<'_>, needed: &mut Vec<GuardCondition>) -> Option<()> {
         match statement {
             Statement::BlockStatement(block) => self.reach(&block.body, needed),
             Statement::IfStatement(branch) => {
                 if holds(branch.test.span(), self.at) {
-                    return self.in_expression(branch.test.span());
+                    return Some(());
                 }
                 let taken = holds(branch.consequent.span(), self.at);
                 needed.push(GuardCondition::needed(self.text(branch.test.span()), taken));
@@ -1140,29 +1142,20 @@ impl PathReader<'_> {
                     self.enter(branch.alternate.as_ref()?, needed)
                 }
             }
-            Statement::ReturnStatement(statement) => self.in_expression(statement.span),
-            Statement::ThrowStatement(statement) => self.in_expression(statement.span),
-            Statement::ExpressionStatement(statement) => self.in_expression(statement.span),
+            Statement::ReturnStatement(_)
+            | Statement::ThrowStatement(_)
+            | Statement::ExpressionStatement(_) => Some(()),
             Statement::VariableDeclaration(statement)
                 if statement.kind == VariableDeclarationKind::Const =>
             {
-                self.in_expression(statement.span)
+                Some(())
             }
             // The test runs once before the body can write anything.
             Statement::WhileStatement(statement) if holds(statement.test.span(), self.at) => {
-                self.in_expression(statement.test.span())
+                Some(())
             }
             _ => None,
         }
-    }
-
-    /// A comparison inside a nested function (`rows.filter((r) => ..)`) runs
-    /// when that function is called, which nothing here shows.
-    fn in_expression(&self, span: Span) -> Option<()> {
-        let text = span.source_text(self.source);
-        let before = text.get(..(self.at - span.start) as usize)?;
-        let code = ts_mask_literals_and_comments(before);
-        (!code.contains("=>") && identifier_offsets(&code, "function").is_empty()).then_some(())
     }
 
     /// A statement above the comparison: it must not leave the owner, unless

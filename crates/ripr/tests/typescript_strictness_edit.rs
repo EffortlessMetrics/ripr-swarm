@@ -728,6 +728,18 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
             "  return Number((d == null ? 'a' : 'bc')?.length);\n",
             "}\n",
         ),
+        // A function that ends above the comparison does not hold it.
+        (
+            "",
+            "  return { a: [1].map((x) => x + 1), k: d == null ? 1 : 2 }.k;\n",
+            "}\n",
+        ),
+        // The left side of `??` always runs.
+        (
+            "",
+            "  return { a: o.x || 0, k: (d == null ? null : 2) ?? 3 }.k;\n",
+            "}\n",
+        ),
         // The `||` decides about something else.
         (
             "",
