@@ -241,6 +241,8 @@ fn inline_test(
         .split(|ch: char| !word_char(ch))
         .collect();
     let mut guarded: Vec<(usize, usize)> = Vec::new();
+    // Blocks that expect an error: a helper may stop before its assert there.
+    let mut raising: Vec<(usize, usize)> = Vec::new();
     // Helper locals already written into this test by this pass.
     let mut introduced: BTreeSet<&str> = BTreeSet::new();
     visit_own_statements(body, &mut |statement| {
@@ -249,6 +251,13 @@ fn inline_test(
             Stmt::With(_) | Stmt::AsyncWith(_) | Stmt::Try(_) | Stmt::TryStar(_)
         ) {
             guarded.push(span(statement));
+        }
+        if let Stmt::With(ast::StmtWith { items, body, .. })
+        | Stmt::AsyncWith(ast::StmtAsyncWith { items, body, .. }) = statement
+            && let (Some(item), Some(first)) = (items.first(), body.first())
+            && source[span(item).0..span(first).0].contains("aises")
+        {
+            raising.push(span(statement));
         }
         let Stmt::Expr(expr) = statement else {
             let at = span(statement);
@@ -284,7 +293,8 @@ fn inline_test(
         let lines = source[start..end].matches('\n').count();
         // The lines of a call that spans several follow it, so it must be
         // alone on them.
-        if (lines > 0 && !statement_owns_its_lines(source, start, end))
+        if raising.iter().any(|block| holds(block, (start, end)))
+            || (lines > 0 && !statement_owns_its_lines(source, start, end))
             || helper.introduces.iter().any(|local| {
                 introduced.contains(local.as_str()) || spelled.contains(local.as_str())
             })

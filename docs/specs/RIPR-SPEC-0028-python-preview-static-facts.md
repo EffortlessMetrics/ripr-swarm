@@ -3356,7 +3356,7 @@ run the same code. All of these must hold; otherwise the call reads as before:
   a function of asserts alone, none with `{` or `[`, that a module-level test of
   calls and asserts gives positional literals;
 - the call is a whole statement of a `test*` function or method, nested blocks
-  included. A call of several lines is alone on them but for a comment. Several
+  included, but not one in a `raises` block. A call of several lines is alone on them but for a comment. Several
   statements are not written after `if ready:` or on the first line of a longer
   statement. The test holds no `match` and binds no name that the helper reads
   from the module;
