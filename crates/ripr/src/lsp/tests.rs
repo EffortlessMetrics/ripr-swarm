@@ -634,6 +634,7 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/resources/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -3564,6 +3565,69 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
         }
         _ => Err("expected markup hover".to_string()),
     }
+}
+
+/// A changed line in a widely used function can have dozens of related tests;
+/// listing each one pushed the rest of the hover out of view.
+#[test]
+fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
+    let hover_text = |count: usize| -> Result<String, String> {
+        let mut finding = sample_finding();
+        finding.related_tests = (0..count)
+            .map(|index| RelatedTest {
+                name: format!("related_{index}"),
+                file: PathBuf::from("tests/pricing.rs"),
+                line: 10 + index,
+                oracle: Some("assert_eq!(total, expected)".to_string()),
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                relation_reason: None,
+                relation_confidence: None,
+                miss: None,
+                miss_support: None,
+                role: crate::domain::RelatedTestRole::Contributing,
+            })
+            .collect();
+        let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend
+            .refresh_plan(sample_workspace_diagnostics(
+                PathBuf::from("/workspace"),
+                uri.clone(),
+                vec![diagnostic],
+                vec![finding],
+            ))
+            .ok_or("expected refresh plan")?;
+        match backend
+            .hover_for_position(&hover_params(uri, 87, 1))
+            .ok_or("expected finding hover")?
+            .contents
+        {
+            HoverContents::Markup(markup) => Ok(markup.value),
+            _ => Err("expected markup hover".to_string()),
+        }
+    };
+    let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
+
+    let five = hover_text(5)?;
+    assert!(rows(&five) >= 5 && five.contains("`related_4`"), "{five}");
+    assert!(!five.contains("more related test"), "{five}");
+
+    let six = hover_text(6)?;
+    assert!(!six.contains("`related_5`"), "{six}");
+    assert!(
+        six.contains("- 1 more related test; `ripr explain`"),
+        "{six}"
+    );
+
+    let many = hover_text(65)?;
+    assert!(
+        many.contains("- 60 more related tests; `ripr explain`"),
+        "{many}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -15972,6 +16036,15 @@ fn generic_client_analysis_failure_is_shown_once_and_only_to_generic_clients() -
                 "the missing-base failure must carry failure.kind=base_unresolvable on the wire: {statuses:?}"
             ));
         }
+        // #21109: the same payload names a step that can work here.
+        if !statuses
+            .iter()
+            .any(|status| status["state"] == "failed" && status["failure"]["next_step"].is_string())
+        {
+            return Err(format!(
+                "the missing-base failure must carry failure.next_step on the wire: {statuses:?}"
+            ));
+        }
         if shown.len() != 1 {
             return Err(format!(
                 "an unchanged failure must be shown exactly once to a generic client: {shown:?}"
@@ -21541,9 +21614,11 @@ fn failed_refresh_retains_last_snapshot_and_reports_stale_health() -> Result<(),
         backend
             .report_refresh_failure_after(
                 &request,
-                "temporary analysis timeout at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "temporary analysis timeout at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(25),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
 
@@ -25574,9 +25649,11 @@ fn work_done_progress_failed_end_carries_kind_not_paths() -> Result<(), String> 
         backend
             .report_refresh_failure_after(
                 &request,
-                "analysis blew up at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "analysis blew up at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(3),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
         backend
@@ -30450,6 +30527,16 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
         let file = root.path().join("lib.rs");
         std::fs::write(&file, "fn same() {}\n")
             .map_err(|error| format!("write fixture: {error}"))?;
+        // Its own repository: outside one, the failure is another one.
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "ripr@example.invalid"],
+            &["config", "user.name", "ripr test"],
+            &["add", "."],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            run_lsp_scope_git(root.path(), args)?;
+        }
         let uri = file_uri_for_path(&file)?.as_str().to_string();
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
@@ -30542,7 +30629,10 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
             ));
         }
         if !failed_message.contains("The last analysis attempt failed:")
-            || !failed_message.contains("Fix that cause")
+            // #21109: the bounded detail can lose its remedy, so the marker
+            // names the step that works in this repository.
+            || !failed_message.contains("`ripr.baseRef`")
+            || !failed_message.contains("Then save a file or run `ripr.refresh`")
             || failed_message.contains("has not analyzed this workspace yet")
         {
             return Err(format!(
@@ -30661,8 +30751,8 @@ fn framed_push_client_marker_follows_the_clean_tree_across_open_documents() -> R
             if items != Some(1) || last["diagnostics"][0]["data"]["kind"] != "empty_scope" {
                 return Err(format!("{uri} must carry exactly one marker: {last}"));
             }
-            if last["diagnostics"][0]["severity"] != serde_json::json!(3) {
-                return Err(format!("the marker must be Information: {last}"));
+            if last["diagnostics"][0]["severity"] != serde_json::json!(4) {
+                return Err(format!("the marker must be a Hint: {last}"));
             }
         }
 
@@ -35118,7 +35208,7 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
     // name are skipped; everything else is scanned.
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     let mut scanned = 0;
     for line in markdown.lines().chain(std::iter::once(lens.as_str())) {
         // A stage row keeps its exempt stage label (`* discriminator yes:`);
@@ -35197,7 +35287,7 @@ fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Resu
 fn hover_discriminator_row_agrees_with_weakly_exposed_lens() -> Result<(), String> {
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     assert!(
         lens.contains("no static check of this change (weak)"),
         "{lens}"
@@ -38335,7 +38425,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         return Err(format!("exactly one marker expected: {items:?}"));
     };
     if !is_marker(marker)
-        || marker.severity != Some(DiagnosticSeverity::INFORMATION)
+        || marker.severity != Some(DiagnosticSeverity::HINT)
         || !marker.message.contains("not an all-clear")
         || !marker.message.contains("not runtime evidence")
     {
@@ -39117,4 +39207,110 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
+}
+
+/// The repair-instructions action is built from the diagnostic the real
+/// producer publishes: git workspace, saved-workspace analysis, code actions.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn typescript_repair_instructions_follow_the_producer_packet_readiness() -> Result<(), String> {
+    // `input_is_candidate`: whether the fixture's checked-in sources already
+    // carry the change, or the base the patch applies to.
+    for (fixture_name, packet_ready, input_is_candidate) in [
+        ("ts_repair_packet_complete", true, true),
+        ("ts_repair_packet_boundary_unreachable", false, false),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture_name);
+        let root = unique_lsp_test_root(fixture_name)?;
+        copy_fixture_tree(&fixture.join("input"), root.path())?;
+        let patch = fixture.join("diff.patch");
+        let patch = patch.to_str().ok_or("fixture patch path is not UTF-8")?;
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
+        if input_is_candidate {
+            run_lsp_scope_git(root.path(), &["apply", "-R", patch])?;
+        }
+        run_lsp_scope_git(root.path(), &["add", "-A"])?;
+        run_lsp_scope_git(
+            root.path(),
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "fixture baseline",
+            ],
+        )?;
+        run_lsp_scope_git(root.path(), &["apply", patch])?;
+
+        let config = boundary_gap_lsp_config(crate::config::load_for_root(root.path())?);
+        let diagnostics = workspace_diagnostics_with_config(root.path(), &config, true)?;
+        let (batch, diagnostic) = diagnostics
+            .batches
+            .iter()
+            .flat_map(|batch| batch.diagnostics.iter().map(move |d| (batch, d)))
+            .find(|(_, diagnostic)| {
+                diagnostic.data.as_ref().is_some_and(|data| {
+                    data["language"] == "typescript" && data["classification"] == "weakly_exposed"
+                })
+            })
+            .ok_or_else(|| format!("{fixture_name}: no TypeScript finding diagnostic"))?;
+        let data = diagnostic.data.as_ref().ok_or("diagnostic data missing")?;
+        assert_eq!(
+            data["preview_actionability"]["repair_packet_ready"].as_bool(),
+            Some(packet_ready),
+            "{fixture_name}: producer readiness"
+        );
+        assert_eq!(
+            data.get("typescript_repair_packet").is_some(),
+            packet_ready,
+            "{fixture_name}: packet is published exactly when it is ready"
+        );
+
+        // What a client echoes is not trusted for the packet: only the
+        // identity of the cited finding is read from it.
+        let mut echoed = diagnostic.clone();
+        if let Some(data) = echoed.data.as_mut().and_then(|data| data.as_object_mut()) {
+            data.remove("typescript_repair_packet");
+        }
+        let actions = code_action_response(
+            &code_action_params_for(batch.uri.clone(), diagnostic.range.start.line, vec![echoed])?,
+            Some(&diagnostics.snapshot),
+            &vscode_client_features()?,
+        );
+        let commands = code_action_commands(&actions)?;
+        let instructions = commands.iter().find(|(title, _, _)| {
+            title == "Copy TypeScript repair instructions for an AI agent (advisory)"
+        });
+        if !packet_ready {
+            assert!(
+                instructions.is_none(),
+                "{fixture_name}: a finding without a ready packet offers no instructions"
+            );
+            continue;
+        }
+        let (_, command, arguments) =
+            instructions.ok_or_else(|| format!("{fixture_name}: action missing: {commands:?}"))?;
+        assert_eq!(command, COPY_CONTEXT_COMMAND);
+        assert_eq!(arguments[0]["label"], "typescript_repair_packet");
+        let text = arguments[0]["packet"]
+            .as_str()
+            .ok_or("instructions text missing")?;
+        for key in ["verify_command", "receipt_command", "assertion_shape"] {
+            let value = data["typescript_repair_packet"][key]
+                .as_str()
+                .ok_or_else(|| format!("{fixture_name}: packet lacks {key}"))?;
+            assert!(text.contains(value), "{fixture_name}: {key} in {text}");
+        }
+        assert!(
+            text.contains("Edit only: tests/discount.test.ts"),
+            "{fixture_name}: edit surface in {text}"
+        );
+    }
+    Ok(())
 }

@@ -335,7 +335,7 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     assert!(
         limitation["detail"].as_str().is_some_and(|detail| detail
             .contains("path-dependency graph is unavailable")
-            && detail.contains("reverse-dependency scope expansion did not run")),
+            && detail.contains("code and tests outside this directory were not analyzed")),
         "typed producer detail must name the failed scope/package attribution: {limitation:#}"
     );
     let recovery = limitation["recovery_command"].as_str().ok_or_else(|| {

@@ -285,7 +285,9 @@ pub use diagnostic_witness::{
     DiagnosticWitnessLimitation,
 };
 pub(crate) use diagnostic_witness::{
-    contract_confidence, perl_suggested_related_test, python_suggested_related_test,
+    WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+    WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT, contract_confidence,
+    perl_suggested_related_test, python_suggested_related_test,
 };
 pub use fix_instruction::{
     FixInstructionIdentityContext, FixInstructionState, FixInstructionSummary,
@@ -423,6 +425,12 @@ pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
 /// only through helper calls (#18015). Readers match this shared phrase, so the
 /// producer and the advice stay in step.
 pub(crate) const PYTHON_HELPER_ONLY_REACH_MARKER: &str = "reach it only through helper calls";
+
+/// The words of the Python missing line for a strong assertion ripr could
+/// neither confirm nor rule out (#22151). Readers match this shared phrase, so
+/// no other line of the finding says the assertion misses the change.
+pub(crate) const PYTHON_UNCONFIRMED_ORACLE_MARKER: &str =
+    "ripr cannot tell whether it would notice this change";
 
 /// Whether `finding` is a `weakly_exposed` finding the producer marked with
 /// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later

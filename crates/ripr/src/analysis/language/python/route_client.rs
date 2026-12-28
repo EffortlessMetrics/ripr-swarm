@@ -35,7 +35,7 @@ fn field_names(expr: &Expr, out: &mut Vec<String>) {
 /// `text` with string contents blanked (quotes kept, newlines kept inside
 /// triple-quoted strings) and `#` comments removed, so brackets, `as`, `:=` and
 /// `#` inside a string or docstring cannot be read as code.
-fn blank_strings_and_comments(text: &str) -> String {
+pub(super) fn blank_strings_and_comments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut idx = 0;

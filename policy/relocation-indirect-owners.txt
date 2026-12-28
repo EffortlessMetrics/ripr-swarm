@@ -27,6 +27,7 @@ crates/ripr/src/analysis/language/perl/composition_tests.rs
 crates/ripr/src/analysis/language/perl/recommendation_tests.rs
 crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
+crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs
@@ -38,6 +39,9 @@ crates/ripr/src/analysis/language/typescript/local_registration.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/parse_job_sink_tests.rs
+crates/ripr/src/analysis/language/typescript/rtl_screen_query_arm.rs
+crates/ripr/src/analysis/language/typescript/rtl_screen_query_page.rs
+crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7815_typeof_mixed_tests.rs
@@ -227,10 +231,12 @@ crates/ripr/src/output/agent_seam_packets_live/currentness_tests.rs
 crates/ripr/src/output/agent_seam_packets_live/render.rs
 crates/ripr/src/output/agent_seam_packets_live/render_tests.rs
 crates/ripr/src/output/agent_seam_packets_tests.rs
+crates/ripr/src/output/baseline_whole_check/tests.rs
 crates/ripr/src/output/gap_source_subject/shared.rs
 crates/ripr/src/output/human/agent_suppression_policy_tests.rs
 crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs
 crates/ripr/src/output/review_comments/digest/classification_tests.rs
+crates/ripr/src/output/review_comments/digest/unread_files_tests.rs
 crates/ripr/src/output/review_comments_receipt/completion.rs
 crates/ripr/src/output/suppressions.rs
 crates/ripr/src/output/suppressions/typo_hint_tests.rs
