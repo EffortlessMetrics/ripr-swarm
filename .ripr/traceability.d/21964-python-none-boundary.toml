@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::a_literal_none_pin_preserves_the_existing_threshold",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::an_unread_guard_exit_cannot_justify_boundary_advice",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::an_off_boundary_none_pin_keeps_the_missing_input_and_its_reason",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::an_unresolved_none_pin_needs_a_concrete_miss_before_suggesting_a_test",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::a_separate_boundary_witness_keeps_its_credit_beside_a_none_pin",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::a_named_equality_alone_cannot_replace_the_none_limit",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::a_number_like_name_can_hide_an_input_on_the_boundary",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::an_indirect_argument_may_already_select_the_changed_branch",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::all_parsed_calls_must_be_accounted_for_before_naming_a_miss",
+]

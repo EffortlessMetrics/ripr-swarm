@@ -19,6 +19,9 @@ use std::path::{Path, PathBuf};
 pub(super) struct Witnesses {
     observed: BTreeSet<(PathBuf, usize, String)>,
     pub(super) unresolved: bool,
+    /// A direct pin with bound inputs reaches a validator's first guard.
+    /// It can establish a missing input independently of the return value.
+    pub(super) validator_guard: bool,
     pub(super) same_result: Option<String>,
 }
 
@@ -67,6 +70,29 @@ pub(super) fn admits(
             pins.observed
                 .contains(&(file.to_path_buf(), line, text.to_owned()))
         })
+}
+
+// The boundary may supply a test input even when the return is computed.
+// Earlier statements could intercept that input. A skip or an unread raise
+// is not an ordinary validator failure (#21964).
+fn first_guard_raises(
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    line: usize,
+    raises: &Raisable,
+) -> bool {
+    let mut body = body.iter().skip_while(
+        |stmt| matches!(stmt, Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_))),
+    );
+    let Some(Stmt::If(guard)) = body.next() else {
+        return false;
+    };
+    source.line_for_offset(usize::from(guard.start())) == line
+        && matches!(guard.body.as_slice(), [Stmt::Raise(raise)] if raises.fails(raise))
+        && matches!(
+            guard.orelse.first().or_else(|| body.next()),
+            None | Some(Stmt::Return(_))
+        )
 }
 
 pub(super) fn witnesses(
@@ -220,6 +246,7 @@ pub(super) fn witnesses(
                 dict_keys: Default::default(),
                 lengths: Default::default(),
             };
+            pins.validator_guard |= first_guard_raises(&after.body, &new_source, line, &new_raises);
             let old_outcome = outcome(owner, &old_source, &old_raises, &row, &before.body, 0);
             let new_outcome = outcome(owner, &new_source, &new_raises, &row, &after.body, 0);
             let Some((old, new)) = old_outcome.zip(new_outcome) else {
