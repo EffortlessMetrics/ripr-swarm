@@ -143,3 +143,51 @@ fn class_static_setup_hook_parity() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::NoStaticPath);
     Ok(())
 }
+
+#[test]
+fn global_setup_hook_without_explicit_import_matches_issue_shape() -> Result<(), String> {
+    let source = "import { expect, test, vi } from 'vitest';\nimport { def } from '../src/def';\nbeforeEach(() => { vi.spyOn(def, 'code').mockReturnValue(3); });\ntest('t', () => {\n  expect(def.code(1)).toBe(3);\n});\n";
+    assert_eq!(
+        class_of("global-before-each", source)?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}
+
+#[test]
+fn setup_hook_replacement_with_indirect_call_withholds_exposed() -> Result<(), String> {
+    let source = vitest_prelude(
+        "beforeEach(() => { vi.spyOn(def, 'code').mockReturnValue(3); });",
+        "  const run = (n: number) => def.code(n);\n  expect(run(1)).toBe(3);",
+    );
+    assert_eq!(
+        class_of("indirect-helper", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}
+
+#[test]
+fn setup_hook_guards_match_the_body_path() -> Result<(), String> {
+    for (label, hooks, body) in [
+        (
+            "once-in-hook",
+            "beforeEach(() => { vi.spyOn(def, 'code').mockReturnValueOnce(3); });",
+            "  def.code(0);\n  expect(def.code(1)).toBe(3);",
+        ),
+        (
+            "restore-in-hook",
+            "beforeEach(() => { const s = vi.spyOn(def, 'code').mockReturnValue(1); s.mockRestore(); });",
+            "  expect(def.code(1)).toBe(3);",
+        ),
+        (
+            "shadowed-receiver",
+            "beforeEach(() => { const def = { code: () => 0 } as any; vi.spyOn(def, 'code').mockReturnValue(3); });",
+            "  expect(def.code(1)).toBe(3);",
+        ),
+    ] {
+        let source = vitest_prelude(hooks, body);
+        assert_eq!(class_of(label, &source)?, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}

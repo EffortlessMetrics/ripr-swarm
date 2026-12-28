@@ -1999,6 +1999,23 @@ fn file_has_vitest_jest_setup_provenance(imports: &[TypeScriptImport]) -> bool {
     })
 }
 
+/// Vitest/jest signal without mocha provenance: an explicit setup-hook import
+/// or runner imports / `vi.` / `jest.` usage that may rely on globals.
+fn file_admits_runner_setup_hook_extraction(imports: &[TypeScriptImport], source: &str) -> bool {
+    !file_has_mocha_provenance(imports, source)
+        && (file_has_vitest_jest_setup_provenance(imports)
+            || file_has_vitest_jest_runner_signal(imports, source))
+}
+
+fn file_has_vitest_jest_runner_signal(imports: &[TypeScriptImport], source: &str) -> bool {
+    imports.iter().any(|import| {
+        import.source == "vitest"
+            || runner_module_trusts_hooks(&import.source)
+            || import.source.starts_with("@jest/")
+    }) || member_use_in_text(source, "vi")
+        || member_use_in_text(source, "jest")
+}
+
 fn runner_module_trusts_hooks(source: &str) -> bool {
     TEST_RUNNER_MODULES.contains(&source) || source.starts_with("@jest/") || source == "jest"
 }
@@ -2042,7 +2059,7 @@ fn collect_runner_setup_hook_bodies(
     imports: &[TypeScriptImport],
     scope: &TestScope,
 ) -> Vec<String> {
-    if !file_has_vitest_jest_setup_provenance(imports) {
+    if !file_admits_runner_setup_hook_extraction(imports, source) {
         return Vec::new();
     }
     collect_admitted_setup_hook_bodies(

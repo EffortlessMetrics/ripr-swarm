@@ -274,34 +274,54 @@ pub(crate) fn test_replaces_object_member(
     if RESTORING_WORDS.iter().any(|word| body.contains(word)) {
         return false;
     }
+    let whole = test.body_text.as_str();
     owner_receivers(test, owner).iter().any(|receiver| {
-        if !test_body_observes_replaced_member(body, receiver, key) {
-            return false;
-        }
-        let before = member_uses(body, receiver, key)
-            .first_call
-            .unwrap_or(body.len());
-        let prefix = &body[..before];
-        let whole = test.body_text.as_str();
-        prefix_replaces_member(prefix, whole, receiver, key)
+        body_prefix_replaces_member(body, whole, receiver, key)
             || test
                 .setup_hook_bodies
                 .iter()
                 .chain(&test.runner_setup_hook_bodies)
-                .any(|hook| prefix_replaces_member(hook, hook, receiver, key))
+                .any(|hook| hook_prefix_replaces_member(hook, body, receiver, key))
     })
 }
 
-/// `true` when the test body may observe a member replacement established in
-/// a setup hook or the body itself: it calls the member and does not restore,
-/// capture the real function, or shadow the receiver.
-fn test_body_observes_replaced_member(body: &str, receiver: &str, key: &str) -> bool {
+/// Reads of the member, shadowing, and multi-call `*Once` spies that leave
+/// the test related even when a prefix replaces the member.
+fn member_replacement_unblocked(body: &str, receiver: &str, key: &str) -> bool {
     let uses = member_uses(body, receiver, key);
-    uses.calls > 0
-        && uses.reads == 0
+    uses.reads == 0
         && !owner_destructured(body, receiver)
         && !receiver_redeclared(body, receiver)
         && !(uses.calls > 1 && body.contains("Once("))
+}
+
+fn body_prefix_replaces_member(body: &str, whole: &str, receiver: &str, key: &str) -> bool {
+    if !member_replacement_unblocked(body, receiver, key) {
+        return false;
+    }
+    let before = member_uses(body, receiver, key)
+        .first_call
+        .unwrap_or(body.len());
+    prefix_replaces_member(&body[..before], whole, receiver, key)
+}
+
+/// A setup hook that replaces the member before the test runs; guarded like
+/// the body path and also for restore/shadow/`Once` spelled inside the hook.
+fn hook_prefix_replaces_member(hook: &str, body: &str, receiver: &str, key: &str) -> bool {
+    if RESTORING_WORDS.iter().any(|word| hook.contains(word))
+        || receiver_redeclared(hook, receiver)
+        || owner_destructured(hook, receiver)
+    {
+        return false;
+    }
+    let uses = member_uses(body, receiver, key);
+    if uses.calls > 1 && hook.contains("Once(") {
+        return false;
+    }
+    if !member_replacement_unblocked(body, receiver, key) {
+        return false;
+    }
+    prefix_replaces_member(hook, hook, receiver, key)
 }
 
 fn prefix_replaces_member(prefix: &str, whole: &str, receiver: &str, key: &str) -> bool {
