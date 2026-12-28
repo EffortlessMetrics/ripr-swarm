@@ -23,6 +23,8 @@
 //! Every shape that cannot be read keeps the earlier placement.
 
 mod readers;
+#[cfg(test)]
+mod tests;
 
 use super::exception_variant::{
     CONSTRUCTOR_CHECKED_EXCEPTIONS, builtin_chain, deferred_body, raised_type_name,
@@ -666,6 +668,13 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
                     && added
                     && (text.starts_with("import ") || text.starts_with("from "));
             }
+            // The rest of a longer old statement was removed just after it.
+            if !added
+                && (text == ")" || text_line(text))
+                && messages.iter().any(|lines| lines.end() + 1 == at)
+            {
+                return true;
+            }
             messages.iter().any(|lines| lines.contains(&at))
                 && (text == ")"
                     || text.starts_with("raise ")
@@ -679,10 +688,10 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
     })
 }
 
-/// The lines of each `raise`, and of each text that the statement just before
-/// one binds to a name the changed one reads. The line after each counts too: a
-/// line removed from the end of the statement stands there. A string elsewhere,
-/// also in a local of the same name, may be part of a condition.
+/// The lines of each `raise` that leaves the function, and of each text that
+/// the statement just before one binds to a name the changed one reads. A
+/// raise that something in the function may catch, or a string elsewhere (also
+/// in a local of the same name), may decide which inputs reach the changed one.
 fn message_lines(
     raise: &ChangedRaise<'_>,
     source: &str,
@@ -691,36 +700,46 @@ fn message_lines(
     let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
         return Vec::new();
     };
+    let Some(body) = module.body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == raise.owner.name => {
+            Some(&function.body)
+        }
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
     let text = SourceText::new(source);
+    let lines_of = |range| line_for_range_start(&text, range)..=line_for_range_end(&text, range);
     let mut lines = Vec::new();
     let mut raises = BTreeSet::new();
-    visit_statements(&module.body, &mut |stmt| {
+    visit_statements(body, &mut |stmt| {
         if let Stmt::Raise(node) = stmt {
-            raises.insert(line_for_range_start(&text, node.range));
+            let raised = lines_of(node.range);
+            if raise_is_open(body, &text, *raised.start(), &mut Vec::new()) == Some(true) {
+                raises.insert(*raised.start());
+                lines.push(raised);
+            }
         }
     });
-    visit_statements(&module.body, &mut |stmt| {
-        let message = match stmt {
-            Stmt::Raise(_) => true,
-            Stmt::Assign(assign) => {
-                let is_text = match assign.value.as_ref() {
-                    Expr::Constant(constant) => matches!(constant.value, Constant::Str(_)),
-                    Expr::JoinedStr(_) => true,
-                    _ => false,
-                };
-                let raised_next = line_for_range_end(&text, assign.range) + 1;
-                is_text
-                    && raises.contains(&raised_next)
-                    && runs_just_before(assign, raised_next, source, &text)
-                    && matches!(assign.targets.as_slice(), [Expr::Name(name)]
-                        if mentions_identifier(raise.text, &name.id)
-                            || mentions_identifier(old_text, &name.id))
-            }
+    visit_statements(body, &mut |stmt| {
+        let Stmt::Assign(assign) = stmt else {
+            return;
+        };
+        let is_text = match assign.value.as_ref() {
+            Expr::Constant(constant) => matches!(constant.value, Constant::Str(_)),
+            Expr::JoinedStr(_) => true,
             _ => false,
         };
-        if message {
-            let range = stmt.range();
-            lines.push(line_for_range_start(&text, range)..=line_for_range_end(&text, range) + 1);
+        let set = lines_of(assign.range);
+        let raised_next = set.end() + 1;
+        if is_text
+            && raises.contains(&raised_next)
+            && runs_just_before(assign, raised_next, source, &text)
+            && matches!(assign.targets.as_slice(), [Expr::Name(name)]
+                if mentions_identifier(raise.text, &name.id)
+                    || mentions_identifier(old_text, &name.id))
+        {
+            lines.push(set);
         }
     });
     lines
@@ -804,50 +823,4 @@ fn occurrences(text: &str, message: &str) -> usize {
         .enumerate()
         .filter(|(at, (ch, _))| (*first == '.' || ch == first) && shows_at(*at))
         .count()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `raise TypeError(msg)` shows a local only when the statement on the line
-    /// before it, in the same block, sets that local to the text.
-    #[test]
-    fn a_local_gives_the_message_only_from_the_statement_before() {
-        let read = |body: &str| {
-            let source = format!("def area(w, h, msg):\n{body}    return w\n");
-            let raise_line = source
-                .lines()
-                .position(|line| line.contains("raise "))
-                .map_or(0, |line| line + 1);
-            message_line(Path::new("core.py"), &source, raise_line, "too low")
-        };
-        assert_eq!(read("    raise TypeError(\"too low\")\n"), Some(2));
-        assert_eq!(
-            read("    msg = \"too low\"\n    raise TypeError(msg)\n"),
-            Some(2)
-        );
-        assert_eq!(
-            read(
-                "    msg = (\n        \"w is \"\n        \"too low\"\n    )\n    raise TypeError(msg)\n"
-            ),
-            Some(3)
-        );
-        for body in [
-            // The assignment may not run, or something runs after it.
-            "    if h:\n        msg = \"too low\"\n    raise TypeError(msg)\n",
-            "    if h: msg = \"too low\"\n    raise TypeError(msg)\n",
-            "    if h:\n        msg = \"too low\"\n    else:\n        raise TypeError(msg)\n",
-            "    msg = \"too low\"\n    msg += h\n    raise TypeError(msg)\n",
-            "    msg = \"too low\"\n    msg = h\n    raise TypeError(msg)\n",
-            "    msg = \"too low\"; msg = h\n    raise TypeError(msg)\n",
-            "    msg = \"too low\"\n    if h: raise TypeError(msg)\n",
-            // Another name, or a value that is not the text.
-            "    other = \"too low\"\n    raise TypeError(msg)\n",
-            "    msg = \"too low\".upper()\n    raise TypeError(msg)\n",
-            "    raise TypeError(msg)  # too low\n",
-        ] {
-            assert_eq!(read(body), None, "{body}");
-        }
-    }
 }

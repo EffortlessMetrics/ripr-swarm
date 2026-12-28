@@ -739,8 +739,8 @@ finding only when all of these hold:
   where no Python file names the call, as `csv.writer(value)` calls
   `value.write`;
 - the check fails on the code before the edit. In production Python the
-  edit changes only an existing `raise`, such a local's text and an
-  added import, so an input that reaches
+  edit changes only existing raises that leave the function, such a local's
+  text and an added import, so an input that reaches
   it now reached the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
   stands in no other place in the workspace's Python files, also not spelled

@@ -296,14 +296,40 @@ fn a_message_held_in_a_local_closes_with_the_new_test() -> Result<(), String> {
 /// raise: one that met Python's own error before.
 #[test]
 fn no_start_when_a_condition_reads_the_changed_local() -> Result<(), String> {
-    for raised in ["(msg)", "(\"width is below zero\", msg)"] {
+    let checked = "    if h == \"bad\" and msg == \"strict\":\n        msg = \"width is below zero\"\n        raise CLASS(msg)\n    return w * h\n";
+    let literal = checked.replace("(msg)", "(\"width is below zero\", msg)");
+    let set = "    msg = \"MODE\"\n";
+    let after_a_raise =
+        format!("    if w == \"neg\":\n        raise LookupError(\"negative\")\n{set}");
+    let in_a_loop = "    msg = \"\"\n    for item in [h, h]:\n        if msg == \"strict\":\n            msg = \"width is below zero\"\n            raise CLASS(msg)\n        msg = \"MODE\"\n    return w * h\n";
+    let caught = "    try:\n        if h == \"bad\":\n            msg = \"MODE\"\n            raise LookupError(msg)\n    except LookupError:\n        if msg == \"strict\":\n            msg = \"width is below zero\"\n            raise CLASS(msg)\n    return w * h\n";
+    for (label, body) in [
+        ("set at the start", format!("{set}{checked}")),
+        ("the raise shows a literal", format!("{set}{literal}")),
+        (
+            "set after another raise",
+            format!("{after_a_raise}{checked}"),
+        ),
+        ("set in a loop", in_a_loop.to_string()),
+        ("shown by a raise that is caught", caught.to_string()),
+        (
+            "the text of a raise that is caught",
+            caught
+                .replace(
+                    "            msg = \"MODE\"\n            raise LookupError(msg)",
+                    "            raise LookupError(\"MODE\")",
+                )
+                .replace("except LookupError:", "except LookupError as error:")
+                .replace("if msg ==", "if str(error) =="),
+        ),
+    ] {
         let with = |mode: &str, class: &str| {
-            format!(
-                "def area(w, h):\n    msg = \"{mode}\"\n    if h == \"bad\" and msg == \"strict\":\n        msg = \"width is below zero\"\n        raise {class}{raised}\n    return w * h\n"
-            )
+            format!("def area(w, h):\n{body}")
+                .replace("MODE", mode)
+                .replace("CLASS", class)
         };
         refuses(
-            raised,
+            label,
             &Case {
                 base: with("loose", "ValueError"),
                 head: with("strict", "TypeError"),
@@ -311,7 +337,18 @@ fn no_start_when_a_condition_reads_the_changed_local() -> Result<(), String> {
             },
         )?;
     }
-    Ok(())
+    refuses(
+        "a removed text after another raise",
+        &Case {
+            base: format!("def area(w, h):\n    msg = \"strict\"\n{after_a_raise}{checked}")
+                .replace("MODE", "loose")
+                .replace("CLASS", "ValueError"),
+            head: format!("def area(w, h):\n    msg = \"strict\"\n{after_a_raise}{checked}")
+                .replace(set, "")
+                .replace("CLASS", "TypeError"),
+            ..Case::default()
+        },
+    )
 }
 
 /// The message is the raise's own text, whatever a comment beside it says.
