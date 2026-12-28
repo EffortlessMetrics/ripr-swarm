@@ -18,7 +18,7 @@ use super::super::PythonTest;
 use super::super::source_utils::SourceText;
 use super::{
     ScopeBindings, collect_scope_bindings, collect_target_names, visit_exprs_in_statements,
-    visit_statements, visit_statements_while, walrus_target_names, words,
+    visit_statements, walrus_target_names, words,
 };
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
@@ -127,7 +127,6 @@ pub(super) fn stand_ins_called(
     let Some(tokens) = name_tokens(source) else {
         return none();
     };
-    let uncalled = uncalled_functions(&module, &tokens, &replaced);
     // A name some other code may rewire is not a stand-in, and a test that
     // spells it is then not closed either. Each round drops a name or ends.
     const ROUNDS: usize = 8;
@@ -142,7 +141,7 @@ pub(super) fn stand_ins_called(
             .filter(|(_, calls)| calls.is_some())
             .map(|(function, _)| function.range.clone())
             .collect();
-        let rewired = rewired(&module, &tokens, &replaced, &closed, &uncalled);
+        let rewired = rewired(&module, &tokens, &replaced, &closed);
         if rewired.is_empty() {
             let by_line: HashMap<usize, (&TestFunction<'_>, &BTreeSet<&str>)> = functions
                 .iter()
@@ -793,63 +792,6 @@ fn name_tokens(source: &str) -> Option<Vec<NameToken>> {
     Some(names)
 }
 
-/// The functions nothing in the file runs: only their own `def`, or another
-/// such function, names them. A helper written into its tests is one: its
-/// statements are judged there (#21506). A hook or a base class may still run
-/// one, so it may name nothing else of the module that a stand-in could keep.
-fn uncalled_functions(
-    module: &ModuleReading<'_>,
-    tokens: &[NameToken],
-    replaced: &BTreeMap<&str, Replacement>,
-) -> Vec<Range<usize>> {
-    let defines = |name: &str| {
-        let named = |stmt: &Stmt| matches!(stmt, Stmt::FunctionDef(it) if it.name == *name);
-        module.statements.iter().any(named)
-    };
-    // Prose, annotations and members name no code the body runs.
-    let harmless = |token: &NameToken| {
-        let name = token.name.as_str();
-        let known = |_: &str| replaced.contains_key(name) || (token.call && defines(name));
-        token.other || module.is_inert(name, &known)
-    };
-    let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
-    for token in tokens {
-        named.entry(&token.name).or_default().push(token.at);
-    }
-    let mut waiting = Vec::new();
-    visit_statements_while(module.statements, &mut |stmt| {
-        if let Stmt::FunctionDef(function) = stmt
-            && function.decorator_list.is_empty()
-            && !function.name.starts_with("test")
-            && let Some(first) = function.body.first()
-        {
-            let end = usize::from(function.range().end());
-            let body = usize::from(first.range().start())..end;
-            let mut inside = tokens.iter().filter(|token| body.contains(&token.at));
-            if inside.all(harmless) {
-                waiting.push((function.name.to_string(), body));
-            }
-        }
-        !matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_))
-    });
-    let mut uncalled: Vec<Range<usize>> = Vec::new();
-    loop {
-        let before = uncalled.len();
-        waiting.retain(|(name, range)| {
-            let live = |at: &&usize| !uncalled.iter().any(|range| range.contains(*at));
-            let places = named.get(name.as_str()).into_iter().flatten();
-            let called = places.filter(live).count() != 1;
-            if !called {
-                uncalled.push(range.clone());
-            }
-            called
-        });
-        if uncalled.len() == before {
-            return uncalled;
-        }
-    }
-}
-
 /// The replaced names some code outside the `closed` tests may rewire: it
 /// spells the name other than as a plain call (`fee.configure_mock(
 /// side_effect=core.fee)`, `wire(fee)`), or calls one that can keep state.
@@ -858,7 +800,6 @@ fn rewired(
     tokens: &[NameToken],
     replaced: &BTreeMap<&str, Replacement>,
     closed: &[Range<usize>],
-    uncalled: &[Range<usize>],
 ) -> BTreeSet<String> {
     let binding_ranges = module
         .statements
@@ -871,14 +812,13 @@ fn rewired(
         .map(|(_, stmt)| usize::from(stmt.range().start())..usize::from(stmt.range().end()));
     let mut known: Vec<Range<usize>> = closed.iter().cloned().chain(binding_ranges).collect();
     known.sort_by_key(|range| range.start);
-    let never_runs = |at: usize| uncalled.iter().any(|range| range.contains(&at));
     tokens
         .iter()
         .filter(|token| {
             !token.other
                 && replaced
                     .get(token.name.as_str())
-                    .is_some_and(|found| !(token.call && (found.stateless || never_runs(token.at))))
+                    .is_some_and(|found| !(token.call && found.stateless))
         })
         .filter(|token| {
             let after = known.partition_point(|range| range.start <= token.at);

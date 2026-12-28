@@ -50,19 +50,7 @@ fn a_closed_test_calls_the_stand_in() -> Result<(), String> {
         .iter()
         .map(|test| format!("{HEAD}{STAND_IN}{test}"))
         .collect();
-    // A helper written into its tests no longer runs on its own (#21506).
-    let verify =
-        "def verify(want):\n    got = fee(1)\n    assert got\n    assert got == want\n\n\n";
-    let typed = "def verify(want: demo.Fee):\n    \"\"\"Not the import demo.\"\"\"\n    got = fee(1)\n    assert got\n    assert got == want\n\n\n";
-    let outer = "def outer():\n    verify(30)\n\n\n";
-    for helped in [
-        BLIND.to_string(),
-        format!("{typed}def test_a():\n    verify(30)\n"),
-        format!("{verify}def test_a():\n    verify(30)\n"),
-        format!("{verify}{outer}def test_a():\n    outer()\n"),
-    ] {
-        modules.push(format!("{MOCKED}{helped}"));
-    }
+    modules.push(format!("{MOCKED}{BLIND}"));
     // Hooks and other tests that only call the stand-in, or a fixture no
     // test here requests, change nothing for `test_a`.
     for other in [
@@ -142,9 +130,6 @@ fn a_stand_in_other_code_can_rewire_is_refused() -> Result<(), String> {
         "def setup_function():\n    fee.side_effect = demo.fee\n\n\n",
         "@pytest.fixture(autouse=True)\ndef spy():\n    fee.configure_mock(side_effect=demo.fee)\n\n\n",
         "def wire(target):\n    target.side_effect = demo.fee\n\n\ndef test_first():\n    wire(fee)\n\n\n",
-        "def wire():\n    fee.side_effect = demo.fee\n    return 1\n\n\ndef test_first():\n    assert wire()\n\n\n",
-        "class TestB:\n    def setup_method(self):\n        self.wire()\n\n    def wire(self):\n        fee.side_effect = demo.fee\n\n\n",
-        "class TestB:\n    def setup_method(self):\n        self.wire()\n\n    def wire(self):\n        fee(1).amount = demo.fee(10)\n\n\n",
         // One call of a mock hands back the object the next call does.
         "def test_first():\n    fee(1).amount = demo.fee(10)\n\n\n",
     ];

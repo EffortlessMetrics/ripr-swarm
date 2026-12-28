@@ -126,6 +126,10 @@ fn a_helper_is_read_through_another_helper_and_a_class() -> Result<(), String> {
 #[test]
 fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
     check_rows(&[
+        // `total` is no longer the import; that is read where it is written.
+        "total = Mock()\n\n\n{PLAIN} >> verify(0, False) => verify(0, False)",
+        "class total:\n    pass\n\n\n{PLAIN} >> verify(0, False) => verify(0, False)",
+        "total = Mock()\n\n\ndef verify(run, size):\n    assert run(size)\n >> verify(total, 0) => verify(total, 0)",
         // The helper may be another function by then.
         "{PLAIN}\n\nverify = print\n >> verify(0, False) => verify(0, False)",
         "@wrap\n{PLAIN} >> verify(0, False) => verify(0, False)",

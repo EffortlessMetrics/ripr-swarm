@@ -45,6 +45,8 @@ pub(super) struct Helpers {
     global: BTreeSet<String>,
     /// Names bound in the module's own scope.
     assigned: BTreeSet<String>,
+    /// Names the module imports and then binds again, such as `fee = Mock()`.
+    replaced: BTreeSet<String>,
 }
 
 pub(super) struct Helper {
@@ -143,13 +145,12 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     if unread {
         finders.extend(bases.values().flatten().cloned());
     }
+    let mut imported = Vec::new();
     for stmt in body {
         match stmt {
-            Stmt::Import(import) => {
-                fixed_roots.extend(import.names.iter().map(super::bound_by_import));
-            }
-            Stmt::ImportFrom(import) => {
-                fixed_roots.extend(import.names.iter().map(super::bound_by_import));
+            Stmt::Import(ast::StmtImport { names, .. })
+            | Stmt::ImportFrom(ast::StmtImportFrom { names, .. }) => {
+                imported.extend(names.iter().map(super::bound_by_import));
             }
             Stmt::FunctionDef(function) => {
                 candidates.push(((None, function.name.to_string()), function));
@@ -177,6 +178,10 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
         .iter()
         .map(|(_, function)| function.name.as_str())
         .collect();
+    fixed_roots.extend(imported.iter().cloned());
+    // What such a name reaches is read where it is written (#21626).
+    let rebound = |name: &String| finders.contains(name) || classes.contains_key(name.as_str());
+    let replaced: BTreeSet<String> = imported.into_iter().filter(rebound).collect();
     let mut known = fixed_roots.clone();
     known.extend(defined.iter().map(ToString::to_string));
     let mut by_scope = BTreeMap::new();
@@ -190,7 +195,10 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             continue;
         }
         let method = scope.0.is_some();
-        if let Some(helper) = read_helper(source, function, method, &defined, &known) {
+        if let Some(helper) = read_helper(source, function, method, &defined, &known)
+            && helper.reads.is_disjoint(&replaced)
+            && !replaced.contains(&scope.1)
+        {
             by_scope.insert(scope.clone(), helper);
         }
     }
@@ -239,6 +247,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
         fixed_roots,
         global: global.into_iter().collect(),
         assigned,
+        replaced,
     }
 }
 
@@ -1095,19 +1104,22 @@ impl Helpers {
         let mut calls = false;
         let unread = any_expr(expr, |inner| {
             runs |= changes(inner);
+            let replaced =
+                matches!(inner, Expr::Name(name) if self.replaced.contains(name.id.as_str()));
             calls |= matches!(inner, Expr::Call(call) if !self.is_capitalized(&call.func, place));
-            !matches!(
-                inner,
-                Expr::Name(_)
-                    | Expr::Constant(_)
-                    | Expr::Attribute(_)
-                    | Expr::Call(_)
-                    | Expr::List(_)
-                    | Expr::Tuple(_)
-                    | Expr::Dict(_)
-                    | Expr::Set(_)
-                    | Expr::UnaryOp(_)
-            )
+            replaced
+                || !matches!(
+                    inner,
+                    Expr::Name(_)
+                        | Expr::Constant(_)
+                        | Expr::Attribute(_)
+                        | Expr::Call(_)
+                        | Expr::List(_)
+                        | Expr::Tuple(_)
+                        | Expr::Dict(_)
+                        | Expr::Set(_)
+                        | Expr::UnaryOp(_)
+                )
         });
         // `-size` needs parentheses that a name did not.
         if unread || matches!(expr, Expr::UnaryOp(_)) {

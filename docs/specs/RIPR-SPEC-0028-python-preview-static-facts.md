@@ -3314,6 +3314,8 @@ run the same code. All of these must hold; otherwise the call reads as before:
   file reads it from the module;
 - the file does not use `globals(`, `exec(`, `eval(`, a star import or
   `__getattr__`, or a `setattr` whose target name is not a string;
+- neither the helper nor an argument spells a name that the module imports and
+  then binds again at its top level, such as `fee = Mock()`;
 - the call is a whole statement of a `test*` function or method, nested blocks
   included. A call of several lines is alone on them but for a comment. Several
   statements are not written after `if ready:` or on the first line of a longer
