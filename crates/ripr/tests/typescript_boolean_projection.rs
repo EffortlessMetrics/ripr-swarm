@@ -851,3 +851,146 @@ fn an_equality_answering_alike_for_both_returns_is_no_witness() -> Result<(), St
         ],
     )
 }
+
+/// `Boolean(a && b)` with both comparisons exact fails on the new value, like
+/// `a && b` on its own (#21991).
+#[test]
+fn a_joined_exact_comparison_keeps_its_credit_under_a_wrapper() -> Result<(), String> {
+    assert_rows(
+        GET,
+        &[
+            (
+                "wrapped-conjunction",
+                Style::Vitest,
+                "expect(Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "negated-disjunction",
+                Style::Vitest,
+                "expect(!(get({ a: 1 }, 'a') !== 2 || get({ a: 2 }, 'a') !== 3)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "chosen-conjunction",
+                Style::NodeAssert,
+                "assert.strictEqual(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3 ? true : false, true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "one-open-clause",
+                Style::Vitest,
+                "const n = 2;\n  expect(Boolean(get({ a: 1 }, 'a') > 0 && n === 2)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "excluded-values",
+                Style::Vitest,
+                "expect(!(get({ a: 1 }, 'a') === 5 || get({ a: 1 }, 'a') === 6)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "agreeing-readings",
+                Style::Vitest,
+                "expect(Boolean(get({ a: 1 }, 'a') === get({ a: 1 }, 'a') && get({ a: 2 }, 'a') === 3)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "another-call",
+                Style::Vitest,
+                "const xs = [1, 2];\n  expect(Boolean(get({ a: 1 }, 'a') === 2 && xs.indexOf(2) === 1)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "name-taken-elsewhere",
+                Style::Vitest,
+                "const echo = (Boolean) => Boolean;\n  expect(Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "held-in-a-local",
+                Style::Vitest,
+                "const ok = Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3);\n  expect(ok).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+        ],
+    )
+}
+
+/// `Boolean(..)` around a comparison adds nothing the comparison lacks: a
+/// test that passes on both versions earns no credit through it (#21991).
+#[test]
+fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
+    let owner = (
+        "next",
+        "export function next(n) {\n  return n * 2;\n}\n",
+        "  return n + 1;",
+    );
+    let blind = [
+        "next(1) === 2",
+        "Boolean(next(1) === 2)",
+        "Boolean(next(1) === 2 && next(1) !== 5)",
+        "!!(next(1) === 2 && next(1) === 2)",
+        "Boolean(next(1) === 2 && next(1) === 2)",
+    ];
+    for (at, observed) in blind.into_iter().enumerate() {
+        let assertion = format!("expect({observed}).toBe(true);");
+        let seen = observe(&format!("blind-{at}"), owner, Style::Vitest, &assertion)?;
+        assert_ne!(seen.class, "exposed", "{observed}");
+    }
+    // A built-in in the owner is read by another rule.
+    let floor = (
+        "next",
+        "export function next(n) {\n  return Math.max(n, 1) + 1;\n}\n",
+        "  return Math.max(n, 0) + 1;",
+    );
+    for observed in [
+        "Boolean(next(1) === 2)",
+        "Boolean(next(1) === 2 && next(2) === 3)",
+        "Boolean(next(1) === 2 && /* not max(n, 0) */ next(2) === 3)",
+    ] {
+        let assertion = format!("expect({observed}).toBe(true);");
+        let seen = observe("floor", floor, Style::Vitest, &assertion)?;
+        assert_ne!(seen.class, "exposed", "{observed}");
+    }
+    // Naming the built-in elsewhere in the file changes nothing.
+    let beside = "const kept = [0, 1].filter(Boolean);\n  expect(Boolean(next(1) === 2 && next(2) === 3)).toBe(true);";
+    let seen = observe("beside", floor, Style::Vitest, beside)?;
+    assert_ne!(seen.class, "exposed");
+    // Held in a local, the check reads as it did before the join was followed.
+    let held = "const ok = Boolean(next(1) === 2 && next(2) === 3);\n  expect(ok).toBe(true);";
+    let seen = observe("held", floor, Style::Vitest, held)?;
+    assert_ne!(seen.class, "exposed");
+    // A method with the built-in's name can run the owner on another input.
+    let own =
+        "const own = { Boolean: (v) => next(3) };\n  expect(own.Boolean(next(1) === 2)).toBe(6);";
+    let seen = observe("own-method", owner, Style::Vitest, own)?;
+    assert_eq!(seen.class, "exposed");
+    // A local can hold the call that tells the versions apart.
+    for observed in [
+        "Boolean(r === 6) && next(1) === 2",
+        "Boolean(r === 6) ? next(1) === 2 : false",
+    ] {
+        let assertion = format!("const r = next(3);\n  expect({observed}).toBe(true);");
+        let seen = observe("local", owner, Style::Vitest, &assertion)?;
+        assert_eq!(seen.class, "exposed", "{observed}");
+    }
+    for observed in [
+        "Boolean(next(3) === 6)",
+        "Boolean(next(1) === 2 && next(3) === 6)",
+    ] {
+        let assertion = format!("expect({observed}).toBe(true);");
+        let seen = observe("seen", owner, Style::Vitest, &assertion)?;
+        assert_eq!(seen.class, "exposed", "{observed}");
+    }
+    Ok(())
+}
