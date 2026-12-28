@@ -1167,6 +1167,15 @@ reason = "Generated sources are checked by the generator contract."
 owner = "code-generation"
 ```
 
+**A path glob without `static_class` suppresses every exposure class under
+it**, including findings added later: `path = "src/**"` alone hides every
+exposure gap in `src/`. Keep the glob narrow and pair it with `static_class`.
+An entry takes one class, so write one entry per class you intend to suppress.
+`ripr review-comments` does not apply a `static_class` entry to its own seams
+(see below); to carry a narrowed suppression into review comments and the gate,
+pass it the `ripr check --format json` output produced with the same policy as
+`--check-output`.
+
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
 function across edits, select it by owner with an exact `path` plus `function`
@@ -1606,6 +1615,10 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 | `path` | repo-relative path | `.ripr/suppressions.toml` | `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats apply suppressions from this path; for `sarif` and `sarif-compact`, `--suppression-policy` replaces it for the run. `repo-badge-json` and `repo-badge-shields` count canonical actionable gaps from the classified seam inventory and load no suppressions. The other findings formats leave the file unapplied unless `--suppression-policy` names a policy; human, human-full, JSON, JSON-compact, GitHub and missed-txt mention a detected `.ripr/suppressions.toml` (the default path only) on stderr; `agent` does not mention it on stderr but discloses an explicit `--suppression-policy` on stdout `policy=` lines. Absolute paths, `..`, and backslashes are rejected. |
 
 ### `[languages]`
+
+A `package.json` beside JavaScript or TypeScript source under `resources/`, the
+layout of a Laravel app, selects `typescript` in the same way as one beside
+`src/` or `lib/`.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |

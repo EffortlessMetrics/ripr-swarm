@@ -110,6 +110,8 @@ fn check_case(
         equality_negation: false,
         reexport_index: Some(&index),
         witness_literals: None,
+        operator_differs: None,
+        strictness: None,
     };
     let mut activations = Vec::new();
     let mut assessments = Vec::new();

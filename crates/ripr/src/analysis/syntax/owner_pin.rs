@@ -267,6 +267,17 @@ pub(crate) enum AssertionContextRefusal {
     StaleSource,
 }
 
+/// Whether one attribute keeps a default `cargo test` from running the test:
+/// `#[ignore]`, `#[ignore = ".."]`, or a `cfg_attr` that applies `ignore`
+/// under a predicate known true in a test build (#21248). An attribute that
+/// merely spells the word (`#[doc = "ignore"]`) is not one.
+pub(crate) fn attribute_ignores_test(attr_text: &str) -> bool {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "#[ignore]"
+        || compact.starts_with("#[ignore=")
+        || crate::analysis::facts::cfg_predicates::attribute_introduces_bare(attr_text, "ignore")
+}
+
 /// An attribute that decides the test's outcome whatever its assertions do:
 /// `#[ignore]` or a `cfg`/`cfg_attr` disabled in every test build keeps it
 /// from running by default, and `#[should_panic]` absorbs a failing
@@ -274,8 +285,7 @@ pub(crate) enum AssertionContextRefusal {
 /// (RIPR-SPEC-0240).
 pub(crate) fn attribute_settles_test_outcome(attr_text: &str) -> bool {
     let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[ignore]"
-        || compact.starts_with("#[ignore=")
+    attribute_ignores_test(attr_text)
         || compact == "#[should_panic]"
         || compact.starts_with("#[should_panic(")
         || attribute_test_build_availability(attr_text) == Some(false)
@@ -2214,7 +2224,21 @@ fn macro_binding_sites_in_tree(
                             module_resolved(line, &cfg_if_module_declaration(name))
                         })
                     });
-                if !cfg_if_admitted {
+                if !cfg_if_admitted && macro_use_only_on_extern_crates(&tokens) {
+                    // `extern crate` puts the macros in this crate's own
+                    // prelude, which nothing exports, so tests in other
+                    // packages keep the standard macros (as for the same item
+                    // outside a macro). The rest of the arguments are still
+                    // judged below.
+                    ambiguous.extend(all(
+                        line_of(node),
+                        MacroBindingKind::ArgumentAttribute {
+                            wrapper: path.syntax().text().to_string(),
+                            attribute: attribute.to_string(),
+                        },
+                        true,
+                    ));
+                } else if !cfg_if_admitted {
                     return all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
@@ -2718,6 +2742,46 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// Whether every `macro_use` in a macro call's arguments is the whole of a
+/// `#[macro_use]` attribute on an `extern crate` item, other attributes
+/// allowed between them. `tokens` hold no trivia. `no_implicit_prelude`, a
+/// `macro_use` on a module, and any other spelling answer no.
+fn macro_use_only_on_extern_crates(tokens: &[SyntaxToken]) -> bool {
+    let word = |index: usize| {
+        tokens
+            .get(index)
+            .map_or("", |token| token.text().trim_start_matches("r#"))
+    };
+    let on_extern_crate = |index: usize| {
+        if index < 2 || word(index - 2) != "#" || word(index - 1) != "[" || word(index + 1) != "]" {
+            return false;
+        }
+        let mut next = index + 2;
+        while word(next) == "#" && word(next + 1) == "[" {
+            let mut depth = 0usize;
+            next += 1;
+            loop {
+                match word(next) {
+                    "" => return false,
+                    "[" => depth += 1,
+                    "]" => depth -= 1,
+                    _ => {}
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        word(next) == "extern" && word(next + 1) == "crate"
+    };
+    (0..tokens.len()).all(|index| match word(index) {
+        "no_implicit_prelude" => false,
+        "macro_use" => on_extern_crate(index),
+        _ => true,
+    })
 }
 
 /// The bare name of a macro call written as `name ! (..)` tokens directly
