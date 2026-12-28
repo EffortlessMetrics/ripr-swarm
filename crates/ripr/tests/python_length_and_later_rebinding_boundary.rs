@@ -1295,6 +1295,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         for message in [
             "self.assertEqual(1, 1, pick(9)); self.assertEqual(pick(None), \"none\")",
             "self.assertEqual(msg=pick(9), first=pick(None), second=\"none\")",
+            "got = pick(9)\n        total = 1\n        self.assertEqual(total, 1, (\n            got  # note\n        ))\n        self.assertEqual(pick(None), \"none\")",
         ] {
             assert_eq!(class_of(&unittest(message))?, "weakly_exposed", "{message}");
         }
@@ -1373,6 +1374,18 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             missing(&found)
         );
     }
+    // Beside a call no reader can place, a moved bound needs an assertion that
+    // reads the call between the bounds.
+    let moved = source.replace("if value >= 5:", "if value < 7:");
+    let hidden = "value = [None][0]\n    assert pick(value) == \"none\"";
+    for (check, expected) in [
+        ("got = pick(6)\n    assert got or True", "weakly_exposed"),
+        ("assert pick(6) == 4", "exposed"),
+    ] {
+        let tests = text(&format!("{check}\n    {hidden}"));
+        let found = finding(&moved, "    if value < 5:", "    if value < 7:", &tests)?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
     // An expected value may spell the owner's name.
     let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 5:\n        value = 0\n        return \"pick(big)\"\n    return \"pick(small)\"\n";
     let tests = text(
@@ -1444,6 +1457,11 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             below(big, "    return int(\"too big\")\n"),
             "ValueError, match=\"too big\"",
             "weakly_exposed",
+        ),
+        (
+            below(big, "    return max(value, 0)\n"),
+            "ValueError, match=\"too big\"",
+            "exposed",
         ),
         (
             below(big, "    return check(value)\n"),

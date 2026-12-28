@@ -1023,14 +1023,15 @@ fn boundary_evidence_from_test_calls(
         let mut values = Vec::new();
         let mut unread = gaps;
         let mut observed = false;
-        let swaps_results = below_guards && moved.is_reversed();
+        // Two results that trade places keep their sum, and beside a call the
+        // reader cannot see, the assertion may read that one instead.
+        let needs_a_read = below_guards && (gaps || moved.is_reversed());
         for row in &observed_rows {
             let found = candidates(&moved.variable, row);
             unread |= found.is_empty();
             for value in &found {
                 match moved.splits(value) {
-                    // Two results that trade places keep their sum.
-                    Some(true) if !swaps_results || reads_the_result(row) => {
+                    Some(true) if !needs_a_read || reads_the_result(row) => {
                         observed = true;
                         record(&mut observed_calls, row);
                         observed_values.push(ValueFact {

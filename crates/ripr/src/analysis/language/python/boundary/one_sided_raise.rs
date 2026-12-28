@@ -160,7 +160,11 @@ fn holds_no_raise(block: &[Stmt]) -> bool {
     visit_exprs_in_statements(block, &mut |expr| {
         if let Expr::Call(call) = expr {
             let builtin = matches!(call.func.as_ref(), Expr::Name(name)
-                if QUOTING_NO_MESSAGE.contains(&name.id.as_str()));
+                if QUOTING_NO_MESSAGE.contains(&name.id.as_str())
+                    // Of one empty argument these raise a message of their own.
+                    || matches!(name.id.as_str(), "max" | "min")
+                        && call.args.len() > 1
+                        && !call.args.iter().any(|item| matches!(item, Expr::Starred(_))));
             let mut quotes = !call.keywords.is_empty();
             for argument in &call.args {
                 walk_expr(argument, &mut |part| {

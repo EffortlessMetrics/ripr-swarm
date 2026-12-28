@@ -181,38 +181,43 @@ fn sole_assert(text: &str) -> Option<StmtAssert> {
     }
 }
 
-/// Where the assertion's text holds its failure message: that of an `assert`,
-/// or of a `self.assertEqual` and its siblings.
-fn message_range(text: &str) -> Option<Range<usize>> {
+/// Where the assertion's text holds its failure message, and whether what it
+/// checks ends before that: for an `assert`, or a `self.assertEqual` and its
+/// siblings, where `msg=` may stand anywhere.
+fn message_range(text: &str) -> Option<(Range<usize>, bool)> {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text) else {
         return None;
     };
-    let message = match module.body.as_slice() {
-        [Stmt::Assert(assertion)] => assertion.msg.as_deref()?,
+    let (message, checked_first) = match module.body.as_slice() {
+        [Stmt::Assert(assertion)] => (assertion.msg.as_deref()?, true),
         [Stmt::Expr(expr)] => match expr.value.as_ref() {
-            Expr::Call(call) if equality_arguments(call).is_some() => {
-                call.args.get(2).or_else(|| keyword_argument(call, "msg"))?
+            Expr::Call(call) => {
+                let (first, second) = equality_arguments(call)?;
+                let message = call.args.get(2).or_else(|| keyword_argument(call, "msg"))?;
+                let start = message.range().start();
+                (
+                    message,
+                    first.range().end() <= start && second.range().end() <= start,
+                )
             }
             _ => return None,
         },
         _ => return None,
     };
     let range = message.range();
-    Some(usize::from(range.start())..usize::from(range.end()))
+    Some((
+        usize::from(range.start())..usize::from(range.end()),
+        checked_first,
+    ))
 }
 
-/// The assertion's text up to a failure message that ends it. `msg=` may also
-/// stand before the values it goes with; then this is the whole text.
+/// The assertion's text up to its failure message, or the whole text when a
+/// compared value follows the message.
 fn without_message(text: &str) -> &str {
     let text = text.trim();
     message_range(text)
-        .filter(|message| {
-            text.get(message.end..).is_some_and(|rest| {
-                rest.chars()
-                    .all(|ch| ch.is_whitespace() || "),".contains(ch))
-            })
-        })
-        .and_then(|message| text.get(..message.start))
+        .filter(|(_, checked_first)| *checked_first)
+        .and_then(|(message, _)| text.get(..message.start))
         .unwrap_or(text)
 }
 
@@ -260,7 +265,7 @@ fn in_a_failure_message(test: &PythonTest, row: &CallRow) -> bool {
                     .body_text
                     .get(start..end)
                     .and_then(message_range)
-                    .is_some_and(|message| message.contains(&(call - start)))
+                    .is_some_and(|(message, _)| message.contains(&(call - start)))
         })
     })
 }
