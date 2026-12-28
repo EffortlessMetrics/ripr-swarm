@@ -69,4 +69,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_ref_write_read/input --diff <cwd>/fixtures/typescript_ref_write_read/diff.patch --mode fast probe:src_useSidebar.ts:typescript_preview:d7d4ba9e
   ripr context --root <cwd>/fixtures/typescript_ref_write_read/input --diff <cwd>/fixtures/typescript_ref_write_read/diff.patch --mode fast --at probe:src_useSidebar.ts:typescript_preview:d7d4ba9e
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
