@@ -24,6 +24,7 @@
 //!   another name (`const TOKEN = X`);
 //! - a `provide` token is a loop variable, a parameter or a name taken out of a
 //!   pattern;
+//! - a `provide` token is not written out ([`shows_its_token`]);
 //! - an `overrideProvider` token is not a name the file imports, as in a loop;
 //! - the file does not show what it provides: a `configureTestingModule`
 //!   argument or provider list that is not written out, or an entry that is
@@ -105,6 +106,11 @@ impl ModuleSetups {
             .iter()
             .any(|name| reader.is_bound(name) || !names_a_class(name))
             || reader.tokens.iter().any(|token| !reader.is_known(token));
+        // `const build = MockBuilder`
+        reader.setups.mock_builder |= imports.iter().any(|import| {
+            import.imported.as_deref() == Some("MockBuilder")
+                && reader.setups.renamed.contains(&import.local)
+        });
         reader.setups.angular &= !reader.is_bound("TestBed");
         reader.setups
     }
@@ -117,7 +123,7 @@ impl ModuleSetups {
 
     /// `true` when `createComponent(X)` makes an `X`.
     pub(super) fn creates_components(&self) -> bool {
-        self.angular && !self.mock_builder
+        self.angular && !self.mock_builder && !self.replaced.contains("TestBed")
     }
 
     fn injects(&self, class: &str) -> bool {
@@ -125,7 +131,6 @@ impl ModuleSetups {
             && !self.hidden
             && self.known_by_one_name(class)
             && !self.replaced.contains(class)
-            && !self.replaced.contains("TestBed")
     }
 }
 
@@ -214,6 +219,7 @@ impl<'a> Visit<'a> for Reader<'_> {
             None => direct_names(&property.value, &mut self.setups.replaced),
             Some("provide") => {
                 self.setups.hidden |= property.shorthand;
+                self.setups.hidden |= !shows_its_token(&property.value);
                 let mut tokens = HashSet::new();
                 direct_names(&property.value, &mut tokens);
                 self.tokens.extend(tokens.iter().cloned());
@@ -243,7 +249,13 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = match call.callee.get_inner_expression() {
-            Expression::Identifier(name) => name.name.as_str(),
+            // `import { MockBuilder as build }`
+            Expression::Identifier(name) => self
+                .imports
+                .iter()
+                .find(|import| import.local == name.name.as_str())
+                .and_then(|import| import.imported.as_deref())
+                .unwrap_or(name.name.as_str()),
             Expression::StaticMemberExpression(member) => member.property.name.as_str(),
             _ => "",
         };
@@ -285,6 +297,36 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         self.rename(&assignment.right);
         walk::walk_assignment_expression(self, assignment);
+    }
+}
+
+/// Whether `token` is written so that [`direct_names`] finds each class it may
+/// be: a name, a string, a member, a choice of these, `forwardRef(() => X)` or
+/// a `get<Name>Token(..)` call.
+fn shows_its_token(token: &Expression<'_>) -> bool {
+    match token.get_inner_expression() {
+        Expression::Identifier(_)
+        | Expression::StringLiteral(_)
+        | Expression::StaticMemberExpression(_) => true,
+        Expression::ConditionalExpression(choice) => {
+            shows_its_token(&choice.consequent) && shows_its_token(&choice.alternate)
+        }
+        Expression::LogicalExpression(choice) => {
+            shows_its_token(&choice.left) && shows_its_token(&choice.right)
+        }
+        Expression::CallExpression(call) => {
+            let Expression::Identifier(callee) = &call.callee else {
+                return false;
+            };
+            if callee.name == "forwardRef" {
+                matches!(call.arguments.as_slice(), [Argument::ArrowFunctionExpression(arrow)]
+                    if matches!(arrow.get_expression().map(Expression::get_inner_expression),
+                        Some(Expression::Identifier(_))))
+            } else {
+                callee.name.starts_with("get") && callee.name.ends_with("Token")
+            }
+        }
+        _ => false,
     }
 }
 

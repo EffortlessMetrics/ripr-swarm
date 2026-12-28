@@ -342,6 +342,12 @@ fn an_angular_test_bed_that_gives_the_class_relates_its_tests() -> Result<(), St
                 ),
             ),
             (
+                "token-forward-other",
+                hook(
+                    "TestBed.configureTestingModule({ providers: [Users, { provide: forwardRef(() => Repo), useValue: {} }] }); users = TestBed.inject(Users);",
+                ),
+            ),
+            (
                 "token-in-two-tests",
                 format!(
                     "  it('a', () => {{ const TOKEN = new InjectionToken('a'); TestBed.configureTestingModule({{ providers: [{{ provide: TOKEN, useValue: 1 }}] }}); }});\n  it('b', () => {{ const TOKEN = new InjectionToken('b'); TestBed.configureTestingModule({{ providers: [{{ provide: TOKEN, useValue: 2 }}] }}); }});\n{}",
@@ -415,6 +421,37 @@ fn an_angular_test_bed_that_may_give_another_object_stays_unrelated() -> Result<
     expect_unrelated(
         ANGULAR,
         &[
+            (
+                "token-forward-block",
+                providers("[{ provide: forwardRef(() => { return Users; }), useValue: {} }]"),
+            ),
+            (
+                "token-forward",
+                providers("[{ provide: forwardRef(() => Users), useValue: {} }]"),
+            ),
+            (
+                "token-call",
+                providers("[{ provide: pick(), useValue: {} }]"),
+            ),
+            (
+                "builder-second-name",
+                format!(
+                    "  const build = MockBuilder;\n  beforeEach(() => build(Cart, CartModule));\n{}",
+                    hook(inject)
+                ),
+            ),
+            (
+                "component-replaced",
+                hook(
+                    "jest.spyOn(TestBed, 'createComponent').mockReturnValue(fake); users = TestBed.createComponent(Users).componentInstance;",
+                ),
+            ),
+            (
+                "fixture-replaced",
+                hook(
+                    "jest.spyOn(TestBed, 'createComponent').mockReturnValue(fake); fixture = TestBed.createComponent(Users); users = fixture.componentInstance;",
+                ),
+            ),
             (
                 "token-pattern",
                 hook(&format!(
@@ -552,6 +589,16 @@ fn an_angular_test_bed_that_may_give_another_object_stays_unrelated() -> Result<
                 hook("fixture = TestBed.createComponent(Users); users = fixture.nativeElement;"),
             ),
         ],
+    )?;
+    expect_unrelated(
+        &format!("{ANGULAR}import {{ MockBuilder as buildMocks }} from 'ng-mocks';\n"),
+        &[(
+            "builder-renamed",
+            format!(
+                "  beforeEach(() => buildMocks(Cart, CartModule));\n{}",
+                hook(inject)
+            ),
+        )],
     )?;
     expect_unrelated("", &[("no-import", hook(inject))])
 }

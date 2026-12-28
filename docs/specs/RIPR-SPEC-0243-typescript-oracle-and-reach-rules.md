@@ -5429,12 +5429,16 @@ the masker.
     NgRx, ngneat, ngx-translate or ng-mocks package; an `overrideProvider`
     token that is not an imported name; or a `provide` token whose name
     the file binds without showing its value (a loop variable, a parameter, a
-    name taken out of a pattern, `declare const`, an enum, `list[0]`). A bare name counts as a class unless
+    name taken out of a pattern, `declare const`, an enum, `list[0]`) or that
+    is neither a name, a string, a member, a choice of these,
+    `forwardRef(() => X)` nor a `get<Name>Token(..)` call. A bare name counts as a class unless
     it has no small letter, starts or ends with `Mock`, `Stub`, `Fake` or
     `Spy`, ends with `Mocks`, `Stubs`, `Spies`, `Provider`, `Providers` or
     `Testing`, or is a name
     the file itself binds to anything but a class. A file that calls ng-mocks'
-    `MockBuilder` relates nothing through `TestBed`. Not seen: a class that
+    `MockBuilder`, under any name, or hands `TestBed` to a call
+    (`jest.spyOn(TestBed, 'createComponent')`) relates nothing through
+    `TestBed`. Not seen: a class that
     reaches a helper inside an object (`mockAll({ services: [X] })`); a
     replacement made by an imported module, by a function of another file that
     the setup calls, or by a global setup file; and a hook-built fixture or
