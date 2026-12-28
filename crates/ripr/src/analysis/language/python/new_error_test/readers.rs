@@ -148,6 +148,12 @@ pub(in super::super) fn nothing_uses(
         && !builds_a_name_like(owner.name, sources)
         && !sources.values().any(|source| looks_functions_up(source))
         && !unnamed.text_names(owner, end, sources)
+        && !sources.iter().any(|(file, source)| {
+            is_test_source(file)
+                && (names(source, owner.name)
+                    || source.contains(owner.name)
+                        && unescaped(source).is_some_and(|text| names(&text, owner.name)))
+        })
         && sources
             .iter()
             .filter(|(_, source)| mentions_identifier(source, owner.name))
@@ -179,6 +185,16 @@ pub(in super::super) fn holds_code(text: &str) -> bool {
 fn names(text: &str, name: &str) -> bool {
     mentions_identifier(text, name)
         || name.contains('_') && mentions_identifier(text, &name.replace('_', "-"))
+}
+
+/// The text without the escapes that glue their letter to a name
+/// (`"\npct_of(1, 4)"`), or `None` when it has none.
+fn unescaped(text: &str) -> Option<String> {
+    text.contains('\\').then(|| {
+        ["\\n", "\\t", "\\r"]
+            .iter()
+            .fold(text.to_string(), |text, escape| text.replace(escape, " "))
+    })
 }
 
 /// Whether the code finds functions in a way that need not name them, besides
@@ -517,12 +533,10 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
             let bytes = std::fs::read(&path).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             if (!prose || holds_code(&text)) && !text.contains("\"canonical_gap_id\"") {
-                // An escape glues its letter to the name (`"\npct_of(1, 4)"`).
-                texts.push(
-                    ["\\n", "\\t", "\\r"]
-                        .iter()
-                        .fold(text.into_owned(), |text, escape| text.replace(escape, " ")),
-                );
+                if let Some(unescaped) = unescaped(&text) {
+                    texts.push(unescaped);
+                }
+                texts.push(text.into_owned());
             }
         }
     }

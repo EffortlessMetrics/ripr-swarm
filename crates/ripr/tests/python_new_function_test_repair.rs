@@ -421,6 +421,13 @@ fn no_start_when_something_may_already_call_it() -> Result<(), String> {
             )],
         ),
         (
+            "a test runs bytes after a line break",
+            &[(
+                "tests/test_more.py",
+                "import subprocess\nimport sys\n\n\ndef test_more():\n    code = b\"from shop.core import *\\nshare(1, 4)\"\n    assert subprocess.run([sys.executable, \"-\"], input=code).returncode == 0\n",
+            )],
+        ),
+        (
             "a table of cases holds code after a line break",
             &[(
                 "tests/cases.json",
