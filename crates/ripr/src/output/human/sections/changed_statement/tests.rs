@@ -102,6 +102,10 @@ fn a_line_that_cannot_be_counted_joins_nothing() {
     // than the statement opened.
     assert_eq!(joined("src/a.ts", &["if (", "/[(]/.test(name)"]), None);
     assert_eq!(joined("src/a.ts", &["if (", "ready))"]), None);
+    // A function passed to an open call holds statements of its own.
+    let callback = ["it(", "\"adds\",", "async () => {", "const a = 1;"];
+    assert_eq!(joined("src/a.ts", &callback), None);
+    assert_eq!(joined("src/a.ts", &["each(", "(a) => { run(a);"]), None);
     // Python's `//` divides, and a quoted bracket or comment is text.
     assert_eq!(
         joined("src/a.py", &["a = n // max(", "2, \"# (\")"]),

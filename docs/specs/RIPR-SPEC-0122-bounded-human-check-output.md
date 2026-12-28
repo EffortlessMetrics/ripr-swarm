@@ -1212,7 +1212,8 @@ completeness, with the shared repair-packet validator as the only authority:
   actionable repair packet is emitted", alone or "until verify, receipt, and
   edit-boundary fields are available", is not printed here, because the screen
   already says that no repair starts (#20589). A closing clause that names
-  another cause, or a sentence of its own, stays, and `human-full`, JSON and SARIF print the whole text.
+  another cause, or a sentence of its own, stays, and `human-full`, JSON and
+  SARIF print the whole text.
 
 ### Exhaustive human output
 

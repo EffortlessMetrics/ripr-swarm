@@ -29,6 +29,9 @@ pub(super) fn whole_statement(
     let first = finding.probe.location.line;
     let syntax = Syntax::of(&finding.probe.location.file)?;
     let mut depth = open_brackets(text, syntax)?;
+    if holds_statements(text, depth) {
+        return None;
+    }
     let mut joined = text.trim().to_string();
     let mut last = first;
     while depth > 0 {
@@ -44,6 +47,9 @@ pub(super) fn whole_statement(
             return None;
         }
         depth += open_brackets(line, syntax)?;
+        if holds_statements(line, depth) {
+            return None;
+        }
         last += 1;
         let _ = write!(joined, " {line}");
     }
@@ -61,6 +67,12 @@ fn continues(finding: &Finding, other: &Finding, line: usize) -> bool {
         && other.base_line.is_none()
         && other.source_currentness == finding.source_currentness
         && other.probe.location.file == finding.probe.location.file
+}
+
+/// Whether an open bracket reaches past a line with a brace or a semicolon:
+/// the lines after it can be the statements of a function passed to the call.
+fn holds_statements(line: &str, depth: i32) -> bool {
+    depth > 0 && line.contains(['{', ';'])
 }
 
 fn line_text(finding: &Finding) -> &str {
@@ -126,9 +138,7 @@ fn open_brackets(line: &str, syntax: Syntax) -> Option<i32> {
             _ => {}
         }
     }
-    // A block in an open call holds statements of its own.
-    let block = depth > 0 && line.trim_end().ends_with('{');
-    (quote.is_none() && !block).then_some(depth)
+    quote.is_none().then_some(depth)
 }
 
 #[cfg(test)]
