@@ -10662,9 +10662,13 @@ impl OwnerReturnPin {
                 .map(str::to_string)
                 .or(unwrapped_call_read)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
-            && let Some(pinned) = gate
-                .pinned_field_text(expected)
-                .or_else(|| gate.pinned_direct_field_literal(expected, index))
+            && let Some(pinned) = gate.pinned_field_text(expected).or_else(|| {
+                probe
+                    .direct_field_literal
+                    .get()
+                    .then(|| gate.pinned_direct_field_literal(expected, index))
+                    .flatten()
+            })
             // An awaited call evaluates like its bare call, as in the
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
@@ -10794,9 +10798,11 @@ impl OwnerReturnPin {
                     {
                         return false;
                     }
-                } else if !whole_value_direct_field::is_direct_field_literal_comparison(
-                    path, expected, index,
-                ) && !path.admits(expected)
+                } else if !(probe.direct_field_literal.get()
+                    && whole_value_direct_field::is_direct_field_literal_comparison(
+                        path, expected, index,
+                    ))
+                    && !path.admits(expected)
                 {
                     return false;
                 }

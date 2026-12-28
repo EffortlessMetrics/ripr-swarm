@@ -114,6 +114,14 @@ fn diff_keeps_credit_when_the_call_argument_is_not_evaluable() {
 }
 
 #[test]
+fn diff_withholds_a_scalar_literal_compared_to_the_whole_return_value() {
+    for body in ["assert_eq!(build(3), 4);", "assert_eq!(4, build(3));"] {
+        let (index, test, pin) = fixture(body);
+        assert!(!admits_pin(&pin, &index, &test), "{body}");
+    }
+}
+
+#[test]
 fn repo_withholds_direct_field_literals_the_owner_does_not_compute() {
     let body = "assert_eq!(build(3).retries, 99);";
     assert!(!whole_value_admits(CONFIG_LIB, "build", body));
