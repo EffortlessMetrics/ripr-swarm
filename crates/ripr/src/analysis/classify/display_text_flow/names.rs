@@ -43,7 +43,7 @@ pub(in crate::analysis::classify) struct Module {
     /// The directory its out-of-line child modules load from.
     directory: PathBuf,
     items: SyntaxNode,
-    /// Whether it or a module around it is `#[cfg(test)]`.
+    /// Whether it or a module around it is `#[cfg(test)]` or called `tests`.
     test_only: bool,
     parent: Option<Rc<Module>>,
     bindings: OnceCell<Bindings>,
@@ -221,6 +221,7 @@ impl<'a> Builds<'a> {
                 old_sources,
                 after,
                 absent: Cell::new(false),
+                passed_over: Cell::new(false),
                 test_root: root.to_path_buf(),
                 is_test_target,
                 lookups: Cell::new(0),
@@ -247,6 +248,9 @@ pub(in crate::analysis::classify) struct Names<'a> {
     /// there, or not to be named from there. A path that is found clears it. Only
     /// a path in test code can end so: other code compiled before the diff.
     absent: Cell<bool>,
+    /// Whether the search that runs passed over a module it had been in. Who may
+    /// see what is there can differ between two ways to it.
+    passed_over: Cell<bool>,
     /// The root of the tests' crate, the only one built with `cfg(test)`.
     test_root: PathBuf,
     /// Whether that crate is a test target of its own, not a library.
@@ -513,6 +517,12 @@ impl Names<'_> {
                 (file, items)
             }
         };
+        let is_gated =
+            |node: &SyntaxNode| attributes(node).any(|attr| spelled(&attr) == "cfg(test)");
+        let test_only = parent.test_only
+            || name == "tests"
+            || is_gated(declaration.syntax())
+            || is_gated(&items);
         self.attributes_admit(&items, &parent.root).then(|| {
             Rc::new(Module {
                 root: parent.root.clone(),
@@ -520,8 +530,7 @@ impl Names<'_> {
                 file,
                 directory,
                 items,
-                test_only: parent.test_only
-                    || attributes(declaration.syntax()).any(|attr| spelled(&attr) == "cfg(test)"),
+                test_only,
                 parent: Some(Rc::clone(parent)),
                 bindings: OnceCell::new(),
             })
@@ -619,6 +628,8 @@ impl Names<'_> {
                     // see are an ambiguity error; in any other path the
                     // binding would win.
                     Lookup::Unknown if spelled == Spelled::Path || self.binds(module, name) => {
+                        self.absent
+                            .set(self.absent.get() && self.is_test_code(module));
                         return None;
                     }
                     Lookup::Unknown | Lookup::Absent => {
@@ -749,7 +760,8 @@ impl Names<'_> {
         steps: usize,
     ) -> Lookup {
         let mut visited = Vec::new();
-        self.search(
+        let around = self.passed_over.replace(false);
+        let meant = self.search(
             module,
             &Wanted {
                 name,
@@ -760,7 +772,9 @@ impl Names<'_> {
             viewers,
             true,
             &mut visited,
-        )
+        );
+        self.passed_over.set(around);
+        meant
     }
 
     /// `open` while every glob on the way re-exports to all of `viewers`.
@@ -953,6 +967,7 @@ impl Names<'_> {
                 .iter()
                 .any(|(earlier, was_open)| Rc::ptr_eq(earlier, &inner) && (*was_open || !open))
             {
+                self.passed_over.set(true);
                 continue;
             }
             let through: Vec<&Module> = viewers.iter().copied().chain([module.as_ref()]).collect();
@@ -970,7 +985,7 @@ impl Names<'_> {
             }
         }
         if unknown {
-            self.absent.set(certain);
+            self.absent.set(certain && !self.passed_over.get());
             Lookup::Unknown
         } else {
             Lookup::Absent

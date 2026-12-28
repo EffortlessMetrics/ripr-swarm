@@ -1270,7 +1270,8 @@ Closed form. Outside it the finding keeps its ordinary reading:
   one, and compares the `Result`, or the value behind `unwrap()`, `expect(..)` or
   `?`. `T` is followed to its declaration by the Names rule of
   RIPR-SPEC-0297. The same path is followed through the code before the
-  diff, with the files under `tests/` and the `#[cfg(test)]` modules as they are now, and must end at the type that
+  diff, with the files under `tests/` and the modules that are `#[cfg(test)]` or
+  called `tests` as they are now, and must end at the type that
   this `from_str` belonged to, or at a name that is certainly not there or private:
   such a test did not build before. A path that the Names rule cannot follow gives no
   answer. `T::from_str` is not read when any other function of that name
@@ -1281,7 +1282,7 @@ Closed form. Outside it the finding keeps its ordinary reading:
 
 Recorded limits, which keep the reading they had: `is_ok()` and `matches!`, a
 parse through a test helper or a table loop, `.ok()`, a type whose module file the diff
-renames, a `Result` bound to a name and
+renames or whose `mod` line it changes, a `Result` bound to a name and
 unwrapped in the assertion, a test in another package, a run that did not read every
 package of the workspace, an arm whose fall-through before the
 change parses a number, the body of an `else`, an `else if` that the diff adds, `if let`,
@@ -1290,6 +1291,7 @@ than a literal (`Err(ParseError::Empty)`), and a parsed type that only the other
 names (`assert_eq!(Unit::Byte, "byte".parse().unwrap())`). Not seen: a constant or
 function in another file that the diff turns into a variant, a constant named by a
 pattern that the diff removes from another file, a type name that another library
-path in `Cargo.toml` gave to another type before, a trait of a file that the diff
-deletes, a trait of a dependency that answers for text, a lowercase constant that a glob import takes from a
-dependency, and an `==` that the diff changes in another file.
+path in `Cargo.toml` gave to another type before, or that a changed import of tests
+in any other module of the library did, a trait of a file that the diff deletes, a
+trait of a dependency that answers for text, a lowercase constant that a glob import
+takes from a dependency, and an `==` that the diff changes in another file.
