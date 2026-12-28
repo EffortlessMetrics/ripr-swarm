@@ -71,10 +71,13 @@ jobs:
         run: cargo test --locked -p ripr --lib differential_tests
 
       # `.cargo/config.toml` points TMPDIR at `target`, so `std::env::temp_dir()`
-      # is `<workspace>/target` and every suite's `ripr-fuzz-*` root lands there.
+      # is `<workspace>/target`. Each prefix is copied on its own so an absent
+      # prefix cannot suppress the other: `ripr-fuzz-*` covers the six
+      # integration suites and `ripr-diff-oracle-*` the parser differential
+      # module, whose workspaces use their own prefix.
       - name: Collect leftover case workspaces
         if: ${{ failure() || cancelled() }}
-        run: mkdir -p target/ripr/fuzz-findings; cp -r target/ripr-fuzz-* target/ripr/fuzz-findings/ || true
+        run: mkdir -p target/ripr/fuzz-findings; cp -r target/ripr-fuzz-* target/ripr/fuzz-findings/ || true; cp -r target/ripr-diff-oracle-* target/ripr/fuzz-findings/ || true
 
       - name: Upload fuzz findings
         if: ${{ failure() || cancelled() }}
