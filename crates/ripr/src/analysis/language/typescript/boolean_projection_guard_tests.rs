@@ -339,6 +339,8 @@ fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
         // The names of types.
         ("Boolean((get(1) as any) === 2 && get(2) === 3)", "true"),
         ("Boolean((get(1) === 2 && get(2) === 3) as boolean)", "true"),
+        ("Boolean(get(1) === 2 && get(2) === 3) as boolean", "true"),
+        ("!!(get(1) === 2 && get(2) === 3) satisfies boolean", "true"),
         ("Boolean(get<number>(1) === 2 && get(2) === 3)", "true"),
         ("Boolean(get(1 as const) === 2 && get(2) === 3)", "true"),
         ("Boolean(1 === 1 && get(1) === 2)", "true"),

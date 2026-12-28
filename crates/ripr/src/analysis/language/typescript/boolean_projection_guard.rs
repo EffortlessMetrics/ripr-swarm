@@ -92,7 +92,9 @@ pub(crate) fn demote_boolean_projection(
     let held_in_local = !std::ptr::eq(read, actual);
     match want.and_then(|want| projection(read, want, 0)) {
         Some(Projection::Joined)
-            if held_in_local || names_a_type(actual) || !boolean_reads_as_builtin(source) =>
+            if held_in_local
+                || observed.is_some_and(names_a_type)
+                || !boolean_reads_as_builtin(source) =>
         {
             (OracleKind::SmokeOnly, OracleStrength::Smoke)
         }
