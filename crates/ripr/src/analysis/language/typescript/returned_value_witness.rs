@@ -363,6 +363,9 @@ pub(super) fn changed_return_is_first_statement(
     let Some(lines) = owner_source_lines(owner, workspace_root) else {
         return false;
     };
+    if one_line_owner_only_returns(line, owner, &lines) {
+        return true;
+    }
     let Some(changed) = line.checked_sub(owner.start_line) else {
         return false;
     };

@@ -3407,6 +3407,24 @@ pub(crate) fn owner_source_lines(
     )
 }
 
+/// Whether the owner starts and ends on `line`.
+fn is_one_line_owner(line: usize, owner: &TypeScriptOwner) -> bool {
+    owner.start_line == line && owner.end_line == line
+}
+
+/// Whether the owner is one line and only returns ([`one_line_sole_return`]):
+/// its return is the first statement and runs for every call.
+pub(crate) fn one_line_owner_only_returns(
+    line: usize,
+    owner: &TypeScriptOwner,
+    lines: &[String],
+) -> bool {
+    is_one_line_owner(line, owner)
+        && lines
+            .first()
+            .is_some_and(|text| one_line_sole_return(text).is_some())
+}
+
 /// The old and new expression of a changed one-line `return <expression>;` at
 /// the owner's own function level, when the owner can be evaluated on its
 /// call arguments: it declares parameters, never reassigns one, and opens no
@@ -3422,11 +3440,16 @@ pub(crate) fn plain_changed_return<'t>(
     let (Some(old_line_text), Some(_)) = (old_line_text, workspace_root) else {
         return None;
     };
-    let (Some(old_expression), Some(new_expression)) = (
-        returned_line_expression(old_line_text),
-        returned_line_expression(line_text),
-    ) else {
-        return None;
+    let (old_expression, new_expression) = if is_one_line_owner(line, owner) {
+        // The parameters are the ones the current source declares.
+        let (old_head, old) = one_line_sole_return(old_line_text)?;
+        let (head, new) = one_line_sole_return(line_text)?;
+        (old_head == head).then_some((old, new))?
+    } else {
+        (
+            returned_line_expression(old_line_text)?,
+            returned_line_expression(line_text)?,
+        )
     };
     evaluable_return_lines(line, owner, workspace_root)?;
     Some((old_expression, new_expression))
@@ -3627,6 +3650,9 @@ pub(crate) fn changed_return_runs_unconditionally(
     let Some(lines) = owner_source_lines(owner, workspace_root) else {
         return false;
     };
+    if one_line_owner_only_returns(line, owner, &lines) {
+        return true;
+    }
     let Some(changed) = line.checked_sub(owner.start_line) else {
         return false;
     };
@@ -12166,8 +12192,19 @@ fn classify_resolved_owner_once(
     // `return`). Read such a line by its first statement, as the same code
     // formatted over several lines would be read.
     let one_line_function = one_line_function_body(line_text).len() != line_text.len();
-    let probe_shape = if one_line_function {
-        classify_probe_shape_detail(line_text)
+    // A comparison the line reading cannot name (`return a + 1 <= b;`) is still
+    // the comparison the parse found, not a returned value that any exact
+    // assertion observes (#22299).
+    let one_line_shape = one_line_function
+        .then(|| classify_probe_shape_detail(line_text))
+        .filter(|shape| {
+            shape.family != ProbeFamily::ReturnValue
+                || ast_shape
+                    .as_ref()
+                    .is_none_or(|parsed| parsed.family != ProbeFamily::Predicate)
+        });
+    let probe_shape = if let Some(shape) = one_line_shape {
+        shape
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };
