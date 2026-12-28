@@ -1253,18 +1253,16 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
         return Vec::new();
     }
     let mut hands_over: BTreeMap<String, bool> = BTreeMap::new();
-    for client in &found {
-        let application = client.application.spelled_name().to_string();
-        hands_over
-            .entry(application)
-            .or_insert_with_key(|name| only_hands_over(&rest, name));
-    }
     found.retain(|client| {
         // `only_hands_over` reads spellings; a rebinding that looks like a
         // keyword (after a trailing comma) is refused by the binding count.
         let application = client.application.spelled_name();
-        let handed = matches!(hands_over.get(application), Some(true));
-        stable(application) && only_requests_through(&rest, &client.name) && handed
+        if !stable(application) || !only_requests_through(&rest, &client.name) {
+            return false;
+        }
+        *hands_over
+            .entry(application.to_string())
+            .or_insert_with(|| only_hands_over(&rest, application))
     });
     found
 }
