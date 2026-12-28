@@ -193,7 +193,8 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
 /// None when the body reads any `self` attribute that is not a plain copy of a
 /// parameter, when a comparison in it is not by itself the test of a top-level
 /// `if` or `while`, when it returns or defines a function, or when either
-/// version of the changed line is not a plain check (`is_plain_check`). A name
+/// version of the changed line is not a plain check (`plain_check_fields`) or the old
+/// one reads a field the new one does not. A name
 /// from outside the method (`LIMIT`, `Cache.LIMIT`) is left to the rows, as in
 /// a plain function.
 fn plain_check_inputs(
@@ -269,8 +270,15 @@ fn plain_check_inputs(
     // The old line is not in `body`, so it is read by itself: `strict and
     // ttl < 0`, `not ttl == 0` or an `elif` may have become the plain check.
     // The new line too: `ttl < 0):` may end a longer test.
-    let mut call_may_miss_check = !is_plain_check(line_text, &stored)
-        || old_line.is_some_and(|line| !is_plain_check(line, &stored));
+    // The scan of `body` vouches for the fields the new line reads, so the old
+    // line may read no other (`self.n == 1` after `self.n = abs(ttl)`).
+    let fields = plain_check_fields(line_text, &stored)?;
+    if let Some(old_line) = old_line
+        && !plain_check_fields(old_line, &stored)?.is_subset(&fields)
+    {
+        return None;
+    }
+    let mut call_may_miss_check = false;
     visit_statements(&body, &mut |statement| {
         // A `return` may take the call away first, and a nested function may
         // store a field `method_stores` does not see.
@@ -309,12 +317,13 @@ fn plain_check_inputs(
     Some((parameters, aliases))
 }
 
-/// Whether `line` is by itself an `if` or `while` header over one comparison
-/// of names, dotted names, literals and arithmetic on them. A call, a
+/// The `self` attributes `line` reads, when it is by itself an `if` or `while`
+/// header over one comparison of names, dotted names, literals and arithmetic
+/// on them; None for any other line. A call, a
 /// subscript, `in` and a local the body computes (one of `stored`) are not
 /// plain: a store before the check may have changed the input they read
 /// (`self.first = xs.pop()`, then `size = len(xs)`).
-fn is_plain_check(line: &str, stored: &[String]) -> bool {
+fn plain_check_fields(line: &str, stored: &[String]) -> Option<BTreeSet<String>> {
     fn plain(expression: &Expr, stored: &[String]) -> bool {
         match expression {
             Expr::Constant(_) => true,
@@ -332,23 +341,28 @@ fn is_plain_check(line: &str, stored: &[String]) -> bool {
     let header = format!("{}\n    pass\n", line.trim());
     let Ok(Mod::Module(module)) = parse_module_result(std::path::Path::new("check.py"), &header)
     else {
-        return false;
+        return None;
     };
     let [Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. })] =
         module.body.as_slice()
     else {
-        return false;
+        return None;
     };
     let Expr::Compare(compare) = test.as_ref() else {
-        return false;
+        return None;
     };
-    matches!(
+    let is_plain = matches!(
         (compare.ops.as_slice(), compare.comparators.as_slice()),
         ([operator], [right])
             if !matches!(operator, ast::CmpOp::In | ast::CmpOp::NotIn)
                 && plain(&compare.left, stored)
                 && plain(right, stored)
-    )
+    );
+    let mut fields = BTreeSet::new();
+    walk_expr(test, &mut |expression| {
+        fields.extend(self_attribute(expression).map(str::to_string));
+    });
+    is_plain.then_some(fields)
 }
 
 /// The annotated fields of a plain `@dataclass` class body, as constructor
