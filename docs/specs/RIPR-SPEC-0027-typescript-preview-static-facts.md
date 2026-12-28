@@ -727,7 +727,10 @@ tell them apart lie beside it, so the value is neither named nor credited. An
 exact assertion on a whole owner call earns credit when both versions of the
 function, run on that call's written arguments, return different values. A
 function or an argument that this reading does not follow to the end (an import, a
-loop, a method, a write through a cast) earns nothing. The named
+loop, a method, a write through a cast) earns nothing. Two results that
+`toEqual` calls equal (another member order, a member that holds `undefined`) are
+no difference, and a function that reads a constant with an object inside another
+is not followed. The named
 boundary is the next integer on a side where the operators differ (`x == 11`), the
 upper one first. Both versions run on every tested call with that input in the
 compared parameter's place. An input on which they always agree (`if (x > 10)
