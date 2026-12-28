@@ -143,15 +143,10 @@ fn added(condition: &str, arm: &str, tail: &str, assertions: &str) -> Result<Vec
 
 #[track_caller]
 fn no_example(finding: &Value, case: &str) {
-    assert_eq!(
-        finding["missing_discriminators"],
-        serde_json::json!([]),
-        "{case}"
-    );
-    assert_eq!(
-        finding["preview_actionability"]["repair_packet_ready"], false,
-        "{case}"
-    );
+    let gaps = &finding["missing_discriminators"];
+    let action = &finding["preview_actionability"];
+    assert_eq!(gaps, &serde_json::json!([]), "{case}");
+    assert_eq!(action["repair_packet_ready"], false, "{case}");
     assert!(finding["typescript_repair_packet"].is_null(), "{case}");
 }
 
@@ -767,6 +762,9 @@ fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
         "const v = await import('vitest'); const {beforeAll: init} = v; init(ctx => ctx.skip());",
         "beforeEach(ctx => ctx.skip());",
         "const { beforeEach: hook } = globalThis; hook(ctx => ctx.skip());",
+        "const { beforeEach: hook } = globalThis.global; hook(ctx => ctx.skip());",
+        "const { global: g } = globalThis; const { beforeEach: hook } = g; hook(ctx => ctx.skip());",
+        "const { beforeEach: hook } = globalThis['globalThis']; hook(ctx => ctx.skip());",
         "const key = 'be' + 'foreEach'; globalThis[key](ctx => ctx.skip());",
         "beforeEach(({skip}) => skip());",
         "beforeEach(async ctx => { ctx.skip(); });",

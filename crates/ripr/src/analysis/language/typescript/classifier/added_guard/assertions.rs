@@ -150,6 +150,8 @@ impl Setup {
     }
 }
 
+const GLOBAL_OBJECTS: [&str; 4] = ["globalThis", "global", "window", "self"];
+
 fn hook_bindings(imports: &[TypeScriptImport]) -> (BTreeMap<String, Hook>, Vec<String>) {
     let names = imports
         .iter()
@@ -162,7 +164,7 @@ fn hook_bindings(imports: &[TypeScriptImport]) -> (BTreeMap<String, Hook>, Vec<S
         .iter()
         .filter(|import| import.namespace && admission::models_runner_source(&import.source))
         .map(|import| import.local.clone())
-        .chain(["globalThis", "global", "window", "self"].map(String::from))
+        .chain(GLOBAL_OBJECTS.map(String::from))
         .collect();
     (names, runners)
 }
@@ -338,6 +340,11 @@ impl HookUse<'_> {
     fn hook(&self, name: &str) -> Option<Hook> {
         self.names.get(name).copied().or_else(|| hook_kind(name))
     }
+
+    // Reading globalThis.global can pass the runner itself to an alias.
+    fn may_capture_hook(&self, key: &str, runner: bool) -> bool {
+        self.hook(key).is_some() || (runner && GLOBAL_OBJECTS.contains(&key))
+    }
 }
 
 impl<'a> Visit<'a> for HookUse<'_> {
@@ -368,7 +375,7 @@ impl<'a> Visit<'a> for HookUse<'_> {
             && pattern.properties.iter().all(|p| {
                 p.key
                     .static_name()
-                    .is_some_and(|name| self.hook(&name).is_none())
+                    .is_some_and(|name| !self.may_capture_hook(&name, true))
             })
         {
             self.visit_binding_pattern(&decl.id);
@@ -381,8 +388,9 @@ impl<'a> Visit<'a> for HookUse<'_> {
         &mut self,
         member: &oxc_ast::ast::StaticMemberExpression<'a>,
     ) {
-        self.found |= self.hook(member.property.name.as_str()).is_some();
-        if !self.runner(&member.object) {
+        let runner = self.runner(&member.object);
+        self.found |= self.may_capture_hook(member.property.name.as_str(), runner);
+        if !runner {
             walk::walk_static_member_expression(self, member);
         }
     }
@@ -392,8 +400,9 @@ impl<'a> Visit<'a> for HookUse<'_> {
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
         if let Some(key) = setup_file_mocks::literal_text(&member.expression) {
-            self.found |= self.hook(&key).is_some();
-            if self.runner(&member.object) {
+            let runner = self.runner(&member.object);
+            self.found |= self.may_capture_hook(&key, runner);
+            if runner {
                 return;
             }
         }
