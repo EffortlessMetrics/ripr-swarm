@@ -3243,7 +3243,10 @@ pub(super) fn owner_call_names(
     test: &PythonTest,
     method_call: bool,
 ) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
+    let mut names = Vec::new();
+    if method_call || super::related_tests::test_binds_bare_owner_name(test, owner) {
+        names.push(owner.name.clone());
+    }
     if !method_call {
         names.extend(
             test.imports
@@ -4066,6 +4069,9 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+#[cfg(test)]
+mod owner_call_names_tests;
 
 /// The seed line without a trailing `#` comment. A `#` inside a quoted
 /// string (the `float("-inf")` seed) is not a comment.

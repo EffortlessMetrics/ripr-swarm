@@ -824,7 +824,9 @@ fn call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<Stri
             }
         }
     } else {
-        names.push(owner.name.clone());
+        if super::related_tests::test_binds_bare_owner_name(test, owner) {
+            names.push(owner.name.clone());
+        }
         names.extend(
             test.imports
                 .iter()

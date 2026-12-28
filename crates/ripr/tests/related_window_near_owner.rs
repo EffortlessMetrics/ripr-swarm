@@ -711,6 +711,38 @@ fn python_second_assertion_must_call_the_owner_class() -> Result<(), String> {
     Ok(())
 }
 
+/// #22256: a same-named import from another module must not credit the changed
+/// owner when the test imports the owner only under an alias.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_foreign_bare_name_does_not_expose_aliased_owner() -> Result<(), String> {
+    let scratch = Scratch::create()?;
+    scratch.write("src/score.py", "def eligible(n):\n    return n > 10\n")?;
+    scratch.write("src/other.py", "def eligible(n):\n    return n > 10\n")?;
+    scratch.write(
+        "change.diff",
+        "diff --git a/src/score.py b/src/score.py\n--- a/src/score.py\n+++ b/src/score.py\n@@ -1,2 +1,2 @@\n def eligible(n):\n-    return n >= 10\n+    return n > 10\n",
+    )?;
+    scratch.write(
+        "tests/test_score.py",
+        "from src.score import eligible as real\nfrom src.other import eligible\n\n\
+def test_a():\n    assert real(20) == True\n    assert eligible(10) == False\n",
+    )?;
+    let mut output = analyze_change(&scratch, LanguageId::Python)?;
+    let [finding] = output.findings.as_slice() else {
+        return Err(format!(
+            "expected one finding, got {}",
+            output.findings.len()
+        ));
+    };
+    assert_eq!(
+        finding.class,
+        ripr::ExposureClass::WeaklyExposed,
+        "{finding:?}"
+    );
+    Ok(())
+}
+
 /// #22157: a function of the same name from another module does not name its
 /// test, while an alias or a star import of the owner does.
 #[cfg(feature = "lang-python")]
