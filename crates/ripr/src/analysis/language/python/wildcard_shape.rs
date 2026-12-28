@@ -194,6 +194,18 @@ pub(super) struct Change {
     new: Expr,
 }
 
+/// Only the first statement can be a docstring. In particular, an f-string
+/// can run arbitrary code before the return or assertion.
+fn after_docstring(body: &[Stmt]) -> &[Stmt] {
+    if let [Stmt::Expr(doc), rest @ ..] = body
+        && let Expr::Constant(literal) = doc.value.as_ref()
+        && matches!(literal.value, Constant::Str(_))
+    {
+        return rest;
+    }
+    body
+}
+
 impl Change {
     pub(super) fn read(
         edit: &ModuleEdit<'_>,
@@ -237,11 +249,13 @@ impl Change {
                 Stmt::FunctionDef(f) if f.name.as_str() == owner.name => Some(f),
                 _ => None,
             })?;
-            let [Stmt::Return(ret)] = function.body.as_slice() else {
+            let [Stmt::Return(ret)] = after_docstring(&function.body) else {
                 return None;
             };
             let source = SourceText::new(text);
             if line_for_range_start(&source, function.range()) >= edit.line
+                || matches!(function.body.first(), Some(Stmt::Expr(doc))
+                    if line_for_range_end(&source, doc.range()) >= edit.line)
                 || line_for_range_start(&source, ret.range()) != edit.line
                 || line_for_range_end(&source, ret.range()) != edit.line
                 || function
@@ -297,7 +311,7 @@ impl Change {
         let [Stmt::FunctionDef(f)] = module.body.as_slice() else {
             return None;
         };
-        let [imports @ .., Stmt::Assert(assertion)] = f.body.as_slice() else {
+        let [imports @ .., Stmt::Assert(assertion)] = after_docstring(&f.body) else {
             return None;
         };
         if !f.args.posonlyargs.is_empty()

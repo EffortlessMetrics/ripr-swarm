@@ -271,6 +271,8 @@ one changed raise only (#12952); the general class-only table row stays weak.
    scope by its full project path and the standard mock module or wildcard
    directly, call the function with positional scalar literals and make
    one unconditional assertion. Its optional failure message must be a literal.
+   The function and the test may each start with one string literal as a
+   docstring. The return must still occupy its own line.
    Either return may be `None`. A display needs distinct literal string or
    integer keys and scalar contents established at those arguments.
    Reordered keys, changed wildcard contents and two mismatches cannot earn

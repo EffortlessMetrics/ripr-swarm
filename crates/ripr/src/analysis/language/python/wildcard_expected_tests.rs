@@ -640,6 +640,38 @@ fn wildcard_equality_can_tell_exactly_one_return_shape() -> Result<(), String> {
 }
 
 #[test]
+fn a_leading_docstring_preserves_a_deciding_wildcard_equality() -> Result<(), String> {
+    use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
+    let doc = "    'One item.'\n";
+    for (owner, test, expected) in [
+        (doc, "", Exposed),
+        ("", doc, Exposed),
+        ("    '''One\n    item.'''\n", doc, Exposed),
+        ("    b'bytes'\n", "", WeaklyExposed),
+        ("", "    f'{1 / 0}'\n", WeaklyExposed),
+        ("    'first'\n    'second'\n", "", WeaklyExposed),
+        ("", "    'first'\n    pass\n", WeaklyExposed),
+    ] {
+        let finding = shape_from_source(
+            "    return [n]",
+            2 + owner.lines().count(),
+            &format!("def f(n):\n{owner}    return [n, n]\n"),
+            &format!(
+                "from src.lib import f\n\ndef test_f():\n{test}    from unittest.mock import ANY\n    assert f(2) == [ANY]\n"
+            ),
+        )?;
+        assert_eq!(finding.class, expected, "{owner:?} {test:?}");
+        if expected == Exposed {
+            assert_eq!(
+                finding.observed_sink.as_deref(),
+                Some("assert f(2) == [ANY]")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn wildcard_equality_needs_a_known_shape_and_a_deciding_assertion() -> Result<(), String> {
     for (old, new, assertion) in [
         ("{'a': n}", "{'a': n * 2}", "f(2) == {'a': ANY}"),
@@ -774,6 +806,11 @@ fn shape_credit_requires_the_same_owner_and_an_executable_test() -> Result<(), S
     }
     for (old, line, source) in [
         ("    return [n]", 3, format!("# coding: cp1252\n{owner}")),
+        (
+            "    'first'; return [n]",
+            2,
+            "def f(n):\n    'second'; return [n, n]\n".to_owned(),
+        ),
         (
             "def f(x): return [n]",
             1,
