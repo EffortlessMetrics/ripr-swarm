@@ -691,6 +691,37 @@ fn a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit() -> 
             r#"new HttpError(user !== null ? user.name : "?")"#,
             r#"new HttpError(user ? user.name : "none")"#,
         ),
+        // The new guard still asks for `user`.
+        (
+            r#"new HttpError(user?.role === "admin" ? user.name : "?")"#,
+            r#"new HttpError(user?.role === ADMIN ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.ok ? user.name : "?")"#,
+            r#"new HttpError((user?.ok ?? false) ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.n > 0 ? user.name : "?")"#,
+            r#"new HttpError((user?.n ?? 0) > 0 ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.role === "admin" ? user.name : "?")"#,
+            r#"new HttpError(user?.role === `admin` ? user.name : "?")"#,
+        ),
+        // One of the two had to be there before the edit, too.
+        (
+            r#"new HttpError(user ? user.name : TEAM.name)"#,
+            r#"new HttpError(TEAM ? TEAM.name : user.name)"#,
+        ),
+        (
+            r#"new HttpError(user && user.name || TEAM.name)"#,
+            r#"new HttpError(TEAM && TEAM.name || user.name)"#,
+        ),
+        // Another argument always reads `user`.
+        (
+            r#"new HttpError(user ? user.name : "?", user.id)"#,
+            r#"new HttpError(user.name, user.id)"#,
+        ),
         // Many alternatives before the same guard.
         (
             r#"new HttpError(K === 1 && M === 1 ? "a" : K === 2 && M === 2 ? "b" : K === 3 && M === 3 ? "c" : K === 4 && M === 4 ? "d" : K === 5 && M === 5 ? "e" : user && "no " + user.name)"#,
@@ -862,4 +893,47 @@ export async function load(n: number): Promise<number> {
         new: r#"new HttpError("E_WORSE")"#,
     };
     assert_class(&[("var", &edit, file(REJECTS_CODE))], "exposed")
+}
+
+/// The test of the `if` around the throw shows whether `user` can be missing.
+#[test]
+fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), String> {
+    let under = |test: &str, old: &'static str, new: &'static str| Edit {
+        source: String::leak(guarded(old, new).source.replace("!user || !user.ok", test)),
+        old,
+        new,
+    };
+    let (guard, bare) = (
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("no " + user.name)"#,
+    );
+    let plain = r#"new HttpError("no user")"#;
+    let needless = [
+        under("!user.ok", guard, bare),
+        under("user && !user.ok", guard, bare),
+        under("user.ok === false", guard, bare),
+        under("user instanceof Error", guard, bare),
+        under("!user.ok", plain, bare),
+    ];
+    let needed = [
+        under("user == null || !user.ok", guard, bare),
+        under("!user?.ok", guard, bare),
+        under("!user", plain, bare),
+    ];
+    let test = file(
+        r#"it("c", async () => {
+  await expect(load({ ok: false })).rejects.toMatchObject({ code: "E_BAD" });
+});
+"#,
+    );
+    let cases: Vec<_> = needless
+        .iter()
+        .map(|edit| (edit.source, edit, test.clone()))
+        .collect();
+    assert_class(&cases, "weakly_exposed")?;
+    let cases: Vec<_> = needed
+        .iter()
+        .map(|edit| (edit.source, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "exposed")
 }

@@ -784,9 +784,34 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     false
 }
 
-/// Whether `before` ends in `function`, `function*` or `function name`: its
-/// parameter list comes next, wherever the body's brace stands.
+/// `before` without a list of type parameters at its end: `function run<T>`.
+fn before_type_parameters(before: &str) -> &str {
+    if !before.ends_with('>') {
+        return before;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in before.char_indices().rev() {
+        match ch {
+            // The arrow of a function type.
+            '>' if before[..at].ends_with('=') => {}
+            '>' => depth += 1,
+            '<' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return before[..at].trim_end();
+                }
+            }
+            _ => {}
+        }
+    }
+    before
+}
+
+/// Whether `before` ends in `function`, `function*`, `function name` or
+/// `function name<T>`: its parameter list comes next, wherever the body's
+/// brace stands.
 fn follows_function_keyword(before: &str) -> bool {
+    let before = before_type_parameters(before);
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let keyword = |text: &str| {
         let text = text.strip_suffix('*').map_or(text, str::trim_end);

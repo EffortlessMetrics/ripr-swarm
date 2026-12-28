@@ -5,7 +5,8 @@
 //! shows whether that can happen: `user ? user.name : "?"` protects `user`,
 //! and an edit to `user.name` drops the protection. An argument that read
 //! `user` without asking for it, or behind a condition that says nothing about
-//! `user`, gives no such sign, and the same read stays as safe as it was.
+//! `user`, gives no such sign, and the same read stays as safe as it was. So
+//! does a read of a value that the code around the argument already read.
 
 use super::*;
 use oxc_ast::ast::{BinaryExpression, ConditionalExpression, LogicalExpression, MemberExpression};
@@ -14,7 +15,7 @@ use std::ops::BitAnd;
 
 /// What is known about a value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Known {
+pub(super) struct Known {
     not_null: bool,
     not_undefined: bool,
 }
@@ -58,11 +59,13 @@ impl BitAnd for Known {
 
 /// What a guard says about the values it asks for. A guard that says nothing
 /// about any value is an empty `All`.
-enum Condition {
+pub(super) enum Condition {
     All(Vec<Condition>),
     Any(Vec<Condition>),
     /// The value written as this text.
     Value(String, Known),
+    /// The value written as this text is falsy or missing.
+    Missing(String),
 }
 
 impl Condition {
@@ -75,7 +78,18 @@ impl Condition {
                 .iter()
                 .fold(Known::PRESENT, |known, part| known & part.about(value)),
             Self::Value(text, known) if text == value => *known,
-            Self::Value(..) => Known::default(),
+            Self::Value(..) | Self::Missing(_) => Known::default(),
+        }
+    }
+
+    /// The values that can be the reason why the guard holds.
+    fn missing(&self, values: &mut Vec<String>) {
+        match self {
+            Self::All(parts) | Self::Any(parts) => {
+                parts.iter().for_each(|part| part.missing(values));
+            }
+            Self::Missing(value) => values.push(value.clone()),
+            Self::Value(..) => {}
         }
     }
 }
@@ -87,6 +101,8 @@ struct MemberRead<'t> {
     object: String,
     /// What the guards before the read say about that value.
     known: Known,
+    /// The values that are missing, or may be, where the read is reached.
+    missing: Vec<String>,
     /// A missing object does not throw here: `user?.name`, `this.name`.
     safe: bool,
     /// The argument always gets to this read, so its object is there.
@@ -102,6 +118,10 @@ pub(super) struct Reads<'t> {
     members: Vec<MemberRead<'t>>,
     guards: Vec<Condition>,
     functions: usize,
+    /// How many optional chains hold the current place, and in how many of
+    /// them it is an argument or a key, which a missing start skips.
+    chains: usize,
+    skippable: usize,
     calls: bool,
 }
 
@@ -112,20 +132,42 @@ impl<'t> Reads<'t> {
             members: Vec::new(),
             guards: Vec::new(),
             functions: 0,
+            chains: 0,
+            skippable: 0,
             calls: false,
         };
         reads.visit_expression(expression);
         reads
     }
 
-    /// Whether this argument calls nothing, and no member it reads is one of a
-    /// value that may be missing where the `old` argument did not throw.
-    pub(super) fn throws_only_as(&self, old: &Self) -> bool {
-        !self.calls && self.members.iter().all(|read| old.shows_safe(read))
+    /// The values that are there once this expression has been read without an
+    /// error.
+    pub(super) fn proven(self) -> impl Iterator<Item = Condition> {
+        self.members
+            .into_iter()
+            .filter(|read| read.always && !read.safe)
+            .map(|read| Condition::Value(read.object, Known::PRESENT))
     }
 
-    fn shows_safe(&self, read: &MemberRead<'_>) -> bool {
-        if read.safe || read.known == Known::PRESENT {
+    /// Whether this argument calls nothing, and no member it reads is one of a
+    /// value that may be missing where the `old` argument did not throw.
+    /// `proven` is what the code around the argument says.
+    pub(super) fn throws_only_as(&self, old: &Self, proven: &[Condition]) -> bool {
+        !self.calls && self.members.iter().all(|read| old.shows_safe(read, proven))
+    }
+
+    fn shows_safe(&self, read: &MemberRead<'_>, proven: &[Condition]) -> bool {
+        let known = proven
+            .iter()
+            .fold(read.known, |known, fact| known.or(fact.about(&read.object)));
+        if read.safe || known == Known::PRESENT {
+            return true;
+        }
+        // `user ? user.name : team.name` to `team ? team.name : user.name`:
+        // the old argument already needed one of the two.
+        if self.members.iter().any(|other| {
+            read.missing.contains(&other.object) && other.missing.contains(&read.object)
+        }) {
             return true;
         }
         let mut same_object = self
@@ -148,7 +190,7 @@ impl<'t> Reads<'t> {
                 asked & known.known
             }
         });
-        asked.is_nothing() || !(asked & read.known).is_nothing()
+        asked.is_nothing() || !(asked & known).is_nothing()
     }
 
     fn written(&self, span: oxc_span::Span) -> &'t str {
@@ -175,17 +217,56 @@ impl<'t> Reads<'t> {
     /// optional chain is there.
     fn defined(&self, value: &Expression<'_>, known: Known) -> Condition {
         let mut parts = vec![self.value(value, known)];
-        let mut member = match unwrapped(value) {
-            Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
-            _ => None,
-        };
-        while let Some(read) = member {
+        parts.extend(self.asked(value));
+        let mut member = unwrapped(value);
+        while let Some(read) = member_of(member) {
             if read.optional() {
                 parts.push(self.value(read.object(), Known::PRESENT));
             }
-            member = unwrapped(read.object()).as_member_expression();
+            member = unwrapped(read.object());
         }
         Condition::All(parts)
+    }
+
+    /// The objects of an optional chain whose value was compared with something
+    /// ripr does not know, or has a default: `user?.role === ADMIN`,
+    /// `user?.ok ?? false`. It asks for `user`, but is no proof.
+    fn asked(&self, value: &Expression<'_>) -> Vec<Condition> {
+        let (mut member, has_default) = match unwrapped(value) {
+            Expression::LogicalExpression(either)
+                if either.operator == LogicalOperator::Coalesce =>
+            {
+                (unwrapped(&either.left), true)
+            }
+            other => (other, false),
+        };
+        let mut parts = Vec::new();
+        if has_default {
+            parts.push(self.value(member, Known::NOT_UNDEFINED));
+        }
+        while let Some(read) = member_of(member) {
+            if read.optional() {
+                parts.push(self.value(read.object(), Known::NOT_UNDEFINED));
+            }
+            member = unwrapped(read.object());
+        }
+        parts
+    }
+
+    /// What it says that the code at `site` is reached: the tests of the `if`
+    /// statements around it.
+    pub(super) fn tests_around(
+        program: &oxc_ast::ast::Program<'_>,
+        text: &'t str,
+        site: u32,
+    ) -> Vec<Condition> {
+        let mut tests = TestsAround {
+            text,
+            site,
+            known: Vec::new(),
+        };
+        tests.visit_program(program);
+        tests.known
     }
 
     /// What it says that `test` is truthy (`holds`) or falsy.
@@ -207,7 +288,7 @@ impl<'t> Reads<'t> {
             }
             Expression::BinaryExpression(pair) => self.comparison(pair, holds),
             _ if holds => self.defined(test, Known::PRESENT),
-            _ => Condition::All(Vec::new()),
+            _ => Condition::Missing(self.value_text(test)),
         }
     }
 
@@ -238,6 +319,11 @@ impl<'t> Reads<'t> {
         let (value, constant) = match (constant(&pair.left), constant(&pair.right)) {
             (_, Some(constant)) => (&pair.left, constant),
             (Some(constant), None) => (&pair.right, constant),
+            (None, None) if equal => {
+                let mut parts = self.asked(&pair.left);
+                parts.extend(self.asked(&pair.right));
+                return Condition::All(parts);
+            }
             (None, None) => return nothing,
         };
         if let Expression::UnaryExpression(kind) = unwrapped(value)
@@ -257,6 +343,9 @@ impl<'t> Reads<'t> {
         }
         match (equal, constant) {
             (true, Constant::Text(_) | Constant::Other) => self.defined(value, Known::PRESENT),
+            (true, Constant::Null | Constant::Undefined) => {
+                Condition::Missing(self.value_text(value))
+            }
             (false, Constant::Null) if strict => self.value(value, Known::NOT_NULL),
             (false, Constant::Undefined) if strict => self.defined(value, Known::NOT_UNDEFINED),
             (false, Constant::Null | Constant::Undefined) => self.defined(value, Known::PRESENT),
@@ -270,10 +359,54 @@ impl<'t> Reads<'t> {
         self.guards.pop();
     }
 
+    /// Walks an argument or a key, which an optional chain can skip.
+    fn maybe_skipped(&mut self, walk: impl FnOnce(&mut Self)) {
+        let outer = self.skippable;
+        self.skippable += self.chains;
+        walk(self);
+        self.skippable = outer;
+    }
+
     fn deferred(&mut self, walk: impl FnOnce(&mut Self)) {
         self.functions += 1;
         walk(self);
         self.functions -= 1;
+    }
+}
+
+/// The member that an expression reads, also at the end of an optional chain.
+fn member_of<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e MemberExpression<'a>> {
+    match expression {
+        Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+        other => other.as_member_expression(),
+    }
+}
+
+/// Collects the tests of the `if` statements around a place.
+struct TestsAround<'t> {
+    text: &'t str,
+    site: u32,
+    known: Vec<Condition>,
+}
+
+impl<'a> Visit<'a> for TestsAround<'_> {
+    fn visit_if_statement(&mut self, branch: &oxc_ast::ast::IfStatement<'a>) {
+        let holds = |span: oxc_span::Span| span.start <= self.site && self.site < span.end;
+        let truthy = if holds(branch.consequent.span()) {
+            true
+        } else if branch
+            .alternate
+            .as_ref()
+            .is_some_and(|other| holds(other.span()))
+        {
+            false
+        } else {
+            return;
+        };
+        let test = Reads::of(&branch.test, self.text);
+        self.known.push(test.condition(&branch.test, truthy));
+        self.known.extend(test.proven());
+        walk::walk_if_statement(self, branch);
     }
 }
 
@@ -302,6 +435,11 @@ fn constant<'e>(expression: &'e Expression<'_>) -> Option<Constant<'e>> {
         Expression::NullLiteral(_) => Some(Constant::Null),
         Expression::Identifier(name) if name.name == "undefined" => Some(Constant::Undefined),
         Expression::StringLiteral(text) => Some(Constant::Text(text.value.as_str())),
+        Expression::TemplateLiteral(text) if text.expressions.is_empty() => text
+            .quasis
+            .first()
+            .and_then(|part| part.value.cooked.as_ref())
+            .map(|part| Constant::Text(part.as_str())),
         Expression::NumericLiteral(_)
         | Expression::BigIntLiteral(_)
         | Expression::BooleanLiteral(_) => Some(Constant::Other),
@@ -317,7 +455,8 @@ impl<'a> Visit<'a> for Reads<'_> {
         let safe =
             matches!(&call.callee, Expression::Identifier(callee) if callee.name == "String");
         self.calls |= !safe;
-        walk::walk_call_expression(self, call);
+        self.visit_expression(&call.callee);
+        self.maybe_skipped(|reads| reads.visit_arguments(&call.arguments));
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
@@ -335,20 +474,35 @@ impl<'a> Visit<'a> for Reads<'_> {
         let known = self.guards.iter().fold(Known::default(), |known, guard| {
             known.or(guard.about(&object))
         });
+        let mut missing = Vec::new();
+        self.guards
+            .iter()
+            .for_each(|guard| guard.missing(&mut missing));
         self.members.push(MemberRead {
             text: self.written(member.span()),
             object,
             known,
+            missing,
             safe: member.optional()
                 || matches!(unwrapped(member.object()), Expression::ThisExpression(_)),
             // The rest of an optional chain is skipped when its start is
             // missing.
             always: self.guards.is_empty()
                 && self.functions == 0
+                && self.skippable == 0
                 && !self.written(member.object().span()).contains("?."),
             deferred: self.functions > 0,
         });
-        walk::walk_member_expression(self, member);
+        self.visit_expression(member.object());
+        if let MemberExpression::ComputedMemberExpression(computed) = member {
+            self.maybe_skipped(|reads| reads.visit_expression(&computed.expression));
+        }
+    }
+
+    fn visit_chain_expression(&mut self, chain: &oxc_ast::ast::ChainExpression<'a>) {
+        self.chains += 1;
+        walk::walk_chain_expression(self, chain);
+        self.chains -= 1;
     }
 
     fn visit_conditional_expression(&mut self, choice: &ConditionalExpression<'a>) {
@@ -366,7 +520,7 @@ impl<'a> Visit<'a> for Reads<'_> {
         let guard = match choice.operator {
             LogicalOperator::And => self.condition(&choice.left, true),
             LogicalOperator::Or => self.condition(&choice.left, false),
-            LogicalOperator::Coalesce => Condition::All(Vec::new()),
+            LogicalOperator::Coalesce => Condition::Missing(self.value_text(&choice.left)),
         };
         self.behind(guard, |reads| reads.visit_expression(&choice.right));
     }

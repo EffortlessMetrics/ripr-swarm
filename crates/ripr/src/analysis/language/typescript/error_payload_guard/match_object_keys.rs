@@ -15,7 +15,7 @@
 mod argument_reads;
 
 use super::*;
-use argument_reads::Reads;
+use argument_reads::{Condition, Reads};
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
     MethodDefinitionKind, NewExpression, TryStatement,
@@ -53,22 +53,22 @@ pub(super) fn moved_error_keys(
     new_line: &str,
 ) -> Option<MovedErrorKeys> {
     let site = site_in_file(source, line, new_line)?;
-    let leaves_owner = parse_on_worker(file, source, move |file, source, allocator| {
+    let around = parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
-            return false;
+            return None;
         }
         let mut reader = ThrowRoute::new(site);
         reader.visit_program(&parsed.program);
-        reader.error_leaves_unchanged()
+        reader
+            .error_leaves_unchanged()
+            .then(|| Reads::tests_around(&parsed.program, source, site))
     })
-    .unwrap_or(false);
-    if !leaves_owner {
-        return None;
-    }
+    .ok()
+    .flatten()?;
     let (old, new) = (thrown_expression(old_line)?, thrown_expression(new_line)?);
     let text = format!("({old});\n({new});\n");
-    let edit = parse_on_worker(file, &text, |file, text, allocator| {
+    let edit = parse_on_worker(file, &text, move |file, text, allocator| {
         let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
@@ -80,7 +80,7 @@ pub(super) fn moved_error_keys(
         else {
             return None;
         };
-        argument_edit(&old.expression, &new.expression, text)
+        argument_edit(&old.expression, &new.expression, text, around)
     })
     .ok()
     .flatten()?;
@@ -265,7 +265,13 @@ struct ArgumentEdit {
 
 /// `None` unless both sides construct the same class with the same number
 /// of arguments, and no changed argument can throw an error of its own.
-fn argument_edit(old: &Expression<'_>, new: &Expression<'_>, text: &str) -> Option<ArgumentEdit> {
+/// `proven` is what the code around the throw says about the values it reads.
+fn argument_edit(
+    old: &Expression<'_>,
+    new: &Expression<'_>,
+    text: &str,
+    mut proven: Vec<Condition>,
+) -> Option<ArgumentEdit> {
     let (old, new) = (constructed(old)?, constructed(new)?);
     let (Expression::Identifier(old_class), Expression::Identifier(new_class)) =
         (&old.callee, &new.callee)
@@ -274,6 +280,10 @@ fn argument_edit(old: &Expression<'_>, new: &Expression<'_>, text: &str) -> Opti
     };
     if old_class.name != new_class.name || old.arguments.len() != new.arguments.len() {
         return None;
+    }
+    // What the old arguments always read is there for each new one.
+    for argument in &old.arguments {
+        proven.extend(Reads::of(argument.as_expression()?, text).proven());
     }
     let written = |span: oxc_span::Span| text.get(span.start as usize..span.end as usize);
     let mut positions = Vec::new();
@@ -284,7 +294,7 @@ fn argument_edit(old: &Expression<'_>, new: &Expression<'_>, text: &str) -> Opti
             continue;
         }
         let (before, after) = (Reads::of(old, text), Reads::of(new, text));
-        if !after.throws_only_as(&before) {
+        if !after.throws_only_as(&before, &proven) {
             return None;
         }
         positions.push(position);

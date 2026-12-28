@@ -16,6 +16,7 @@ tests = [
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_weakens_its_null_guard_keeps_its_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_class_bound_by_a_var_in_a_block_keeps_its_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::the_test_around_the_throw_can_make_a_null_guard_needless",
 ]
 fixtures = [
   "fixtures/typescript_rejects_match_object_other_field",

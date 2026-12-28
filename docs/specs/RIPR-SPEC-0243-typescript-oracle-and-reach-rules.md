@@ -1275,12 +1275,14 @@ call of the owner. A name the file binds itself (`import { SyntaxError } from
 the old one read only behind a guard (`user ? user.name : "?"` to `user.name`)
 can throw an error of its own, and the payload keeps the ladder's reading too.
 The guard must be about the value the member is read of: a truthy value, a
-comparison with `null`, `undefined` or a literal, `typeof` or `instanceof`. A
-dropped guard about something else (`debug ? user.name : "?"`), a guard that
-still asks for the value in other words, and a value the old argument also read
-without asking for it leave the read as safe as it was. A member the old
-argument did not read is safe only of a value that is known to be neither
-`null` nor `undefined`, or that the old argument always read (amended 2026-12-28, #22004).
+comparison, `typeof` or `instanceof`. A dropped guard about something else
+(`debug ? user.name : "?"`) and a guard that still asks for the value in another
+way leave the read as safe as it was. So does a value that is there anyway:
+another argument of the old call always reads it, or the test of an `if` around
+the throw does or asks for it. ripr does not follow statements before the throw
+(`if (!user) return`), so a guard they made needless still counts. A member the
+old argument did not read is safe with `?.`, of `this`, and of a value known to
+be neither `null` nor `undefined` (amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
@@ -1674,7 +1676,7 @@ A `reject` handed on (`.catch(reject)`, `fail = reject`) is one, because it
 forwards an error ripr cannot read (amended 2026-12-24, #19416). A name
 counts as a parameter only when `=>` or the body `{` follows its list on
 the same line: `g(reject)` before a block on the next line is a call
-(amended 2026-12-26, #19416). After `function` or `function name` a list is
+(amended 2026-12-26, #19416). After `function`, `function name` or `function name<T>` a list is
 always one of parameters (amended 2026-12-28, #22004). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
