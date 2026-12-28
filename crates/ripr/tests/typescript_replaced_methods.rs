@@ -486,6 +486,8 @@ fn a_spy_that_may_be_given_a_value_withholds() -> Result<(), String> {
         "const all = { c } as any; for (const name of ['apply']) all.c[name] = vi.fn(() => 90);",
         "const one = Reflect.get(c, 'apply') as any; one.mockReturnValue(90);",
         "Object.defineProperties(c, fakes);",
+        "const fake = vi.fn(() => 90); for (const name of ['apply']) (c as any)[name] = fake;",
+        "for (const [name, fake] of Object.entries({ apply: () => 90 })) (c as any)[name] = fake;",
         "Reflect.set(c, 'apply', () => 90);",
         "['apply'].map((name) => (Cart.prototype as any)[name]).forEach((one) => one.mockReturnValue(90));",
         "const spy = vi.spyOn; for (const name of ['apply'] as const) spy(c, name).mockReturnValue(90);",

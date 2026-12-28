@@ -2503,12 +2503,14 @@ and must not read the spied object by a key that is not written out
 string (`vi.spyOn(cart, name)`) may be on any name, so it withholds unless it
 calls through or is on another object. So do, wherever they stand:
 
-- a `sinon.stub(..)`, a `replace` or `set` with three arguments, a
-  `replaceProperty`, `defineProperty`, `defineProperties` or two-argument
-  `Reflect.get`, when it names this member or does not write its member out,
-  unless its first argument is a string;
-- a function, a mock or a value read by key that is written by key
-  (`cart[name] = () => 1`) to anything but such another object;
+- a call of `stub`, `spyOn`, `replaceProperty`, `replaceGetter`,
+  `replaceSetter`, `defineProperty` or `defineProperties` on whatever object, of
+  `replace` or `set` with three arguments or more, or of `Reflect.get` with two,
+  when it names this member or does not write its member out, unless its first
+  argument is a string;
+- a write by key (`cart[name] = fake`), unless the object is such another
+  object, a name the file binds only to object or array literals, `new Array` or
+  typed arrays, or a field of `this`;
 - a mock value given to a name that is bound to `cart[name]` or by a function's
   parameters;
 - `spyOn` read as a value.

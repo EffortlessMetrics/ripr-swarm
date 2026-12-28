@@ -159,7 +159,9 @@ struct Spies {
     /// Names bound to `cart[name]` or by a function's parameters, and names
     /// that are given a mock value.
     bound_elsewhere: BTreeSet<String>,
-    /// Objects a function is written into by key: `cart[name] = () => 1`.
+    /// How often a name is bound to a literal or a built-in collection.
+    containers: BTreeMap<String, usize>,
+    /// Objects written into by key: `cart[name] = fake`.
     written_by_key: BTreeSet<String>,
     given_a_value: BTreeSet<String>,
     /// Members named in a [`REPLACES`] call that is not a known spy.
@@ -187,7 +189,7 @@ impl Spies {
             || self
                 .written_by_key
                 .iter()
-                .any(|root| !self.is_other_object(root))
+                .any(|name| !self.is_other_object(name) && !self.is_container(name))
             || !self.bound_elsewhere.is_disjoint(&self.given_a_value)
             || self
                 .found
@@ -214,8 +216,6 @@ impl Spies {
             "get" => matches!(root(&call.callee).as_deref(), Some("Reflect")),
             // `Reflect.set` or lodash's `set`; a `Map` takes two arguments.
             "set" => call.arguments.len() > 2,
-            // `const stub = vi.fn(); stub(cart)`
-            "stub" => !matches!(call.callee, Expression::Identifier(_)),
             _ => REPLACES.contains(&name),
         };
         if !known {
@@ -228,6 +228,10 @@ impl Spies {
             }
             _ => self.replaces_unnamed = true,
         }
+    }
+
+    fn is_container(&self, name: &str) -> bool {
+        self.bindings.contains_key(name) && self.bindings.get(name) == self.containers.get(name)
     }
 
     /// Whether `name` holds a global, a Node module or a literal.
@@ -365,19 +369,25 @@ fn reads_by_key(value: &Expression<'_>) -> bool {
     )
 }
 
-/// A function, a mock, or a value read by key: `cart[name] = fakes[name]`.
-fn may_be_a_replacement(value: &Expression<'_>) -> bool {
+/// `this.store`, in a class of the test file.
+fn is_own_field(object: &Expression<'_>) -> bool {
+    matches!(
+        object.get_inner_expression(),
+        Expression::StaticMemberExpression(field) if matches!(field.object, Expression::ThisExpression(_))
+    )
+}
+
+/// A literal or a built-in collection, which no class method is written into.
+fn is_container(value: &Expression<'_>) -> bool {
     match value.get_inner_expression() {
-        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
-        Expression::CallExpression(call) => match &call.callee {
-            Expression::StaticMemberExpression(callee) => {
-                callee.property.name == "fn"
-                    || callee.property.name.starts_with("mock")
-                    || callee.property.name == "stub"
-            }
-            _ => false,
-        },
-        value => reads_by_key(value),
+        Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => true,
+        Expression::NewExpression(new) => matches!(
+            &new.callee,
+            Expression::Identifier(name)
+                if name.name == "Array" || name.name.ends_with("8Array")
+                    || name.name.ends_with("16Array") || name.name.ends_with("32Array")
+        ),
+        _ => false,
     }
 }
 
@@ -451,7 +461,7 @@ impl<'a> Visit<'a> for Spies {
                 if !matches!(
                     member.expression,
                     Expression::StringLiteral(_) | Expression::NumericLiteral(_)
-                ) && may_be_a_replacement(&assignment.right) =>
+                ) && !is_own_field(&member.object) =>
             {
                 let object = match member.object.get_inner_expression() {
                     Expression::Identifier(name) => name.name.to_string(),
@@ -495,6 +505,9 @@ impl<'a> Visit<'a> for Spies {
             (&declarator.id, &declarator.init)
         {
             self.settle(value, Some(&name.name));
+            if is_container(value) {
+                *self.containers.entry(name.name.to_string()).or_default() += 1;
+            }
             if reads_by_key(value) {
                 self.bound_elsewhere.insert(name.name.to_string());
             }
