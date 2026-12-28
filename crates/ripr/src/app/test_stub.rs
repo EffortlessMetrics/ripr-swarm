@@ -592,7 +592,10 @@ impl StubChoice {
             ))
         });
         let (id, was, preview) = known.next()?;
-        known.next().is_none().then_some((id, was?, preview))
+        if known.next().is_some() {
+            return None;
+        }
+        Some((id, was?, preview))
     }
 }
 
