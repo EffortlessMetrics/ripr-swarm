@@ -211,9 +211,10 @@ pub(crate) fn yarn_bundle_content_skipped_limitation(
     if skipped_count == 0 {
         return Ok(None);
     }
-    let items = u64::try_from(skipped_count).map_err(|_| {
-        "yarn bundle content skip count does not fit in a limitation affected-items field"
-            .to_string()
+    let items = u64::try_from(skipped_count).map_err(|err| {
+        format!(
+            "yarn bundle content skip count does not fit in a limitation affected-items field: {err}"
+        )
     })?;
     let files = if skipped_count == 1 { "file" } else { "files" };
     let pronoun = if skipped_count == 1 { "it" } else { "them" };
