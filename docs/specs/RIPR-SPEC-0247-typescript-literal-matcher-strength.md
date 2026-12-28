@@ -409,7 +409,8 @@ The same holds when the negated call is compared with a written `true` or
 RIPR-SPEC-0243 rule 9b reads that comparison as smoke because `!` folds a
 value of unknown type, but `!` loses nothing of a `boolean`. The negated call
 may also be held in one local that nothing but the check reads
-(`const bad = !f(1); expect(bad).toBe(false)`).
+(`const bad = !f(1); expect(bad).toBe(false)`), and so may the call itself
+(`const r = f(1); expect(!r).toBe(false)`).
 
 Each such check is judged as the plain check it is equal to:
 `assert.ok(!f(1))` as `f(1)` compared with `false`. It earns credit where the
@@ -422,8 +423,8 @@ related test keeps the assertion as written. `not` turns the answer around:
 `expect(f(1)).not.toBeTruthy()` is `f(1)` compared with `false`.
 
 The forms read are the ones above. A negated call in parentheses (`!(f(1))`),
-with a type suffix (`!f(1) as boolean`), after a comment, or held in a local
-with a type annotation or a second mention stays weak.
+with a type suffix (`!f(1) as boolean`), with a comment between `!` and the
+call, or held in a local with a type annotation or a second mention stays weak.
 
 Anything else stays `smoke_only` / weak: a non-literal argument, a wrapper
 (`Boolean(f(1))`, `f(1) && x`, `f(1).valueOf()`), an unannotated or
