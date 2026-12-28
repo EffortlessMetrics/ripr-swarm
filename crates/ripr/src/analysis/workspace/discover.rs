@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 mod unreadable;
 mod walk_prune;
 pub(crate) use unreadable::refuse_unreadable_dir_over_changed_path;
-pub(crate) use walk_prune::WalkPrune;
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
     ".git",
