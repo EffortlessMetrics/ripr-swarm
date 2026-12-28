@@ -92,7 +92,13 @@ shows through its diagnostics and commands, are in the
   enabled preview-language file, or `ripr: Refresh Full Analysis`
   ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
-- After a save, the `ripr: spots deferred` tooltip and Show Status say how
+- The status bar no longer stays on `ripr: unsaved changes` after an edit is
+  undone or reverted. It reads `ripr: nothing to check` when the branch changes
+  no file ripr reads, and a full refresh that hides findings under the
+  actionable profile no longer turns it yellow
+  ([#21392](https://github.com/EffortlessMetrics/ripr-swarm/issues/21392)).
+
+- After a save, the `ripr: changes checked` tooltip and Show Status say how
   many findings the actionable profile hides, and name the
   `ripr.diagnosticProfile` setting. Before this, the count appeared only after
   Refresh Full Analysis
@@ -106,7 +112,7 @@ shows through its diagnostics and commands, are in the
 
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
-  state. The status now reads `ripr: spots deferred` in the default colour,
+  state. The status now reads `ripr: changes checked` in the default colour,
   and its tooltip still says spot and gap evidence waits for
   `ripr: Refresh Full Analysis`
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
