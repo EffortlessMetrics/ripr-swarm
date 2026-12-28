@@ -2643,6 +2643,21 @@ fn classify_change_for_owner_inner<'a>(
                     &focus,
                 )
             })
+            .or_else(|| {
+                matches!(family, ProbeFamily::Predicate).then(|| {
+                    message_pin::guard_raise_match::python_guard_raise_match_gap(
+                        owner,
+                        owner_source,
+                        line,
+                        line_text,
+                        boundary
+                            .as_ref()
+                            .and_then(|gap| gap.discriminator.as_deref()),
+                        &related_candidates,
+                        &focus,
+                    )
+                })?
+            })
         })
         .flatten();
     // An undecided loop or `match` exit names no input, so it gives way to a

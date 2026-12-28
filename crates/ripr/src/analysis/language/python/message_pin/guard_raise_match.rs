@@ -1,0 +1,229 @@
+//! A changed comparison guard whose two outcomes both raise (#22412).
+//!
+//! When the edit only moves a comparison boundary (`n < 10` -> `n <= 10`) and
+//! each side raises the same exception type with a different static message, a
+//! `pytest.raises(..., match=...)` pins only the class if the pattern matches
+//! both messages. The gate mirrors the message-only raise reading (#9185).
+
+use super::argument_raise::literal_raise;
+use super::{
+    MessagePinGap, is_strong_error_variant, literal_message_pattern, pattern_is_literal,
+    pattern_matches,
+};
+use crate::analysis::language::python::PythonOwner;
+use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
+use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
+use rustpython_parser::ast::{self, Mod, Stmt};
+
+/// Evidence that every strong error-variant assertion uses a literal `match=`
+/// pattern that accepts both arm messages alike.
+pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+    line_text: &str,
+    boundary_discriminator: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<MessagePinGap> {
+    if line_text.trim_start().starts_with("raise ") {
+        return None;
+    }
+    let source = owner_source?;
+    let arms = read_guard_arm_messages(owner, source, line)?;
+    let mut patterns: Vec<String> = Vec::new();
+    let mut saw_match = false;
+    for candidate in related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        for assertion in &candidate.test.assertions {
+            if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+                continue;
+            }
+            let pattern = literal_message_pattern(&assertion.text)?;
+            saw_match = true;
+            if !pattern_is_literal(&pattern) {
+                return fail_closed(&arms, &pattern, boundary_discriminator);
+            }
+            let (Some(true_message), Some(false_message)) =
+                (arms.true_message.as_ref(), arms.false_message.as_ref())
+            else {
+                let true_message = arms.true_message.as_ref()?;
+                if arms.false_message.is_none() && !pattern_matches(&pattern, true_message) {
+                    return None;
+                }
+                return fail_closed(&arms, &pattern, boundary_discriminator);
+            };
+            let matches_true = pattern_matches(&pattern, true_message);
+            let matches_false = pattern_matches(&pattern, false_message);
+            match (matches_true, matches_false) {
+                (true, true) => {
+                    if !patterns.contains(&pattern) {
+                        patterns.push(pattern);
+                    }
+                }
+                (false, false) => {}
+                _ => return None,
+            }
+        }
+    }
+    if !saw_match || patterns.is_empty() {
+        return None;
+    }
+    let names = patterns
+        .iter()
+        .map(|pattern| format!("`{pattern}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let true_message = arms.true_message.as_deref()?;
+    let false_message = arms.false_message.as_deref()?;
+    Some(MessagePinGap {
+        discriminator: boundary_discriminator
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("message {true_message:?}")),
+        reason: format!(
+            "every strong related error assertion pins `{exception}` with a literal message pattern ({names}) that matches the `{true_message}` and `{false_message}` outcomes alike, so it pins only the exception class",
+            exception = arms.exception
+        ),
+        action: "Add a `match=` pattern that one raised message satisfies and the other does not.",
+        matches_neither_only: false,
+    })
+}
+
+fn fail_closed(
+    arms: &GuardArms,
+    pattern: &str,
+    boundary_discriminator: Option<&str>,
+) -> Option<MessagePinGap> {
+    Some(MessagePinGap {
+        discriminator: boundary_discriminator
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                arms.true_message
+                    .as_ref()
+                    .map(|message| format!("message {message:?}"))
+                    .unwrap_or_else(|| "the changed guard branch".to_string())
+            }),
+        reason: format!(
+            "static evidence cannot establish that the literal message pattern `{pattern}` distinguishes the `{exception}` messages the two sides of the changed guard may raise",
+            exception = arms.exception
+        ),
+        action: "Pass an input on the changed boundary and match a message pattern only one side raises.",
+        matches_neither_only: false,
+    })
+}
+
+struct GuardArms {
+    exception: String,
+    true_message: Option<String>,
+    false_message: Option<String>,
+}
+
+/// The static literal messages each side of the changed `if` may raise.
+fn read_guard_arm_messages(owner: &PythonOwner, source: &str, line: usize) -> Option<GuardArms> {
+    let Ok(Mod::Module(module)) = parse_module_result(std::path::Path::new("<guard-arms>"), source)
+    else {
+        return None;
+    };
+    let text = SourceText::new(source);
+    let function = find_owner_function(&module.body, owner, &text)?;
+    let mut pending = vec![function.body.as_slice()];
+    while let Some(block) = pending.pop() {
+        for (index, stmt) in block.iter().enumerate() {
+            if let Stmt::If(guard) = stmt
+                && line_for_range_start(&text, guard.range) == line
+            {
+                let (exception, true_message) = arm_terminal_raise(&guard.body)?;
+                let false_side = if !guard.orelse.is_empty() {
+                    arm_terminal_raise(&guard.orelse)
+                } else {
+                    arm_terminal_raise(block.get(index + 1..)?)
+                };
+                let false_message = match false_side {
+                    Some((exc2, false_message)) if exc2 == exception => Some(false_message),
+                    Some(_) => return None,
+                    None => None,
+                };
+                return Some(GuardArms {
+                    exception,
+                    true_message: Some(true_message),
+                    false_message,
+                });
+            }
+            match stmt {
+                Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
+                    return None;
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+                Stmt::If(_) | Stmt::For(_) | Stmt::AsyncFor(_) | Stmt::While(_) => {
+                    pending.extend(super::super::admission::nested_blocks(stmt));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn find_owner_function<'a>(
+    body: &'a [Stmt],
+    owner: &PythonOwner,
+    text: &SourceText<'_>,
+) -> Option<&'a ast::StmtFunctionDef> {
+    let matches_name = |function: &ast::StmtFunctionDef| function.name.as_str() == owner.name;
+    let pick = |functions: Vec<&'a ast::StmtFunctionDef>| match functions.as_slice() {
+        [function] => Some(*function),
+        functions => functions
+            .iter()
+            .copied()
+            .find(|function| line_for_range_start(text, function.range) == owner.start_line),
+    };
+    if let Some(function) = pick(
+        body.iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::FunctionDef(function) if matches_name(function) => Some(function),
+                _ => None,
+            })
+            .collect(),
+    ) {
+        return Some(function);
+    }
+    body.iter().find_map(|stmt| match stmt {
+        Stmt::ClassDef(class) => pick(
+            class
+                .body
+                .iter()
+                .filter_map(|inner| match inner {
+                    Stmt::FunctionDef(function) if matches_name(function) => Some(function),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+/// The exception class and literal message of the block's terminal `raise`, when
+/// the block holds no earlier `return` and exactly one qualifying `raise`.
+fn arm_terminal_raise(block: &[Stmt]) -> Option<(String, String)> {
+    let mut returns = false;
+    let mut found: Option<(String, String)> = None;
+    for stmt in block {
+        if matches!(stmt, Stmt::Return(_)) {
+            returns = true;
+        }
+        if let Stmt::Raise(raise) = stmt
+            && !returns
+            && let Some(read) = literal_raise(raise)
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(read);
+        }
+    }
+    found
+}

@@ -1,0 +1,12 @@
+# Registers the #22412 guard-raise message-pin rule under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_shared_match_on_both_raise_messages_is_weakly_exposed_on_a_boundary_edit",
+  "crates/ripr/src/analysis/language/python/message_pin/guard_raise_match_tests.rs::match_that_fits_both_arm_messages_is_weakly_exposed_on_a_boundary_edit",
+  "crates/ripr/src/analysis/language/python/message_pin/guard_raise_match_tests.rs::distinguishing_match_stays_exposed_on_a_boundary_edit",
+  "crates/ripr/src/analysis/language/python/message_pin/guard_raise_match_tests.rs::unknown_false_arm_with_a_shared_match_fails_closed",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin/guard_raise_match.rs",
+]
