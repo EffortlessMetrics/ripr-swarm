@@ -126,12 +126,23 @@ impl Value {
                     return Some(false);
                 }
                 let mut same = true;
+                let mut held_by_key = None;
                 for ((key, value), beside) in left.iter().zip(right) {
                     // Most dicts keep their order, and no key is held twice.
+                    // Only a dict in another order is worth an index.
                     let held = if key.equals(&beside.0) == Some(true) {
                         Some(&beside.1)
                     } else {
-                        entry(right, key)?
+                        let index = match &mut held_by_key {
+                            Some(index) => index,
+                            None => held_by_key.insert(
+                                right
+                                    .iter()
+                                    .map(|(key, value)| Some((Key::of(key)?, value)))
+                                    .collect::<Option<BTreeMap<_, _>>>()?,
+                            ),
+                        };
+                        index.get(&Key::of(key)?).copied()
                     };
                     same &= match held {
                         Some(held) => held.equals(value)?,
