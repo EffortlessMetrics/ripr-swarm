@@ -11437,11 +11437,9 @@ fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name
 
 /// Whether a parent module item list imports or globs `name` before the call
 /// is resolved, so a crate-root free function of the same name may not run.
-/// Without an index the import meanings are unreadable, so this fails closed.
+/// [`use_item_rebinds_free_function_head`] fails closed on a missing index only
+/// when a `use` item actually binds `name`.
 fn enclosing_module_binds(call: &SyntaxNode, name: &str, index: Option<&RustIndex>) -> bool {
-    let Some(index) = index else {
-        return true;
-    };
     let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
         return false;
     };
@@ -11450,7 +11448,7 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str, index: Option<&RustInde
             module.item_list().is_some_and(|list| {
                 list.syntax().children().any(|node| {
                     ast::Use::cast(node).is_some_and(|item| {
-                        use_item_rebinds_free_function_head(&item, name, Some(index))
+                        use_item_rebinds_free_function_head(&item, name, index)
                     })
                 })
             })

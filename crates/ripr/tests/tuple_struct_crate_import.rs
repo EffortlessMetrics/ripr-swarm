@@ -184,6 +184,11 @@ fn rival_meaning_keeps_tuple_constructor_receiver_untyped() -> Result<(), String
         ("", "use crate::other::X as E;", "E(3).five()"),
         ("", "use external_dep::E;", "E(3).five()"),
         ("", "use external_dep::*;", "E(3).five()"),
+        (
+            "pub mod other { pub enum Choice { E(u32) } }\n",
+            "use crate::other::Choice::E;",
+            "E(3).five()",
+        ),
     ] {
         let lib = format!(
             "{extra}{}{}",

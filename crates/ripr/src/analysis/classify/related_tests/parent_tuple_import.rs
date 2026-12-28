@@ -79,6 +79,7 @@ fn workspace_tuple_constructor_name_is_unique_uncached(name: &str, index: &RustI
     if workspace_declares_free_function_named(name, index)
         || workspace_declares_const_or_static_named(name, index)
         || workspace_foreign_rename_binds(name, index)
+        || workspace_declares_enum_variant_named(name, index)
     {
         return false;
     }
@@ -120,6 +121,25 @@ fn workspace_declares_const_or_static_named(name: &str, index: &RustIndex) -> bo
         .files()
         .values()
         .any(|facts| super::declares_value_named(&facts.source, name))
+}
+
+fn workspace_declares_enum_variant_named(name: &str, index: &RustIndex) -> bool {
+    let name = name.trim_start_matches("r#");
+    index.files().values().any(|facts| {
+        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&facts.source) else {
+            return false;
+        };
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Variant::cast)
+            .any(|variant| {
+                variant
+                    .name()
+                    .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+            })
+    })
 }
 
 fn workspace_foreign_rename_binds(name: &str, index: &RustIndex) -> bool {

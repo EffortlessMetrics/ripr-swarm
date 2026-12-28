@@ -176,6 +176,7 @@ fn workspace_rival_meaning_refuses_crate_path_import_exemption() -> Result<(), S
         "pub fn E(_: u32) -> u32 { 0 }\n",
         "pub const E: u32 = 0;\n",
         "pub mod dup { pub struct E(u32); }\n",
+        "pub enum Choice { E(u32) }\n",
     ] {
         let (index, root) = unique_e_index(extra)?;
         let unique = workspace_tuple_constructor_name_is_unique("E", &index);
