@@ -26,8 +26,31 @@
 //! operand it cannot evaluate, a parameter the body may rebind, a call no
 //! row binds, or no call at all, leaves the verdict to the other rules.
 
+mod raising_guard_calls;
+
+pub(super) fn boundary_raising_guard_witness_rows(
+    owner: &PythonOwner,
+    owner_source: &str,
+    old_line: &str,
+    new_line: &str,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<Vec<super::boundary::CallRow>> {
+    raising_guard_calls::raising_guard_witness_rows_for_change(
+        owner,
+        owner_source,
+        old_line,
+        new_line,
+        related_candidates,
+        focus,
+    )
+}
+
 #[cfg(test)]
 mod bool_reading_tests;
+
+#[cfg(test)]
+mod raising_guard_calls_tests;
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -204,6 +227,18 @@ pub(super) fn python_operand_evidence(
     if rows.is_empty() {
         return None;
     }
+    if let Some(source) = owner_source
+        && let Some(extra) = raising_guard_calls::raising_guard_call_values_for_edit(
+            owner,
+            source,
+            old_line,
+            new_line,
+            &edit,
+            related_candidates,
+        )
+    {
+        rows.extend(extra);
+    }
     if edit.wrapped {
         // `assert not check(0, 5)` pins a `bool(...)` as well as an exact
         // check does, so a call beside a weaker assertion counts too.
@@ -279,7 +314,7 @@ fn decided(
 /// call's arguments, or on the right of an assignment. Any other place (a
 /// target, a parameter, an import, a `case` pattern, an attribute, the name in
 /// a string) may rebind it and answers false, as does a star import.
-fn bool_is_builtin(source: &str) -> bool {
+pub(super) fn bool_is_builtin(source: &str) -> bool {
     let Ok(tokens) = lex(source, Mode::Module)
         .map(|token| token.map(|(tok, _)| tok))
         .collect::<Result<Vec<_>, _>>()

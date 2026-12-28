@@ -2085,11 +2085,59 @@ fn resolved_comparison(
     Some((left, text[start..start + len].to_string(), right))
 }
 
+/// Enclosing `if`/`elif`/`while` headers strictly above `changed_line` (#22358).
+pub(super) fn walk_guards_before_line(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+) -> Option<Vec<(usize, String)>> {
+    walk_guards(owner, owner_source, changed_line).map(|walk| walk.conditions)
+}
+
+/// Whether a passing `raises` test shows the call to stop at an `if`/`while`
+/// comparison or an earlier exit before `line` runs (#21846, #22358).
+pub(super) fn raises_before_line(
+    owner: &PythonOwner,
+    owner_source: &str,
+    line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+) -> Option<bool> {
+    if super::raising_calls::is_wrapped(owner) {
+        return None;
+    }
+    let GuardWalk {
+        conditions,
+        else_chains,
+    } = walk_guards(owner, owner_source, line)?;
+    let exits = earlier_exits(owner, owner_source, line);
+    let owner_start = owner.start_line;
+    let raises_at = |(condition_line, condition): &(usize, String), first: bool| {
+        condition_raises(
+            condition,
+            *condition_line,
+            row,
+            constants,
+            owner_source,
+            owner_start,
+            first,
+        )
+    };
+    let before = conditions.iter().any(|guard| raises_at(guard, false))
+        || exits
+            .conditional
+            .iter()
+            .filter_map(EarlierExit::tested_condition)
+            .chain(else_chains.iter().cloned())
+            .any(|exit| raises_at(&exit, true));
+    Some(before)
+}
+
 /// Whether evaluating `condition` for `row` raises, or stops at a false
 /// operand ahead of the comparison that would: either way it is not true. With
 /// `certainly` only the first operand counts, so the condition is known to
 /// raise whatever the others say, and nothing after it runs.
-fn condition_raises(
+pub(super) fn condition_raises(
     condition: &str,
     condition_line: usize,
     row: &CallRow,
