@@ -2061,12 +2061,24 @@ fn cap_omitted_scope_warning(
     })
 }
 
+/// Prefix of the scope disclosure copied into `report.warnings` when cap
+/// omissions must surface (#21204). The notice is read back from that list so
+/// mismatched producer builds (#21666) keep stderr and inline detail aligned.
+const CAP_OMISSION_DISCLOSURE_PREFIX: &str = "analysis_scope lists cap_omitted_seams:";
+
 /// The warning for seams the review cap left out of the gate input (#21204),
-/// read from the report's own scope by the rule that wrote the warning. The
-/// CLI prints it on stderr, so a run that exits 0 does not keep it only in
-/// the written report.
+/// read from the warnings the evaluator already recorded. The CLI prints it
+/// on stderr, so a run that exits 0 does not keep it only in the written
+/// report.
 pub(crate) fn gate_decision_cap_omission_notice(report: &GateDecisionReport) -> Option<String> {
-    cap_omitted_scope_warning(report.analysis_scope.as_ref()?, true)
+    report
+        .warnings
+        .iter()
+        .find(|warning| {
+            warning.starts_with(CAP_OMISSION_DISCLOSURE_PREFIX)
+                || warning.starts_with("analysis_scope has a malformed cap_omitted_seams")
+        })
+        .cloned()
 }
 
 /// The gate warning for a review-comments scope whose second stage stopped

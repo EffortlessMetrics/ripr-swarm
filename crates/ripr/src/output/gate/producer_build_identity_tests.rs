@@ -2,7 +2,10 @@
 
 use super::fixture_input;
 use super::*;
-use crate::output::gate::presentation::gate_decision_should_fail;
+use crate::output::gate::{
+    gate_decision_cap_omission_notice, gate_decision_inline_detail,
+    presentation::gate_decision_should_fail,
+};
 use crate::testing::fixture_workspace::HermeticGateFixture;
 use serde_json::{Value, json};
 use std::fs;
@@ -167,6 +170,23 @@ fn mismatched_build_cap_warning_blocks_calibrated_gate() -> Result<(), String> {
         report.warnings
     );
     assert!(gate_decision_should_fail(&report));
+    let notice = gate_decision_cap_omission_notice(&report)
+        .ok_or("cap omission notice must be derived from recorded warnings")?;
+    assert!(notice.contains("cap_omitted_seams: 4 seam(s)"), "{notice}");
+    assert!(
+        report.warnings.iter().any(|warning| warning == &notice),
+        "{:?}",
+        report.warnings
+    );
+    let detail = gate_decision_inline_detail(&report);
+    assert!(
+        detail.contains(&notice),
+        "inline detail must include the cap omission disclosure, got `{detail}`"
+    );
+    assert!(
+        !detail.trim_end().ends_with(';'),
+        "inline detail must not end with a dangling separator, got `{detail}`"
+    );
     Ok(())
 }
 
@@ -192,6 +212,9 @@ fn missing_producer_build_identity_treats_cap_statement_as_not_established() -> 
         "{:?}",
         report.warnings
     );
+    let notice = gate_decision_cap_omission_notice(&report)
+        .ok_or("missing producer build must still surface cap omission notice")?;
+    assert!(notice.contains("cap_omitted_seams: 3"));
     Ok(())
 }
 
