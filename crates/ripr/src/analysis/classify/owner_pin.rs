@@ -62,6 +62,7 @@ mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
 mod helper_arguments;
+mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 pub(super) use persisted_macro_scan::stored_macro_binding_sites;
@@ -24258,6 +24259,57 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
         .unwrap_or(0)
 }
 
+/// Whether `name`, spelled in `from`, can only be one type of the workspace:
+/// the index holds one type declaration of it, and no package a narrowed index
+/// left out may declare it (#21301). Library code cannot name what a file of
+/// `tests/`, `examples/` or `benches/` declares, so those do not count for it.
+pub(super) fn type_name_is_the_workspaces_one(name: &str, from: &Path, index: &RustIndex) -> bool {
+    if index
+        .package_scope
+        .as_deref()
+        .is_some_and(|scope| scope.may_declare(name))
+    {
+        return false;
+    }
+    match workspace_type_name_count(name, index) {
+        0 => false,
+        1 => true,
+        _ => {
+            !file_of_another_target(from)
+                && index.call_identity_memos.memo_flag(
+                    format!("library_type_unique:{name}"),
+                    || {
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(file, facts)| {
+                                !file_of_another_target(file) && facts.source.contains(name)
+                            })
+                            .map(|(_, facts)| {
+                                let masked = mask_comments_and_strings(&facts.source);
+                                type_name_counts::declared_type_names(&masked)
+                                    .into_iter()
+                                    .filter(|declared| *declared == name)
+                                    .count()
+                            })
+                            .sum::<usize>()
+                            == 1
+                    },
+                )
+        }
+    }
+}
+
+/// Whether `file` sits in a package's `tests/`, `examples/` or `benches/`
+/// directory, outside any `src/`: a target of its own that library code never
+/// names.
+fn file_of_another_target(file: &Path) -> bool {
+    file.components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .find(|part| matches!(*part, "src" | "tests" | "examples" | "benches"))
+        .is_some_and(|part| part != "src")
+}
+
 /// Whether some `type NAME` item of the workspace (a type alias, or an
 /// associated type) or some `.. as NAME` rename declares `name` (#5334).
 /// Built once per index.
@@ -24573,6 +24625,17 @@ fn parent_chain_shadows_item(
             kind,
             &owner_ancestors,
         )
+            // #21297: tests beside an owner whose `impl` takes its self type
+            // from this very root read that type too, so the declaration hides
+            // nothing. A test in another file may mean another type.
+            && !(kind == ShadowKind::Type
+                && test.file == owner.file
+                && parent_declared_type::owner_impl_takes_type_from(
+                    index,
+                    owner,
+                    &edge.parent,
+                    base,
+                ))
     })
 }
 
