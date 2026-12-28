@@ -3,9 +3,10 @@
 use super::spread_override_guard::literal_value;
 use super::*;
 
-/// A plain const destructure followed immediately by the sole assertion in
-/// the same callback. No initializer default, intervening write, nested
-/// scope or wrapper call can supply the asserted value.
+/// A plain const destructure followed by the sole assertion in the same
+/// callback. No initializer default, intervening write, nested scope or
+/// wrapper call can supply the asserted value. An assertion that `ruled_out`
+/// says cannot notice the change is passed over (#21734).
 pub(super) fn witnesses(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -13,9 +14,9 @@ pub(super) fn witnesses(
     owner: &TypeScriptOwner,
     names: &[&str],
     line_text: &str,
+    ruled_out: impl Fn(&TypeScriptAssertion) -> bool,
 ) -> bool {
-    if test.assertions.len() != 1
-        || assertion.oracle_kind != OracleKind::ExactValue
+    if assertion.oracle_kind != OracleKind::ExactValue
         || !matches!(
             assertion.matcher.as_str(),
             "toBe" | "toEqual" | "toStrictEqual"
@@ -46,6 +47,19 @@ pub(super) fn witnesses(
     if old == new || (expected != old && expected != new) {
         return false;
     }
+    let mut passed_over = Vec::new();
+    for other in &test.assertions {
+        if std::ptr::eq(other, assertion) {
+            continue;
+        }
+        match &other.observed_expression {
+            // An `await` in an `async` callback lets other code run first.
+            Some(observed) if !observed.contains("await") && ruled_out(other) => {
+                passed_over.push(observed.trim().to_owned())
+            }
+            _ => return false,
+        }
+    }
     let key = field.key.clone();
     let local = local.to_owned();
     let matcher = assertion.matcher.clone();
@@ -61,11 +75,12 @@ pub(super) fn witnesses(
                 return None;
             };
             bound_callee(
-                helper_inline::test_callback_body(registration)?,
+                helper_inline::test_callback_body_or_async(registration)?,
                 source,
                 &key,
                 &local,
                 &matcher,
+                &passed_over,
             )
         },
     )
@@ -81,11 +96,16 @@ fn bound_callee(
     key: &str,
     local: &str,
     matcher: &str,
+    passed_over: &[String],
 ) -> Option<String> {
+    let kept: Vec<&Statement<'_>> = statements
+        .iter()
+        .filter(|statement| !is_passed_over(statement, source, passed_over))
+        .collect();
     let [
         Statement::VariableDeclaration(decl),
         Statement::ExpressionStatement(check),
-    ] = statements
+    ] = kept.as_slice()
     else {
         return None;
     };
@@ -146,6 +166,35 @@ fn bound_callee(
         return None;
     }
     Some(callee.name.to_string())
+}
+
+/// `expect(<passed over>).<matcher>(<literals>)` as a statement of its own.
+fn is_passed_over(statement: &Statement<'_>, source: &str, passed_over: &[String]) -> bool {
+    let Statement::ExpressionStatement(check) = statement else {
+        return false;
+    };
+    let Expression::CallExpression(apply) = &check.expression else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = &apply.callee else {
+        return false;
+    };
+    let Expression::CallExpression(expect) = &member.object else {
+        return false;
+    };
+    let literals = |arguments: &[Argument<'_>]| {
+        arguments
+            .iter()
+            .all(|argument| literal_value(argument.span().source_text(source)).is_some())
+    };
+    let Some((observed, message)) = expect.arguments.split_first() else {
+        return false;
+    };
+    let observed = observed.span().source_text(source).trim();
+    matches!(&expect.callee, Expression::Identifier(id) if id.name == "expect")
+        && passed_over.iter().any(|text| text == observed)
+        && literals(message)
+        && literals(&apply.arguments)
 }
 
 /// The destructure reads an own data property of the synchronous owner's

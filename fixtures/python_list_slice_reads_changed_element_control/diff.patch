@@ -1,0 +1,8 @@
+diff --git a/src/lib.py b/src/lib.py
+index bff401c..fc40ab2 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,2 +1,2 @@
+ def triple(a, b, c):
+-    return [a, b + 1, c]
++    return [a, b + 2, c]

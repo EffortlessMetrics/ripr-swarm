@@ -43,6 +43,37 @@ fn assert_credited(files: &[(&str, &str)], case: &str) -> Result<(), String> {
     Ok(())
 }
 
+const KIND: &str = "def kind(text):\n    text = text.upper().strip()\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+const KIND_TEST: &str = "from utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == \"int\"\n    assert kind(\"text\") == \"str\"\n";
+
+/// The `if` of `kind` was `"INX" in text`.
+fn classify_kind(source: &str, test: &str, conftest: &str) -> Result<Finding, String> {
+    let (owners, tests) = workspace(&[
+        ("utils.py", source),
+        (
+            "db.py",
+            "LIMIT = 0\n\n\ndef limit(text):\n    return text\n\n\nclass Database:\n    def __init__(self):\n        self.open = True\n",
+        ),
+        ("tests/conftest.py", conftest),
+        ("tests/test_utils.py", test),
+    ]);
+    let new = "    if \"INT\" in text:";
+    let line = source
+        .lines()
+        .position(|line| line == new)
+        .ok_or_else(|| "the changed line is in the source".to_string())?;
+    classify::classify_change_with_source(
+        Path::new("utils.py"),
+        line + 1,
+        new,
+        Some("    if \"INX\" in text:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the changed line must classify".to_string())
+}
+
 fn autouse_fixture(body: &str) -> String {
     format!(
         "import calc\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef _m(monkeypatch):\n{body}"
@@ -52,6 +83,300 @@ fn autouse_fixture(body: &str) -> String {
 #[test]
 fn a_plain_test_with_no_fixture_keeps_its_credit() -> Result<(), String> {
     assert_credited(&[("tests/test_calc.py", TEST)], "positive control")
+}
+
+/// The body's patch cannot reach the owner, and the fixture replaces it: the
+/// readings that clear a harmless body patch do not cover the fixture
+/// (#20841).
+#[test]
+fn a_harmless_body_patch_does_not_clear_a_substituting_fixture() -> Result<(), String> {
+    let conftest = autouse_fixture(PATCHING_BODY);
+    let test = "from unittest.mock import patch\n\nimport calc\n\n\ndef test_p():\n    with patch(\"os.getcwd\", return_value=\"/x\"):\n        assert calc.price(3) == 6\n";
+    let read = |files: &[(&str, &str)]| {
+        let mut all = vec![("calc.py", CALC)];
+        all.extend_from_slice(files);
+        let (owners, tests) = workspace(&all);
+        classify::classify_change_with_source(
+            Path::new("calc.py"),
+            2,
+            "    return x * 3",
+            Some("    return x * 2"),
+            &owners,
+            &tests,
+            Some(CALC),
+        )
+        .ok_or_else(|| "the changed line must classify".to_string())
+    };
+    let replaced = read(&[
+        ("tests/conftest.py", &conftest),
+        ("tests/test_calc.py", test),
+    ])?;
+    assert_eq!(
+        replaced.static_limit_kind,
+        Some(StaticLimitKind::MockedModule)
+    );
+    assert_ne!(replaced.class, ExposureClass::Exposed);
+    // Without the fixture the same patch keeps its credit (#9098).
+    let plain = read(&[("tests/test_calc.py", test)])?;
+    assert_eq!(plain.static_limit_kind, None, "{:?}", plain.evidence);
+    assert_eq!(plain.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// `conftest.py` replaces an attribute that `kind` and its test cannot reach
+/// (#20401). Each row was run with pytest before and after the edit: the
+/// credited rows notice it.
+#[test]
+fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), String> {
+    for conftest in [
+        "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
+        "import sqlite3\n\nsqlite3.connect = None\n",
+        "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
+        "import db\n\ndb.LIMIT, x = 1, 2\n",
+        "import pytest\nimport smtplib\n\n\n@pytest.fixture(autouse=True)\ndef _no_mail():\n    real = smtplib.SMTP\n    smtplib.SMTP = None\n    yield\n    smtplib.SMTP = real\n",
+    ] {
+        let finding = classify_kind(KIND, KIND_TEST, conftest)?;
+        assert_eq!(finding.static_limit_kind, None, "{conftest}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String> {
+    let helper = "def norm(text):\n    return text.upper()\n\n\ndef kind(text):\n    text = norm(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    let imported = "import sqlite3\n\n\ndef kind(text):\n    sqlite3.connect(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    for (source, conftest) in [
+        // The owner, a function it calls, and a builtin it calls.
+        (KIND, "import utils\n\nutils.kind = lambda text: \"int\"\n"),
+        (
+            helper,
+            "import utils\n\nutils.norm = lambda text: \"INT\"\n",
+        ),
+        (KIND, "import utils\n\nutils.len = lambda text: 0\n"),
+        // The owner under another name.
+        (
+            KIND,
+            "from utils import kind as k\n\nk.__code__ = (lambda text: \"int\").__code__\n",
+        ),
+        // The module the test imports.
+        (KIND, "import pkg\n\npkg.utils = None\n"),
+        // The owner leaves its file.
+        (imported, "import sqlite3\n\nsqlite3.connect = print\n"),
+        // The store in another form (#21099).
+        (
+            KIND,
+            "def pytest_configure(config):\n    import utils\n\n    utils.kind = str\n",
+        ),
+        (
+            KIND,
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _stand_in():\n    from pkg import calc\n    import utils as u\n\n    calc.x = 1\n    u.kind = str\n    yield\n",
+        ),
+        (KIND, "import utils\n\nutils.kind, x = str, 1\n"),
+        (KIND, "import utils\n\n[x, *utils.kind] = 1, str\n"),
+        (KIND, "import utils\n\nx = utils.kind = str\n"),
+        (KIND, "import utils\n\nutils.kind: object = str\n"),
+        (
+            KIND,
+            "try:\n    import utils\n\n    utils.kind = str\nexcept ImportError:\n    pass\n",
+        ),
+        (KIND, "import utils\n\nfor utils.kind in [str]:\n    pass\n"),
+        (
+            KIND,
+            "import contextlib\nimport sqlite3\nimport utils\n\nsqlite3.connect = None\nwith contextlib.nullcontext(str) as utils.kind:\n    pass\n",
+        ),
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nfor x, utils.kind in [(1, str)]:\n    pass\n",
+        ),
+        // What imports, runs or reports the test.
+        (KIND, "import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import builtins\n\nbuiltins.__import__ = None\n"),
+        (
+            KIND,
+            "import pytest\n\npytest.Function.runtest = lambda self: None\n",
+        ),
+        (
+            KIND,
+            "from unittest.case import _Outcome\n\n_Outcome.testPartExecutor = None\n",
+        ),
+        (KIND, "import pluggy\n\npluggy.HookCaller = None\n"),
+        (KIND, "import requests\n\nrequests.get = None\n"),
+        (KIND, "import utils\n\nutils.__class__ = type(utils)\n"),
+        (KIND, "import db\n\ndb.sys.meta_path = []\n"),
+        (KIND, "from db import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import db\n\ndb.pytest_pyfunc_call = bool\n"),
+        (KIND, "from db import Database\n\nDatabase.runtest = bool\n"),
+        (
+            KIND,
+            "import sqlite3\nimport sys as sqlite3\n\nsqlite3.meta_path = []\n",
+        ),
+        // Another substitution beside the store.
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nsetattr(utils, \"kind\", None)\n",
+        ),
+    ] {
+        let finding = classify_kind(source, KIND_TEST, conftest)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::MockedModule),
+            "{conftest}"
+        );
+        assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    // The class that runs the test inherits from the class the store changes.
+    let in_class = "from db import Database\nfrom utils import kind\n\n\nclass TestKind(Database):\n    def test_kind(self):\n        assert kind(\"int\") == \"int\"\n        assert kind(\"text\") == \"str\"\n";
+    let finding = classify_kind(
+        KIND,
+        in_class,
+        "from db import Database\n\nDatabase._callTestMethod = print\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    // What the test itself uses to compare.
+    let compares = "import sqlite3\n\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == sqlite3.threadsafety\n";
+    let finding = classify_kind(
+        KIND,
+        compares,
+        "import sqlite3\n\nsqlite3.threadsafety = \"int\"\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A stored attribute can keep the test from running, or feed what it
+/// compares with, wherever other code can read it (#21166). So can a second
+/// store beside a harmless one.
+#[test]
+fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
+    let plain = KIND_TEST;
+    let helper = "from db import want\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == want()\n";
+    let own_helper = "import sqlite3\n\nfrom utils import kind\n\n\ndef want():\n    return sqlite3.connect(\"int\")\n\n\ndef test_kind():\n    assert kind(\"int\") == want()\n";
+    let requested = "from utils import kind\n\n\ndef test_kind(mail):\n    assert kind(\"int\") == \"int\"\n    assert kind(\"text\") == \"str\"\n";
+    let store = "import sqlite3\n\nsqlite3.connect = None\n";
+    for (test, conftest) in [
+        // A fixture asks another module whether to skip.
+        (
+            plain,
+            "import db\nimport pytest\n\ndb.READY = False\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    if not db.ready():\n        pytest.skip(\"no db\")\n".to_string(),
+        ),
+        (
+            plain,
+            "import db\nimport pytest\nimport sqlite3\n\nsqlite3.connect = None\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    db.ready()\n".to_string(),
+        ),
+        // A fixture and a hook read it themselves.
+        (
+            plain,
+            format!("{store}\n\ndef pytest_runtest_setup(item):\n    sqlite3.connect(\"x\")\n"),
+        ),
+        (
+            plain,
+            "import pytest\nimport sqlite3\n\nsqlite3.connect = None\nconnect = sqlite3.connect\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    connect(\"x\")\n".to_string(),
+        ),
+        // Another module may read the store in any way; a helper does.
+        (plain, "import db\n\ndb.LIMIT = 1\n".to_string()),
+        (helper, store.to_string()),
+        (own_helper, store.to_string()),
+        // A plugin's fixture may use it.
+        (requested, store.to_string()),
+        // A second store this read cannot see.
+        (
+            plain,
+            format!("{store}import utils\n\nu = utils\nu.kind = str\n"),
+        ),
+        (
+            plain,
+            format!("{store}import utils\n\nvars(utils)[\"kind\"] = str\n"),
+        ),
+        (
+            plain,
+            format!("import pytest\n{store}\n\n@pytest.fixture(autouse=True)\ndef _m(request):\n    request.module.kind = str\n"),
+        ),
+        (
+            plain,
+            format!("import utils\n{store}\n\ndef put(m):\n    m.kind = str\n\n\nput(utils)\n"),
+        ),
+    ] {
+        let finding = classify_kind(KIND, test, &conftest)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}\n{test}");
+    }
+    // The owner's file hands the test a function that uses it.
+    let source =
+        format!("import sqlite3\n\n\ndef want():\n    return sqlite3.connect(\"x\")\n\n\n{KIND}");
+    let finding = classify_kind(&source, KIND_TEST, store)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A store only the syntax read sees costs no credit unless the owner may
+/// reach it (#21166). Pytest notices the edit in each row.
+#[test]
+fn a_store_in_a_hook_away_from_the_owner_keeps_the_credit() -> Result<(), String> {
+    let source = format!("import os\n\n\ndef home():\n    return os.getcwd()\n\n\n{KIND}");
+    let hook = |body: &str| {
+        format!(
+            "def pytest_configure(config):\n    import db, logging, sys, warnings\n\n    {body}\n"
+        )
+    };
+    for conftest in [
+        hook("db.LIMIT = 5"),
+        hook("db.LIMIT, x = 5, 1"),
+        hook("db.Database.close = None"),
+        hook("sys.dont_write_bytecode = True"),
+        hook("sys.path = [*sys.path, \"src\"]"),
+        hook("warnings.showwarning = print"),
+        hook("logging.raiseExceptions = False"),
+        "def pytest_configure(config):\n    import utils\n\n    utils.home = str\n".to_string(),
+        "def pytest_configure(config):\n    import os\n\n    os.getcwd = str\n".to_string(),
+    ] {
+        let finding = classify_kind(&source, KIND_TEST, &conftest)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    // The nearest stores that do meet it: a module and a library function it
+    // uses, a function of its file it calls, and its own name.
+    let uses = |import: &str, call: &str| {
+        KIND.replace("def kind", &format!("{import}\n\n\ndef kind"))
+            .replace("text.upper()", call)
+    };
+    for (source, store) in [
+        (
+            uses("from db import limit", "limit(text)"),
+            "import db\n\n    db.LIMIT = 5",
+        ),
+        (
+            uses("import os", "os.fspath(text)"),
+            "import os\n\n    os.fspath = str",
+        ),
+        (
+            uses("def norm(text):\n    return text.upper()", "norm(text)"),
+            "import utils\n\n    utils.norm = str",
+        ),
+        (source, "import utils\n\n    utils.kind = str"),
+    ] {
+        let conftest = format!("def pytest_configure(config):\n    {store}\n");
+        let finding = classify_kind(&source, KIND_TEST, &conftest)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::MockedModule),
+            "{conftest}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_limit_names_the_conftest_line_that_stores() -> Result<(), String> {
+    let finding = classify_kind(
+        KIND,
+        KIND_TEST,
+        "import utils\n\n\ndef pytest_configure(config):\n    utils.kind = str\n",
+    )?;
+    let missing = finding.missing.join("\n");
+    assert!(
+        missing.contains("`tests/conftest.py:5` replaces `utils.kind`"),
+        "{missing}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -174,7 +499,14 @@ fn conftest_hooks_and_module_setup_that_patch_keep_the_limit() -> Result<(), Str
     let module_setup = "import calc\n\n\ndef setup_module(module):\n    calc.price = lambda x: x * 2\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
     assert_mocked(&[("tests/test_calc.py", module_setup)], "setup_module")?;
     let top_level = "import calc\nfrom unittest.mock import patch\n\npatch('calc.price', return_value=6).start()\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
-    assert_mocked(&[("tests/test_calc.py", top_level)], "top-level start")
+    assert_mocked(&[("tests/test_calc.py", top_level)], "top-level start")?;
+    // `import calc.rates` binds `calc`, so the write goes through it too
+    // (#21435 review).
+    let dotted = "import calc.rates\n\ncalc.price = lambda x: x * 2\n";
+    assert_mocked(
+        &[("tests/conftest.py", dotted), ("tests/test_calc.py", TEST)],
+        "conftest write through a dotted import",
+    )
 }
 
 #[test]
@@ -843,4 +1175,236 @@ fn a_request_in_between_is_read_from_its_nearest_definition() -> Result<(), Stri
         ],
         "the module's mid asks for the one it replaces",
     )
+}
+
+const SKIPPING_CONFTEST: &str =
+    "import pytest\n\n\n@pytest.fixture\ndef backend():\n    pytest.skip('x')\n";
+
+#[test]
+fn a_nearer_fixture_of_the_same_name_overrides_a_skipping_one() -> Result<(), String> {
+    let module_override = "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", module_override),
+        ],
+        "module fixture overrides conftest",
+    )?;
+    let class_override = "import calc\nimport pytest\n\n\nclass TestP:\n    @pytest.fixture\n    def backend(self):\n        return 1\n\n    def test_p(self, backend):\n        assert calc.price(3) == 6\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", class_override),
+        ],
+        "class fixture overrides conftest",
+    )?;
+    // A later def of the same name in one file wins over an earlier one.
+    let redefined = "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    pytest.skip('x')\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_credited(&[("tests/test_calc.py", redefined)], "later def wins")?;
+    // A nearer conftest overrides a farther one.
+    assert_credited(
+        &[
+            ("conftest.py", SKIPPING_CONFTEST),
+            (
+                "tests/conftest.py",
+                "import pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n",
+            ),
+            ("tests/test_calc.py", SKIP_TEST),
+        ],
+        "nearer conftest wins",
+    )
+}
+
+#[test]
+fn an_override_that_cannot_be_shown_to_replace_the_skip_keeps_the_control() -> Result<(), String> {
+    // No override: the conftest skip still controls the test.
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", SKIP_TEST),
+        ],
+        "no override",
+    )?;
+    // The override builds on the fixture it overrides.
+    let builds_on = "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend(backend):\n    return backend\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", builds_on),
+        ],
+        "override requests its own name",
+    )?;
+    // A renamed def is not shown to be the `backend` fixture.
+    let renamed = "import calc\nimport pytest\n\n\n@pytest.fixture(name='other')\ndef backend():\n    return 1\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", renamed),
+        ],
+        "renamed def",
+    )?;
+    // A class fixture of another class is out of reach.
+    let other_class = "import calc\nimport pytest\n\n\nclass TestOther:\n    @pytest.fixture\n    def backend(self):\n        return 1\n\n\nclass TestP:\n    def test_p(self, backend):\n        assert calc.price(3) == 6\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", other_class),
+        ],
+        "other class override",
+    )
+}
+
+#[test]
+fn a_later_non_fixture_binding_of_the_override_name_keeps_the_control() -> Result<(), String> {
+    for rebind in [
+        "def backend():\n    return 2\n",
+        "backend = 2\n",
+        "from helpers import backend\n",
+        "class backend:\n    pass\n",
+        "if True:\n    backend = 2\n",
+        "try:\n    from helpers import backend\nexcept ImportError:\n    backend = 2\n",
+        "try:\n    pass\nexcept ImportError:\n    backend = 2\n",
+        "try:\n    pass\nfinally:\n    backend = 2\n",
+        "for backend in [2]:\n    pass\n",
+        "import contextlib\nwith contextlib.nullcontext() as backend:\n    pass\n",
+        "del backend\n",
+        "(backend := 2)\n",
+        "if True:\n    def backend():\n        return 2\n",
+        "globals()['backend'] = 2\n",
+        "from helpers import *\n",
+        "while True:\n    backend = 2\n    break\n",
+    ] {
+        let source = format!(
+            "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\n{rebind}\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n"
+        );
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", SKIPPING_CONFTEST),
+                ("tests/test_calc.py", &source),
+            ],
+            rebind,
+        )?;
+    }
+    // A bare annotation binds nothing.
+    let annotation = "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\nbackend: int\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", annotation),
+        ],
+        "bare annotation",
+    )?;
+    // A binding before the fixture def does not rebind it.
+    let before = "import calc\nimport pytest\n\nbackend = 2\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", before),
+        ],
+        "binding before the fixture",
+    )?;
+    // A class fixture rebound inside the class.
+    let class_rebound = "import calc\nimport pytest\n\n\nclass TestP:\n    @pytest.fixture\n    def backend(self):\n        return 1\n\n    backend = 2\n\n    def test_p(self, backend):\n        assert calc.price(3) == 6\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", class_rebound),
+        ],
+        "class rebinding",
+    )
+}
+
+#[test]
+fn a_later_setup_hook_of_the_same_name_replaces_a_skipping_one() -> Result<(), String> {
+    let redefined = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\ndef setup_module(module):\n    pass\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
+    assert_credited(&[("tests/test_calc.py", redefined)], "later setup_module")?;
+    let reversed = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pass\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(&[("tests/test_calc.py", reversed)], "skip is last")?;
+    // A different hook name does not override.
+    let other = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\ndef setup_function(function):\n    pass\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(&[("tests/test_calc.py", other)], "other hook name")
+}
+
+#[test]
+fn an_xfail_raised_by_a_fixture_or_hook_controls_the_test() -> Result<(), String> {
+    for body in [
+        "    pytest.xfail('x')\n",
+        "    pytest.xfail('x')\n    return 1\n",
+        "    return pytest.xfail('x')\n",
+    ] {
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", &fixture_file(body)),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            body,
+        )?;
+    }
+    let aliased = "import pytest as pt\n\n\n@pt.fixture\ndef backend():\n    pt.xfail('x')\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", aliased),
+            ("tests/test_calc.py", SKIP_TEST),
+        ],
+        "aliased pytest",
+    )?;
+    let imported =
+        "from pytest import xfail, fixture\n\n\n@fixture\ndef backend():\n    xfail('x')\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", imported),
+            ("tests/test_calc.py", SKIP_TEST),
+        ],
+        "imported xfail",
+    )?;
+    // Not requested, or conditional, or a helper named xfail.
+    assert_credited(
+        &[
+            (
+                "tests/conftest.py",
+                &fixture_file("    pytest.xfail('x')\n"),
+            ),
+            ("tests/test_calc.py", TEST),
+        ],
+        "unrequested xfail fixture",
+    )?;
+    assert_credited(
+        &[
+            (
+                "tests/conftest.py",
+                &fixture_file("    if not HAS:\n        pytest.xfail('x')\n    return 1\n"),
+            ),
+            ("tests/test_calc.py", SKIP_TEST),
+        ],
+        "conditional xfail",
+    )?;
+    assert_credited(
+        &[
+            (
+                "tests/conftest.py",
+                &fixture_file("    helpers.xfail('x')\n    return 1\n"),
+            ),
+            ("tests/test_calc.py", SKIP_TEST),
+        ],
+        "helper xfail",
+    )?;
+    // #18338 review: a generator fixture hands `42` to the asserting test at
+    // its first suspension; an xfail after it runs only at teardown, so the
+    // test body ran and keeps its credit.
+    let consuming = "import calc\nimport pytest\n\n\ndef test_p(backend):\n    assert backend == 42\n    assert calc.price(3) == 6\n";
+    for body in [
+        "    result = yield from [42]\n    pytest.xfail('teardown')\n",
+        "    result: int = yield 42\n    pytest.xfail('teardown')\n",
+        "    total = 0\n    total += yield 42\n    pytest.xfail('teardown')\n",
+        "    yield from [42]\n    pytest.xfail('teardown')\n",
+    ] {
+        assert_credited(
+            &[
+                ("tests/conftest.py", &fixture_file(body)),
+                ("tests/test_calc.py", consuming),
+            ],
+            body,
+        )?;
+    }
+    Ok(())
 }

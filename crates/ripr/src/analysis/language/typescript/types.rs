@@ -367,6 +367,17 @@ pub(crate) struct TypeScriptTest {
     /// so a binding such as `let f = require('./owner')` may no longer hold
     /// the owner function. Populated once per file by `extract_tests`.
     pub(crate) written_locals_in_file: Shared<String>,
+    /// Whether the containing test file calls a render-like function
+    /// (`render(`, `renderWithProviders(`) anywhere outside its test bodies:
+    /// a setup hook, a helper or module scope. Such a render can put text on
+    /// screen that no test body shows, so Testing Library screen-query pins
+    /// (#17571) are not credited in that file. `true` also when a test body
+    /// cannot be located in the file source, or when code outside the
+    /// imports rebinds `screen` or `render`, names `document`, or runs an
+    /// unknown call in a hook or at suite scope. Populated once per file by
+    /// `extract_tests`.
+    #[serde(default)]
+    pub(crate) screen_query_unsafe_in_file: bool,
     /// Identifier tokens the containing test file passes to a replacement
     /// call (`spyOn`, `mock`, `doMock`, `stubGlobal`, `stub`, `replace`,
     /// `mockImplementation`, `mockReturnValue`) or assigns as a member
@@ -915,6 +926,7 @@ pub(crate) struct TypeScriptOwnerExtractionGap {
     pub(crate) file: PathBuf,
     pub(crate) sample_line: usize,
     /// Detected shape, one of `arrow-function class field`,
+    /// `class field initializer`,
     /// `class method with unsupported key`, `class static block`,
     /// `accessor auto-accessor`, `enum declaration`,
     /// `module/namespace declaration`, or `module-scope loop or branch`.
@@ -1329,6 +1341,11 @@ pub(crate) struct TypeScriptAssertion {
     /// classifier keeps the reading only for a change that keeps the value's
     /// type (`ts_loose_literal_demotions`, #17991).
     pub(crate) loose_literal_pin: bool,
+    /// The chain holds `.resolves` or `.rejects`, or the subject is the
+    /// parameter of a `.then(..)` callback, so the matcher compares what the
+    /// promise settles to, not the promise itself (RIPR-SPEC-0243 rule 9c).
+    #[serde(default)]
+    pub(crate) settles_subject: bool,
     /// Whether this matcher compares objects by reference identity
     /// (`===` / `Object.is`), so RIPR-SPEC-0246 rule 1 can pin a
     /// copy-for-identity change. Built-in `toBe`, `strictEqual`, and AVA

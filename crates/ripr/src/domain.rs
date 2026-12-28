@@ -105,6 +105,12 @@ pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
+/// Said of a Python finding when the workspace holds no Python tests.
+pub(crate) const NO_PYTHON_TESTS: &str = "ripr found no Python tests in the analyzed workspace";
+/// Said of a TypeScript finding when the workspace holds no tests in either
+/// language the adapter reads.
+pub(crate) const NO_TYPESCRIPT_TESTS: &str =
+    "ripr found no TypeScript or JavaScript tests in the analyzed workspace";
 /// The inspection a TypeScript `no_static_path` Next step asks for before any
 /// new test. The producer writes it only for an ordinary owner; a method,
 /// module value or replaced member gets another step. The repair-start line
@@ -200,6 +206,11 @@ pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
 
+/// Evidence line of a Python repair that adds a new test: the related test it
+/// goes beside. The finding's verify command then names the whole test file
+/// and no pytest node, because the new test has no name yet (#22006).
+pub(crate) const PYTHON_NEW_TEST_BESIDE: &str = "suggested_new_test_beside: ";
+
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
 pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
@@ -209,6 +220,8 @@ pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;
 pub(crate) use ripr_contract::domain::rust_markers_at;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::shell_quote_file_arg_for_host;
+#[cfg(feature = "lang-typescript")]
+pub(crate) use ripr_contract::domain::test_activation;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
@@ -227,6 +240,19 @@ pub(crate) const PROXIMITY_ONLY_REACH_MARKER: &str = "; tests share only ";
 
 /// The Python producer's `python -m unittest` verify prefix.
 pub(crate) const PYTHON_UNITTEST_VERIFY_PREFIX: &str = "python -m unittest ";
+
+/// The shell-quoted label of a `<interpreter> -m unittest <label>` command
+/// whose interpreter is PATH `python` or the project venv's, the same set a
+/// pytest route may name (#20823).
+pub(crate) fn python_unittest_verify_label(command: &str) -> Option<&str> {
+    ripr_contract::domain::PYTEST_VERIFY_INTERPRETERS
+        .into_iter()
+        .find_map(|interpreter| {
+            command
+                .strip_prefix(interpreter)?
+                .strip_prefix(" -m unittest ")
+        })
+}
 /// Django's own runner (#18098): `manage.py test` takes the same dotted
 /// unittest label, so the producer swaps only this prefix for a Django test
 /// module whose project `manage.py` names the settings module.
@@ -242,7 +268,7 @@ pub(crate) fn python_django_manage_test_display(unittest_display: &str) -> Optio
 /// A Python verify command run by a unittest-style runner: `python -m
 /// unittest` or Django's `python manage.py test` (#18098).
 pub(crate) fn is_python_unittest_style_verify_command(command: &str) -> bool {
-    command.starts_with(PYTHON_UNITTEST_VERIFY_PREFIX)
+    python_unittest_verify_label(command).is_some()
         || command.starts_with(PYTHON_DJANGO_MANAGE_TEST_PREFIX)
 }
 
@@ -264,7 +290,9 @@ pub use diagnostic_witness::{
     DiagnosticWitnessLimitation,
 };
 pub(crate) use diagnostic_witness::{
-    contract_confidence, perl_suggested_related_test, python_suggested_related_test,
+    WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+    WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT, contract_confidence,
+    perl_suggested_related_test, python_suggested_related_test,
 };
 pub use fix_instruction::{
     FixInstructionIdentityContext, FixInstructionState, FixInstructionSummary,
@@ -377,9 +405,14 @@ pub(crate) fn python_static_limit_guidance(
 
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
+/// The same, for a withheld collapsed conditional (#20257).
+pub(crate) const COLLAPSED_CONDITIONAL_NEXT_STEP: &str = "Look for an input on which the old and the new code return different results. If there is one, make sure a test passes it and asserts the exact result. If there is none, the edit may be behavior-preserving. No repair packet is emitted, because the related test's own call is not shown to be such an input.";
 /// The same sharing for a return replaced by a literal every related exact
 /// assertion already expects (#18936).
 pub(crate) const RETURNED_LITERAL_NEXT_STEP: &str = "Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.";
+/// The same for a returned condition whose edit keeps the one result every
+/// related exact assertion expects (#18936).
+pub(crate) const RETURNED_CLAUSE_NEXT_STEP: &str = "Add a case where the replaced and the changed condition give different results, and expect the replaced one's result; every related exact assertion already expects a result both conditions give.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
 
 /// Evidence-line prefix the TypeScript preview classifier writes on a
@@ -392,6 +425,17 @@ pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_c
 /// a possible gap (`note`) ranked behind other findings. The class, counts and
 /// JSON severity are unchanged.
 pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
+
+/// The words of the Python missing line for a change every related test reaches
+/// only through helper calls (#18015). Readers match this shared phrase, so the
+/// producer and the advice stay in step.
+pub(crate) const PYTHON_HELPER_ONLY_REACH_MARKER: &str = "reach it only through helper calls";
+
+/// The words of the Python missing line for a strong assertion ripr could
+/// neither confirm nor rule out (#22151). Readers match this shared phrase, so
+/// no other line of the finding says the assertion misses the change.
+pub(crate) const PYTHON_UNCONFIRMED_ORACLE_MARKER: &str =
+    "ripr cannot tell whether it would notice this change";
 
 /// Whether `finding` is a `weakly_exposed` finding the producer marked with
 /// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later

@@ -8675,7 +8675,7 @@ fn aliased_direct_imported_support_helper_reaches_pipeline() {
             "helper {helper} must retain its direct aliased call to {argument}"
         );
     }
-    let aliases_by_file = direct_function_import_aliases_by_file(&index);
+    let aliases_by_file = direct_function_import_aliases_by_file(&index, false);
     let owner_names_by_module_path = production_owner_names_by_module_path(&index);
     let owner_names = owner_names_by_module_path
         .values()
@@ -18161,7 +18161,7 @@ fn nested_alias_ancestry_reaches_every_indexed_owner() {
         (tests.clone(), tests_src),
     ])?;
 
-    let aliases_by_file = direct_function_import_aliases_by_file(&index);
+    let aliases_by_file = direct_function_import_aliases_by_file(&index, false);
     let owner_names_by_module_path = production_owner_names_by_module_path(&index);
     let owner_names = owner_names_by_module_path
         .values()
@@ -18361,7 +18361,7 @@ pub fn exercise_tail() -> String {
         (gamma, gamma_src),
         (support.clone(), support_src),
     ])?;
-    let aliases_by_file = direct_function_import_aliases_by_file(&index);
+    let aliases_by_file = direct_function_import_aliases_by_file(&index, false);
     let owner_names_by_module_path = production_owner_names_by_module_path(&index);
     let owner_names = owner_names_by_module_path
         .values()
@@ -22107,7 +22107,10 @@ fn inherent_receiver_constructors_need_indexed_declarations() -> Result<(), Stri
         (concat!(site!("}"), "\nfn fixture() -> Cache { Cache }"), "assert_eq!(fixture().area(), 1);", false),
         (concat!(site!("}"), "\nasync fn fixture() -> Site { Site { v: 1 } }"), "assert_eq!(fixture().area(), 1);", false),
         (site!("}"), "assert_eq!(fixture().area(), 1);", false),
-        (concat!(site!("}"), "\nfn fixture() -> Site { Site { v: 1 } }\nmod other { pub fn fixture() -> super::Cache { super::Cache } }"), "assert_eq!(fixture().area(), 1);", false),
+        // A same-named function of another module takes no bare call of the
+        // test's own (#20447), unless the test imports it.
+        (concat!(site!("}"), "\nfn fixture() -> Site { Site { v: 1 } }\nmod other { pub fn fixture() -> super::Cache { super::Cache } }"), "assert_eq!(fixture().area(), 1);", true),
+        (concat!(site!("}"), "\nfn fixture() -> Site { Site { v: 1 } }\nmod other { pub fn fixture() -> super::Cache { super::Cache } }"), "use other::fixture;\n    assert_eq!(fixture().area(), 1);", false),
         (concat!(site!("}"), "\nfn fixture() -> Site { Site { v: 1 } }"), "let fixture = || 0;\n    assert_eq!(fixture().area(), 1);", false),
         // Bare unit struct is a value only when verified; a constant is not.
         ("pub struct Site;\nimpl Site { pub fn area(&self) -> u32 { 1 } }", "assert_eq!(Site.area(), 1);", true),
@@ -23379,8 +23382,8 @@ fn inherent_helper_declarations_are_not_executable_self_edges() -> Result<(), St
     for (source, expected) in [(declaration.as_str(), false), (wrapper, true)] {
         let path = PathBuf::from("src/lib.rs");
         let index = index_from_files(&[(path.clone(), source)])?;
-        let shared = SharedIndexTables::build(&index);
-        let pairs = helper_owner_calls_by_file_with_fanout(&index, &shared, false);
+        let shared = SharedIndexTables::build(&index, false);
+        let pairs = helper_owner_calls_by_file_with_fanout(&index, &shared, false, false);
         let self_edge = pairs
             .any_spelling
             .get(&path)
@@ -24326,6 +24329,64 @@ fn given_integration_test_when_bare_import_or_glob_reaches_local_rival_then_owne
 }
 
 #[test]
+fn given_integration_test_when_nested_test_module_reaches_a_file_root_rival_then_owner_gets_no_related_test()
+-> Result<(), String> {
+    // #10855: the rival is a private function at the file root, which every
+    // module nested in the file can import or name through `super`.
+    let private = LOCAL_RIVAL_FN.trim_start_matches("pub ");
+    let call = "assert_eq!(discounted_total(100, 100), 777);";
+    let nested = |import: &str, call: &str| {
+        format!("mod tests {{\n    {import}\n    #[test]\n    fn nested() {{ {call} }}\n}}\n")
+    };
+    let mut failures = Vec::new();
+    for source in [
+        nested("use super::*;", call),
+        nested("use super::discounted_total;", call),
+        nested("use crate::*;", call),
+        nested("", "assert_eq!(super::discounted_total(100, 100), 777);"),
+        nested("", "assert_eq!(crate::discounted_total(100, 100), 777);"),
+        format!("mod outer {{\n{}}}\n", nested("use super::super::*;", call)),
+    ] {
+        let related = related_test_names_for_boundary_seam(&format!("{private}\n{source}"))?;
+        if !related.is_empty() {
+            failures.push(format!("{source}: {related:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "#10855: a file-root rival reached from a nested module must not relate the owner: {failures:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_integration_test_when_nested_test_module_reaches_the_library_then_owner_keeps_related_test()
+-> Result<(), String> {
+    // Controls: `use super::*` with no rival, a rival beside an explicit
+    // library import or path, and a private rival a glob cannot reach.
+    let private = LOCAL_RIVAL_FN.trim_start_matches("pub ");
+    let bare = "assert_eq!(discounted_total(100, 100), 90);";
+    for source in [
+        format!(
+            "use lib_proptest::discounted_total;\nmod tests {{\n    use super::*;\n    #[test]\n    fn nested() {{ {bare} }}\n}}\n"
+        ),
+        format!(
+            "{private}\nmod tests {{\n    use super::*;\n    use lib_proptest::discounted_total;\n    #[test]\n    fn nested() {{ {bare} }}\n}}\n"
+        ),
+        format!(
+            "{private}\nmod tests {{\n    use super::*;\n    #[test]\n    fn nested() {{ assert_eq!(lib_proptest::discounted_total(100, 100), 90); }}\n}}\n"
+        ),
+        format!(
+            "mod local {{\n    {private}\n}}\nuse lib_proptest::*;\nuse local::*;\n#[test]\nfn nested() {{ {bare} }}\n"
+        ),
+    ] {
+        let related = related_test_names_for_boundary_seam(&source)?;
+        assert_eq!(related, vec!["nested".to_string()], "{source}");
+    }
+    Ok(())
+}
+
+#[test]
 fn given_integration_test_when_bare_import_names_other_module_then_owner_keeps_related_test()
 -> Result<(), String> {
     // Control: the same imports without a same-named local definition.
@@ -24447,6 +24508,67 @@ fn given_direct_owner_alias_when_a_local_function_shadows_it_then_owner_gets_no_
         related.is_empty(),
         "a local function shadowing the import alias must not credit the owner: {related:?}"
     );
+    Ok(())
+}
+
+/// #14619, #20678: a free function that shares the associated owner's name
+/// is not the owner. Called with equal arguments, through its alias, by a
+/// module path or bare, it must not close the owner's equality boundary. The
+/// direct `Rival::total(10, 9)` call is off the boundary, so the gap stays
+/// until the owner itself is called on it.
+#[test]
+fn same_named_free_function_equality_leaves_the_associated_owner_boundary_missing()
+-> Result<(), String> {
+    for (second_assertion, missing_boundary) in [
+        ("assert_eq!(dt(7, 7), 8);", true),
+        ("assert_eq!(crate::total(7, 7), 8);", true),
+        ("assert_eq!(super::total(7, 7), 8);", true),
+        ("assert_eq!(Rival::total(9, 9), 777);", false),
+    ] {
+        let source = format!(
+            r#"
+pub struct Rival;
+impl Rival {{
+    pub fn total(amount: i32, threshold: i32) -> i32 {{
+        if amount >= threshold {{ 777 }} else {{ 0 }}
+    }}
+}}
+pub fn total(amount: i32, _threshold: i32) -> i32 {{ amount + 1 }}
+
+#[cfg(test)]
+mod tests {{
+    use crate::total as dt;
+    use crate::Rival;
+
+    #[test]
+    fn mixed() {{
+        assert_eq!(Rival::total(10, 9), 777);
+        {second_assertion}
+        let _ = dt(1, 2);
+    }}
+}}
+"#
+        );
+        let root = alias_workspace_with_files("alias_boundary", &[("src/lib.rs", &source)])?;
+        let evidence =
+            evidence_for_alias_seam(&root, &[PathBuf::from("src/lib.rs")], "src/lib.rs")?;
+        assert_eq!(
+            direct_owner_call_tests(&evidence),
+            ["mixed"],
+            "{second_assertion}"
+        );
+        let missing: Vec<_> = evidence
+            .missing_discriminators
+            .iter()
+            .map(|fact| fact.value.as_str())
+            .collect();
+        let expected: &[&str] = if missing_boundary {
+            &["threshold (equality boundary)"]
+        } else {
+            &[]
+        };
+        assert_eq!(missing, expected, "{second_assertion}");
+    }
     Ok(())
 }
 
@@ -26739,6 +26861,9 @@ fn given_direct_owner_alias_when_a_macro_input_or_a_body_import_rebinds_it_then_
         "use crate::fakes::*;\n    assert_eq!(dt(100), 0);",
         "use crate::fakes::{self, *};\n    assert_eq!(dt(100), 0);",
         "use crate::fakes::{other as dt}; assert_eq!(dt(100), 0);",
+        // #19458: a body-local macro's rules are expanded at `imp!()`.
+        "macro_rules! imp { () => { use crate::fakes::other as dt; }; }\n    imp!();\n    assert_eq!(dt(100), 0);",
+        "macro_rules! imp { () => { use crate::fakes::*; }; }\n    imp!();\n    assert_eq!(dt(100), 0);",
     ] {
         let tests_src = format!(
             "use lib_proptest::owner as dt;\n\n#[test]\nfn rebound() {{\n    {rebound}\n}}\n\n#[test]\nfn genuine() {{\n    assert_eq!(dt(100), 90);\n}}\n"

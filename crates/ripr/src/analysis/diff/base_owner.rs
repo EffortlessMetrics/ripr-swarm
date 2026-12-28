@@ -107,7 +107,7 @@ pub(crate) fn verified_base_owner(
     let new_fn = enclosing.next_back()?;
     let chain = owner_chain(owner_file, &new_fn);
     let names = owner_names(&new_fn, name);
-    if modules.chain_changed(owner_file, &chain, &names) {
+    if modules.chain_changed(owner_file, &chain, &names, false) {
         return None;
     }
     let new_path = qualified_path(new_source, &new_fn)?;
@@ -149,11 +149,18 @@ pub(crate) fn verified_base_owner(
         .join("\n");
     let old_parse = crate::analysis::syntax::parse_clean_source_file(&old_source)?;
     let old_root = old_parse.tree().syntax().clone();
+    // Compare offsets with the two lines' extents: numbering the lines of
+    // every function counted newlines from the file's start each time, for
+    // every changed function of the file (#17226).
+    let first_line = line_extent(&old_source, old_first)?;
+    let last_line = line_extent(&old_source, old_last)?;
     let mut spanning = old_root
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| {
-            node_lines(&old_source, function.syntax()) == Some((old_first, old_last))
+            let range = function.syntax().text_range();
+            first_line.contains(&usize::from(range.start()))
+                && last_line.contains(&usize::from(range.end()))
         });
     let old_fn = spanning.next()?;
     if spanning.next().is_some()
@@ -208,6 +215,54 @@ pub(crate) fn owner_may_be_swapped(
     end_line: usize,
     may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> bool {
+    let lines = (start_line, end_line);
+    swaps(
+        new_source,
+        owner_file,
+        modules,
+        name,
+        lines,
+        false,
+        may_be_enabled,
+    )
+}
+
+/// [`owner_may_be_swapped`] for an owner the diff adds (#22220). A plain
+/// `mod item;` the diff also adds declares a file that no declaration of
+/// that name reached before, so it swaps nothing for such an owner. Every
+/// other touched declaration still counts.
+pub(crate) fn added_owner_may_be_swapped(
+    new_source: &str,
+    owner_file: &Path,
+    modules: &ModuleDeclarations,
+    name: &str,
+    start_line: usize,
+    end_line: usize,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> bool {
+    let lines = (start_line, end_line);
+    swaps(
+        new_source,
+        owner_file,
+        modules,
+        name,
+        lines,
+        true,
+        may_be_enabled,
+    )
+}
+
+/// The decision of [`owner_may_be_swapped`], or with `owner_added` of
+/// [`added_owner_may_be_swapped`].
+fn swaps(
+    new_source: &str,
+    owner_file: &Path,
+    modules: &ModuleDeclarations,
+    name: &str,
+    (start_line, end_line): (usize, usize),
+    owner_added: bool,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> bool {
     let name = unraw(name);
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(new_source) else {
         return true;
@@ -225,7 +280,7 @@ pub(crate) fn owner_may_be_swapped(
     // (`ModuleDeclarations::declares`) is not applied here (#15037).
     let chain = owner_chain(owner_file, &function);
     let names = owner_names(&function, name);
-    if modules.chain_changed(owner_file, &chain, &names)
+    if modules.chain_changed(owner_file, &chain, &names, owner_added)
         || modules.chain_gated(owner_file, &chain, &names)
     {
         return true;
@@ -327,23 +382,62 @@ pub(crate) fn function_gates_provably(
         .is_some_and(|function| gates_settle(function.syntax(), enabled, on))
 }
 
+/// #20462: whether every `cfg` on the innermost function `name` spanning
+/// `line` of `source` and on its enclosing items holds in the plain
+/// `cargo test` build: under the package's default features (`defaults`), or
+/// because only `possible` features may be on, as in
+/// [`function_gates_provably`]. A gate that names `test` is read by the
+/// second rule only: the library an integration test links is built without
+/// it. A `cfg_attr`, an unparsable source or no such function answers false.
+pub(crate) fn function_gates_hold_by_default(
+    source: &str,
+    name: &str,
+    line: usize,
+    possible: Option<&BTreeSet<String>>,
+    defaults: Option<&BTreeSet<String>>,
+) -> bool {
+    use crate::analysis::facts;
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    let Some(function) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= line && line <= last)
+    }) else {
+        return false;
+    };
+    gate_attributes(function.syntax()).all(|attribute| {
+        possible.is_some_and(|possible| {
+            facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
+                == Some(true)
+        }) || !has_word(&attribute, "test")
+            && facts::test_gate_is_default_enabled(&attribute, defaults)
+    })
+}
+
+/// The text of every `cfg`/`cfg_attr` on `node`, its enclosing items and its
+/// own inner attributes.
+fn gate_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(is_cfg_attr)
+        .map(|attr| attr.syntax().text().to_string())
+}
+
 /// #17464: with `want` true, whether every `cfg`/`cfg_attr` [`cfg_gated_node`]
 /// reads for `node` is provably on when only `enabled` features may be on
 /// (vacuously true without one); with `want` false, whether one of them is
 /// provably off.
 fn gates_settle(node: &SyntaxNode, enabled: &BTreeSet<String>, want: bool) -> bool {
-    let mut values = node
-        .ancestors()
-        .chain(own_inner_attribute_holders(node))
-        .filter_map(ast::AnyHasAttrs::cast)
-        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
-        .filter(is_cfg_attr)
-        .map(|attr| {
-            crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
-                &attr.syntax().text().to_string(),
-                enabled,
-            )
-        });
+    let mut values = gate_attributes(node).map(|attribute| {
+        crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
+            &attribute, enabled,
+        )
+    });
     if want {
         values.all(|value| value == Some(true))
     } else {
@@ -383,7 +477,21 @@ fn node_text<'a>(source: &'a str, node: &SyntaxNode) -> Option<&'a str> {
 }
 
 fn line_of(source: &str, offset: usize) -> Option<usize> {
+    #[cfg(test)]
+    LINE_NUMBERINGS.with(|count| count.set(count.get() + 1));
     Some(1 + source.get(..offset)?.matches('\n').count())
+}
+
+/// The offsets [`line_of`] puts on the 1-based `line`: from its first byte to
+/// its newline, or to the end of `source` on the last line. `None` when
+/// `source` has no such line.
+fn line_extent(source: &str, line: usize) -> Option<std::ops::RangeInclusive<usize>> {
+    let mut start = 0;
+    for _ in 1..line {
+        start += source.get(start..)?.find('\n')? + 1;
+    }
+    let len = source.get(start..)?.find('\n');
+    Some(start..=len.map_or(source.len(), |len| start + len))
 }
 
 /// 1-based first and last line of `node` in `source`.
@@ -773,6 +881,16 @@ pub(crate) struct ModuleDeclarations {
     /// the declaration or its attributes, on the header of an inline module
     /// enclosing it, or on an inner attribute of its file.
     changed: BTreeSet<String>,
+    /// Names that may have reached another module before the diff, read only
+    /// for a chain that [`Self::changed`] touches: each one whose touched declaration is
+    /// more than an added plain `mod name;`, the
+    /// name of every module, inline or out-of-line, whose
+    /// declaration the diff removes, and every word of a `use` it removes
+    /// (#22220).
+    changed_beyond_addition: BTreeSet<String>,
+    /// The diff removes a line of a macro call at item position (`m!(item);`,
+    /// `include!("old.rs");`), which may have supplied any module.
+    removes_item_macro: bool,
     /// Item names a gated `use` the diff touched imports or renames to.
     changed_names: BTreeSet<String>,
     /// Normalized paths of files a touched `include!` names.
@@ -987,6 +1105,8 @@ impl ModuleDeclarations {
             retarget_names,
             retarget_opaque,
             changed,
+            changed_beyond_addition,
+            removes_item_macro,
             changed_names,
             changed_files,
             changed_macro_scopes,
@@ -1017,6 +1137,8 @@ impl ModuleDeclarations {
         self.retarget_names.extend(retarget_names);
         self.retarget_opaque |= retarget_opaque;
         self.changed.extend(changed);
+        self.changed_beyond_addition.extend(changed_beyond_addition);
+        self.removes_item_macro |= removes_item_macro;
         self.changed_names.extend(changed_names);
         self.changed_files.extend(changed_files);
         self.changed_macro_scopes.extend(changed_macro_scopes);
@@ -1102,7 +1224,7 @@ impl ModuleDeclarations {
                 continue;
             };
             let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
-            reading.note_touched(&changed.path, new_source, &added);
+            reading.note_touched(&changed.path, new_source, &added, DiffSide::Added);
             if changed.removed_lines.is_empty() {
                 continue;
             }
@@ -1112,7 +1234,7 @@ impl ModuleDeclarations {
             };
             let removed: BTreeSet<usize> =
                 changed.removed_lines.iter().map(|line| line.line).collect();
-            reading.note_touched(&changed.path, &old_source, &removed);
+            reading.note_touched(&changed.path, &old_source, &removed, DiffSide::Removed);
         }
         // With a user macro named `concat` anywhere, a bare `concat!` in an
         // `include!` may expand to any path, so such an `include!` reaches
@@ -1165,9 +1287,42 @@ impl ModuleDeclarations {
         reading
     }
 
+    /// Record what the diff removes that may have supplied a module without
+    /// declaring it: `use legacy as item;`, `include!("old.rs");`.
+    fn note_removed_suppliers(
+        &mut self,
+        root: &SyntaxNode,
+        touches: impl Fn(usize, usize) -> bool,
+    ) {
+        for node in root.descendants() {
+            let range = node.text_range();
+            match node.kind() {
+                SyntaxKind::USE | SyntaxKind::MACRO_CALL
+                    if touches(usize::from(range.start()), usize::from(range.end())) => {}
+                _ => continue,
+            }
+            if node.kind() == SyntaxKind::USE {
+                self.changed_beyond_addition.extend(
+                    node.text()
+                        .to_string()
+                        .split(|character: char| !character.is_alphanumeric() && character != '_')
+                        .map(ToString::to_string),
+                );
+            } else if node.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
+                )
+            }) {
+                self.removes_item_macro = true;
+            }
+        }
+    }
+
     /// Record every declaration of `source` (the text of `file`) that a line
-    /// in `lines` touches.
-    fn note_touched(&mut self, file: &Path, source: &str, lines: &BTreeSet<usize>) {
+    /// in `lines` touches. `source` is the new text for [`DiffSide::Added`]
+    /// and the old text for [`DiffSide::Removed`].
+    fn note_touched(&mut self, file: &Path, source: &str, lines: &BTreeSet<usize>, side: DiffSide) {
         if lines.is_empty() {
             return;
         }
@@ -1202,6 +1357,9 @@ impl ModuleDeclarations {
                     touches(usize::from(range.start()), usize::from(range.end()))
                 })
         });
+        if side == DiffSide::Removed {
+            self.note_removed_suppliers(&root, touches);
+        }
         for module in root.descendants().filter_map(ast::Module::cast) {
             let start = usize::from(module.syntax().text_range().start());
             let end = module
@@ -1216,6 +1374,18 @@ impl ModuleDeclarations {
                 self.changed_retarget = true;
                 self.retarget_opaque = true;
             }
+            if side == DiffSide::Removed
+                && let Some(name) = module.name()
+            {
+                self.changed_beyond_addition
+                    .insert(unraw(name.text()).to_string());
+            }
+            // Under a touched inline header every declaration counts, so a
+            // plain addition is the out-of-line declaration itself.
+            let plain_addition = side == DiffSide::Added
+                && !file_attrs_touched
+                && module.item_list().is_none()
+                && ast::HasAttrs::attrs(&module).next().is_none();
             // An out-of-line declaration itself, or every one an inline
             // module's header encloses.
             //
@@ -1230,7 +1400,11 @@ impl ModuleDeclarations {
                 }
                 match declaration.name() {
                     Some(name) => {
-                        self.changed.insert(unraw(name.text()).to_string());
+                        let name = unraw(name.text()).to_string();
+                        if !plain_addition {
+                            self.changed_beyond_addition.insert(name.clone());
+                        }
+                        self.changed.insert(name);
                     }
                     None => self.unreadable = true,
                 }
@@ -1270,6 +1444,8 @@ impl ModuleDeclarations {
                         attr_touched_owners.contains(&ancestor)
                     }))
         });
+        self.changed_beyond_addition
+            .extend(gates.modules.iter().cloned());
         self.changed.extend(gates.modules);
         self.changed_names.extend(gates.names);
         self.changed_files.extend(gates.files);
@@ -1365,18 +1541,24 @@ impl ModuleDeclarations {
     /// Whether the diff may have changed which module `chain` (the names on
     /// `owner_file`'s path) names, or how its declarations, its file, or a
     /// `use` naming one of the owner's `names` (see [`owner_names`]), are gated.
+    /// For an owner the diff adds (`owner_added`), an added plain
+    /// declaration is not such a change (#22220).
     fn chain_changed(
         &self,
         owner_file: &Path,
         chain: &BTreeSet<String>,
         names: &BTreeSet<String>,
+        owner_added: bool,
     ) -> bool {
+        let changed = !self.changed.is_disjoint(chain)
+            && (!owner_added || !self.changed_beyond_addition.is_disjoint(chain));
         self.unreadable
             || (self.changed_retarget && self.retarget_reaches(owner_file, chain))
             || (self.changed_sysroot_shadow
                 && (touches_chain(&self.sysroot_gated, chain, names)
                     || touches_chain(&self.changed_sysroot, chain, names)))
-            || !self.changed.is_disjoint(chain)
+            || changed
+            || (self.removes_item_macro && !self.changed.is_disjoint(chain))
             || !self.changed_names.is_disjoint(names)
             || self.sysroot_shadowed && touches_chain(&self.changed_sysroot, chain, names)
             || (macro_scope_reaches(&self.changed_macro_scopes, owner_file)
@@ -2215,7 +2397,7 @@ fn renames_to_sysroot(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> b
 
 /// Every segment of the path a `use` leaf imports, outermost first: its
 /// enclosing trees' prefixes, then its own path, `r#` removed.
-fn use_leaf_path(leaf: &ast::UseTree) -> Vec<String> {
+pub(super) fn use_leaf_path(leaf: &ast::UseTree) -> Vec<String> {
     let mut trees: Vec<ast::UseTree> = leaf
         .syntax()
         .ancestors()
@@ -2363,7 +2545,7 @@ fn scope_may_bind(
 /// Whether `attr` is the plain `#[cfg(test)]` gate, read through the
 /// cfg-predicate authority. Any other spelling (a raw `r#cfg`, a
 /// `cfg_attr`, a compound predicate) keeps the import a gate.
-fn is_cfg_test(attr: &ast::Attr) -> bool {
+pub(super) fn is_cfg_test(attr: &ast::Attr) -> bool {
     crate::analysis::cfg_predicates::attribute_is_plain_test_gate(&attr.syntax().text().to_string())
 }
 
@@ -2643,6 +2825,13 @@ fn out_of_line_modules(node: &SyntaxNode) -> Vec<ast::Module> {
         .collect()
 }
 
+/// The side of the diff a touched line is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffSide {
+    Added,
+    Removed,
+}
+
 /// A `#[path]` attribute, directly or inside a `cfg_attr`.
 fn module_retargets(module: &ast::Module) -> bool {
     ast::HasAttrs::attrs(module).any(|attr| match attr_name(&attr).as_deref() {
@@ -2822,6 +3011,10 @@ thread_local! {
     /// that it grows linearly with the file (#11738); asking each ancestor's
     /// children instead counts every top-level item once per node.
     static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test-only count of offsets [`line_of`] numbered, each by reading the
+    /// file from its start. A test pins that checking one function does not
+    /// number its siblings (#17226).
+    static LINE_NUMBERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

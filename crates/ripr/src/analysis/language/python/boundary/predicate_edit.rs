@@ -1,17 +1,24 @@
 //! A changed comparison after a skipped rebinding, or an added comparison in an
 //! `and`, can be tested directly on each strong call's scalar argument values.
+//! A condition of several tests, an identity test with `None` or a truthiness
+//! test is evaluated whole for each call (`condition_truth.rs`, #20393).
 
 use super::{
     BoundaryActivation, CallRow, PythonAssertionFocus, PythonBoundaryEvidence, PythonOwner,
-    PythonRelatedCandidate, ValueContext, ValueFact, literal_value,
-    strong_owner_call_rows_with_gaps, unrebound_constants,
+    PythonRelatedCandidate, PythonTest, ValueContext, ValueFact, candidate_call_rows,
+    literal_value, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use crate::analysis::language::python::{
-    connective_swap, guard_activation, guard_atoms, source_facts,
+    connective_swap, expr_full_name, fixtures::is_literal_argument, guard_activation, guard_atoms,
+    module_constants::visit_exprs_in_statements, source_facts, source_utils::test_body,
+    truthiness_swap,
 };
-use rustpython_parser::ast::{Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use std::collections::BTreeSet;
 
+mod condition_truth;
 mod equality_order;
+pub(in crate::analysis::language::python) mod same_order;
 
 #[derive(Clone, Copy)]
 struct Comparison<'a> {
@@ -55,10 +62,19 @@ fn if_condition(line: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+/// [`if_condition`] that also reads an `elif` header.
+fn branch_condition(line: &str) -> Option<&str> {
+    let line = line.trim();
+    line.strip_prefix("if ")
+        .or_else(|| line.strip_prefix("elif "))?
+        .strip_suffix(':')
+        .map(str::trim)
+}
+
 pub(in crate::analysis::language::python) fn comparison_evidence(
     edit: (usize, &str, &str),
     sole_line: bool,
-    owner: &PythonOwner,
+    (owner, owners): (&PythonOwner, &[PythonOwner]),
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -68,7 +84,110 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
     {
         return Some(evidence);
     }
-    same_result_gap(edit, owner, source, candidates, focus)
+    same_result_gap(edit, owner, source, candidates, focus).or_else(|| {
+        sole_line
+            .then(|| same_order::evidence((edit.1, edit.2), owner, owners, candidates))
+            .flatten()
+    })
+}
+
+/// A generic missing equality need not separate the edit (for example
+/// changing == to <=). Retain advice beside a None pin only for a moved
+/// threshold on an input the test can vary (#21964).
+pub(in crate::analysis::language::python) fn moved_validator_input(
+    (new, old): (&str, &str),
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    all_tests: &[PythonTest],
+) -> bool {
+    let read = |line| if_condition(line).and_then(Comparison::parse);
+    let (Some(new), Some(old)) = (read(new), read(old)) else {
+        return false;
+    };
+    let Some(bound) = super::moved_bound::MovedBound::read(
+        new.op,
+        (new.left, new.right),
+        old.op,
+        (old.left, old.right),
+    ) else {
+        return false;
+    };
+    !bound.same_on_integers()
+        && bound.splits(bound.separating_bound()) == Some(true)
+        && owner.parameters.iter().any(|p| p.name == bound.variable)
+        // The row reader removes numeric separators, so a parameter
+        // spelled like "_1" can also look like the literal 1.
+        && literal_value(&bound.variable).is_none()
+        && literal_validator_calls(owner, candidates, all_tests, &bound)
+}
+
+/// A comment before the opening parenthesis can hide an entire call from
+/// the argument scanner, even in another file importing the same function.
+/// Require the parsed calls and the scanner to agree at each source offset.
+fn literal_validator_calls(
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    all_tests: &[PythonTest],
+    bound: &super::moved_bound::MovedBound,
+) -> bool {
+    // A call can already fail the test by raising, even when its return
+    // goes unread. Check all rows before the boundary reader's filtering.
+    let constants = unrebound_constants(owner, candidates);
+    let mut related = BTreeSet::new();
+    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+        let Some(rows) = super::owner_call_rows_for_candidate(owner, &constants, candidate) else {
+            return false;
+        };
+        if rows.iter().any(|row| {
+            row.bindings
+                .get(&bound.variable)
+                .and_then(|binding| bound.splits(&binding.value))
+                != Some(false)
+        }) {
+            return false;
+        }
+        related.insert((&candidate.test.file, candidate.test.line));
+    }
+    for test in all_tests {
+        let eligible = related.remove(&(&test.file, test.line));
+        let names = if eligible {
+            super::owner_call_names(owner, test, false)
+        } else {
+            super::owner_module_callees(test, owner)
+        };
+        if names.is_empty() {
+            continue;
+        }
+        let mut offsets: BTreeSet<_> = names
+            .iter()
+            .flat_map(|name| super::call_arglists_with_offsets(&test.body_text, name, false))
+            .map(|(offset, _)| offset)
+            .collect();
+        if eligible && offsets.is_empty() {
+            return false;
+        }
+        let Some(body) = test_body(test) else {
+            return false;
+        };
+        let mut placed = true;
+        visit_exprs_in_statements(&body, &mut |expr| {
+            if let Expr::Call(call) = expr
+                && expr_full_name(&call.func).is_some_and(|name| names.contains(&name))
+            {
+                placed &= eligible
+                    && offsets.remove(&usize::from(call.start()))
+                    && call.args.iter().all(is_literal_argument)
+                    && call
+                        .keywords
+                        .iter()
+                        .all(|k| k.arg.is_some() && is_literal_argument(&k.value));
+            }
+        });
+        if !placed || !offsets.is_empty() {
+            return false;
+        }
+    }
+    related.is_empty()
 }
 
 /// True when some call gives the old and the new comparison different results
@@ -89,25 +208,63 @@ pub(super) fn splits_off_boundary(new: &str, old: Option<&str>, rows: &[CallRow]
 /// Return only an exclusion. A row which changes branch, or an unreadable
 /// path or call, leaves the other oracle and boundary rules in charge.
 fn same_result_gap(
-    (line, new, old): (usize, &str, &str),
+    change: (usize, &str, &str),
     owner: &PythonOwner,
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
-    let indentation = |line: &str| line.len() - line.trim_start().len();
-    if new.get(..indentation(new)) != old.get(..indentation(old)) {
+    let constants = unrebound_constants(owner, candidates);
+    let calls = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    agreeing_gap(change, owner, calls, "strong related", |rows| {
+        comparison_rows_agree(change, owner, source, rows)
+    })
+}
+
+/// [`same_result_gap`] for a condition the comparison and boundary rules do
+/// not read: identity with `None`, truthiness, or several tests joined by
+/// `and`/`or`, evaluated whole for each call (`condition_truth.rs`, #20393).
+/// The caller asks only after those rules gave no evidence.
+pub(in crate::analysis::language::python) fn whole_condition_gap(
+    change: (usize, &str, &str),
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonBoundaryEvidence> {
+    let (_, new, old) = change;
+    // The truthiness-swap rule read a plain swap already, and its refusals
+    // (a rebound name, a doctest) stand. An input that no row holds, such as
+    // the inner call of `pick(None, pick(0, 7))`, leaves the edit undecided.
+    if truthiness_swap::is_truthiness_swap(branch_condition(old)?, branch_condition(new)?)
+        || truthiness_swap::owner_reached_indirectly(owner, candidates, &[])
+    {
         return None;
     }
-    let old_condition = if_condition(old)?;
-    let new_condition = if_condition(new)?;
-    // Only a new second conjunct, or the equality-to-order comparison on a
-    // rebound operand. Ordinary comparison boundaries keep their own rules.
-    if !old_condition.contains("==")
-        || !(new_condition.contains(" and ")
-            || new_condition.contains("<=")
-            || new_condition.contains(">="))
-    {
+    // Every related test counts, also one with a weak assertion
+    // (`assert pick(0) != "many"`): it may be the one that notices.
+    let constants = unrebound_constants(owner, candidates);
+    let mut calls = (Vec::new(), false);
+    for candidate in candidates {
+        let (rows, gaps, _) = candidate_call_rows(owner, &constants, candidate, false, 0, false);
+        calls.0.extend(rows);
+        calls.1 |= gaps;
+    }
+    agreeing_gap(change, owner, calls, "related", |rows| {
+        condition_truth::rows_agree(branch_condition(old)?, branch_condition(new)?, owner, rows)
+    })
+}
+
+/// The exclusion both readings share: a plain function, every one of `calls`
+/// read (their rows, and whether some call gave none), and `agree` finding the
+/// same result for each.
+fn agreeing_gap(
+    (_, new, old): (usize, &str, &str),
+    owner: &PythonOwner,
+    (rows, gaps): (Vec<CallRow>, bool),
+    which: &str,
+    agree: impl FnOnce(&[CallRow]) -> Option<()>,
+) -> Option<PythonBoundaryEvidence> {
+    let indentation = |line: &str| line.len() - line.trim_start().len();
+    if new.get(..indentation(new)) != old.get(..indentation(old)) {
         return None;
     }
     // A direct call of a recursive or wrapped owner does not enumerate the
@@ -116,6 +273,43 @@ fn same_result_gap(
         || !owner.class_path.is_empty()
         || !owner.decorators.is_empty()
         || owner.term_facts.calls_own_name()
+    {
+        return None;
+    }
+    let old_condition = branch_condition(old)?;
+    let new_condition = branch_condition(new)?;
+    if rows.is_empty() || gaps {
+        return None;
+    }
+    agree(&rows)?;
+    let observed_values = observed_arguments(&rows);
+    Some(PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        discriminator: Some(format!("({old_condition}) != ({new_condition})")),
+        observed_calls: Default::default(),
+        observed_values,
+        reason: format!(
+            "Every {which} call gives `{old_condition}` and `{new_condition}` the same truth value, so no observed input selects a different branch"
+        ),
+    })
+}
+
+/// The comparison reading of [`same_result_gap`]: `Some(())` when every row
+/// gives the old and the new comparison the same result.
+fn comparison_rows_agree(
+    (line, new, old): (usize, &str, &str),
+    owner: &PythonOwner,
+    source: &str,
+    rows: &[CallRow],
+) -> Option<()> {
+    let old_condition = if_condition(old)?;
+    let new_condition = if_condition(new)?;
+    // Only a new second conjunct, or the equality-to-order comparison on a
+    // rebound operand. Ordinary comparison boundaries keep their own rules.
+    if !old_condition.contains("==")
+        || !(new_condition.contains(" and ")
+            || new_condition.contains("<=")
+            || new_condition.contains(">="))
     {
         return None;
     }
@@ -143,11 +337,6 @@ fn same_result_gap(
         }
         _ => return None,
     };
-    let constants = unrebound_constants(owner, candidates);
-    let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
-    if rows.is_empty() || gaps {
-        return None;
-    }
     let guards = match &extra {
         Some(added)
             if [old_cmp.left, old_cmp.right, added.left, added.right]
@@ -164,7 +353,7 @@ fn same_result_gap(
     if extra.is_none() && guards.is_empty() {
         return None;
     }
-    for row in &rows {
+    for row in rows {
         // Once an earlier arm runs, its body may overwrite any parameter.
         for guard in &guards {
             if Comparison::parse(guard)?.holds(row)? {
@@ -181,16 +370,7 @@ fn same_result_gap(
             return None;
         }
     }
-    let observed_values = observed_arguments(&rows);
-    Some(PythonBoundaryEvidence {
-        activation: BoundaryActivation::Missing,
-        discriminator: Some(format!("({old_condition}) != ({new_condition})")),
-        observed_calls: Default::default(),
-        observed_values,
-        reason: format!(
-            "Every strong related call gives `{old_condition}` and `{new_condition}` the same truth value, so no observed input selects a different branch"
-        ),
-    })
+    Some(())
 }
 
 fn observed_arguments(rows: &[CallRow]) -> Vec<ValueFact> {

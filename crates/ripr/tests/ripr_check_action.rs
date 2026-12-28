@@ -1068,6 +1068,43 @@ fn recording_git(bin: &Path) -> TestResult {
     )
 }
 
+/// A checkout made with `actions/checkout` `path:` is not the workspace, so
+/// both steps that touch the repository run in the `working-directory` input
+/// (#20398). The tests here run the blocks inside the clone, which is where
+/// the input puts them; the step keys themselves are pinned as text.
+#[test]
+fn the_repository_steps_run_in_the_working_directory_input() -> TestResult {
+    assert!(
+        ACTION.contains(
+            "  working-directory:\n    description: >-\n      Directory of the repository to check"
+        ),
+        "the input is declared"
+    );
+    for header in [
+        "    - name: Pick the ripr check base\n      id: base\n      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'\n      shell: bash\n",
+        "    - name: Run ripr check\n      id: check\n      if: inputs.install-only != 'true'\n      shell: bash\n",
+    ] {
+        let start = ACTION.find(header).ok_or("step header")?;
+        let rest = &ACTION[start + header.len()..];
+        let run = rest.find("      run: |").ok_or("run block")?;
+        assert!(
+            rest[..run].contains("      working-directory: ${{ inputs.working-directory }}\n"),
+            "{header}"
+        );
+    }
+    let input = ACTION
+        .find("  working-directory:\n")
+        .map(|start| &ACTION[start..])
+        .ok_or("input")?;
+    let end = input.find("\n\n").ok_or("input end")?;
+    assert!(
+        input[..end].ends_with("    required: false\n    default: '.'"),
+        "the default is the workspace: {}",
+        &input[..end]
+    );
+    Ok(())
+}
+
 /// The base step alone, as `install-only` with `fetch-base` runs it.
 fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<Run> {
     let mut step_env = vec![
@@ -1461,6 +1498,37 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
         "report file {report}"
     );
     assert!(!run.text().contains("::error"), "{}", run.text());
+    Ok(())
+}
+
+/// A report or a refusal quotes source text. A line of backticks in it does
+/// not close the summary's text block, so what follows never renders.
+#[test]
+fn quoted_text_cannot_close_the_summary_block() -> TestResult {
+    let root = scratch("summary-fence")?;
+    let bin = tool_dir(&root)?;
+    let work = single_branch_clone(&root)?;
+    for (stream, exit) in [("1", "0"), ("2", "2")] {
+        stand_in(
+            &bin,
+            "ripr",
+            &format!(
+                "printf 'one\\n````\\n  `````` \\n![x](https://example.com)\\n' >&{stream}\nexit {exit}"
+            ),
+        )?;
+        let (_run, summary, _output) = check_with_files(&work, &bin)?;
+        let block = summary
+            .rsplit("````text\n")
+            .next()
+            .and_then(|rest| rest.split_once("\n````\n"))
+            .map(|(block, _)| block)
+            .ok_or_else(|| format!("no text block:\n{summary}"))?;
+        assert_eq!(
+            block, "one\n    ````\n      `````` \n![x](https://example.com)",
+            "{summary}"
+        );
+        fs::remove_file(work.join("step-summary.md"))?;
+    }
     Ok(())
 }
 

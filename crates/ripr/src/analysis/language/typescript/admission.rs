@@ -265,6 +265,18 @@ impl TypeScriptAdmissionContext {
         context
             .registration_imports
             .extend(aliases.into_iter().map(|(alias, _)| alias));
+        // #11137: `const Dates = suite("Date")` registers like uvu's `test`.
+        context.registration_imports.extend(
+            super::uvu_suites::run_suites(statements)
+                .into_iter()
+                .flatten()
+                .map(|local| TypeScriptImport {
+                    source: "uvu".to_string(),
+                    imported: Some("test".to_string()),
+                    local,
+                    namespace: false,
+                }),
+        );
         let mut helpers = BTreeSet::new();
         let mut enclosing = BTreeSet::new();
         let file_import_locals = context
@@ -1329,7 +1341,7 @@ const RUNNER_MODULES: &[&str] = &[
 /// Node built-ins whose members compute values or perform I/O. `assert`,
 /// `test`, `process` and the subprocess module (whose sync calls throw on a failing
 /// command) are deliberately absent.
-const NODE_BUILTINS: &[&str] = &[
+pub(super) const NODE_BUILTINS: &[&str] = &[
     "buffer",
     "crypto",
     "events",
@@ -3474,9 +3486,10 @@ fn static_member_chain<'b, 'a>(
 /// length of literal array rows, `1` for literal non-array rows, `None` when
 /// the table is not a literal array.
 fn table_row_width(factory_args: &[Argument<'_>]) -> Option<usize> {
-    let [Argument::ArrayExpression(table)] = factory_args else {
+    let [table] = factory_args else {
         return None;
     };
+    let table = super::table_rows::table_array(table)?;
     let mut width = None;
     for element in &table.elements {
         let row = match element {

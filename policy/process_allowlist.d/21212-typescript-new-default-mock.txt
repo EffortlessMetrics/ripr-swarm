@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_new_default_mock.rs|Command::new|1|typescript-preview|#21212: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove that a literal default recorded by a mock is credited only when the changed line is its one source; no shell, network, or user-repository mutation.

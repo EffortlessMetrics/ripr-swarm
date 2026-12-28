@@ -195,6 +195,20 @@ Test discovery:
     A single empty row `[[]]` remains active even when the callback has no parameters. This decision
     applies to the ordinary single-argument `.each(table)` form; extra arguments
     and nonliteral tables keep their existing unresolved behavior (#7596).
+  - A tagged table (`` it.each`n | want ..` ``) of a global, `vitest` or
+    `@jest/globals` runner is read as the array of row objects the runner builds
+    from it (#21890): a first line of plain names, then rows that each hold one
+    `${..}` per name, separated by `|`. A table of another shape (a missing
+    cell, a comment line, a repeated name, a tab after a name) stays unindexed and disclosed.
+  - An inline `describe.each` table is read as the `it.each` table of each test
+    in the suite that names a row value (#21890) when its rows are plain literals, or arrays or objects
+    of them, and only plain tests (`it("..", () => ..)`, also inside a nested
+    `describe`) name a row value. Another statement of the suite may stay when
+    it names none or is a skipped test. When a hook, a `const`, a helper or a
+    test with its own parameter names one, when the suite writes a row value or
+    declares its name again, uses `arguments`, or hands a row object on, the rows are not
+    read: one test could then change what another reads, or a name could mean
+    something other than the row.
 - `test(...)`, `it(...)`, and `describe(...)` registered inside a `for`,
   `for...of`, or `for...in` loop body or a `.forEach(...)` callback, at file
   or `describe` level. The body is extracted once and relates to owners
@@ -218,7 +232,10 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). The native boundary fixture at
+  per row (#10760). A direct renamed Vitest import such as `test as spec`
+  also owns `spec.for(rows)` when its binding is intact and unshadowed.
+  The same inactive-option, empty-table and row-reading rules apply.
+  The native boundary fixture at
   `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
   changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
   saved edit through each surface. Vitest passes each row whole as the
@@ -227,11 +244,16 @@ Test discovery:
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it or writes to it. A named context is accepted
-  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  `expect` unless the body re-declares it or writes to it. A named context
+  can go unused, or it can supply one synchronous assertion of the form
+  `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
+  The direct `toEqual` and `toStrictEqual` forms also use the existing row and
+  equality readers. A skip, a reassignment, an escaped receiver or a nested
+  callback withholds the test. Spreading the context into a copy also
+  withholds the test because the copy can still call the runner's `skip()`.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
-  `.each`-style `(a, b)` parameter list, a used named context) is not
+  `.each`-style `(a, b)` parameter list, another use of a named context) is not
   indexed, and an active, non-empty, non-skipped one is disclosed as the
   `test.for registration` shape of `typescript_test_extraction_partial`
   instead of being silently lost; an empty table, a skip option and an
@@ -297,6 +319,19 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412) are not test files, and a
+  change in one gets no finding because nothing runs it. They are sources under
+  tsd's default directory `test-d/` and the common variants (`test-dts/`,
+  `dts-test/`, `type-tests/`, `typetests/`, `__typetests__/`), and an
+  `errors.ts` or `errors.tsx` that holds a line starting with `// THROWS `, the
+  comment `check-dts` reads. A `test()` or `expect()` in one earns no credit,
+  since no runner is known to collect it. A file that any workspace file
+  outside this group may import stays a production file. An import that cannot
+  be resolved counts when its last segment names the file (`@/errors`), or when
+  it has no path (`#errors`, `@err`) and is neither a declared dependency nor a
+  Node built-in; a computed load counts for every such file in its package. A
+  pathless name and a package name count only where the parsed file imports
+  them, and a computed load inside a comment does not count. A workspace that was not read completely keeps every finding.
 
 Assertions / oracles the adapter must recognise:
 
@@ -325,8 +360,9 @@ Assertions / oracles the adapter must recognise:
   `==`) â†’ relational and chai `assert.deepEqual` (strict deep equality) â†’
   exact-value; `notStrictEqual` / `notDeepStrictEqual` / `notEqual` /
   `notDeepEqual` / `match`, `node:assert` `doesNotMatch`, and chai `notMatch`
-  / `include` / `notInclude` / `lengthOf` â†’ relational; `ok`, chai `isTrue` /
-  `isFalse` / `isOk` / `isNotOk` / `isNull` / `isUndefined` / `isDefined`,
+  / `include` / `notInclude` / `lengthOf` â†’ relational; chai
+  `isTrue` / `isFalse` / `isNull` / `isUndefined` â†’ exact-value of the value
+  they name; `ok`, chai `isOk` / `isNotOk` / `isDefined`,
   and the bare callable `assert(value)` â†’ smoke; `throws` / `doesNotThrow`
   and `node:assert` `rejects` / `doesNotReject` â†’ broad error-path oracle. A
   method the bound API does not have (a chai-only method on `node:assert`, or
@@ -338,7 +374,8 @@ Assertions / oracles the adapter must recognise:
   chai
   `expect(x).to.equal(y)` / `.to.eql(y)` /
   `.to.deep.equal(y)` â†’ exact-value (relational under `.not`);
-  `.to.be.true` / `.false` / `.ok` / `.null` / `.undefined` â†’ smoke;
+  `.to.be.true` / `.false` / `.null` / `.undefined` â†’ exact-value of the value
+  they name; `.ok` â†’ smoke;
   `.to.throw(...)` â†’ broad error; `.include` / `.contain` / `.match` /
   `.above` / `.below` / `.lengthOf` â†’ relational. The observed expression is
   the first (actual) argument. A same-named local helper and a Jest/Vitest
@@ -430,7 +467,10 @@ effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
 actionable gap; when the oracle is weak it stays `weakly_exposed`, because the
 missing stronger assertion is actionable on any reach. The missing-evidence line
-names the entries the related tests call (#9290).
+names the entries the related tests call (#9290). An entry exported as
+default is recorded under the name `default` only, so the line names it by the
+file that exports it ("the default export of `src/v3.ts`"), or as the module's default
+export when it is in the owner's own module (#18993).
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
@@ -495,7 +535,14 @@ declaration found in the parsed syntax tree (`declare function`,
 any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
-line, is still probed. An unrecognised line keeps the non-specific predicate
+line, is still probed. The added lines of a signature without a body in a
+TypeScript file produce no probe either (#21212): an overload, an abstract
+method or property, or a `declare` field. They are found in the syntax tree of
+the whole file. A member with a decorator or a computed key, a line that also
+holds other code, and a line whose removed counterpart is neither such a
+signature nor a function header keep their probe. A plain field without an
+initializer stays probed, since it is defined on the instance.
+An unrecognised line keeps the non-specific predicate
 fallback and is never classified `exposed`. The fallback is an analysis
 choice, not a claim that a condition changed: when the unrecognised line is a
 plain single-name `const`/`let`/`var` declaration (with at most a simple type
@@ -532,17 +579,31 @@ no removed counterpart, starting an owner whose span holds another added,
 probe-eligible line) produces no probe: its behavior is carried by the body
 lines. A default value, destructuring default, parameter property, computed
 key, decorator, constructor, one-line body, or changed signature keeps its
-probe.
+probe. The same holds for a signature wrapped over several added lines
+(#14097), read as a whole. There a comment line does not count, whatever it
+holds, and a line that is a whole parameter with a default value
+(`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
+default value that spans lines keeps every line of the signature probed.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
 a call such as `shippingFee(50)`), or, when neither operand is a literal, the
 call passes two identical arguments or an object-literal argument binds both
-operands to the same value. Predicates without a comparable boundary (such as
+operands to the same value. An object field counts only when its member is the
+last one that can set it: a later spread, computed key, accessor, shorthand or
+duplicate replaces the value the function receives (#20808).
+Predicates without a comparable boundary (such as
 `Number.isNaN(n)`) and boundaries reached only through locals or computed
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
+
+A `function` opened and closed on the changed line is read by its body
+(#11487, #17361). So is a class or object method whose one-line body is a single
+`return` of a `<`, `<=`, `>` or `>=` comparison of two simple operands (#21726).
+Every other one-line method keeps its parsed shape, and so does one with a
+comment after its closing brace, a return type written with braces, or an arrow
+type among its type parameters.
 
 A changed return names the missing check `return value == <expression>`. An
 expression whose top-level operator binds no tighter than `==` (comparison,
@@ -578,6 +639,15 @@ there in the owner's parsed expression. For example, `return base +` followed
 by `a > 60` compares the sum. A test calling a recursive owner can also reach
 the comparison with different inputs inside that call. An off-boundary argument
 written in the test supplies no missing boundary case for such an owner (#18223).
+A function or arrow owner is not such an owner when every value use of its name
+is a `key: name` or shorthand property of an object literal that the owner itself
+returns, and nothing in the owner can read the property back (#20486): `this`
+appears only as the object of a member that is neither a stored key, the owner's
+name nor the callee of a call, and no `eval` or `super` appears. A `then` or
+`__proto__` key, a computed key, an async or generator owner, a method owner, and
+a related test that reads a stored key (a `.key` member, a quoted key, a
+renaming destructure) keep the recursive reading. An owner that hands `this` to
+another function also keeps it, because that function is not followed.
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -657,6 +727,60 @@ the other constant, when another line of the file was also edited
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
 
+A strictness-only edit (#20481) makes the selected equality strict or loose
+(`==` to `===`, `!=` to `!==`, or back) and changes nothing else on the line.
+Both versions agree at the written constant, so a test there earns no credit.
+Only a value that is loosely but not strictly equal to it tells them apart, and
+the adapter looks for the plain ones: `undefined` for `null` and `null` for
+`undefined`; `"0"`, `""` or `false` for `0`; `"1"` or `true` for `1`; `"7"` for
+`7` and `7` for `"7"`; `1` or `"1"` for `true`; `0`, `""` or `"0"` for `false`;
+`0` or `false` for `""`. The first one that can decide is the named boundary
+(`value == undefined`). Other spellings (`"0.0"`, `" "`, an object) also tell
+some versions apart; they earn no credit here.
+
+A call witnesses the edit when all of these are read:
+
+- The compared parameter, or a field of an object literal passed for it, holds
+  one of the inputs. An argument left out is `undefined`, a default replaces
+  `undefined`, a field an object literal does not have is `undefined`, and a
+  cast (`undefined as any`) is looked through.
+- Nothing above the comparison writes that parameter. A write through
+  parentheses, a cast or `!` (`(d as any) = 5`, `(d.kind)++`) withholds credit
+  wherever it stands in the function, for that parameter and for one that a
+  condition on the way or another clause of the line reads. For a field, nothing
+  above it writes a field of the object or hands it on (`fill(o)`,
+  `o.init()`, `const p = o`). A field another condition reads is held to the
+  same rule.
+- The call reaches the comparison: each `if` above it that may leave the
+  function, and each `if` around it, has a test these arguments decide the
+  right way. A loop, `switch`, `try` or nested function around the comparison,
+  an arm of `?:` or the right side of `??` that holds it, and any other exit
+  above it, is not read. A call above the line that throws
+  is not seen, as for every other boundary.
+- In a joined condition, every other clause permits it (#19510).
+
+An input is dropped, neither named nor credited, when it cannot decide: the
+declared primitive types rule it out (`"0"` for `n: number`), a default
+replaces it, the owner writes the value first, or an `if` above the line or
+another clause of the line is known to answer for it on both versions
+(`!value || value == null`). `null` and
+`undefined` are kept whatever the declared type, because the setting that keeps
+them out (`strictNullChecks`) is not read.
+A destructured parameter (`f({ d })`) is not read, so a test that passes the
+input through one still reads weak.
+The boundary is withheld, and the change reads weak, when no input is left, for
+a `.length`, for two values that both come from the call, and when another line
+of the file was also edited. A `typeof` comparison, a returned equality
+(`return a == null`), one inside a larger returned value
+(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
+value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
+the reading they have without this rule, so a test at the written constant can
+still earn credit there.
+As for every other boundary, code after the comparison is not read: when it
+gives the input the same result on both versions
+(`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
+`crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
@@ -679,6 +803,77 @@ second edit in the owner receives no additional credit. Only the proven
 assertion loses its unresolved dynamic argument limitation.
 `crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
 
+A JavaScript test can also observe the boundary through a callback argument
+(#21728). The supported CommonJS module declares and exports one synchronous
+function. The relative `require` must load that file. A directory request,
+a bare module shadow on disk or at HEAD, or an ambiguous package
+manifest earns no credit. An import without an extension in a Git checkout
+requires a successful lookup of the exact name at HEAD. An empty
+`.git` directory without HEAD does not establish a checkout. The lookup
+still applies if a parent directory is a checkout.
+
+The nearest package manifest sets the format of each `.js` file. Node can
+inherit a format from outside the analysis root. If even one `.js` file
+lacks a manifest in the snapshot along its path, the preview withholds
+credit and the repair packet. The same applies when a `.js` file uses
+CommonJS under a `"type":"module"` manifest. Node stops at `require` or
+`module.exports` before the assertion runs. A `.cjs` file declares its
+own format. Each manifest up to the analysis root must be a readable
+JSON object with unique string `name` and `type` fields when present.
+The check also excludes reserved bindings, possible numeric escapes and
+hashbangs. A byte order mark before the hashbang can prevent startup.
+
+Each declared `scripts.test` on the test's path
+must select that file from its own package directory. A shared ancestor's
+script counts. A script in a sibling source package has no bearing on
+which integration test runs. A test without a package of its own has a
+workspace-relative path. RIPR withholds the verification command when
+the proposed working directory does not contain that test, regardless of
+which runner it detected.
+With no script or a plain `node --test`, Node's default file patterns
+apply. Discovery skips names beginning with a dot, including directory
+names. An explicit literal path can select such a file and must name the
+file itself.
+Node can treat a package-relative path beginning with a hyphen as an
+option in the test subprocess. RIPR withholds callback credit and the
+bare Node verification command. A directory argument or a quoted
+reference in another file cannot establish selection. A preload
+can replace the assertion before any tests run and also precludes credit.
+
+When a capture matches but CommonJS loading or test selection cannot
+be confirmed, the preview reports `static_unknown` and withholds the
+repair packet. This includes a package manifest on either path that is
+unreadable or a symlink. The preview leaves symlinks unresolved and
+keeps the matched assertion out of the missing checks. It directs the
+reader to check how the test runs. The card and assertion reference
+still identify that check. A neighboring check of another input cannot
+supply the verification target. The unconfirmed test earns no observer
+credit.
+
+The function's only statement changes the upper bound in
+`if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
+allow the original branch to send `n` to a method on the first parameter.
+The new branch must call that same method on the same receiver with a
+different integer. Only a single line replacement and safe integer literals
+qualify. The preview checks this shape for up to 16 related tests, with
+each source file at most 64 KiB.
+
+After the three plain imports, the test file may contain up to 16 top-level
+`node:test` registrations. Each must be a synchronous arrow function with
+an empty body, a strict equality check on equal integers or the same
+capture pattern with an expectation matching the original result.
+
+In the matching registration a fresh `let` local receives the method's sole
+parameter by direct assignment. The call takes the method on an inline
+object and the exact upper bound.
+The next statement must be `assert.strictEqual(local, high)` from
+`node:assert`. An extra write, a deferred method, a different receiver,
+a mismatch in the checked value or a check before the call earns no
+callback credit. A matching check reads `exposed` with no repair packet.
+When equally strong tests check other inputs, the preview card, verification
+command and assertion reference point to the test at the changed bound.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks these cases.
+
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
 
@@ -686,7 +881,9 @@ boundary without changing the guards (#4104 E):
   `const`/`let` initializer IS the owner call (`const result =
   applyDiscount(100); expect(result).toBe(90)`) witnesses through the
   initializer's arguments â€” position, arity, standalone-literal, and
-  anchoring guards unchanged. The declaration must be the binding visible at
+  anchoring guards unchanged. For a sole direct `expect` reading the local,
+  the parsed argument offset can place the read on a later line (#19354).
+  The declaration must be the binding visible at
   the assertion (the same lexical scope walk as the shadow guard: a
   top-level declaration binds the whole body; a declaration inside a nested
   block binds only that block, so an outer assertion is never attributed to
@@ -698,6 +895,34 @@ boundary without changing the guards (#4104 E):
   result. A write to a different object's same-named property leaves
   the binding intact. Comments inside a call do not change the input
   that the assertion observes (#19354).
+- **Grouped local calls** (#19354). Parentheses can enclose an entire
+  direct call or the bare name being called, as in `const r = (pick(2))`
+  or `const r = (pick)(2)`. The parser must identify the same bare
+  callee and the entire argument list. A comma expression, optional
+  call or expression that transforms the result gets no credit from
+  this rule. The same scope, write and input checks apply.
+- **Wrapped generic calls in local initializers** (#19354). An assertion
+  on a single, unchanged local may establish a direct TypeScript call
+  relation when the first input resolves to an integer. In
+  `const r = pick<number>(2)`, the value arguments may wrap across lines.
+  The name, type arguments and opening parenthesis normally share a
+  line. One observed local may use an LF or CRLF break among these
+  tokens when the type argument is exactly `number`. The text between
+  the bare name and `(` must fit in 512 bytes and contain only
+  `<number>` and ordinary whitespace. The call must have one safe
+  decimal integer literal, optionally asserted as `number` below.
+  The general generic call scan retains its single-line restriction.
+  Parentheses may group the whole generic call, as in
+  `const r = (pick<number>(2))`. The bounded scan and the parser must
+  agree on where the value arguments start. The parser must confirm
+  that the whole initializer calls the owner. Existing import, shadow
+  and boundary checks still apply.
+- **Numeric input to an observed local call** (#19354). Both `pick(2 as
+  number)` and `pick<number>(2 as number)` supply the same boundary
+  input as `pick(2)`. The parser must confirm the whole initializer is a
+  direct call with one argument. The assertion must wrap a decimal
+  integer within JavaScript's safe range.
+  This rule does not evaluate expressions or convert strings to numbers.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
@@ -759,6 +984,18 @@ boundary without changing the guards (#4104 E):
   level, by a non-`declare` `const` with an integer literal initializer, whose
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
+- **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
+  `undefined`, `true` or `false` in the place of one keyword, integer or plain
+  string literal that `<param>` is compared with by `===` or `!==`,
+  and `<param>` meets the same rules, the adapter emits
+  `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
+  A module whose line is not the diff's new line emits nothing.
+  It says which argument the comparison reads. It does not say that a call with
+  either value reaches the comparison.
+- **Strictness evidence** (#20481): where the whole edit makes one equality
+  strict or loose and a discriminating input is named, the adapter emits
+  `typescript_boundary_strictness: inputs=<literals>`, the plain inputs it looks
+  for, separated by spaces. No repair packet repeats a call for such an edit.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have
@@ -767,9 +1004,13 @@ boundary without changing the guards (#4104 E):
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
   For a stable receiver, a plain quoted string in that position witnesses
-  its length in UTF-16 code units (#11137). Escapes, interpolation, and
-  computed strings leave the boundary unconfirmed. The string rule also
-  abstains on parameter defaults or Unicode escapes in the owner.
+  its length in UTF-16 code units (#11137). So does a string built only from
+  literals: `'1'.repeat(100)` with a plain integer count, a template whose
+  interpolations are such strings, a `+` of them, or a name the test's own
+  callback binds once with `const` to one (#20342). A name read any other
+  way, another method and a tagged template leave the boundary unconfirmed.
+  The string rule also abstains on parameter defaults or Unicode escapes in
+  the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits
@@ -778,6 +1019,30 @@ boundary without changing the guards (#4104 E):
   in the owner, the changed line compares them as whole sides, and it runs on
   every call. No value is claimed; the call's own arguments at `<i>` and
   `<j>` decide whether it hits the boundary.
+- **Boundary on a computed local** (#20482): when the discriminator's operand
+  starts with a name the owner declares with `const`, `let` or `var` and
+  computes itself (`word.length == 1` after a loop fills `word`), no call
+  argument can equal the boundary. The class stays `weakly_exposed`; the
+  missing line names the local, and the next step asks for an input that
+  leads to that value and says the finding may stay after a good test. An
+  edit that changes both the operator and the constant (`at !== -1` to
+  `at > 0`) names the local the same way, without a boundary. A
+  `const` that renames a parameter or holds a number, an owner whose
+  signature cannot be read and a `typeof` test keep the boundary text. An
+  owner with a rest, optional, default or destructured parameter is read from
+  its signature text (#22023), so its computed local is named too and offers
+  no repair packet, unless that text also spells the local's name (as a type
+  property may).
+  When related exact assertions spell both the arguments of their owner call
+  and their expected value, the finding lists
+  `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
+  with the number of lines that hold one and up to three of them, closest
+  test file first and its last lines first. The safe next action then speaks
+  of the related tests as a whole and lists these, instead of singling out a
+  test whose input or expected value ripr cannot read (a spread, a variable).
+  It asks to run the related tests on both versions before adding one. A
+  boundary on a parameter keeps the unreadable test, which may be the one
+  that passes the boundary value.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two
@@ -954,6 +1219,21 @@ values defined in RIPR-SPEC-0026:
   observed)
 - `unsupported_syntax` (e.g., TypeScript syntax the parser flags as
   unsupported for this preview)
+
+For a single-line replacement inside an inline React hook argument, the
+import check excludes just the wrapper callee on that line (#21733).
+The adapter must identify a unique React binding and locate the edit in the
+callback body (`useCallback`, `useMemo`, lazy `useState`, reducer or initializer
+of `useReducer`) or initial value (`useState`, `useRef`, `useReducer`).
+Nested functions, dependency arrays and ambiguous bindings retain the ordinary
+analysis. Other imported calls on the line still count. The next step names
+the returned function, render or dispatch to exercise. An otherwise ambiguous
+edit to a call argument in a concise `useCallback` body displays as a side
+effect. An otherwise exposed edit in a supported block-bodied hook callback
+stays weak without a repair target. A render alone does not establish
+invocation of a returned function or reducer, and an assertion on unrelated
+state does not show that it observes a memo calculation or initializer.
+This gives no assertion credit for a React state update.
 
 ### Strong check that is not tied to the changed line
 
