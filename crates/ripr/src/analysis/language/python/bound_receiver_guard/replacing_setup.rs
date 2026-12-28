@@ -345,8 +345,8 @@ impl Outside<'_> {
                     !class.is_empty(),
                 ),
                 Stmt::ClassDef(inner) => {
-                    // A decorator patches for the tests of the class alone, and
-                    // the fixture rules read it.
+                    // A `patch` decorator works for the tests of the class
+                    // alone, and the fixture rules read it.
                     let mut header = CodeFacts::default();
                     header.read_header(stmt);
                     header.leave_to_fixture_rules(&self.modules);

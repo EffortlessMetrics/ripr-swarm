@@ -768,7 +768,8 @@ fn dotted_names_in(expr: &Expr) -> Vec<String> {
 }
 
 /// The parameters of `stmt`, a function, and the names its own statements
-/// assign: not those of a scope inside it.
+/// assign in the common ways: not those of a scope inside it. A name left out
+/// is taken for the module's too.
 fn names_bound_by(stmt: &Stmt) -> BTreeSet<String> {
     fn add(target: &Expr, names: &mut BTreeSet<String>) {
         match target {

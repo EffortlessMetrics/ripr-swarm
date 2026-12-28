@@ -1997,35 +1997,37 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    A module function, or a whole class, is replaced on its module, and
    `price` is an attribute of many objects, so for it a write outside the tests
    counts only when the object may be the owner's module or one that exports it
-   again (#22236): a name bound to the module (`target = prices`,
-   `for each in [prices]:`, `self.prices = prices`), or a parameter of a function
-   of the file when a call hands the module to a function of the file
-   (`def swap(module): module.price = fake`, `swap(prices)`; a computed name
-   counts as every name). Only what the called function, and the functions,
-   methods and constructors it names, write counts, on whichever argument, or what any function of the file writes when the call cannot be
-   followed to one. Handing the module to a function of another test file
-   (`install(prices)`) withholds for everything in it, a string
+   again (#22236): a name bound to the module (`target = prices`, `for each in
+   [prices]:`, `self.prices = prices`), or a parameter of a function of the file
+   when a call hands the module to a function of the file (`def swap(module):
+   module.price = fake`, `swap(prices)`; a computed name counts as every name). Only
+   what the called function, and the functions, methods and constructors it names,
+   write counts, on whichever argument, or what any function of the file writes when
+   the call cannot be followed to one. Handing the module to a function of another
+   test file (`install(prices)`) withholds for everything in it, a string
    (`load("prices.json")`) does not. A write on the imported name itself
    (`prices.price = fake`) or its dotted path in a string, or in a name bound to one
-   (`patch("src.prices.price")`, `patch(TARGET)`), counts in a
-   helper, one named `setup_prices` too, and in a class body; at module level, in
-   a setup hook of pytest or unittest and in a fixture it is left to the fixture rules, which
-   know the tests it runs for, unless the file imports the module under a second
-   name (`import src.prices as other`). Writes in a teardown hook, and in a
-   helper only such a hook calls, do not count.
-   Credit is withheld also when the test calls a name it imported from the
-   module before the write. Not read: a module reached as
-   `importlib.import_module(...)`, through a call or a subscript
-   (`current().price = fake`), a fixture's value, or an object built from it
-   (`Swapper(prices).start()`); a write of `vars(prices)` at module level or in a hook, or through
-   `monkeypatch.setitem`; `functools.partial(swap, prices)()`; `vars(prices)` handed
-   to `patch.dict`; a string handed to another function (`install("src.prices")`); a path put
-   together from parts (`patch(f"{MODULE}.price")`); a teardown hook that a setup hook calls; a module one helper keeps on
-   an object or in a `global` name and another writes on;
-   `prices.__setattr__("price", fake)` at module level or in a hook;
-   a class under a computed name when it comes from a call or `Stats.__mro__`; `f = prices.price; f.__code__ = ...`; a helper that is
-   named like an assertion; a helper the test body itself hands the module to;
-   and a module name bound to a stand-in (`prices = Fake()`). Other fixture replacements are decided
+   (`patch("src.prices.price")`, `patch(TARGET)`), counts in a helper, one named
+   `setup_prices` too, and in a class body; at module level, in a setup hook of
+   pytest or unittest and in a fixture it is left to the fixture rules, which know
+   the tests it runs for, unless the file imports the module under a second name
+   (`import src.prices as other`). Writes in a teardown hook, and in a helper only
+   such a hook calls, do not count. Credit is withheld also when the test calls a
+   name it imported from the module before the write. Not read: a module reached as
+   `importlib.import_module(...)`, through a call or a subscript (`current().price =
+   fake`), a fixture's value, or an object built from it
+   (`Swapper(prices).start()`); a write of `vars(prices)` at module level or in a
+   hook, or through `monkeypatch.setitem`; `functools.partial(swap, prices)()`;
+   `vars(prices)` handed to `patch.dict`; a string handed to another function
+   (`install("src.prices")`); a path put together from parts
+   (`patch(f"{MODULE}.price")`); a teardown hook that a setup hook calls; a method
+   inherited from a class of another file (`self.swap(prices)`); a module one helper
+   keeps on an object or in a `global` name and another writes on;
+   `prices.__setattr__("price", fake)` at module level or in a hook; a class under a
+   computed name when it comes from a call or `Stats.__mro__`; `f = prices.price;
+   f.__code__ = ...`; a helper that is named like an assertion; a helper the test
+   body itself hands the module to; and a module name bound to a stand-in (`prices =
+   Fake()`). Other fixture replacements are decided
    by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
