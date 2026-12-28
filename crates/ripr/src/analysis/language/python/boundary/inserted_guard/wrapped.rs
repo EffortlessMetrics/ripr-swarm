@@ -91,23 +91,17 @@ fn observed(row: &CallRow, owner: &PythonOwner, related: &[PythonRelatedCandidat
     let Some(at) = row.call_start else {
         return true;
     };
-    let mut tests = related
-        .iter()
-        .map(|candidate| candidate.test)
-        .filter(|test| {
-            test.file == row.file
-                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
-        });
-    let Some(test) = tests.next() else {
+    let Some(test) = related.iter().map(|candidate| candidate.test).find(|test| {
+        test.file == row.file
+            && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+    }) else {
         return false;
     };
     let contains =
         |range: TextRange| (usize::from(range.start())..usize::from(range.end())).contains(&at);
-    // The duplicate-request check can supply both a truthiness assertion
-    // and the original test's exact assertions for this same body.
-    let assertion = std::iter::once(test)
-        .chain(tests)
-        .flat_map(|test| &test.assertions)
+    let assertion = test
+        .assertions
+        .iter()
         .find(|a| a.source_range.is_some_and(contains));
     if let Some(assertion) = assertion {
         if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()

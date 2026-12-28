@@ -25,7 +25,7 @@
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{BoundaryActivation, owner_call_names, python_boundary_evidence};
 use super::no_behavior::call_arglists_with_offsets;
-use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
+use super::related_tests::PythonRelatedCandidate;
 use super::source_utils::SourceText;
 use super::{PythonOracleShape, PythonOwner, PythonTest};
 use crate::domain::{OracleKind, OracleStrength, OwnerKind};
@@ -51,10 +51,11 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let promoted: Vec<(PythonTest, PythonRelationKind, Option<&str>)> = related_candidates
+    let promoted: BTreeMap<usize, (PythonTest, usize)> = related_candidates
         .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .filter_map(|candidate| {
+        .enumerate()
+        .filter(|(_, candidate)| candidate.relation.uses_oracle())
+        .filter_map(|(index, candidate)| {
             let test = candidate.test;
             let names = LazyCell::new(|| owner_call_names(owner, test, false));
             let calls = LazyCell::new(|| sole_owner_calls(test, &names));
@@ -108,27 +109,39 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                 assertion.oracle_shape = PythonOracleShape::ExactAssertion;
                 true
             });
-            Some((test, candidate.relation, candidate.forwarder))
+            // A wrapped guard can have its other exact check in this same
+            // body. Keep one assertion set per test for the call reader.
+            // Only the promoted prefix may supply the witness below.
+            let count = test.assertions.len();
+            if header.1.is_some() {
+                test.assertions.extend(
+                    candidate
+                        .test
+                        .assertions
+                        .iter()
+                        .filter(|a| a.oracle_strength.rank() >= OracleStrength::Strong.rank())
+                        .cloned(),
+                );
+            }
+            Some((index, (test, count)))
         })
         .collect();
     if promoted.is_empty() {
         return None;
     }
-    let mut candidates: Vec<PythonRelatedCandidate<'_>> = promoted
+    // The other input of a wrapped guard can also come from a separate
+    // test. Include those candidates only in this advice check.
+    let candidates: Vec<_> = related_candidates
         .iter()
-        .map(|(test, relation, forwarder)| PythonRelatedCandidate {
-            test,
-            relation: *relation,
-            forwarder: *forwarder,
+        .enumerate()
+        .filter_map(|(index, candidate)| {
+            if let Some((test, _)) = promoted.get(&index) {
+                Some(PythonRelatedCandidate { test, ..*candidate })
+            } else {
+                header.1.is_some().then_some(*candidate)
+            }
         })
         .collect();
-    // A wrapped guard needs two inputs. Its other witness can come from
-    // an existing exact assertion in this test or a different one. These
-    // extra rows can only suppress advice. The witness returned below
-    // must still come from a promoted assertion.
-    if header.1.is_some() {
-        candidates.extend_from_slice(related_candidates);
-    }
     let evidence = python_boundary_evidence(
         header,
         old_line_text,
@@ -147,8 +160,8 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // The witness must be the asserted call itself, not another owner call in
     // the same test body that the row reader also saw.
-    promoted.iter().find_map(|(test, _, _)| {
-        test.assertions.iter().find_map(|assertion| {
+    promoted.values().find_map(|(test, count)| {
+        test.assertions.iter().take(*count).find_map(|assertion| {
             evidence
                 .observed_calls
                 .iter()
