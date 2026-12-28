@@ -97,9 +97,33 @@ fn comparison_operand_detection_ignores_arithmetic() {
         "_ if v >= MAX => 1,",
         "MAX"
     ));
+    assert!(constant_is_direct_comparison_operand(
+        "return MAX <= v;",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "let hit = MAX <= v;",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "_ if MAX <= v => 1,",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "if v >= MAX && ok {",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "if ok && MAX <= v {",
+        "MAX"
+    ));
     assert!(!constant_is_direct_comparison_operand("return MAX;", "MAX"));
     assert!(!constant_is_direct_comparison_operand("v + MAX", "MAX"));
     assert!(!constant_is_direct_comparison_operand("MAX + 1", "MAX"));
+    assert!(!constant_is_direct_comparison_operand(
+        "v + MAX >= 10",
+        "MAX"
+    ));
 }
 
 #[test]
@@ -111,6 +135,10 @@ fn consumer_kinds_prefer_predicate_on_comparison_lines() {
     assert_eq!(
         consumer_kinds_for_const_use("return MAX;", "MAX"),
         &CONSUMER_KINDS
+    );
+    assert_eq!(
+        consumer_kinds_for_const_use("if v >= MAX {", "MAX"),
+        &["predicate", "error_path", "match_arm", "return_value"]
     );
 }
 

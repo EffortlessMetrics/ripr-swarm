@@ -1206,9 +1206,10 @@ fn verified_seam_line(
 /// Seam kinds a constant's consumer is tried as, most common first.
 const CONSUMER_KINDS: [&str; 4] = ["return_value", "predicate", "error_path", "match_arm"];
 
-/// When the constant is a comparison limit on the use line, skip
-/// `return_value` on that line (#22282).
-const CONSUMER_KINDS_COMPARISON_LIMIT: [&str; 3] = ["predicate", "error_path", "match_arm"];
+/// When the constant is a comparison limit on the use line, try predicate
+/// first and keep `return_value` as the last fallback (#22282).
+const CONSUMER_KINDS_COMPARISON_LIMIT: [&str; 4] =
+    ["predicate", "error_path", "match_arm", "return_value"];
 
 /// The most consuming functions of a changed constant tried for a stub.
 const CONSUMER_FN_LIMIT: usize = 6;
@@ -1334,49 +1335,171 @@ fn consumer_kinds_for_const_use(code_line: &str, name: &str) -> &'static [&'stat
 /// Whether `name` is a direct operand of a comparison on `text`, not merely
 /// mentioned (for example in `v + MAX`).
 fn constant_is_direct_comparison_operand(text: &str, name: &str) -> bool {
-    for op in [">=", "<=", "==", "!=", ">", "<"] {
-        let Some((left, right)) = text.split_once(op) else {
+    let mut index = 0;
+    while index < text.len() {
+        let Some(op_len) = comparison_operator_at(text, index) else {
+            index += 1;
             continue;
         };
-        let left = trim_comparison_operand(left);
-        let right = trim_comparison_operand(right);
-        if direct_comparison_operand(&left, name) || direct_comparison_operand(&right, name) {
+        let left = &text[..index];
+        let right = &text[index + op_len..];
+        if comparison_side_names_constant(left, true, name)
+            || comparison_side_names_constant(right, false, name)
+        {
             return true;
         }
+        index += op_len;
     }
     false
 }
 
-fn trim_comparison_operand(operand: &str) -> String {
-    let mut cleaned = operand.trim();
-    while let Some(rest) = cleaned
-        .strip_prefix("if ")
-        .or_else(|| cleaned.strip_prefix("else if "))
+/// The byte length of a relational or equality operator at `at`, or `None` for
+/// `->`, `=>`, and other non-comparison uses of these characters.
+fn comparison_operator_at(text: &str, at: usize) -> Option<usize> {
+    let rest = text.get(at..)?;
+    if rest.starts_with(">=")
+        || rest.starts_with("<=")
+        || rest.starts_with("==")
+        || rest.starts_with("!=")
     {
-        cleaned = rest.trim();
+        return Some(2);
     }
-    let cleaned = cleaned
-        .trim_start_matches('(')
-        .trim_end_matches('{')
-        .trim_end_matches(')')
-        .trim_end_matches(';')
-        .trim()
-        .split('{')
-        .next()
-        .unwrap_or(cleaned)
-        .trim();
-    cleaned
-        .split("=>")
-        .next()
-        .unwrap_or(cleaned)
-        .trim()
-        .trim_end_matches(',')
-        .to_string()
+    if rest.starts_with('>') {
+        if at > 0
+            && text
+                .as_bytes()
+                .get(at - 1)
+                .is_some_and(|byte| *byte == b'-' || *byte == b'=')
+        {
+            return None;
+        }
+        return Some(1);
+    }
+    rest.starts_with('<').then_some(1)
 }
 
-fn direct_comparison_operand(operand: &str, name: &str) -> bool {
-    let operand = operand.strip_prefix("Self::").unwrap_or(operand).trim();
-    operand == name
+fn comparison_side_names_constant(side: &str, left_operand: bool, name: &str) -> bool {
+    let Some(segment) = comparison_side_segment(side, left_operand) else {
+        return false;
+    };
+    if segment_contains_binary_arithmetic(segment) {
+        return direct_comparison_operand_name(segment.trim(), name);
+    }
+    let token = if left_operand {
+        last_identifier(segment)
+    } else {
+        first_identifier(segment)
+    };
+    let Some(token) = token else {
+        return false;
+    };
+    direct_comparison_operand_name(token, name)
+}
+
+fn comparison_side_segment(side: &str, left_operand: bool) -> Option<&str> {
+    if left_operand {
+        let segment = side
+            .rsplit("||")
+            .next()?
+            .rsplit("&&")
+            .next()?
+            .split("=>")
+            .next()?
+            .trim_end_matches([';', '{', '}', ')', ','])
+            .trim_end();
+        let segment = segment.strip_prefix("return ").unwrap_or(segment);
+        let segment = strip_let_binding_prefix(segment).unwrap_or(segment);
+        (!segment.is_empty()).then_some(segment)
+    } else {
+        let segment = side
+            .trim_start()
+            .split("||")
+            .next()?
+            .split("&&")
+            .next()?
+            .split(';')
+            .next()?
+            .split('{')
+            .next()?
+            .split("=>")
+            .next()?
+            .trim_end_matches([',', ')', ';'])
+            .trim();
+        let segment = segment
+            .strip_prefix("if ")
+            .or_else(|| segment.strip_prefix("else if "))
+            .or_else(|| segment.strip_prefix("_ if "))
+            .or_else(|| segment.strip_prefix("return "))
+            .unwrap_or(segment)
+            .trim_start_matches('(')
+            .trim();
+        let segment = strip_let_binding_prefix(segment).unwrap_or(segment).trim();
+        (!segment.is_empty()).then_some(segment)
+    }
+}
+
+fn strip_let_binding_prefix(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("let ")?;
+    let (_, rhs) = rest.split_once('=')?;
+    Some(rhs.trim())
+}
+
+fn last_identifier(text: &str) -> Option<&str> {
+    let mut end = text.len();
+    while end > 0 && text.as_bytes()[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 {
+        let byte = text.as_bytes()[start - 1];
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            start -= 1;
+        } else if byte == b':' && start >= 2 && text.as_bytes()[start - 2] == b':' {
+            start -= 2;
+            while start > 0 {
+                let prefix = text.as_bytes()[start - 1];
+                if prefix.is_ascii_alphanumeric() || prefix == b'_' {
+                    start -= 1;
+                } else {
+                    break;
+                }
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    (start < end).then(|| &text[start..end])
+}
+
+fn first_identifier(text: &str) -> Option<&str> {
+    let start = text
+        .char_indices()
+        .find(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
+        .map(|(index, _)| index)?;
+    let mut end = start;
+    if text
+        .get(start..)
+        .is_some_and(|rest| rest.starts_with("Self::"))
+    {
+        end = start + "Self::".len();
+    }
+    while let Some(ch) = text[end..].chars().next() {
+        if ch == '_' || ch.is_ascii_alphanumeric() || ch == ':' {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > start).then(|| &text[start..end])
+}
+
+fn direct_comparison_operand_name(operand: &str, name: &str) -> bool {
+    operand.strip_prefix("Self::").unwrap_or(operand).trim() == name
+}
+
+fn segment_contains_binary_arithmetic(segment: &str) -> bool {
+    segment.contains(['+', '*', '/', '%']) || segment.split_whitespace().any(|word| word == "-")
 }
 
 /// `source` with string, char and raw-string literals and comments blanked,
