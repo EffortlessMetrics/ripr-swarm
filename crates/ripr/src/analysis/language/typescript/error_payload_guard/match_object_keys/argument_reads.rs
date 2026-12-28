@@ -153,6 +153,8 @@ struct InOperand {
     value: String,
     known: Known,
     always: bool,
+    /// What it shows once it has run without an error.
+    shown: Condition,
 }
 
 /// What can make an argument throw an error of its own: a call, or a member
@@ -167,8 +169,8 @@ pub(super) struct Reads<'t> {
     /// them it is an argument or a key, which a missing start skips.
     chains: usize,
     skippable: usize,
-    /// The expression ran without an error before the code in question, so an
-    /// `in` that holds shows an object.
+    /// The expression ran without an error before the code in question, so
+    /// every value it reads a member of was there.
     ran: bool,
     calls: bool,
 }
@@ -202,7 +204,7 @@ impl<'t> Reads<'t> {
             .in_operands
             .into_iter()
             .filter(|operand| operand.always)
-            .map(|operand| Condition::Value(operand.value, Known::OBJECT));
+            .map(|operand| operand.shown);
         members.chain(operands)
     }
 
@@ -372,6 +374,18 @@ impl<'t> Reads<'t> {
                     Condition::Any(parts)
                 }
             }
+            _ if self.ran => {
+                let mut parts = vec![self.single(test, holds)];
+                parts.extend(Reads::of(test, self.text).values_read());
+                Condition::All(parts)
+            }
+            _ => self.single(test, holds),
+        }
+    }
+
+    /// The same for a test without `!`, `&&` and `||`.
+    fn single(&self, test: &Expression<'_>, holds: bool) -> Condition {
+        match unwrapped(test) {
             Expression::BinaryExpression(pair) => self.comparison(pair, holds),
             _ if holds => self.defined(test, Known::PRESENT),
             _ => Condition::Missing(self.value_text(test)),
@@ -387,9 +401,6 @@ impl<'t> Reads<'t> {
             BinaryOperator::StrictInequality => (!holds, true),
             BinaryOperator::Instanceof if holds => {
                 return self.defined(&pair.left, Known::OBJECT);
-            }
-            BinaryOperator::In if holds && self.ran => {
-                return self.value(&pair.right, Known::OBJECT);
             }
             // `undefined > 1` is false, but `null >= 0` is true.
             BinaryOperator::GreaterThan
@@ -589,6 +600,7 @@ impl<'a> Visit<'a> for Reads<'_> {
             self.in_operands.push(InOperand {
                 known: about(&self.guards, &value),
                 always: self.always_here(),
+                shown: self.defined(&pair.right, Known::OBJECT),
                 value,
             });
         }

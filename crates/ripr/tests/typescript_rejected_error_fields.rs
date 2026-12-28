@@ -944,6 +944,16 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         under("user instanceof Error", guard, bare),
         under("\"name\" in user", guard, bare),
         under("LEVEL > 4 && \"name\" in user", guard, bare),
+        under("LEVEL > 4 && !(\"name\" in user)", guard, bare),
+        under("LEVEL > 4 && !user.ok", guard, bare),
+        under("LEVEL > 4 && user.ok === false", guard, bare),
+        under("LEVEL > 4 && !allowed(user.id)", guard, bare),
+        under("\"name\" in user?.data", guard, bare),
+        under(
+            "LEVEL < 4 || user.ok) {\n    return 0;\n  } else if (true",
+            guard,
+            bare,
+        ),
         under(
             "LEVEL < 4 || !(\"name\" in user)) {\n    return 0;\n  } else if (true",
             guard,
@@ -960,6 +970,8 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         under("user == null || !user.ok", guard, bare),
         under("!user?.ok", guard, bare),
         under("LEVEL > 4 || \"name\" in user", guard, bare),
+        under("LEVEL > 4 || user.ok", guard, bare),
+        under("!(LEVEL > 4 && user.ok)", guard, bare),
         under("!user", plain, bare),
         under("user) {\n    return 0;\n  } else if (true", guard, bare),
         // The value the test read is gone at the throw.

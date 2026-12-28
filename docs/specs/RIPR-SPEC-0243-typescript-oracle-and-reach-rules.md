@@ -1279,7 +1279,7 @@ comparison, `typeof` or `instanceof`. A dropped guard about something else
 (`debug ? user.name : "?"`) and a guard that still asks for the value in another
 way leave the read as safe as it was. So does a value that is there anyway:
 another argument of the old call always reads it, or the test of an `if` around
-the throw does or asks for it. ripr does not follow statements before the throw
+the throw read a member of it or asked for it on the way to the throw. ripr does not follow statements before the throw
 (`if (!user) return`), so a guard they made needless still counts. A member the
 old argument did not read is safe only with `?.`, of `this`, and of a value
 that the arguments themselves show to be neither `null` nor `undefined`: a test
