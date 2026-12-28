@@ -766,6 +766,8 @@ fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
         "const {beforeEach: init} = await import('vitest'); init(ctx => ctx.skip());",
         "const v = await import('vitest'); const {beforeAll: init} = v; init(ctx => ctx.skip());",
         "beforeEach(ctx => ctx.skip());",
+        "const { beforeEach: hook } = globalThis; hook(ctx => ctx.skip());",
+        "const key = 'be' + 'foreEach'; globalThis[key](ctx => ctx.skip());",
         "beforeEach(({skip}) => skip());",
         "beforeEach(async ctx => { ctx.skip(); });",
         "beforeAll(() => { throw Error('stop'); });",
@@ -940,6 +942,7 @@ fn a_hook_in_another_suite_does_not_block_this_check() -> Result<(), String> {
         "const { expect: other } = await import('vitest');",
         "import {beforeEach as init} from 'vitest'; init(() => {});",
         "beforeEach(() => {});",
+        "const { expect: check } = globalThis;",
         "describe('other', () => {\n  beforeEach(ctx => ctx.skip());\n});",
     ] {
         let test = format!(

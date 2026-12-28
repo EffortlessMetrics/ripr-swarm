@@ -162,6 +162,7 @@ fn hook_bindings(imports: &[TypeScriptImport]) -> (BTreeMap<String, Hook>, Vec<S
         .iter()
         .filter(|import| import.namespace && admission::models_runner_source(&import.source))
         .map(|import| import.local.clone())
+        .chain(["globalThis", "global", "window", "self"].map(String::from))
         .collect();
     (names, runners)
 }

@@ -715,8 +715,8 @@ Evaluate actual assertions separately. A direct call checked by `toBe`, `toEqual
 `toStrictEqual` must compare the whole result to a numeric literal matching exactly
 one version. The callback may store the input or result in a local `const`. Earlier
 checks must pass on both versions. A before or around hook that could skip or fail
-first leaves the assertion unconfirmed. Include namespace and awaited imports and
-hooks found by the bounded runner setup-file walk, even without mocks.
+first leaves the assertion unconfirmed. Include runner globals, namespace and
+awaited imports, and hooks in the bounded setup-file walk even without mocks.
 The independent literal reader (#12459) can credit a single direct check with
 string input or nonnumeric result only if it proves entry and excludes the asserted
 value on every other exit and in the old function. It supplies no example or repair.

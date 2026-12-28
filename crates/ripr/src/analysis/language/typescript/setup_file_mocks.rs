@@ -388,7 +388,7 @@ pub(super) fn setup_file_facts(
         }
     };
     if ![
-        "mock", "Mock", "import", "require", "from", "before", "around",
+        "mock", "Mock", "import", "require", "from", "before", "around", "global", "window", "self",
     ]
     .iter()
     .any(|word| source.contains(word))
