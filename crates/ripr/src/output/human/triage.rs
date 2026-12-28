@@ -16,6 +16,7 @@ use crate::domain::{
     current_command_platform, select_canonical_next_action,
 };
 use crate::output::count_noun::count_noun;
+use crate::output::gap_order::is_unexplained_no_path;
 use crate::output::path::display_path;
 use crate::output::preview_actionability::{
     preview_actionability_for, repo_scope_no_repair_reason,
@@ -296,6 +297,12 @@ impl HumanTriageState {
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
 
+/// The plain `State:` words for a selected line with no test path and no named
+/// limit (`output::gap_order`, #21212).
+const NO_PATH_GAP_LABEL: &str = "a possible test gap (no test path found)";
+const NO_PATH_SAFE_ACTION: &str =
+    "  Safe next action: look at the reason below and the existing tests before adding a test\n";
+
 /// The finding `Start here` names, chosen from findings the caller has already
 /// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
 /// so the terminal and the editor point at the same change first.
@@ -341,6 +348,74 @@ pub(crate) fn lead_finding<'a>(
         .map(|(_, finding)| finding)
 }
 
+/// #21212: the gap that would lead if `lead` were not an unexplained missing
+/// path. The run still holds that gap, so it stays `top_gap` (a consumer of the
+/// canonical next action is not told that the whole run is limited because of
+/// the order of two rows), and its repair start is still offered.
+fn displaced_gap<'a>(
+    lead: &Finding,
+    considered: &[&'a Finding],
+    root: &std::path::Path,
+    config: &RiprConfig,
+) -> Option<&'a Finding> {
+    if !is_unexplained_no_path(lead) {
+        return None;
+    }
+    let others: Vec<&'a Finding> = considered
+        .iter()
+        .copied()
+        .filter(|finding| !is_unexplained_no_path(finding))
+        .collect();
+    let role_context = triage_role_context(config);
+    lead_finding(&others, root, config).filter(|finding| {
+        finding.class != ExposureClass::Exposed
+            && !is_preview_limited(finding)
+            && !is_static_limited(finding)
+            && file_role_rank(finding, root, &role_context)
+                == file_role_rank(lead, root, &role_context)
+    })
+}
+
+/// [`displaced_gap`] for a whole run, so the check pipeline can look up its
+/// repair start when the selected finding has none.
+pub(crate) fn displaced_gap_in<'a>(
+    output: &'a CheckOutput,
+    config: &RiprConfig,
+) -> Option<&'a Finding> {
+    let triage = select_human_triage(output, config);
+    displaced_gap(triage.selected?, &triage.omitted, &output.root, config)
+}
+
+/// #21212: the selected finding is an unexplained missing path in a function
+/// the workspace does call. An uncalled function keeps its own, firmer words
+/// (#14919).
+fn selected_no_path_gap(triage: &HumanTriage<'_>) -> bool {
+    triage.selected.is_some_and(|finding| {
+        is_unexplained_no_path(finding) && !finding.is_unreferenced_no_static_path()
+    })
+}
+
+/// Whether the run says it could not read some Rust tests: a changed Rust file
+/// it failed on, or an unchanged test file it could only index lexically. A
+/// missing path then has an explanation even though the finding names none. A
+/// failure in a file of another language explains nothing here.
+fn some_rust_tests_were_not_read(output: &CheckOutput) -> bool {
+    use crate::analysis_outcome::AnalysisLimitationKind::{ProducerFailure, ProducerTimeout};
+    output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            let failed = matches!(limitation.kind, ProducerFailure | ProducerTimeout)
+                && limitation
+                    .path
+                    .as_deref()
+                    .is_none_or(|path| path.ends_with(".rs"));
+            failed
+                || limitation.bounded_detail.as_deref().is_some_and(|detail| {
+                    detail.starts_with(crate::analysis::language::RUST_LEXICAL_TEST_INDEX_PARTIAL)
+                })
+        })
+    })
+}
+
 pub(crate) fn select_human_triage<'a>(
     output: &'a CheckOutput,
     config: &RiprConfig,
@@ -372,7 +447,9 @@ pub(crate) fn select_human_triage<'a>(
                 HumanTriageState::PreviewLimited
             } else if finding.class == ExposureClass::Exposed {
                 HumanTriageState::NoActionableGap
-            } else if is_static_limited(finding) {
+            } else if is_static_limited(finding)
+                && displaced_gap(finding, &considered, &output.root, config).is_none()
+            {
                 HumanTriageState::StaticLimited
             } else {
                 HumanTriageState::TopGap
@@ -580,6 +657,15 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if selected_no_path_gap(triage) {
+            // #21212: such a line leads because it is the likeliest real gap,
+            // so the words must not call it undecided, unless the run could
+            // not read some Rust tests and the missing path may be there.
+            if some_rust_tests_were_not_read(output) {
+                HumanTriageState::StaticLimited.plain_label()
+            } else {
+                NO_PATH_GAP_LABEL
+            }
         } else {
             triage.state.plain_label()
         }
@@ -591,9 +677,9 @@ pub(crate) fn render_human_triage(
         && recommends_gap_repair_start(triage.selected, drill_in);
     // #14173, #20589: the digest is rendered once, before the action line,
     // so a selected gap's `Next step` can take the action line's place.
-    let mut digest = triage
-        .selected
-        .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
+    let mut digest = triage.selected.map(|finding| {
+        render_finding_digest_with_config(finding, config, &output.root, &output.findings)
+    });
     // #20589: true once the `Removed code` block has named every finding.
     let mut removed_lines_listed = false;
     match check_case {
@@ -613,6 +699,7 @@ pub(crate) fn render_human_triage(
                 .and_then(top_gap_action::take_next_step_line)
             {
                 Some(next_step) => out.push_str(&next_step),
+                None if selected_no_path_gap(triage) => out.push_str(NO_PATH_SAFE_ACTION),
                 None => out.push_str(top_gap_action::NO_NEXT_STEP_LINE),
             }
         }
@@ -667,9 +754,7 @@ pub(crate) fn render_human_triage(
                 .and_then(top_gap_action::take_next_step_line)
             {
                 Some(next_step) => out.push_str(&next_step),
-                None if plain_no_path => out.push_str(
-                    "  Safe next action: look at the reason below and the existing tests before adding a test\n",
-                ),
+                None if plain_no_path => out.push_str(NO_PATH_SAFE_ACTION),
                 None => out.push_str(
                     "  Safe next action: look at the reason below before adding a test\n",
                 ),
@@ -742,6 +827,17 @@ pub(crate) fn render_human_triage(
                         let step = super::sections::name_finding_language(finding, step);
                         out.push_str(&format!(
                             "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
+                    }
+                    // #22023: a readable exact check exists, but the owner
+                    // computes the compared value. Another test ripr could not
+                    // read must not stand in for it.
+                    Some(finding)
+                        if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
+                    {
+                        let blocker = super::sections::name_finding_language(finding, blocker);
+                        out.push_str(&format!(
+                            "  Safe next action: {blocker}; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
                         ));
                     }
                     // An unresolved expected value (a named TypeScript limitation)
@@ -1081,6 +1177,44 @@ pub(crate) fn render_human_triage(
                         let line = repeats::refusal_line(out, advisory);
                         out.push_str(&format!("  {line}\n"));
                     }
+                    // #21212: this line leads ahead of a gap ripr can repair.
+                    // Keep that start on the screen; `ripr repair` without an
+                    // id takes the same one.
+                    if let Some(route) = navigation.displaced_repair_route() {
+                        let command = navigation.repair_command(&route.seam_id);
+                        // The possible-gap rows can leave that gap out, so
+                        // name its place here.
+                        let place = output
+                            .findings
+                            .iter()
+                            .find(|other| other.id == route.finding_id)
+                            .map(|other| {
+                                format!(
+                                    " ({}:{})",
+                                    crate::output::path::human_location_text(
+                                        &output.root,
+                                        &other.probe.location.file
+                                    ),
+                                    finding_line_text(other)
+                                )
+                            })
+                            .unwrap_or_default();
+                        out.push_str(&format!(
+                            "  ripr can start a repair for another gap in this change{place}:\n"
+                        ));
+                        if let Some(commit) = navigation.repair_prerequisite(route) {
+                            out.push_str(&format!(
+                                "  Commit your {} first (the repair start refuses to begin while it is uncommitted):\n  {commit}\n  Then start the repair:\n",
+                                route.commit_subject()
+                            ));
+                        } else if let Some(file) = route.uncommitted_target.as_deref() {
+                            out.push_str(&format!(
+                                "  (needs a committed `{file}`; commit or stash its changes first)\n"
+                            ));
+                        }
+                        out.push_str(&format!("  {command}\n"));
+                        super::push_powershell_variant(out, "  ", &command);
+                    }
                 }
             }
             // #5355: a Rust gap gets the one-step route to a runnable test.
@@ -1094,6 +1228,7 @@ pub(crate) fn render_human_triage(
                 // existing tests first; the heading must not contradict it.
                 let look_first = first_test_owner.is_none()
                     && (triage.state == HumanTriageState::StaticLimited
+                        || selected_no_path_gap(triage)
                         || super::sections::reach_claim_is_unsupported(
                             &finding.class,
                             &finding.ripr,
@@ -1112,26 +1247,32 @@ pub(crate) fn render_human_triage(
                         line,
                         kind,
                         preview,
+                        was,
                     }) => {
-                        let command = navigation.stub_command(file, *line, kind);
+                        let command = navigation.stub_command(file, *line, kind, was.as_deref());
                         out.push_str(test_heading);
                         push_stub_preview(out, preview);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id }) => {
-                        let command = navigation.stub_seam_command(seam_id);
+                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
+                        let command = navigation.stub_seam_command(seam_id, was.as_deref());
                         out.push_str(test_heading);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
-                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
+                    Some(StubRouteDecision::Ambiguous {
+                        reason,
+                        seam_ids,
+                        was,
+                    }) => {
                         push_ambiguous_stub_choices(
                             out,
                             navigation,
                             &finding.id,
                             reason,
                             seam_ids,
+                            was,
                             "",
                         );
                     }
@@ -1292,21 +1433,27 @@ pub(crate) fn render_human_triage(
                 && let Some(FindingDrillIn::Commands(navigation)) = drill_in
             {
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
+                    Some(StubRouteDecision::Ambiguous {
+                        reason,
+                        seam_ids,
+                        was,
+                    }) => {
                         push_ambiguous_stub_choices(
                             &mut row,
                             navigation,
                             &finding.id,
                             reason,
                             seam_ids,
+                            was,
                             "      ",
                         );
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id }) => {
+                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                         // One command template below serves every listed row;
-                        // only the row's id repeats here.
-                        row.push_str(&format!("      Test id: {seam_id}\n"));
-                        stub_template = Some(navigation.stub_seam_command("TEST_ID"));
+                        // only the row's id repeats here, with the old
+                        // condition when this row's test depends on it.
+                        row.push_str(&test_id_lines(seam_id, was.as_deref()));
+                        stub_template = Some(navigation.stub_seam_command("TEST_ID", None));
                     }
                     _ => {}
                 }
@@ -1675,7 +1822,10 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
+    if TestStubRefusal::INDISTINGUISHABLE
+        .iter()
+        .any(|refusal| refusal.reason() == stub_refusal)
+    {
         return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
     }
     let shape = hand_written_test_shape(finding, stub_refusal);
@@ -1962,6 +2112,7 @@ fn push_ambiguous_stub_choices(
     finding_id: &str,
     reason: &str,
     seam_ids: &[String],
+    was: &std::collections::BTreeMap<String, String>,
     indent: &str,
 ) {
     out.push_str(&format!(
@@ -1974,10 +2125,23 @@ fn push_ambiguous_stub_choices(
         "{child}They do not establish a repair binding or close a static limitation.\n"
     ));
     for seam_id in seam_ids {
-        let command = navigation.stub_seam_command(seam_id);
+        let command = navigation.stub_seam_command(seam_id, was.get(seam_id).map(String::as_str));
         out.push_str(&format!("{child}{command}\n"));
         super::push_powershell_variant(out, &child, &command);
     }
+}
+
+/// The `Test id` line of a listed row, with the old condition when the row's
+/// test depends on it. The command template is shared, so its PowerShell line
+/// cannot carry a condition that PowerShell quotes another way.
+fn test_id_lines(seam_id: &str, was: Option<&str>) -> String {
+    let was = crate::terminal_text::single_line(&crate::app::stub_was_args(was));
+    let mut lines = format!("      Test id: {seam_id}{was}\n");
+    if let Some(form) = crate::output::markdown::powershell_text_variant(&format!("ripr{was}")) {
+        let form = form.strip_prefix("ripr").unwrap_or(&form);
+        lines.push_str(&format!("      (PowerShell) Test id: {seam_id}{form}\n"));
+    }
+    lines
 }
 
 fn hidden_finding_reason(finding: &Finding) -> String {
@@ -2772,6 +2936,16 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
 }
 
+fn typescript_local_boundary_blocker_for(finding: &Finding) -> Option<String> {
+    if !matches!(
+        finding.language,
+        Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
+    ) {
+        return None;
+    }
+    crate::output::typescript_packet_projection::typescript_local_boundary_blocker(finding)
+}
+
 /// #20451: the classifier's own next step for a finding it stopped on, with
 /// the advisory preamble and the packet disclaimer removed, since the Safe
 /// next action line states both in its own words.
@@ -2935,13 +3109,20 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         return EXPOSED_PREVIEW_SAFE_ACTION.to_string();
     }
     if python_repair_card(finding).is_some() {
+        // #22006: the repair adds a test instead of editing the named one.
+        let apply = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "add the new test the next step below asks for",
+            None => "apply the next step below to the suggested test",
+        };
         if recommend_repair_start {
             // #10709: one recommended route, the by-hand edit named once.
             return format!(
-                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: apply the next step below to the suggested test and run its verify command before relying on it\n"
+                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: {apply} and run its verify command before relying on it\n"
             );
         }
-        return "  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it\n".to_string();
+        return format!(
+            "  Safe next action: preview-language evidence is advisory; {apply} and run its verify command before relying on it\n"
+        );
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
         return format!(
@@ -3164,7 +3345,8 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
             || exposed_field_covers_closed_prefix_let(decisive, unknown))
 }
 
-/// `repair_rank` for a non-preview static-limited finding: behind every
+/// `repair_rank` for a non-preview static-limited finding, once
+/// `not_unexplained_no_path` has put the unexplained ones first: behind every
 /// routed or unrouted gap (`reachable_unrevealed` 2, `weakly_exposed` 3) and
 /// level with the unknown classes, ahead of `exposed`.
 const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
@@ -3173,7 +3355,7 @@ const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
 /// already hold a strong oracle the analyzer cannot tie to the changed line
 /// (`domain::is_untied_strong_oracle`). It takes the unrouted
 /// `weakly_exposed` tier whatever its route, and the `untied` key then puts it
-/// behind every other weak finding, while it still leads `no_static_path`,
+/// behind every other weak finding, while it still leads other `no_static_path`,
 /// the unknown classes and `exposed`.
 const UNTIED_STRONG_ORACLE_REPAIR_TIER: u8 = 3;
 
@@ -3193,6 +3375,10 @@ struct TriageRank<'a> {
     shadowed: u8,
     /// 1 for a preview-language finding.
     preview: u8,
+    /// #21212: 0 for a stable `no_static_path` finding without a named limit
+    /// (`output::gap_order`), ahead of a printed route and of the evidence
+    /// keys: those mark lines a test is already linked to.
+    not_unexplained_no_path: u8,
     /// 0 for a non-exposed finding with a printable repair route, the shared
     /// static-limited tier, or the class rank.
     repair: u8,
@@ -3282,6 +3468,7 @@ fn triage_rank<'a>(
         role: role_rank,
         shadowed: shadowed_rank,
         preview: preview_rank,
+        not_unexplained_no_path: u8::from(!is_unexplained_no_path(finding)),
         repair: repair_rank,
         untied: u8::from(untied),
         no_possible_gap: u8::from(
@@ -3335,8 +3522,8 @@ fn has_ranked_repair_route(finding: &Finding) -> bool {
         // it to the routed tier over a gap whose route does print.
         // #14919: an unreferenced owner ranks by class among the gaps,
         // behind every gap whose route prints. Since #15926 its route can
-        // print too (when its seam passes the repair-packet flip); the rank
-        // stays conservative so Start here does not move.
+        // print too (when its seam passes the repair-packet flip). This tier
+        // orders it only when `not_unexplained_no_path` did not already.
         return !is_static_limited(finding)
             && !finding.is_unreferenced_no_static_path()
             && has_repair_route(finding);
@@ -3402,17 +3589,23 @@ pub(crate) fn finding_routes_json(
     if offers_test_stub(finding) {
         match navigation.stub_route_for(&finding.id) {
             Some(StubRouteDecision::Stub {
-                file, line, kind, ..
+                file,
+                line,
+                kind,
+                was,
+                ..
             }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_command(file, *line, kind).into(),
+                    navigation
+                        .stub_command(file, *line, kind, was.as_deref())
+                        .into(),
                 );
             }
-            Some(StubRouteDecision::SeamStub { seam_id }) => {
+            Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_seam_command(seam_id).into(),
+                    navigation.stub_seam_command(seam_id, was.as_deref()).into(),
                 );
             }
             _ => {}

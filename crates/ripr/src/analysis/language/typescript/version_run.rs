@@ -16,7 +16,10 @@
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
 //! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit.
+//! state, a name the test rebinds.
+//!
+//! [`results_differ`] is the other answer for one written call: both versions
+//! read, and they return different values (#22276).
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -133,6 +136,126 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     .flatten()
 }
 
+/// Whether the owner returns different values on the two versions when it is
+/// called with `arguments`, each written without a name (`11`, `{ n: 11 }`).
+/// `None` when either version, or an argument, is not read to the end.
+pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Option<bool> {
+    judged_results(owner, arguments, None, |before, after, _| {
+        (!before.holds_function() && !after.holds_function()).then(|| before.always_differs(after))
+    })
+}
+
+/// Which versions return a value that a test expects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnsExpected {
+    /// The changed code does and the old code does not.
+    OnlyNew,
+    /// Every equality matcher finds both results different from it.
+    Neither,
+    /// Any other answer: the old code returns it, or the matcher decides.
+    Other,
+}
+
+/// Which version of the owner returns the value `expected` writes (#22299).
+/// `None` when a result or `expected` is not read, and for an array or object,
+/// which some matchers never find equal.
+pub(super) fn versions_that_return(
+    owner: OwnerVersions,
+    arguments: &[String],
+    expected: &str,
+) -> Option<ReturnsExpected> {
+    judged_results(
+        owner,
+        arguments,
+        Some(expected),
+        |before, after, expected| {
+            let expected = expected?;
+            if expected.has_identity() {
+                return None;
+            }
+            Some(if !before.always_differs(expected) {
+                ReturnsExpected::Other
+            } else if after.same(expected) {
+                ReturnsExpected::OnlyNew
+            } else if after.always_differs(expected) {
+                ReturnsExpected::Neither
+            } else {
+                ReturnsExpected::Other
+            })
+        },
+    )
+}
+
+/// Calls both versions with `arguments` and hands the two results, the old one
+/// first, and the value `expected` writes to `judge`.
+fn judged_results<T: Send + 'static>(
+    owner: OwnerVersions,
+    arguments: &[String],
+    expected: Option<&str>,
+    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<T>,
+) -> Option<T> {
+    if owner.new_source.len() > MAX_SOURCE {
+        return None;
+    }
+    let path = owner.file.clone();
+    // A comment or a comma cannot join two arguments: each must parse alone.
+    let written: Vec<String> = arguments
+        .iter()
+        .map(String::as_str)
+        .chain(expected)
+        .map(|text| format!("({text}\n);"))
+        .collect();
+    let has_expected = expected.is_some();
+    let source = owner.new_source.clone();
+    parse_on_worker(&path, &source, move |path, _, allocator| {
+        budget::start();
+        let mut results = Vec::new();
+        let mut wanted = None;
+        for (source, line) in [
+            (&owner.old_source, &owner.old_line),
+            (&owner.new_source, &owner.new_line),
+        ] {
+            let mut version = Version::read(path, source, &owner.name, line, allocator)?;
+            let nameless = version.run.frame(None, true, Vec::new());
+            let mut input = Vec::new();
+            for text in &written {
+                let [Statement::ExpressionStatement(only)] =
+                    parsed(path, text, allocator)?.body.as_slice()
+                else {
+                    return None;
+                };
+                input.push(version.run.value(&only.expression, nameless)?);
+            }
+            if has_expected {
+                wanted = Some(input.pop()?);
+            }
+            let function = version.owner.clone();
+            results.push(version.run.call(&function, input)?);
+            if !version.keeps_shared() || version.run.shared_holds_more {
+                return None;
+            }
+        }
+        let [before, after] = results.as_slice() else {
+            return None;
+        };
+        let answer = judge(before, after, wanted.as_ref());
+        budget::is_left().then_some(answer).flatten()
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether nothing in `source` gives the name `Boolean` another meaning.
+pub(super) fn keeps_builtin_boolean(path: &Path, source: &str) -> bool {
+    parse_on_worker(path, source, |path, source, allocator| {
+        let program = parsed(path, source, allocator)?;
+        Some(!facts::FileFacts::read(program, &[]).replaces_boolean())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 /// One version of the owner's file, ready to run.
 struct Version<'a> {
     run: Run<'a>,
@@ -154,7 +277,8 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
-        let names = steady_names(&program.body, &facts);
+        let mut names = steady_names(&program.body, &facts);
+        facts.hide_replaced_boolean(&mut names);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.

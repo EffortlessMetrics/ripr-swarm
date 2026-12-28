@@ -145,8 +145,8 @@ fn an_inline_unwrapped_receiver_is_reached() -> Result<(), String> {
         "assert_eq!(Meter::parse(\"2\").unwrap().doubled(), 4);",
     )?;
     match class {
-        ExposureClass::WeaklyExposed => Ok(()),
-        other => Err(format!("expected weakly_exposed, got {other:?}")),
+        ExposureClass::Exposed => Ok(()),
+        other => Err(format!("expected exposed, got {other:?}")),
     }
 }
 

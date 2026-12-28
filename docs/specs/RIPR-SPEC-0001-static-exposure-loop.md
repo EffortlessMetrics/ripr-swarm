@@ -22,8 +22,14 @@ are not guaranteed. A finding-level `observed_values` or `missing_discriminators
 array is omitted only when it is non-empty and equal to the same array in that
 finding's `activation`, and each omitted alias name is listed once in
 `dropped_aliases` so the value is restored from `activation`; unequal, empty or
-activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the basis-free five rows `ripr` yields; both are listed in `dropped_aliases`. The precise fields, alias behavior, and decoding rules are
-specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
+activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted
+when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the
+basis-free five rows `ripr` yields; both are listed in `dropped_aliases`.
+Exact observed-value or flow-sink object rows repeated at least twice within or
+across findings may be emitted once in document-level tables when the
+integer-index encoding is byte-profitable; each use is the row's zero-based
+table index and restores by lookup. The precise fields, alias behavior, table
+admission, and decoding rules are specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
 
 Given a Rust/Cargo workspace and a diff, `ripr` identifies changed Rust behavior,
 creates mutation-shaped probes, and reports whether current tests appear to
@@ -821,6 +827,35 @@ an oracle, not an input, so it must not produce `infection yes`; RIPR reports
 `infection weak` and says the boundary literal appears only outside the
 owner's inputs. A `mut`, shadowed, string, or computed binding is not an
 exact input value.
+
+A changed comparison with a character (`digit > b'9'` to `digit >= b'9'`) often
+reads one character of a text parameter. RIPR traces the compared operand back
+through the owner's body to a `&str`, `&[u8]`, `String` or `Vec<u8>` parameter.
+When a call that a real assertion checks passes that parameter a text literal
+that holds every changed character where the comparison can read it
+(`digits("192a")`), RIPR reports `infection unknown`, names the text, and says
+that it does not follow which characters reach the comparison (#5305). It then
+reports neither "no detected boundary input" nor a missing value for that
+comparison, because the test may already pass it, so a finding that read as a
+gap for that reason alone reads `infection_unknown`. The text never earns
+`infection yes`: the loop may stop before the character. The reading does not
+apply, and the finding stays as it was, when:
+
+- the operand reaches the comparison another way: from another parameter, a
+  field, a helper call, `len()`, `map`, or arithmetic;
+- the owner may change the text or the character in place on the way
+  (`b.reverse()`, `b[0] = x`, a macro that names it);
+- the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
+  holds something else there, or RIPR cannot tell which place it reads
+  (`b[k]`, `rest[0]` on a cursor, a slice such as `s[1..]`, `skip`, `take`).
+  A cursor that a loop moves on (`rest = &rest[1..]`) and `first()` or another
+  loop reads may stand at every place;
+- the call changes the text first (`"192a".replace('9', "8")`), or the text is
+  only a table cell, a comment, a message or an expected value;
+- no assertion checks that call, or the test is `#[ignore]`d, since that is
+  the clearer gap;
+- a condition was removed, or another changed condition compares with something
+  other than a character.
 
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by

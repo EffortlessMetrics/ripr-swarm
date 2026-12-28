@@ -341,6 +341,12 @@ pub(crate) fn read_source_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok().map(without_utf8_bom)
 }
 
+/// The file on disk, within the size limit. Never the committed copy: for files
+/// a build wrote, which no commit holds.
+pub(super) fn read_on_disk_capped(path: &Path) -> Result<String, CappedReadError> {
+    read_source_capped(path, ts_file_read_limit(), None)
+}
+
 /// Bounded read mirroring `edit_cage.rs`: metadata check → regular-file open
 /// → `take(limit + 1)` → reject on excess.
 fn read_source_capped(
