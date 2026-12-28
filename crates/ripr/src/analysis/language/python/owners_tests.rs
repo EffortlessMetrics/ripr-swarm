@@ -753,12 +753,6 @@ fn owner_from_function(
         !decorators.is_empty() || is_async,
         binding_only,
     )
-    .with_forwards_to(
-        decorators
-            .is_empty()
-            .then(|| super::term_activation::forwarded_callee(args, body))
-            .flatten(),
-    )
     .with_calls_own_name(super::module_callees::calls_own_name(
         &text_for_range(context.source, range),
         name,

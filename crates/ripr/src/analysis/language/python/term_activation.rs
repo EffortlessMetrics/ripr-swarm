@@ -111,11 +111,6 @@ pub(super) struct PythonTermFacts {
     /// and facts read from an older cache carry none.
     #[serde(default)]
     first_mention_lines: Vec<(String, usize)>,
-    /// The bare name this function hands its own parameters to: it is
-    /// undecorated, synchronous and nothing but `return name(p1, .., pn)`
-    /// with every parameter in order (#21491).
-    #[serde(default)]
-    forwards_to: Option<String>,
 }
 
 impl PythonTermFacts {
@@ -127,15 +122,6 @@ impl PythonTermFacts {
             .iter()
             .find(|(parameter, _)| parameter == name)
             .map(|(_, line)| *line)
-    }
-
-    pub(super) fn forwards_to(&self) -> Option<&str> {
-        self.forwards_to.as_deref()
-    }
-
-    pub(super) fn with_forwards_to(mut self, callee: Option<String>) -> Self {
-        self.forwards_to = callee;
-        self
     }
 
     pub(super) fn returns_no_value(&self) -> bool {
@@ -299,47 +285,7 @@ pub(super) fn term_facts(
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
-        forwards_to: None,
     }
-}
-
-/// The callee of a body that is one `return name(p1, .., pn)`, a docstring
-/// aside, where `p1 .. pn` are all of `args`, plain and without defaults, in
-/// order.
-pub(super) fn forwarded_callee(args: &ast::Arguments, body: &[Stmt]) -> Option<String> {
-    let plain = args.posonlyargs.is_empty()
-        && args.kwonlyargs.is_empty()
-        && args.vararg.is_none()
-        && args.kwarg.is_none()
-        && args.args.iter().all(|arg| arg.default.is_none());
-    let statement = match body {
-        [Stmt::Expr(docstring), statement] => matches!(
-            docstring.value.as_ref(),
-            Expr::Constant(constant) if matches!(constant.value, ast::Constant::Str(_))
-        )
-        .then_some(statement)?,
-        [statement] => statement,
-        _ => return None,
-    };
-    let Stmt::Return(ast::StmtReturn {
-        value: Some(value), ..
-    }) = statement
-    else {
-        return None;
-    };
-    let Expr::Call(call) = value.as_ref() else {
-        return None;
-    };
-    let Expr::Name(callee) = call.func.as_ref() else {
-        return None;
-    };
-    let handed_on = call.keywords.is_empty()
-        && call.args.len() == args.args.len()
-        && call.args.iter().zip(&args.args).all(|(argument, parameter)| {
-            matches!(argument, Expr::Name(name) if name.id == parameter.def.arg)
-        });
-    let own_name = args.args.iter().any(|arg| arg.def.arg == callee.id);
-    (plain && handed_on && !own_name).then(|| callee.id.to_string())
 }
 
 /// Whether `text` holds `token` as code, not in a string, docstring or

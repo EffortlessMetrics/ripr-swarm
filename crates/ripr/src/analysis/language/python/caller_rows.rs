@@ -23,24 +23,18 @@
 use super::PythonOwner;
 use super::PythonTest;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
-use super::owner_substitution::body_replaces_owner;
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, contains_call_name, cross_module_owner_binding,
-    helper_owner_call_candidates, helper_owner_is_unique_top_level_function,
-    import_source_module_matches_owner, related_test_relation,
+    PythonRelatedCandidate, PythonRelationKind, contains_call_name, helper_owner_call_candidates,
 };
-use super::static_limits::test_has_mocked_module;
-use super::test_activation::activation_control;
 use crate::domain::{OracleStrength, OwnerKind};
 
 /// Tests that call a pure forwarder of `owner` and assert strongly on that
 /// call, as candidates whose calls of the forwarder are read as owner rows.
 ///
-/// Only a direct, runnable caller test counts. A test with a recognized
-/// execution control may never run; a caller reached through further hops or
-/// only by an import is not a forwarder of the owner. A caller in another
-/// module is ungraded reach (#12955) unless it is a pure forwarder there too
-/// ([`cross_module_forwarded`], #21491). The strong assertion must call
+/// Only a direct, same-module, runnable caller test counts. A test with a
+/// recognized execution control may never run; a caller in another module is
+/// ungraded reach (#12955); a caller reached through further hops or only by
+/// an import is not a forwarder of the owner. The strong assertion must call
 /// the forwarder itself (`assert parse("x") == 4`): an exact check of some
 /// other function in the same test says nothing about the inputs that reach
 /// the owner.
@@ -54,119 +48,25 @@ pub(super) fn forwarded_caller_candidates<'a>(
     if owner.owner_kind != Some(OwnerKind::Function) || !owner.class_path.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<PythonRelatedCandidate<'a>> =
-        helper_owner_call_candidates(owner, owners, all_tests)
-            .into_iter()
-            .filter(|helper| {
-                helper.candidate.relation == PythonRelationKind::HelperOwnerCall
-                    && helper.via.is_empty()
-                    && !helper.cross_module
-                    && !helper.import_time
-            })
-            .filter_map(|helper| {
-                let forwarder = unique_top_level_function(owners, owner, &helper.caller)?;
-                (pure_forwarder(forwarder, owner, owner_source)
-                    && strong_assertion_calls(helper.candidate.test, &forwarder.name, focus))
-                .then_some(PythonRelatedCandidate {
-                    test: helper.candidate.test,
-                    relation: PythonRelationKind::SyntacticCall,
-                    forwarder: Some(forwarder.name.as_str()),
-                })
-            })
-            .collect();
-    found.extend(cross_module_forwarded(owner, owners, all_tests, focus));
-    found
-}
-
-/// The same for a pure forwarder in another project file (#21491): `from
-/// .core import fee` and `def run(size): return fee(size)`, where the import
-/// is exact and the only binding of the name in that file
-/// ([`cross_module_owner_binding`]). Both functions are the one definition of
-/// their name in their file. A test whose own body or decorators patch,
-/// or store into, a module, or that runs under a fixture or setup hook the
-/// substitution pass flags, may run a stand-in, so its call is not read. A
-/// stand-in another file installs (an imported helper, a base class's setup)
-/// is not seen, as for a forwarder in the owner's file.
-fn cross_module_forwarded<'a>(
-    owner: &PythonOwner,
-    owners: &'a [PythonOwner],
-    all_tests: &'a [PythonTest],
-    focus: &PythonAssertionFocus,
-) -> Vec<PythonRelatedCandidate<'a>> {
-    if !helper_owner_is_unique_top_level_function(owner, owners) {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    for forwarder in owners.iter().filter(|caller| {
-        caller.term_facts.forwards_to().is_some_and(|callee| {
-            cross_module_owner_binding(caller, owner, owners) == Some(callee)
-                && parameters_forwarded(caller, owner)
-                && helper_owner_is_unique_top_level_function(caller, owners)
+    helper_owner_call_candidates(owner, owners, all_tests)
+        .into_iter()
+        .filter(|helper| {
+            helper.candidate.relation == PythonRelationKind::HelperOwnerCall
+                && helper.via.is_empty()
+                && !helper.cross_module
+                && !helper.import_time
         })
-    }) {
-        found.extend(
-            all_tests
-                .iter()
-                .filter(|test| {
-                    imports_only(test, forwarder)
-                        && related_test_relation(test, forwarder)
-                            .is_some_and(|relation| relation.uses_oracle())
-                        && activation_control(test).is_none()
-                        && !test_has_mocked_module(test)
-                        && !test.constant_rebinding.fixture_substitution
-                        && !body_replaces_owner(test, owner)
-                        && !body_replaces_owner(test, forwarder)
-                        && strong_assertion_calls(test, &forwarder.name, focus)
-                })
-                .map(|test| PythonRelatedCandidate {
-                    test,
-                    relation: PythonRelationKind::SyntacticCall,
-                    forwarder: Some(forwarder.name.as_str()),
-                }),
-        );
-    }
-    found
-}
-
-/// Whether the one thing the test's file and body bind the forwarder's name to
-/// is `from <its module> import <forwarder>`: a `def run` or a local `run`
-/// beside it is another function.
-fn imports_only(test: &PythonTest, forwarder: &PythonOwner) -> bool {
-    let mut imports = test
-        .imports
-        .iter()
-        .filter(|import| import.imported == forwarder.name || import.alias == forwarder.name);
-    let (Some(import), None) = (imports.next(), imports.next()) else {
-        return false;
-    };
-    import.imported == forwarder.name
-        && import_source_module_matches_owner(import, forwarder, &test.file)
-        && forwarder_call_names(&forwarder.name, test)
-            .iter()
-            .all(|name| !test.constant_rebinding.rebinds(name))
-}
-
-/// Whether the parameters of `caller` are the owner's first parameters by
-/// name, plain and without defaults, and the owner's other parameters have
-/// defaults.
-fn parameters_forwarded(caller: &PythonOwner, owner: &PythonOwner) -> bool {
-    caller.parameters.len() <= owner.parameters.len()
-        && caller
-            .parameters
-            .iter()
-            .zip(&owner.parameters)
-            .all(|(forwarded, received)| {
-                forwarded.default.is_none()
-                    && !forwarded.keyword_only
-                    && !forwarded.positional_only
-                    && forwarded.name == received.name
-                    && !received.keyword_only
-                    && !received.positional_only
+        .filter_map(|helper| {
+            let forwarder = unique_top_level_function(owners, owner, &helper.caller)?;
+            (pure_forwarder(forwarder, owner, owner_source)
+                && strong_assertion_calls(helper.candidate.test, &forwarder.name, focus))
+            .then_some(PythonRelatedCandidate {
+                test: helper.candidate.test,
+                relation: PythonRelationKind::SyntacticCall,
+                forwarder: Some(forwarder.name.as_str()),
             })
-        // An owner parameter the forwarder does not pass takes its default.
-        && owner.parameters[caller.parameters.len()..]
-            .iter()
-            .all(|parameter| parameter.default.is_some())
+        })
+        .collect()
 }
 
 /// The names a test calls `forwarder` by: the bare name and any
@@ -210,12 +110,30 @@ fn unique_top_level_function<'o>(
 fn pure_forwarder(caller: &PythonOwner, owner: &PythonOwner, source: &str) -> bool {
     if !caller.decorators.is_empty()
         || caller.file != owner.file
+        || caller.parameters.len() > owner.parameters.len()
         || caller.start_line == 0
         || caller.end_line < caller.start_line
     {
         return false;
     }
-    if !parameters_forwarded(caller, owner) {
+    let parameters_match =
+        caller
+            .parameters
+            .iter()
+            .zip(&owner.parameters)
+            .all(|(forwarded, received)| {
+                forwarded.default.is_none()
+                    && !forwarded.keyword_only
+                    && !forwarded.positional_only
+                    && forwarded.name == received.name
+                    && !received.keyword_only
+                    && !received.positional_only
+            });
+    // An owner parameter the forwarder does not pass takes its default.
+    let rest_defaulted = owner.parameters[caller.parameters.len()..]
+        .iter()
+        .all(|parameter| parameter.default.is_some());
+    if !parameters_match || !rest_defaulted {
         return false;
     }
     let lines: Vec<&str> = source
