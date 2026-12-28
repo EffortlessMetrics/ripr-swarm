@@ -155,6 +155,7 @@ mod tests {
     #[test]
     fn indexed_assignment_does_not_write_the_index_operand() {
         assert!(!wrapped_identifier_write("arr[", "] = 9;"));
+        assert!(!wrapped_identifier_write("obj[", "] = 9;"));
         assert!(!wrapped_identifier_write("map[", "] = x;"));
     }
 }
