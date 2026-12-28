@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, is_ident_byte, normalized_path,
-    ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments,
+    ts_mask_keeping_byte_offsets,
 };
 
 mod callers;
@@ -182,7 +182,7 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
 /// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
 /// moves with the edit.
 pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &[&str]) -> bool {
-    let code = ts_mask_literals_and_comments(source);
+    let code = code_with_ascii_spaces(source);
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     for name in distinct(names) {
         for at in identifier_offsets(&code, name) {
@@ -201,7 +201,7 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
     }
     !bound.is_empty()
         && distinct(expected).into_iter().any(|text| {
-            let text = ts_mask_literals_and_comments(text);
+            let text = code_with_ascii_spaces(text);
             bound
                 .iter()
                 .any(|word| !identifier_offsets(&text, word).is_empty())

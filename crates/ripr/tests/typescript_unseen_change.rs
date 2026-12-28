@@ -1461,6 +1461,17 @@ fn a_wide_space_reads_as_a_space() -> Result<(), String> {
         ],
         "exposed",
     )?;
+    // The caller that a second test file checks.
+    let alone = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+    for space in [" ", "\u{a0}", "\u{3000}"] {
+        let caller = format!(
+            "import {{{space}f }} from \"./m\";\nexport const g = (n: number) =>{space}f(n) + 1;\n"
+        );
+        let class = class_beside(&FACTOR, &alone, &[("src/g.ts", &caller), CALLER_TEST])?;
+        if class != "exposed" {
+            return Err(format!("a caller with {space:?}: got {class}"));
+        }
+    }
     let read = |above: &str, space: &str| {
         file(&format!(
             "import {{ f }} from \"./m\";\n{above}\nit(\"c\", () => {{ expect({space}f(0)).toBe(0); }});\n"
