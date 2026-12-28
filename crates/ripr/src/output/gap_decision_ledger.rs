@@ -1463,11 +1463,13 @@ fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize
 }
 
 fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, String> {
-    let value: Value = serde_json::from_str(contents).map_err(|err| {
+    let mut value: Value = serde_json::from_str(contents).map_err(|err| {
         format!(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)?;
     let items = value
         .get("finding_alignment")
         .and_then(|alignment| alignment.get("items"))
@@ -1947,6 +1949,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         string_at(finding, &["alignment_reason"]),
         python_card_unread_owner_result_field(finding, card),
         python_card_len_only_append_effect(finding, card),
+        python_card_adds_new_error_test(finding, card),
     );
     insert_projection(
         &mut projection_eligibility,
@@ -2035,6 +2038,26 @@ fn python_card_unread_owner_result_field(finding: &Value, card: &Value) -> bool 
         missing_discriminator,
     )
     .is_some()
+}
+
+/// Why a repair that adds a new test for a changed `raise` may start (#22006).
+pub(crate) const PYTHON_NEW_ERROR_TEST: &str = "python_new_error_test_beside_related_test";
+
+/// Whether the card adds a new test for a changed `raise` beside the related
+/// test the producer named for it (#22006). On Windows the command for a nested
+/// project stays at the root, where the project may not import, so none starts.
+fn python_card_adds_new_error_test(finding: &Value, card: &Value) -> bool {
+    string_at(card, &["repair_action"]) == Some("add_new_test")
+        && !string_array_at(finding, &["evidence"])
+            .iter()
+            .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
+        && string_at(finding, &["probe", "family"]) == Some("error_path")
+        && string_at(card, &["suggested_location", "test_name"]).is_some_and(|name| {
+            string_array_at(finding, &["evidence"])
+                .iter()
+                .filter_map(|line| line.strip_prefix(crate::domain::PYTHON_NEW_TEST_BESIDE))
+                .eq([name])
+        })
 }
 
 /// Whether the card's selected test observes the mutated container only
@@ -2171,6 +2194,7 @@ fn python_agent_packet_eligibility(
     alignment_reason: Option<&str>,
     unread_owner_result_field: bool,
     len_only_append_effect: bool,
+    new_error_test: bool,
 ) -> (bool, &'static str) {
     let ordinary_requirements = repairability == "repairable"
         && has_repair_route
@@ -2184,6 +2208,13 @@ fn python_agent_packet_eligibility(
         );
     }
     match (oracle_alignment, alignment_reason) {
+        // The repair adds a test instead of editing a related one, so what the
+        // related tests check does not matter: the producer established that
+        // none checks an exception and that the named check fails on the code
+        // before the edit (#22006).
+        (_, Some("no_family_relevant_assertion")) if new_error_test => {
+            (true, PYTHON_NEW_ERROR_TEST)
+        }
         // A related row with no family-relevant assertion, or one that now
         // shows a different assertion than the strength-only pick
         // (RIPR-SPEC-0224, #5572), is not an established bounded repair route: the
@@ -3070,7 +3101,7 @@ fn gap_record_from_python_no_repair_card_finding(
     let mut manual_step = if unplaced_operand {
         crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
     } else {
-        "add or strengthen a test by hand"
+        crate::output::gap_vocabulary::ADD_TEST_BY_HAND
     };
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
@@ -3101,6 +3132,7 @@ fn gap_record_from_python_no_repair_card_finding(
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
+    let manual_step = crate::output::gap_vocabulary::python_manual_step(&missing, manual_step);
     let detail = format!(
         "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );
@@ -4159,6 +4191,9 @@ mod tests;
 
 #[cfg(test)]
 mod candidate_actionable_ledger_tests;
+
+#[cfg(test)]
+mod identity_checks_tests;
 
 #[cfg(test)]
 mod source_currentness_authority_tests;

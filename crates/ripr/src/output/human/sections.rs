@@ -203,7 +203,7 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
 }
 
 /// The digest's one missing-evidence line as `(label, value)`.
-fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
+pub(super) fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list
     // would also show, so a one-line pointer never names an entry that
     // `--format human-full` dropped as a restatement of its Evidence block.
@@ -405,7 +405,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     out.push_str(&format!(
         "  File: {}:{}\n",
         crate::output::path::human_location_text(root, &finding.probe.location.file),
-        finding.probe.location.line
+        super::triage::finding_line_text(finding)
     ));
     if should_render_language_metadata(finding) {
         if let Some(language) = finding.language {
@@ -520,7 +520,11 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
-        out.push_str(&format!("  Suggested test: {}\n", placement.test_name));
+        let label = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "Add a new test beside",
+            None => "Suggested test",
+        };
+        out.push_str(&format!("  {label}: {}\n", placement.test_name));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }
@@ -1296,7 +1300,11 @@ fn render_finding_block(
         // gets no repair placement, as JSON omits one.
         out.push_str("\nRepair placement\n");
         out.push_str(&format!("  suggested file: {}\n", placement.test_file));
-        out.push_str(&format!("  suggested test: {}\n", placement.test_name));
+        out.push_str(&format!(
+            "  {}: {}\n",
+            suggested_test_label(finding),
+            placement.test_name
+        ));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
@@ -1539,7 +1547,11 @@ fn push_python_repair_card(
         card.suggested_assertion
     ));
     out.push_str(&format!("  suggested file: {}\n", card.suggested_test_file));
-    out.push_str(&format!("  suggested test: {}\n", card.suggested_test_name));
+    out.push_str(&format!(
+        "  {}: {}\n",
+        suggested_test_label(finding),
+        card.suggested_test_name
+    ));
     if let Some(node_id) = &card.suggested_test_node_id {
         out.push_str(&format!("  pytest node: {node_id}\n"));
     }
@@ -2233,3 +2245,12 @@ mod next_step_prefix_tests;
 
 #[cfg(test)]
 mod one_line_tests;
+
+/// The label of the test a repair names: the one to edit, or the one a new
+/// test goes beside (#22006).
+fn suggested_test_label(finding: &Finding) -> &'static str {
+    match crate::output::python_repair_card::python_new_test_beside(finding) {
+        Some(_) => "add a new test beside",
+        None => "suggested test",
+    }
+}
