@@ -279,6 +279,7 @@ pub(crate) fn targeted_test_outcome_report_from_json(
     after_json: &str,
     before_path: String,
     after_path: String,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     let before = parse_snapshot_json(before_json, "before", &before_path)?;
     let before_snapshot = parse_static_snapshot(&before)?;
@@ -294,6 +295,7 @@ pub(crate) fn targeted_test_outcome_report_from_json(
         before_path,
         after_path,
         heads,
+        focus_seam_id,
     )?;
     report.release_change = release_change::release_change(&before, &after);
     Ok(report)
@@ -308,6 +310,7 @@ pub(crate) fn targeted_test_outcome_report_from_json_with_heads(
     after_path: String,
     before_head: Option<String>,
     after_head: Option<String>,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     let heads = OutcomeHeadIdentity {
         before: before_head.map_or(ReportedHead::Absent, ReportedHead::Commit),
@@ -315,7 +318,14 @@ pub(crate) fn targeted_test_outcome_report_from_json_with_heads(
     };
     let before = parse_repo_exposure_static_snapshot(before_json, "before", &before_path)?;
     let after = parse_repo_exposure_static_snapshot(after_json, "after", &after_path)?;
-    build_targeted_test_outcome_report_from_snapshots(before, after, before_path, after_path, heads)
+    build_targeted_test_outcome_report_from_snapshots(
+        before,
+        after,
+        before_path,
+        after_path,
+        heads,
+        focus_seam_id,
+    )
 }
 
 /// Compare explicit static before evidence with current targeted-rerun facts.
@@ -350,8 +360,8 @@ pub(crate) fn targeted_rerun_movement_from_json(
             related_tests_total: 0,
         })
         .collect::<Vec<_>>();
-    let before_by_id = targeted_outcome_seams_by_id(&before, "before")?;
-    let current_by_id = targeted_outcome_seams_by_id(&current, "current")?;
+    let before_by_id = targeted_outcome_seams_by_id(&before, "before", None)?;
+    let current_by_id = targeted_outcome_seams_by_id(&current, "current", None)?;
     if current_by_id.is_empty() {
         return Err("targeted rerun selected no current seams".to_string());
     }
@@ -800,6 +810,7 @@ fn build_targeted_test_outcome_report(
     before_path: String,
     after_path: String,
     heads: OutcomeHeadIdentity,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     build_targeted_test_outcome_report_from_snapshots(
         StaticSnapshot {
@@ -813,6 +824,7 @@ fn build_targeted_test_outcome_report(
         before_path,
         after_path,
         heads,
+        focus_seam_id,
     )
 }
 
@@ -822,6 +834,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
     before_path: String,
     after_path: String,
     heads: OutcomeHeadIdentity,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     // #14139: a seam withheld on either side is excluded from both, so the
     // opted-out owner's seams are neither removed nor new nor counted. Match
@@ -875,8 +888,8 @@ fn build_targeted_test_outcome_report_from_snapshots(
     let before = keep(before);
     let after = keep(after);
     let (before, after) = (before.as_slice(), after.as_slice());
-    let before_by_id = targeted_outcome_seams_by_id(before, "before")?;
-    let after_by_id = targeted_outcome_seams_by_id(after, "after")?;
+    let before_by_id = targeted_outcome_seams_by_id(before, "before", focus_seam_id)?;
+    let after_by_id = targeted_outcome_seams_by_id(after, "after", focus_seam_id)?;
     let mut moved = Vec::new();
     let mut unchanged = Vec::new();
     let mut regressed = Vec::new();
@@ -964,15 +977,20 @@ fn outcome_owner_opt_outs_line(report: &TargetedTestOutcomeReport) -> Option<Str
 fn targeted_outcome_seams_by_id(
     seams: &[StaticSeamRecord],
     label: &str,
+    focus_seam_id: Option<&str>,
 ) -> Result<BTreeMap<String, StaticSeamRecord>, String> {
     let mut out = BTreeMap::new();
     for seam in seams {
-        if out.insert(seam.seam_id.clone(), seam.clone()).is_some() {
-            return Err(format!(
-                "{label} static snapshot JSON contains duplicate seam_id `{}`",
-                seam.seam_id
-            ));
+        if out.contains_key(&seam.seam_id) {
+            if focus_seam_id == Some(seam.seam_id.as_str()) {
+                return Err(format!(
+                    "{label} static snapshot JSON contains duplicate seam_id `{}`",
+                    seam.seam_id
+                ));
+            }
+            continue;
         }
+        out.insert(seam.seam_id.clone(), seam.clone());
     }
     Ok(out)
 }

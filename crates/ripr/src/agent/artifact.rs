@@ -899,7 +899,8 @@ pub(crate) fn validate_verify_snapshot(
     label: &str,
 ) -> Result<ValidatedArtifact, String> {
     if declared_artifact_kind(raw).as_deref() == Some("check_findings") {
-        return validate_check_findings_artifact(root, raw, label).map(|checked| checked.artifact);
+        return validate_check_findings_artifact(root, raw, label, None)
+            .map(|checked| checked.artifact);
     }
     validate_repo_exposure_artifact(root, raw, label)
 }
@@ -958,6 +959,7 @@ pub(crate) fn validate_check_findings_artifact(
     root: &Path,
     raw: &str,
     label: &str,
+    focus_gap_id: Option<&str>,
 ) -> Result<ValidatedCheckFindings, String> {
     let subject = format!("agent verify {label} artifact");
     let parsed_value = serde_json::from_str::<Value>(raw)
@@ -977,7 +979,7 @@ pub(crate) fn validate_check_findings_artifact(
     let artifact =
         validate_artifact_identity(root, raw, label, identity, &CHECK_FINDINGS_IDENTITY_SPEC)?;
     check_findings_run_is_whole(label, analysis_scope.as_ref(), run_limitations.as_deref())?;
-    let gaps = check_findings_gaps(label, analysis_outcome, &findings)?;
+    let gaps = check_findings_gaps(label, analysis_outcome, &findings, focus_gap_id)?;
     Ok(ValidatedCheckFindings { artifact, gaps })
 }
 
@@ -1038,7 +1040,7 @@ pub(crate) fn validate_issued_check_findings_commitment(
     }
     validate_artifact_commitment(root, raw, label, &identity, &CHECK_FINDINGS_IDENTITY_SPEC)?;
     check_findings_run_is_whole(label, analysis_scope.as_ref(), run_limitations.as_deref())?;
-    check_findings_gaps(label, analysis_outcome, &findings)?;
+    check_findings_gaps(label, analysis_outcome, &findings, None)?;
     Ok(IssuedCheckFindingsCommitment {
         repository_head: identity.repository.head,
         base_revision: identity.analysis.base_revision,
@@ -1208,9 +1210,9 @@ pub(crate) fn verify_gap_closure(
             )));
         }
     }
-    let before = validate_check_findings_artifact(root, before_raw, "before")
+    let before = validate_check_findings_artifact(root, before_raw, "before", Some(gap_id))
         .map_err(GapClosureError::Operational)?;
-    let after = validate_check_findings_artifact(root, after_raw, "after")
+    let after = validate_check_findings_artifact(root, after_raw, "after", Some(gap_id))
         .map_err(GapClosureError::Operational)?;
     evaluate_gap_closure(gap_id, &before.gaps, &after.gaps)
 }
@@ -1238,10 +1240,25 @@ fn check_findings_run_is_whole(
 
 /// The completeness and shape rules a validated findings document must meet
 /// before its gaps can be compared.
+fn refuse_focus_gap_listed_more_than_once(
+    label: &str,
+    gaps: &[CheckFindingsGap],
+    focus_gap_id: &str,
+) -> Result<(), String> {
+    let matches = gaps.iter().filter(|gap| gap.gap_id == focus_gap_id).count();
+    if matches > 1 {
+        return Err(format!(
+            "agent verify {label} artifact names gap `{focus_gap_id}` more than once"
+        ));
+    }
+    Ok(())
+}
+
 fn check_findings_gaps(
     label: &str,
     analysis_outcome: Option<CheckFindingsOutcome>,
     findings: &[CheckFindingsFinding],
+    focus_gap_id: Option<&str>,
 ) -> Result<Vec<CheckFindingsGap>, String> {
     let Some(outcome) = analysis_outcome else {
         return Err(format!(
@@ -1294,12 +1311,8 @@ fn check_findings_gaps(
             stale_raised_type_pins,
         });
     }
-    let mut seen = std::collections::BTreeSet::new();
-    if let Some(duplicate) = gaps.iter().find(|gap| !seen.insert(gap.gap_id.as_str())) {
-        return Err(format!(
-            "agent verify {label} artifact names gap `{}` more than once",
-            duplicate.gap_id
-        ));
+    if let Some(focus_gap_id) = focus_gap_id {
+        refuse_focus_gap_listed_more_than_once(label, &gaps, focus_gap_id)?;
     }
     Ok(gaps)
 }

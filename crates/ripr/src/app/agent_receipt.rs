@@ -142,11 +142,16 @@ pub(crate) fn canonical_agent_receipt_verify_render(
         &before_identity.currentness,
         &after_identity.currentness,
     );
+    let focus_seam_id = verify
+        .get("bound_gap")
+        .and_then(|claimed| claimed.get("gap_id"))
+        .and_then(serde_json::Value::as_str);
     let report = output::outcome::targeted_test_outcome_report_from_json(
         &before_json,
         &after_json,
         input_paths.before.clone(),
         input_paths.after.clone(),
+        focus_seam_id,
     )
     .map_err(|err| receipt_verify_input_error("movement_recompute", err))?;
     // Recompute the same artifact binding the producer emits (#2922 PR B);

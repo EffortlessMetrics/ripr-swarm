@@ -119,7 +119,7 @@ fn issued_history_and_live_findings_refuse_pre_run_owned_v4_identity() -> Result
             validate_issued_check_findings_commitment(&root, &raw, "history", producer)
                 .err()
                 .ok_or("issued history accepted pre-run-owned v4 findings")?;
-        let live_error = validate_check_findings_artifact(&root, &raw, "live")
+        let live_error = validate_check_findings_artifact(&root, &raw, "live", None)
             .err()
             .ok_or("live evidence accepted pre-run-owned v4 findings")?;
         for error in [history_error, live_error] {

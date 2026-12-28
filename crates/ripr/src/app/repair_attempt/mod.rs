@@ -1396,6 +1396,7 @@ fn validate_retained_gap_after(
                 root,
                 raw,
                 "retained after",
+                None,
             )?
             .artifact;
             crate::agent::artifact::IssuedCheckFindingsCommitment {

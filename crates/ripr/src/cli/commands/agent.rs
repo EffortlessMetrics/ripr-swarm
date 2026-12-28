@@ -1492,6 +1492,7 @@ pub(super) fn render_agent_verify(
         agent_identity_path(&options.after),
         Some(before_identity.repository_head),
         Some(after_identity.repository_head),
+        options.gap_id.as_deref(),
     )?;
     // Bind the verify result to the exact artifact bytes it compared (#2922
     // PR B): the validated content commitments ride in canonical output so a
