@@ -556,9 +556,12 @@ A test supplies its inputs only when all of these hold:
 
 Such calls withdraw a gap only when the tests above leave one, and not when
 each of them can be run and gets the same answer from the old line and the new
-one: the gap then reads as it does without them. A call the evaluator cannot
-run or read (an unsupported builtin or format, an argument held in an imported
-constant or a fixture) withdraws the gap, as a direct call does.
+one: the gap then reads as it does without them. The two answers are compared
+for an edit of one line in an undecorated function. A call the evaluator cannot
+run (an unsupported builtin or format) or whose argument beside the one at the
+limit it cannot read (an imported constant, a fixture) withdraws the gap, as a
+direct call does. When the argument at the limit itself is not read, the gap
+stays.
 
 ## Literal match alternative edits (#15691)
 
