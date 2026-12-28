@@ -234,7 +234,9 @@ fn line_ends_the_function(owner: &PythonOwner, source: &str, line: usize) -> boo
 /// of them, so a correct test of the last line may not close it.
 fn match_leaves(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Match(node)
-        if node.cases.iter().any(|case| case.body.iter().any(always_leaves)))
+    if node.cases.iter().any(|case| {
+        case.body.iter().any(|stmt| always_leaves(stmt) || plainly_ends(stmt))
+    }))
 }
 
 /// Whether nothing runs after the statement: `sys.exit(..)`, `assert False`,
