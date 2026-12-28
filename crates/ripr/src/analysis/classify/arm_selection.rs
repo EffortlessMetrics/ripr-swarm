@@ -5303,7 +5303,7 @@ fn earlier_arm_patterns(
 
 /// The offset just past an arm expression that starts at `from`: past its
 /// block (and an optional `,`) or past its top-level `,`.
-fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
+pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Option<usize> {
     let bytes = masked.as_bytes();
     let mut index = from;
     while index < end && bytes[index].is_ascii_whitespace() {

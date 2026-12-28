@@ -148,6 +148,64 @@ fn memoized_layout_matches_direct_read() -> Result<(), String> {
 }
 
 #[test]
+#[test]
+fn comma_less_block_arm_refuses_layout_and_avoids_false_credit() -> Result<(), String> {
+    let swallowed = "fn f(n: u8, flag: bool) -> u8 {\n    match n {\n        0 => match flag { true => 1, false => 2 }\n        x if x > 5 => 9,\n        7 => 70,\n        _ => 0,\n    }\n}\n";
+    let owner_fn = owner(swallowed, "f");
+    if read_layout(&owner_fn).is_some() {
+        return Err("comma-less bodies must not use the cached layout".to_string());
+    }
+    let seven_line = swallowed
+        .lines()
+        .position(|line| line.contains("7 => 70"))
+        .map(|index| index + 1)
+        .ok_or("seven arm line")?;
+    let probe = Probe {
+        before_condition: None,
+        id: ProbeId("probe:swallowed".to_string()),
+        location: SourceLocation::new("src/lib.rs", seven_line, 1),
+        owner: Some(SymbolId("src/lib.rs::f".to_string())),
+        family: ProbeFamily::MatchArm,
+        delta: DeltaKind::Value,
+        before: Some("7 => 70,".to_string()),
+        after: Some("7 => 70,".to_string()),
+        expression: "7 => 70,".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    };
+    let selector = ArmSelector::establish(&probe, &owner_fn);
+    if selector.is_some_and(|selector| selector.assertion_selects("assert_eq!(f(7, true), 9);")) {
+        return Err("must not credit guarded input on later arm".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn earlier_pattern_comments_are_blank_before_classifier_reads() -> Result<(), String> {
+    let source = "pub fn rate(x: i32) -> i32 {\n    match x {\n        1 /* legacy code */ => 10,\n        2 => 30,\n        _ => 0,\n    }\n}\n";
+    let owner_fn = owner(source, "rate");
+    let layout = read_layout(&owner_fn).ok_or("layout")?;
+    if layout.arms.len() < 2 {
+        return Err("expected at least two literal arms".to_string());
+    }
+    if layout.arms[0].pattern.trim() != "1" {
+        return Err(format!(
+            "expected blanked pattern `1`, got {:?}",
+            layout.arms[0].pattern
+        ));
+    }
+    let changed_line = layout.arms[1].line;
+    let enclosing = enclosing_match(&owner_fn, changed_line, false).ok_or("enclosing")?;
+    if enclosing.earlier_patterns.first().map(String::as_str) != Some("1") {
+        return Err(format!(
+            "expected comment-blanked earlier pattern, got {:?}",
+            enclosing.earlier_patterns
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn multi_line_arm_body_is_preserved_for_later_arm_credit() -> Result<(), String> {
     let source = "pub fn rate(x: i32) -> i32 {\n    match x {\n        1 => {\n            let y = 2;\n            y\n        }\n        _ => 0,\n    }\n}\n";
     let owner_fn = owner(source, "rate");

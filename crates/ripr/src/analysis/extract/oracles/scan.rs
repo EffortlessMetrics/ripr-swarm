@@ -2702,20 +2702,14 @@ fn collect_match_arm_bindings(masked: &str, out: &mut std::collections::BTreeSet
     let bytes = masked.as_bytes();
     let mut arm_start = 0usize;
     let mut index = 0usize;
-    let mut depth = 0usize;
     while index < bytes.len() {
-        match bytes[index] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b'=' if depth == 0 && bytes.get(index + 1) == Some(&b'>') => {
-                let pattern = masked[arm_start..index].trim();
-                let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-                out.extend(pattern_binding_names(pattern));
-                index = arm_binding_pattern_end(masked, index + 2);
-                arm_start = index;
-                continue;
-            }
-            _ => {}
+        if bytes[index] == b'=' && bytes.get(index + 1) == Some(&b'>') {
+            let pattern = masked[arm_start..index].trim();
+            let pattern = pattern.split(" if ").next().unwrap_or(pattern);
+            out.extend(pattern_binding_names(pattern));
+            index = arm_binding_pattern_end(masked, index + 2);
+            arm_start = index;
+            continue;
         }
         index += 1;
     }

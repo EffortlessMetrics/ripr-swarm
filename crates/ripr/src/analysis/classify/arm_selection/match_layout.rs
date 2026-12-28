@@ -45,7 +45,17 @@ impl OwnerMatchLayout {
     }
 
     pub(in crate::analysis) fn arm_index_for_line(&self, line: usize) -> Option<usize> {
-        self.arms.iter().position(|arm| arm.line == line)
+        let mut found = None;
+        for (index, arm) in self.arms.iter().enumerate() {
+            if arm.line != line {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+        found
     }
 }
 
@@ -104,35 +114,36 @@ pub(in crate::analysis) fn read_layout(owner: &FunctionSummary) -> Option<OwnerM
         line
     };
     let mut arms = Vec::new();
-    let mut at = arms_open;
-    loop {
-        let separator = |text: &str| text.starts_with(char::is_whitespace) || text.starts_with(',');
-        while at < arms_close && separator(&body[at..]) && separator(original.get(at..)?) {
-            at += body[at..].chars().next()?.len_utf8();
+    let bytes = body.as_bytes();
+    let mut arm_start = arms_open;
+    let mut index = arms_open;
+    let mut depth = 0usize;
+    while index < arms_close {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b'=' if depth == 0 && bytes.get(index + 1) == Some(&b'>') => {
+                let body_end = match super::arm_expression_end(body, index + 2, arms_close) {
+                    Some(body_end) => body_end,
+                    None if !body[index + 2..arms_close].contains("=>") => arms_close,
+                    None => return None,
+                };
+                arms.push(LayoutArm {
+                    line: line_of(arm_start),
+                    pattern: source.get(arm_start..index)?.trim().to_string(),
+                    body: source.get(index + 2..body_end)?.trim().to_string(),
+                    pattern_start: arm_start,
+                });
+                index = body_end;
+                arm_start = index;
+                continue;
+            }
+            _ => {}
         }
-        if at >= arms_close {
-            break;
-        }
-        let pattern_start = at;
-        let arrow = find_top_level(body, at, arms_close, "=>")?;
-        let pattern = original.get(at..arrow)?.to_string();
-        let mut end = arrow + 2;
-        while let Some(ch) = body[end..].chars().next().filter(|ch| ch.is_whitespace()) {
-            end += ch.len_utf8();
-        }
-        let body_end = if body[end..].starts_with('{') {
-            matching_close(body, end)? + 1
-        } else {
-            find_top_level(body, end, arms_close, ",").unwrap_or(arms_close)
-        };
-        let arm_body = original.get(arrow + 2..body_end)?.trim().to_string();
-        arms.push(LayoutArm {
-            line: line_of(pattern_start),
-            pattern,
-            body: arm_body,
-            pattern_start,
-        });
-        at = body_end;
+        index += 1;
+    }
+    if depth != 0 || body.get(arm_start..arms_close)?.trim() != "" {
+        return None;
     }
     Some(OwnerMatchLayout {
         masked: Rc::from(masked.as_str()),
@@ -160,28 +171,6 @@ fn matching_close(text: &str, open: usize) -> Option<usize> {
                     return Some(at);
                 }
             }
-            _ => {}
-        }
-        at += ch.len_utf8();
-    }
-    None
-}
-
-fn find_top_level(text: &str, from: usize, to: usize, needle: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut at = from;
-    while at < to {
-        at = skip_literal(text, at);
-        if at >= to {
-            return None;
-        }
-        if depth == 0 && text[at..].starts_with(needle) {
-            return Some(at);
-        }
-        let ch = text[at..].chars().next()?;
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
             _ => {}
         }
         at += ch.len_utf8();
