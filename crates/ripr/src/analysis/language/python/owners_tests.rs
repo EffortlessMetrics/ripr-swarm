@@ -756,7 +756,7 @@ fn owner_from_function(
     .with_forwards_to(
         decorators
             .is_empty()
-            .then(|| super::term_activation::forwarded_callee(args, body))
+            .then(|| super::term_activation::forwarded_call(args, body))
             .flatten(),
     )
     .with_calls_own_name(super::module_callees::calls_own_name(

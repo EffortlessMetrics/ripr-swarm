@@ -115,7 +115,16 @@ pub(super) struct PythonTermFacts {
     /// undecorated, synchronous and nothing but `return name(p1, .., pn)`
     /// with every parameter in order (#21491).
     #[serde(default)]
-    forwards_to: Option<String>,
+    forwards_to: Option<ForwardedCall>,
+}
+
+/// The one call a pure forwarder makes (#21491).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ForwardedCall {
+    pub(super) callee: String,
+    /// How many leading parameters are passed by position. The rest are passed
+    /// by keyword under their own names (`size=size`).
+    pub(super) positional: usize,
 }
 
 impl PythonTermFacts {
@@ -129,12 +138,12 @@ impl PythonTermFacts {
             .map(|(_, line)| *line)
     }
 
-    pub(super) fn forwards_to(&self) -> Option<&str> {
-        self.forwards_to.as_deref()
+    pub(super) fn forwards_to(&self) -> Option<&ForwardedCall> {
+        self.forwards_to.as_ref()
     }
 
-    pub(super) fn with_forwards_to(mut self, callee: Option<String>) -> Self {
-        self.forwards_to = callee;
+    pub(super) fn with_forwards_to(mut self, call: Option<ForwardedCall>) -> Self {
+        self.forwards_to = call;
         self
     }
 
@@ -303,11 +312,11 @@ pub(super) fn term_facts(
     }
 }
 
-/// The callee of a body that is one `return name(p1, .., pn)`, a docstring
+/// The call of a body that is one `return name(p1, .., pn)`, a docstring
 /// aside, where `p1 .. pn` are all of `args`, plain and without defaults, in
 /// order. A parameter may be passed under its own name (`size=size`), and the
 /// result may be held in a local first (`out = name(size)`, `return out`).
-pub(super) fn forwarded_callee(args: &ast::Arguments, body: &[Stmt]) -> Option<String> {
+pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<ForwardedCall> {
     let plain = args.posonlyargs.is_empty()
         && args.kwonlyargs.is_empty()
         && args.vararg.is_none()
@@ -362,7 +371,10 @@ pub(super) fn forwarded_callee(args: &ast::Arguments, body: &[Stmt]) -> Option<S
         || held.is_some_and(|held| {
             matches!(held.targets.as_slice(), [Expr::Name(target)] if target.id == callee.id)
         });
-    (plain && handed_on && !own_name).then(|| callee.id.to_string())
+    (plain && handed_on && !own_name).then(|| ForwardedCall {
+        callee: callee.id.to_string(),
+        positional: positional.len(),
+    })
 }
 
 /// Whether `text` holds `token` as code, not in a string, docstring or

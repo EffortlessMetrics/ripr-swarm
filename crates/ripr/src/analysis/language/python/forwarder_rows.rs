@@ -78,14 +78,14 @@ pub(super) fn imported_forwarder_candidates<'a>(
         return Vec::new();
     }
     let hands_on = |caller: &PythonOwner| {
-        caller.term_facts.forwards_to().is_some_and(|callee| {
+        caller.term_facts.forwards_to().is_some_and(|call| {
             let binding = if caller.file == owner.file {
                 Some(owner.name.as_str())
             } else {
                 cross_module_owner_binding(caller, owner, owners)
             };
-            binding == Some(callee)
-                && parameters_forwarded(caller, owner)
+            binding == Some(call.callee.as_str())
+                && parameters_forwarded(caller, owner, call.positional)
                 && helper_owner_is_unique_top_level_function(caller, owners)
         })
     };
@@ -168,7 +168,10 @@ fn runs_as_written(test: &PythonTest, owner: &PythonOwner, forwarder: &PythonOwn
     let stored = test.constant_rebinding.attributes.iter().any(|attribute| {
         *attribute == owner.name
             || *attribute == forwarder.name
-            || Some(attribute.as_str()) == forwarder.term_facts.forwards_to()
+            || forwarder
+                .term_facts
+                .forwards_to()
+                .is_some_and(|call| *attribute == call.callee)
     });
     !reaches_inside
         && !stored
@@ -185,22 +188,26 @@ fn runs_as_written(test: &PythonTest, owner: &PythonOwner, forwarder: &PythonOwn
 /// Whether `caller` hands its parameters on as the owner's first ones, plain
 /// and without defaults, and the owner's other parameters have defaults. A
 /// parameter may have a name of its own (`run(n)` returning `fee(n)`), but
-/// not the name of another owner parameter.
-fn parameters_forwarded(caller: &PythonOwner, owner: &PythonOwner) -> bool {
+/// not the name of another owner parameter. One passed by keyword must have the
+/// owner's name: `fee(n=n)` leaves `size` at its default when `fee` takes
+/// `**extras`.
+fn parameters_forwarded(caller: &PythonOwner, owner: &PythonOwner, positional: usize) -> bool {
     caller.parameters.len() <= owner.parameters.len()
         && caller
             .parameters
             .iter()
             .zip(&owner.parameters)
-            .all(|(forwarded, received)| {
+            .enumerate()
+            .all(|(index, (forwarded, received))| {
                 forwarded.default.is_none()
                     && !forwarded.keyword_only
                     && !forwarded.positional_only
                     && (forwarded.name == received.name
-                        || !owner
-                            .parameters
-                            .iter()
-                            .any(|parameter| parameter.name == forwarded.name))
+                        || (index < positional
+                            && !owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == forwarded.name)))
                     && !received.keyword_only
                     && !received.positional_only
             })

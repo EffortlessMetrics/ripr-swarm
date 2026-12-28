@@ -219,6 +219,33 @@ fn a_forwarder_that_swaps_the_parameters_supplies_no_input() -> Check {
     Ok(())
 }
 
+/// `fee(n=n)` puts `n` into `**extras` and leaves `size` at its default, so the
+/// call never reaches the limit. By position the same names give `size`.
+#[test]
+fn a_keyword_that_is_no_parameter_of_the_owner_supplies_no_input() -> Check {
+    let core = CORE.replace("(size)", "(size=1, **extras)");
+    for (call, expected) in [
+        ("fee(n=n)", ExposureClass::WeaklyExposed),
+        ("fee(n)", ExposureClass::Exposed),
+    ] {
+        let app = format!("from core import fee\n\n\ndef run(n):\n    return {call}\n");
+        let finding = classify(
+            &[
+                ("core.py", &core),
+                ("app.py", &app),
+                ("test_core.py", FAR),
+                ("test_app.py", AT),
+            ],
+            "core.py",
+            2,
+            "    if size > 5:",
+            "    if size >= 5:",
+        )?;
+        assert_eq!(finding.class, expected, "{call}: {finding:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_stored_result_counts_when_an_exact_check_reads_it() -> Check {
     let import = "from app import run\n\n\n";
