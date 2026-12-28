@@ -15,8 +15,8 @@ use std::collections::HashMap;
 
 use oxc_ast::ast::{
     Argument, AssignmentTargetPropertyIdentifier, BindingIdentifier, CallExpression, Expression,
-    IdentifierReference, ObjectProperty, Program, SimpleAssignmentTarget, TSType, UnaryExpression,
-    UnaryOperator,
+    IdentifierReference, ObjectProperty, ObjectPropertyKind, Program, SimpleAssignmentTarget,
+    TSType, UnaryExpression, UnaryOperator,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -65,13 +65,26 @@ const SPIES: [&str; 7] = [
     "stub",
 ];
 
+/// Calls that take an object and a string and only read: `expect(users, 'save')`,
+/// `Reflect.get(users, 'save')`.
+const READERS: [&str; 3] = ["expect", "get", "has"];
+
+/// A member that the file replaces on one object.
+pub(super) struct ReplacedMember {
+    /// The variable that holds the object, `None` for `make()['save'] = fake`.
+    pub(super) receiver: Option<String>,
+    pub(super) member: String,
+    /// `false` for a spy, which may still call the method.
+    pub(super) written: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ReceiverChanges {
     /// The byte offsets of each name where the file may change it.
     pub(super) found: HashMap<String, Vec<usize>>,
-    /// `(users, save)` for each write to, or spy on, one member of a name.
-    /// These withhold the tests of that member and no other.
-    pub(super) members: Vec<(String, String)>,
+    /// Each write to, or spy on, one named member. These withhold the tests of
+    /// that member and no other.
+    pub(super) members: Vec<ReplacedMember>,
     /// Inside a call such as `test.extend({ .. })`, whose keys may be fixtures.
     in_extend: bool,
 }
@@ -90,12 +103,21 @@ impl ReceiverChanges {
             .push(start as usize);
     }
 
+    fn member(&mut self, receiver: Option<&str>, member: String, written: bool) {
+        self.members.push(ReplacedMember {
+            receiver: receiver.map(str::to_string),
+            member,
+            written,
+        });
+    }
+
     /// Notes what `Object.assign(users, ..)` or `spyOn(users, 'save')` changes.
     fn note_change(&mut self, call: &CallExpression<'_>, callee: &str) {
         let spies = SPIES.contains(&callee);
         let library = member_path(&call.callee)
             .is_some_and(|(root, _)| CHANGING_LIBRARIES.contains(&root.name.as_str()));
         if !spies && !library && !CHANGERS.contains(&callee) {
+            self.note_unlisted(call, callee);
             return;
         }
         let changed = match call.arguments.first() {
@@ -125,17 +147,63 @@ impl ReceiverChanges {
         let member = call.arguments.get(1).and_then(Argument::as_expression);
         match member.map(Expression::get_inner_expression) {
             Some(Expression::StringLiteral(member)) if spies || callee == "spy" => {
-                let member = member.value.to_string();
-                self.members.push((changed.name.to_string(), member));
+                self.member(Some(&changed.name), member.value.to_string(), false);
             }
             _ => self.change(&changed.name, changed.span.start),
         }
     }
 
+    /// A function known by no name may be a spy or `Object.assign` under
+    /// another one: `s(users, 'save')`, `patch(users, { save: fake })`. The
+    /// members written out in the call are the ones it can replace.
+    fn note_unlisted(&mut self, call: &CallExpression<'_>, callee: &str) {
+        if READERS.contains(&callee) {
+            return;
+        }
+        let mut arguments = call.arguments.iter().filter_map(Argument::as_expression);
+        let (Some(Expression::Identifier(name)), Some(second)) = (
+            arguments.next().map(Expression::get_inner_expression),
+            arguments.next().map(Expression::get_inner_expression),
+        ) else {
+            return;
+        };
+        match second {
+            Expression::StringLiteral(member) => {
+                self.member(Some(&name.name), member.value.to_string(), true);
+            }
+            Expression::ObjectExpression(fakes) => {
+                for property in &fakes.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property
+                        && !property.value.get_inner_expression().is_literal()
+                        && let Some(key) = property.key.static_name()
+                    {
+                        self.member(Some(&name.name), key.to_string(), true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A write to, or a `delete` of, `target`.
     fn write(&mut self, target: &Expression<'_>) {
-        if let Some((root, keys)) = member_path(target) {
-            self.write_member(root, keys);
+        match (member_path(target), target.get_inner_expression()) {
+            (Some((root, keys)), _) => self.write_member(root, keys),
+            (None, Expression::StaticMemberExpression(member)) => {
+                self.member(None, member.property.name.to_string(), true);
+            }
+            (None, Expression::ComputedMemberExpression(member)) => {
+                self.write_unrooted(&member.expression);
+            }
+            _ => {}
+        }
+    }
+
+    /// `vi.mocked(users)['save'] = fake`: the object has no name here, so the
+    /// member counts for all of them, as `.save = fake` does.
+    fn write_unrooted(&mut self, key: &Expression<'_>) {
+        if let Some(member) = written_key(key) {
+            self.member(None, member, true);
         }
     }
 
@@ -145,7 +213,7 @@ impl ReceiverChanges {
         let of_the_class = reaches_the_class(&keys);
         match keys.into_iter().next() {
             Some(Some(member)) if !of_the_class => {
-                self.members.push((root.name.to_string(), member));
+                self.member(Some(&root.name), member, true);
             }
             _ => self.change(&root.name, root.span.start),
         }
@@ -225,6 +293,8 @@ impl<'a> Visit<'a> for ReceiverChanges {
                 if let Some((root, mut keys)) = member_path(&member.object) {
                     keys.push(written_key(&member.expression));
                     self.write_member(root, keys);
+                } else {
+                    self.write_unrooted(&member.expression);
                 }
             }
             // `(users as any) = other`, `users! = other`

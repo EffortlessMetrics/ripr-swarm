@@ -374,6 +374,8 @@ fn a_hook_that_only_reads_its_receiver_keeps_the_relation() -> Result<(), String
             "vi.spyOn(c as any, 'save' as any).mockReturnValue(1);",
             "const path = '/c', text = `cart ${c}`, found = /c/;",
             "let make: (c: Cart) => void;",
+            "watch(c, 'save'); start(c, { save: () => 1, apply: true });",
+            "expect(c, 'apply').toBeDefined(); Reflect.get(c, 'apply');",
         ],
         "m-hook-read",
         true,
@@ -426,10 +428,54 @@ fn a_hook_that_may_change_its_receiver_withholds() -> Result<(), String> {
             "Object.defineProperty(window, 'x', {}); ## vi.spyOn(c, 'apply').mockReturnValue(90);",
             "Object.defineProperty(window, 'x', {}); ## c.apply = () => 90;",
             "eval('c = other');",
+            // A spy or a patching function under another name.
+            "const { spyOn: s } = vi; s(c, 'apply').mockReturnValue(90);",
+            "const s = vi.spyOn; ## s(c, 'apply').mockReturnValue(90);",
+            "spyOnProperty(c, 'apply', 'get').and.returnValue(90);",
+            "wrap(c, 'apply', () => () => 90);",
+            "import a from 'lodash/assign'; ## a(c, { apply: () => 90 });",
+            "patch(c, { apply() { return 90; } });",
+            "(vi.mocked(c) as any)['apply'] = () => 90;",
+            "(c ?? other)['apply'] = () => 90;",
+            "delete [c][0]['apply'];",
         ],
         "m-hook-change",
         false,
     )
+}
+
+/// `load` calls the changed `parse`, which the hook may have replaced (#22386).
+#[test]
+fn a_member_written_in_a_hook_is_not_reached_through_a_caller() -> Result<(), String> {
+    const SOURCE: &str = "export class Cart {\n  parse(amount: number): number {\n    if (amount >= 100) {\n      return amount - 10;\n    }\n    return amount;\n  }\n  load(amount: number): number {\n    return this.parse(amount);\n  }\n}\n";
+    for (index, (setup, expected)) in [
+        ("", true),
+        ("(c as any)['repo'] = {};", true),
+        ("(c as any)['parse'] = () => 90;", false),
+        ("vi.mocked(c)['parse'] = () => 90;", false),
+        ("s(c, 'parse').mockReturnValue(90);", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let test = format!(
+            "{HEADER}let c: Cart;\nbeforeEach(() => {{ c = new Cart(); {setup} }});\ndescribe('cart', () => {{\n  it('keeps amount at threshold', () => {{\n    expect(c.load(100)).toBe(90);\n  }});\n}});\n"
+        );
+        let finding = owner_finding(
+            &format!("m-hook-caller-{index}"),
+            &[("src/cart.ts", SOURCE), ("tests/cart.test.ts", &test)],
+            "src/cart.ts",
+            (3, "    if (amount > 100) {"),
+            "parse",
+        )?;
+        if (finding.related > 0) != expected {
+            return Err(format!(
+                "`{setup}`: expected related={expected}, got {}",
+                finding.related
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]

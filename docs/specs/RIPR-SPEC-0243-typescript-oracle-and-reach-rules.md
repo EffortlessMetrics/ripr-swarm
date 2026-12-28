@@ -1841,16 +1841,23 @@ an ineligible hook cannot erase those summaries or add oracle credit.
 A receiver built in a setup hook keeps its identity while the test file only reads
 it (#22386). Handing it to a call (`start(users)`), a member read in any spelling
 (`users['repo']`, `(users as any).repo`), a word in a string and an object key of
-that name are reads. The receiver is withheld when the syntax tree shows another
+that name are reads; a key inside a call named `extend` may be a fixture and is a
+declaration. The receiver is withheld when the syntax tree shows another
 declaration or parameter of the name, a write to it that is not the recorded hook
 write, a write to one of its members by a key that is not written out
 (`users[key] = fake`), a write through its class or prototype, or a listed call that
-may put methods on it: the mutating calls of `Object`, `Reflect`, lodash, Sinon and
-testdouble, ts-mockito's `spy(users)`, `spyOnAllFunctions(users)`, and
-`spyOn(users, name)`. A write to one named member, or a spy on one, withholds only
-the tests of that member, also when the any-name marker hides the file's names.
-Any other function that replaces methods on an object it is handed is not read, the
-same as for a receiver built in the test body.
+may put methods on it: a call named like a mutating call of `Object`, `Reflect` or
+lodash (`assign`, `set`, `merge`), whatever object it is called on, any call on the
+lodash, Sinon or testdouble object, ts-mockito's `spy(users)`,
+`spyOnAllFunctions(users)`, and `spyOn(users, name)`. A write to one named member, or
+a spy on one, withholds only the tests of that member, also when the any-name marker
+hides the file's names. So does a call of any other function that is handed the
+receiver and the member's name (`s(users, 'save')`, `patch(users, { save: fake })`),
+unless it is `expect`, `get` or `has`. A bracket write whose object has no name
+(`vi.mocked(users)['save'] = fake`) counts for every receiver of the file. A written
+member is not reached through another method of the class either.
+A function that replaces methods on an object it is handed, with no name in the
+call, is not read, the same as for a receiver built in the test body.
 
 Candidates come from the first non-empty tier:
 

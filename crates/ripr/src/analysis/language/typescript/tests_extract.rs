@@ -664,7 +664,11 @@ fn extract_tests_expanding_suite_factories(
         let mut replacements = member_replacement_names(source);
         // Also in a file whose any-name marker hides the names (#22386).
         if !replaced_on_receivers.is_empty() {
-            replacements.extend(replaced_on_receivers);
+            replacements.extend(
+                replaced_on_receivers
+                    .iter()
+                    .map(|replaced| replaced.member.clone()),
+            );
             replacements.sort();
             replacements.dedup();
         }
@@ -680,8 +684,21 @@ fn extract_tests_expanding_suite_factories(
         } else {
             Default::default()
         };
-        let function_replacements =
+        let mut function_replacements =
             super::function_replacement::replaced_function_member_names(source, &table_keys);
+        // `users['save'] = fake` also stops `users.load()` from running `save`.
+        let written = replaced_on_receivers.iter().filter(|one| one.written);
+        let written: Vec<String> = written
+            .map(|one| match &one.receiver {
+                Some(name) => format!("{name}.{}", one.member),
+                None => one.member.clone(),
+            })
+            .collect();
+        if !written.is_empty() {
+            function_replacements.extend(written);
+            function_replacements.sort();
+            function_replacements.dedup();
+        }
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {
@@ -2738,18 +2755,19 @@ fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
 /// Withhold every scope receiver the file could rebind in a way the syntax
 /// walk did not record: a parameter or another declaration of a credited
 /// name, an unrecorded write to it, or a call that may put other methods on
-/// the object (`receiver_changes`, #22386). Returns the members that the file
-/// replaces one by one on a receiver that is kept. The constructor must not be declared or
-/// written anywhere in the file either (`class Cart {}` or `function Cart()`
-/// in a hook, `const { Cart } = ...`, `shop.Cart = ...`). A file with `eval`
-/// or an escaped identifier (`\u0063art`) withholds every receiver.
+/// the object (`receiver_changes`, #22386). The constructor must not be
+/// declared or written anywhere in the file either (`class Cart {}` or
+/// `function Cart()` in a hook, `const { Cart } = ...`, `shop.Cart = ...`). A
+/// file with `eval` or an escaped identifier (`\u0063art`) withholds every
+/// receiver. Returns the members that the file replaces one by one on a
+/// receiver that is kept.
 fn withhold_rebound_scope_receivers(
     program: &oxc_ast::ast::Program<'_>,
     source: &str,
     masked: &[std::ops::Range<usize>],
     sites: &[usize],
     tests: &mut [TypeScriptTest],
-) -> Vec<String> {
+) -> Vec<receiver_changes::ReplacedMember> {
     let code = blank_ranges(source, masked);
     let opaque = identifier_occurrences(&code, "eval").next().is_some() || code.contains("\\u");
     let rebound: std::collections::HashSet<String> = identifier_writes(&code)
@@ -2820,7 +2838,10 @@ fn withhold_rebound_scope_receivers(
     changes
         .members
         .into_iter()
-        .filter_map(|(name, member)| receivers.contains(&name).then_some(member))
+        .filter(|replaced| match &replaced.receiver {
+            Some(name) => receivers.contains(name),
+            None => !receivers.is_empty(),
+        })
         .collect()
 }
 
