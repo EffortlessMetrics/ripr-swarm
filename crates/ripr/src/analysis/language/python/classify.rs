@@ -2078,12 +2078,12 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
-                && super::constant_arithmetic::owner_paths_enumerated(
+                && (super::constant_arithmetic::owner_paths_enumerated(
                     owner,
                     owner_source,
                     &related_candidates,
                     (owners, all_tests),
-                )
+                ) || matches!(gap.activation, super::boundary::BoundaryActivation::Missing))
             {
                 return Some(gap);
             }

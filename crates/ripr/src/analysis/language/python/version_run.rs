@@ -19,10 +19,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod same_outcome;
 mod telling_input;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
+pub(in crate::analysis::language::python) use same_outcome::same_outcome_evidence;
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.
@@ -36,8 +38,8 @@ const MAX_SIZE: usize = 4096;
 /// Items copied out of locals by one run.
 const MAX_COPIED: usize = 1_000_000;
 
-#[derive(Clone, Debug)]
-enum Value {
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::analysis::language::python) enum Value {
     None,
     Bool(bool),
     Int(i128),
@@ -232,6 +234,16 @@ impl<'a> Module<'a> {
         let mut constants = BTreeMap::new();
         for statement in body {
             match statement {
+                Stmt::ClassDef(class_def) => {
+                    for item in &class_def.body {
+                        if let Stmt::FunctionDef(function) = item
+                            && function.name.as_str() == "__init__"
+                            && function.decorator_list.is_empty()
+                        {
+                            functions.insert(class_def.name.as_str(), function);
+                        }
+                    }
+                }
                 Stmt::FunctionDef(function)
                     if names.bound_once(function.name.as_str())
                         && function.decorator_list.is_empty() =>
@@ -266,7 +278,25 @@ impl<'a> Module<'a> {
 /// How a block ends.
 enum Exit {
     Returned(Value),
+    Raised(String),
     Through,
+}
+
+/// The observable result of one owner call.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Outcome {
+    Return(Value),
+    Raise(String),
+}
+
+impl Outcome {
+    fn same_observable(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Return(left), Self::Return(right)) => left == right,
+            (Self::Raise(left), Self::Raise(right)) => left == right,
+            _ => false,
+        }
+    }
 }
 
 type Names = BTreeMap<String, Value>;
@@ -307,7 +337,36 @@ impl<'m, 'a> Run<'m, 'a> {
         positional: Vec<Value>,
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
-        let function = *self.module.functions.get(name)?;
+        let function = self.module.functions.get(name)?;
+        self.finish_call(function, positional, keywords)
+            .and_then(|exit| match exit {
+                Exit::Returned(value) => Some(value),
+                Exit::Raised(_class) => None,
+                Exit::Through => Some(Value::None),
+            })
+    }
+
+    /// The return value or the raised exception class of one call.
+    fn outcome_call(
+        &mut self,
+        name: &str,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Outcome> {
+        self.finish_call(self.module.functions.get(name)?, positional, keywords)
+            .map(|exit| match exit {
+                Exit::Returned(value) => Outcome::Return(value),
+                Exit::Raised(class) => Outcome::Raise(class),
+                Exit::Through => Outcome::Return(Value::None),
+            })
+    }
+
+    fn finish_call(
+        &mut self,
+        function: &ast::StmtFunctionDef,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Exit> {
         let arguments = &function.args;
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
@@ -315,10 +374,20 @@ impl<'m, 'a> Run<'m, 'a> {
         let mut names = Names::new();
         let mut positional = positional.into_iter();
         let mut keywords = keywords;
+        let skip_self = arguments
+            .args
+            .first()
+            .is_some_and(|parameter| parameter.def.arg.as_str() == "self");
+        if skip_self {
+            names.insert("self".to_string(), Value::None);
+        }
         let by_position = arguments.posonlyargs.iter().chain(&arguments.args);
         let only_position = arguments.posonlyargs.len();
         for (at, parameter) in by_position.chain(&arguments.kwonlyargs).enumerate() {
             let name = parameter.def.arg.as_str();
+            if skip_self && name == "self" {
+                continue;
+            }
             let by_keyword_only = at >= only_position + arguments.args.len();
             let given = if by_keyword_only {
                 None
@@ -333,7 +402,6 @@ impl<'m, 'a> Run<'m, 'a> {
             let value = match (given, named) {
                 (Some(_), Some(_)) => return None,
                 (Some(value), None) | (None, Some(value)) => value,
-                // A default is read where the function is defined.
                 (None, None) => self.value(parameter.default.as_deref()?, &Names::new())?,
             };
             names.insert(name.to_string(), value);
@@ -341,17 +409,13 @@ impl<'m, 'a> Run<'m, 'a> {
         if positional.next().is_some() || !keywords.is_empty() {
             return None;
         }
-        // Python decides which names are local before it runs the body.
         let locals = Locals {
             bound: body_bound_names(&function.body)?,
         };
         self.calls += 1;
         let exit = self.block(&function.body, &mut names, &locals);
         self.calls -= 1;
-        match exit? {
-            Exit::Returned(value) => Some(value),
-            Exit::Through => Some(Value::None),
-        }
+        exit
     }
 
     fn block(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<Exit> {
@@ -396,9 +460,14 @@ impl<'m, 'a> Run<'m, 'a> {
                 Stmt::If(branch) => {
                     let taken = self.local_value(&branch.test, names, locals)?.truth();
                     let body = if taken { &branch.body } else { &branch.orelse };
-                    if let Exit::Returned(value) = self.block(body, names, locals)? {
-                        return Some(Exit::Returned(value));
+                    match self.block(body, names, locals)? {
+                        Exit::Through => {}
+                        other => return Some(other),
                     }
+                }
+                Stmt::Raise(raised) => {
+                    let class = exception_class(raised)?;
+                    return Some(Exit::Raised(class));
                 }
                 Stmt::Expr(expression) => {
                     let Expr::Constant(_) = expression.value.as_ref() else {
@@ -675,6 +744,21 @@ fn bind(target: &Expr, value: Value, names: &mut Names) -> Option<()> {
         }
         _ => None,
     }
+}
+
+/// The exception class raised (`ValueError` from `raise ValueError(...)`).
+fn exception_class(raised: &ast::StmtRaise) -> Option<String> {
+    let exc = raised.exc.as_deref()?;
+    let name = match exc {
+        Expr::Call(call) => super::expr_full_name(&call.func)?,
+        Expr::Name(name) => name.id.to_string(),
+        Expr::Attribute(attribute) => attribute.attr.to_string(),
+        _ => return None,
+    };
+    name.rsplit('.')
+        .next()
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(test)]

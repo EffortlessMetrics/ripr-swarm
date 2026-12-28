@@ -3956,7 +3956,9 @@ mod derived_numeric_local;
 mod moved_bound;
 mod setup_side;
 
-pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
+pub(in crate::analysis::language::python) use constructor_rows::{
+    construction_runs_owner, constructor_call_rows,
+};
 
 #[cfg(test)]
 mod numeric_coercion_tests;

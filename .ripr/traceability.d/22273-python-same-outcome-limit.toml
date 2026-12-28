@@ -1,0 +1,16 @@
+# RIPR-SPEC-0238: same observable outcome on strong calls (#22273).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome.rs",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_nested_guard_is_weakly_exposed_for_functions",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_nested_guard_is_weakly_exposed_for_constructors",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape2_later_check_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape3_elif_to_if_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape5_module_constant_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_separating_input_stays_exposed",
+]

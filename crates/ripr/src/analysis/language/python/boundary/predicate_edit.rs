@@ -55,7 +55,7 @@ impl<'a> Comparison<'a> {
     }
 }
 
-fn if_condition(line: &str) -> Option<&str> {
+pub(in crate::analysis::language::python) fn if_condition(line: &str) -> Option<&str> {
     line.trim()
         .strip_prefix("if ")?
         .strip_suffix(':')
@@ -63,7 +63,7 @@ fn if_condition(line: &str) -> Option<&str> {
 }
 
 /// [`if_condition`] that also reads an `elif` header.
-fn branch_condition(line: &str) -> Option<&str> {
+pub(in crate::analysis::language::python) fn branch_condition(line: &str) -> Option<&str> {
     let line = line.trim();
     line.strip_prefix("if ")
         .or_else(|| line.strip_prefix("elif "))?
@@ -84,11 +84,21 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
     {
         return Some(evidence);
     }
-    same_result_gap(edit, owner, source, candidates, focus).or_else(|| {
-        sole_line
-            .then(|| same_order::evidence((edit.1, edit.2), owner, owners, candidates))
-            .flatten()
-    })
+    same_result_gap(edit, owner, source, candidates, focus)
+        .or_else(|| {
+            sole_line
+                .then(|| {
+                    super::super::version_run::same_outcome_evidence(
+                        edit, owner, source, candidates, focus,
+                    )
+                })
+                .flatten()
+        })
+        .or_else(|| {
+            sole_line
+                .then(|| same_order::evidence((edit.1, edit.2), owner, owners, candidates))
+                .flatten()
+        })
 }
 
 /// A generic missing equality need not separate the edit (for example
@@ -373,7 +383,9 @@ fn comparison_rows_agree(
     Some(())
 }
 
-fn observed_arguments(rows: &[CallRow]) -> Vec<ValueFact> {
+pub(in crate::analysis::language::python) fn observed_arguments(
+    rows: &[CallRow],
+) -> Vec<ValueFact> {
     let mut observed_values = rows
         .iter()
         .flat_map(|row| {

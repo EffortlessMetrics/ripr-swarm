@@ -165,6 +165,13 @@ fn region(edit: &OperatorEdit) -> Option<String> {
     Some(format!("{} {operator} {}", edit.left, edit.right))
 }
 
+pub(in crate::analysis::language::python) fn region_for_header(
+    old_line: &str,
+    new_line: &str,
+) -> Option<String> {
+    operator_edit(old_line, new_line).and_then(|edit| region(&edit))
+}
+
 /// The one comparison whose operator differs between two conditions that are
 /// otherwise spelled the same.
 fn operator_edit(old: &str, new: &str) -> Option<OperatorEdit> {

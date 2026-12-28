@@ -1,0 +1,253 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! #22273: same observable outcome on every strong call withholds boundary credit.
+
+use crate::analysis::language::python::classify::{
+    PythonNoBehaviorContext, classify_change_with_context,
+};
+use crate::analysis::language::python::module_value::ForeignWrites;
+use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
+use crate::domain::{ExposureClass, Finding};
+use std::path::Path;
+
+fn finding_function(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+    let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
+    let at = source
+        .lines()
+        .position(|line| line.contains("EDIT"))
+        .ok_or("the source must hold the edited line")?;
+    let template = source.lines().nth(at).ok_or("the edited line")?;
+    let (old_line, new_line) = (template.replace("EDIT", old), template.replace("EDIT", new));
+    let source = source.replace("EDIT", new);
+    let owners = extract_owners(file, &source);
+    classify_change_with_context(
+        file,
+        at + 1,
+        &new_line,
+        Some(&old_line),
+        &owners,
+        &extract_tests(test_file, tests),
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(&source),
+    )
+    .ok_or_else(|| format!("{old} -> {new} must produce a finding"))
+}
+
+fn finding_init(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+    finding_function(source, old, new, tests)
+}
+
+fn test_of(body: &str) -> String {
+    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    format!("from src.m import f\n\n\ndef test_f():\n{body}")
+}
+
+fn test_cap(body: &str) -> String {
+    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    format!("from src.m import Cap\n\n\ndef test_cap():\n{body}")
+}
+
+const CAP_NESTED: &str = "def f(ttl, strict=False):\n    if EDIT:\n        if strict:\n            raise ValueError(\"bad ttl\")\n    return ttl\n";
+
+const CAP_LATER: &str = "def f(ttl):\n    if EDIT:\n        raise ValueError(\"bad ttl\")\n    if ttl < 1:\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
+
+const CAP_ELIF: &str = "def f(ttl, strict=False):\n    if strict:\n        pass\n    EDIT\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
+
+const CAP_EQ: &str = "def f(ttl):\n    if EDIT:\n        return 0\n    return ttl\n";
+
+const CAP_LIM: &str = "LIM = 9\n\n\ndef f(ttl):\n    if EDIT:\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
+
+const CAP_STALE_LOCAL: &str =
+    "def f(ttl):\n    n = abs(ttl)\n    if EDIT:\n        return 0\n    return ttl\n";
+
+const CAP_STALE_ATTR: &str = "def f(ttl):\n    if EDIT:\n        return 0\n    return ttl\n";
+
+const CAP_INIT_NESTED: &str = "class Cap:\n    def __init__(self, ttl, strict=False):\n        if EDIT:\n            if strict:\n                raise ValueError(\"bad ttl\")\n";
+
+const CAP_INIT_LATER: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            raise ValueError(\"bad ttl\")\n        if ttl < 1:\n            raise ValueError(\"bad ttl\")\n";
+
+const RAISES_ZERO: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1, True)\nassert f(0) == 0\nassert f(5) == 5";
+
+const RAISES_LATER: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nassert f(0) == 0\nassert f(5) == 5";
+
+const RAISES_ELIF: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nassert f(0) == 0\nassert f(5) == 5";
+
+#[test]
+fn shape1_nested_guard_is_weakly_exposed_for_functions() -> Result<(), String> {
+    assert_eq!(
+        finding_function(CAP_NESTED, "ttl < 0", "ttl <= 0", &test_of(RAISES_ZERO))?.class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape1_nested_guard_is_weakly_exposed_for_constructors() -> Result<(), String> {
+    assert_eq!(
+        finding_init(
+            CAP_INIT_NESTED,
+            "ttl < 0",
+            "ttl <= 0",
+            &test_cap(
+                "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    Cap(-1, True)\nassert Cap(0)\nassert Cap(5)",
+            ),
+        )?
+        .class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape1_separating_input_stays_exposed() -> Result<(), String> {
+    let tests = test_of(
+        "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(0, True)\nassert f(5) == 5",
+    );
+    assert_eq!(
+        finding_function(CAP_NESTED, "ttl < 0", "ttl <= 0", &tests)?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape2_later_check_is_weakly_exposed() -> Result<(), String> {
+    assert_eq!(
+        finding_function(CAP_LATER, "ttl < 0", "ttl <= 0", &test_of(RAISES_LATER))?.class,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        finding_init(
+            CAP_INIT_LATER,
+            "ttl < 0",
+            "ttl <= 0",
+            &test_cap(
+                "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    Cap(-1)\nCap(0)\nCap(5)",
+            ),
+        )?
+        .class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape3_elif_to_if_is_weakly_exposed() -> Result<(), String> {
+    assert_eq!(
+        finding_function(
+            CAP_ELIF,
+            "elif ttl < 0:",
+            "if ttl < 0:",
+            &test_of(RAISES_ELIF)
+        )?
+        .class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape4_equality_to_ordering_is_weakly_exposed_when_tests_agree() -> Result<(), String> {
+    let tests = test_of("assert f(1) == 0\nassert f(2) == 2");
+    for (old, new) in [("ttl == 1", "ttl > 0"), ("ttl == 1", "ttl <= 1")] {
+        assert_eq!(
+            finding_function(CAP_EQ, old, new, &tests)?.class,
+            ExposureClass::WeaklyExposed,
+            "{old} -> {new}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shape4_separating_boundary_stays_exposed() -> Result<(), String> {
+    let tests =
+        test_of("import pytest\nwith pytest.raises(ValueError):\n    f(0)\nassert f(2) == 2");
+    assert_eq!(
+        finding_function(CAP_EQ, "ttl == 1", "ttl > 0", &tests)?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape5_module_constant_is_weakly_exposed() -> Result<(), String> {
+    let tests = test_of(
+        "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(8)\nassert f(10) == 10",
+    );
+    assert_eq!(
+        finding_function(CAP_LIM, "LIM < 9", "ttl <= 9", &tests)?.class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape5_stale_local_operand_is_weakly_exposed() -> Result<(), String> {
+    let tests = test_of("assert f(1) == 0\nassert f(2) == 2");
+    assert_eq!(
+        finding_function(CAP_STALE_LOCAL, "n == 1", "ttl == 1", &tests)?.class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape5_stale_attribute_operand_is_weakly_exposed() -> Result<(), String> {
+    let other = "import cmath\n";
+    let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
+    let source = CAP_STALE_ATTR.replace("def f(ttl):", "def f(ttl: complex):");
+    let at = source
+        .lines()
+        .position(|line| line.contains("EDIT"))
+        .ok_or("EDIT")?;
+    let template = source.lines().nth(at).ok_or("line")?;
+    let (old_line, new_line) = (
+        template.replace("EDIT", "ttl.imag == 0"),
+        template.replace("EDIT", "ttl == 0"),
+    );
+    let source = source.replace("EDIT", "ttl == 0");
+    let mut owners = extract_owners(file, &source);
+    let writes = ForeignWrites::scan(
+        file,
+        [(Path::new("src/other.py"), other)].into_iter(),
+        false,
+    );
+    for module in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
+        module.foreign_writes = writes.clone();
+    }
+    let tests = test_of("assert f(1) == 0\nassert f(1j) == 1j");
+    let class = classify_change_with_context(
+        file,
+        at + 1,
+        &new_line,
+        Some(&old_line),
+        &owners,
+        &extract_tests(test_file, &tests),
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(&source),
+    )
+    .ok_or("finding")?
+    .class;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn plain_limit_without_shadow_stays_exposed() -> Result<(), String> {
+    let source =
+        "def f(ttl):\n    if EDIT:\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
+    let tests = test_of(
+        "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(0)\nassert f(5) == 5",
+    );
+    assert_eq!(
+        finding_function(source, "ttl < 0", "ttl <= 0", &tests)?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

@@ -73,11 +73,14 @@ pub(super) fn with_versions<R>(
     site: WitnessSite<'_>,
     read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
 ) -> Option<R> {
-    if !matches!(owner.owner_kind, Some(OwnerKind::Function))
-        || !owner.decorators.is_empty()
-        || !owner.class_path.is_empty()
-        || site.source.len() > MAX_SOURCE
-    {
+    let init_owner = matches!(owner.owner_kind, Some(OwnerKind::Method))
+        && owner.name.as_str() == "__init__"
+        && !owner.class_path.is_empty()
+        && owner.decorators.is_empty();
+    let function_owner = matches!(owner.owner_kind, Some(OwnerKind::Function))
+        && owner.class_path.is_empty()
+        && owner.decorators.is_empty();
+    if site.source.len() > MAX_SOURCE || (!function_owner && !init_owner) {
         return None;
     }
     let old_source = with_line(site.source, site.line, site.old_line_text)?;
@@ -93,13 +96,25 @@ pub(super) fn with_versions<R>(
     let new = Module::read(site.source, &new_tree.body);
     // The changed line is the owner's own: a module may hold another
     // function of the name inside a class.
-    let function = new.functions.get(owner.name.as_str())?;
-    let first = line_at(site.source, usize::from(function.range().start()))?;
-    let last = line_at(site.source, usize::from(function.range().end()))?;
-    if !(first..=last).contains(&site.line) || !old.functions.contains_key(owner.name.as_str()) {
-        return None;
-    }
-    read(&old, &new)
+    let old_has = if init_owner {
+        let class = owner.class_path.as_str();
+        let function = new.functions.get(class)?;
+        let first = line_at(site.source, usize::from(function.range().start()))?;
+        let last = line_at(site.source, usize::from(function.range().end()))?;
+        if !(first..=last).contains(&site.line) || !old.functions.contains_key(class) {
+            return None;
+        }
+        old.functions.contains_key(class)
+    } else {
+        let function = new.functions.get(owner.name.as_str())?;
+        let first = line_at(site.source, usize::from(function.range().start()))?;
+        let last = line_at(site.source, usize::from(function.range().end()))?;
+        if !(first..=last).contains(&site.line) {
+            return None;
+        }
+        old.functions.contains_key(owner.name.as_str())
+    };
+    old_has.then(|| read(&old, &new))?
 }
 
 /// How a test spells the changed function.
@@ -250,7 +265,10 @@ fn line_at(source: &str, offset: usize) -> Option<usize> {
 }
 
 /// The value of a literal's text.
-fn literal(text: &str, nothing: &Module<'_>) -> Option<Value> {
+pub(in crate::analysis::language::python) fn literal(
+    text: &str,
+    nothing: &Module<'_>,
+) -> Option<Value> {
     let parsed = parse_module_shared(Path::new("value.py"), &format!("({text}\n)")).ok()?;
     let Mod::Module(module) = parsed.as_ref() else {
         return None;
