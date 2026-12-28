@@ -425,8 +425,6 @@ impl Capture {
         if !matches {
             return None;
         }
-        let owner_format_known = commonjs_selection(root, &owner.file, FileRole::Owner)?;
-        let test_selected = commonjs_selection(root, &test.file, FileRole::Test)?;
         if base != owner.file
             && !*self
                 .no_shadow
@@ -434,7 +432,11 @@ impl Capture {
         {
             return None;
         }
-        Some(if owner_format_known && test_selected {
+        // The capture matched. An unreadable manifest leaves execution
+        // uncertain, but the test already contains the assertion.
+        let selected = commonjs_selection(root, &owner.file, FileRole::Owner) == Some(true)
+            && commonjs_selection(root, &test.file, FileRole::Test) == Some(true);
+        Some(if selected {
             Observation::Selected
         } else {
             Observation::RunnerUnconfirmed

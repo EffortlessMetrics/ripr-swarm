@@ -767,10 +767,13 @@ can replace the assertion before any tests run and also precludes credit.
 
 When a capture matches but CommonJS loading or test selection cannot
 be confirmed, the preview reports `static_unknown` and withholds the
-repair packet. It directs the reader to check how the test runs. Even
-then, the card and assertion reference identify that check. A neighboring
-check of another input cannot supply the verification target. The
-unconfirmed test earns no observer credit.
+repair packet. This includes a package manifest on either path that is
+unreadable or a symlink. The preview leaves symlinks unresolved and
+keeps the matched assertion out of the missing checks. It directs the
+reader to check how the test runs. The card and assertion reference
+still identify that check. A neighboring check of another input cannot
+supply the verification target. The unconfirmed test earns no observer
+credit.
 
 The function's only statement changes the upper bound in
 `if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must

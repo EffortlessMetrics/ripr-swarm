@@ -466,12 +466,11 @@ fn an_unreadable_nearer_package_cannot_prove_commonjs() -> Result<(), Box<dyn Er
         let workspace = tempfile::tempdir()?;
         let root = workspace.path();
         node_files(root, CAPTURE, "{}")?;
-        fs::write(root.join("esm.json"), r#"{"type":"module"}"#)?;
-        std::os::unix::fs::symlink("../esm.json", root.join(dir).join("package.json"))?;
-        let after = PICK.replace("<=", "<");
-        fs::write(root.join("lib/s.js"), &after)?;
-        let rows = check(root, "lib/s.js", PICK, &after)?;
-        assert_ne!(rows[0]["classification"], "exposed", "{dir}");
+        std::os::unix::fs::symlink("../shared.json", root.join(dir).join("package.json"))?;
+        for kind in ["commonjs", "module"] {
+            fs::write(root.join("shared.json"), format!(r#"{{"type":"{kind}"}}"#))?;
+            assert_unconfirmed_callback(&node_predicate(root, PICK)?);
+        }
     }
     Ok(())
 }
@@ -550,6 +549,8 @@ fn callback_check_must_load_before_the_guard_can_be_observed() -> Result<(), Box
 #[test]
 fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
     for (dir, manifest, extension, valid) in [
+        ("lib", r#"{"type":"commonjs"}"#, "js", true),
+        ("test", r#"{"type":"commonjs"}"#, "js", true),
         ("lib", r#"{"name":42}"#, "js", false),
         ("lib", r#"{"type":null,"type":"commonjs"}"#, "js", false),
         (
@@ -576,20 +577,19 @@ fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
             fs::rename(root.join("test/s.test.js"), root.join("test/s.test.cjs"))?;
         }
         fs::write(root.join(dir).join("package.json"), manifest)?;
-        let after = PICK.replace("<=", "<");
-        fs::write(root.join("lib/s.js"), &after)?;
-        let rows = check(root, "lib/s.js", PICK, &after)?;
-        assert_eq!(
-            rows[0]["classification"] == "exposed",
-            valid,
-            "{dir} {manifest}"
-        );
+        let row = node_predicate(root, PICK)?;
+        if valid {
+            assert_eq!(row["classification"], "exposed", "{dir} {manifest}");
+        } else {
+            assert_unconfirmed_callback(&row);
+        }
     }
     Ok(())
 }
 
 fn assert_unconfirmed_callback(row: &Value) {
     assert_eq!(row["classification"], "static_unknown");
+    assert_eq!(row["preview_actionability"]["gap_state"], "unknown");
     assert_eq!(row["ripr"]["observe"]["state"], "unknown");
     assert_eq!(row["ripr"]["discriminate"]["state"], "unknown");
     assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
