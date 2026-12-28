@@ -73,7 +73,7 @@ impl StrictnessEdit {
         let base = base_name(&subject);
         let above = line_start_in(
             source.unwrap_or_default(),
-            line.saturating_sub(owner.start_line),
+            line.saturating_sub(owner.source_start_line()),
         );
         // A write to a field of `d` does not change what `d == null` reads.
         let subject_written = writes.iter().flatten().any(|write| {
@@ -489,7 +489,7 @@ fn equalities_in_owner(
         }
     }
     let source = owner.source_text.as_deref()?;
-    let index = line.checked_sub(owner.start_line)?;
+    let index = line.checked_sub(owner.source_start_line())?;
     let line_start = line_start_in(source, index);
     let on_line = source.get(line_start..)?.lines().next()?;
     let owned = on_line.trim();
@@ -568,7 +568,7 @@ pub(super) fn field_value(object: &str, field: &str) -> Option<String> {
 /// Whether the owner text above the changed line writes the compared value.
 fn written_above(owner: &TypeScriptOwner, line: usize, subject: &str) -> bool {
     let above = owner.source_text.as_deref().and_then(|source| {
-        source.get(..line_start_in(source, line.checked_sub(owner.start_line)?))
+        source.get(..line_start_in(source, line.checked_sub(owner.source_start_line())?))
     });
     above.is_some_and(|above| held(above, subject) == HeldValue::Written)
 }
@@ -802,7 +802,7 @@ fn path_to_comparison(
     subject: &str,
 ) -> Option<Vec<GuardCondition>> {
     let source = owner.source_text.as_deref()?.to_string();
-    let index = line.checked_sub(owner.start_line)?;
+    let index = line.checked_sub(owner.source_start_line())?;
     let line_start = line_start_in(&source, index);
     let on_line = source.get(line_start..)?.lines().next()?;
     // The owner's first line can start or end inside the file's line

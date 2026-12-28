@@ -799,6 +799,25 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         "expect(isBlank(undefined)).toBe(false);",
     )?;
     assert!(reading.exposed, "{reading:?}");
+    // The function's text starts a line below its declaration.
+    for (before, line, after, check) in [
+        (
+            "export const isBlank =\n",
+            "  (d: any) => d == null;\n",
+            "",
+            "expect(isBlank(undefined)).toBe(false);",
+        ),
+        (
+            "export const isBlank =\n  (d: any) => {\n",
+            "    if (d == null) return 1;\n",
+            "    return 2;\n  };\n",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+    ] {
+        let edited = line.replace("==", "===");
+        let reading = read_edit(before, line, &edited, after, &[check])?;
+        assert!(reading.exposed, "{line}: {reading:?}");
+    }
     let grouped = read_edit(
         "export function isBlank(d: any): any {\n  return (\n",
         "    d == null || d === ''\n",
