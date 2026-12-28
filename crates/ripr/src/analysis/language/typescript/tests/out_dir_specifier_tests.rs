@@ -341,12 +341,10 @@ fn a_test_of_build_output_gets_no_verify_command() -> Result<(), String> {
 fn a_barrel_of_build_output_follows_the_current_build_script() -> Result<(), String> {
     let root = ts_unique_tempdir("build-barrel")?;
     let test = build_import_test("../barrel");
+    let source = "export function f(a: number): number {\n  return a || 422\n}\n";
     for (path, text) in [
         ("tsconfig.json", NO_ROOT_DIR),
-        (
-            "src/index.ts",
-            "export function f(a: number): number {\n  return a || 422\n}\n",
-        ),
+        ("src/index.ts", source),
         ("test/v.test.js", &test),
     ] {
         ts_write_file(&root.join(path), text)?;
@@ -354,8 +352,15 @@ fn a_barrel_of_build_output_follows_the_current_build_script() -> Result<(), Str
     let mut classes = Vec::new();
     let bundle = "esbuild a.ts --outfile=dist/index.js";
     // `tsc` writes `dist/index.mjs` from `index.mts`, never `dist/index.js`.
-    for (build, written) in [("tsc", "js"), (bundle, "js"), ("tsc", "js"), ("tsc", "mjs")] {
-        let barrel = format!("export * from './dist/index.{written}'\n");
+    let (js, mjs, out) = ("./dist/index.js", "./dist/index.mjs", "../dist/index.js");
+    for (build, from) in [
+        ("tsc", js),
+        (bundle, js),
+        ("tsc", mjs),
+        ("tsc", js),
+        ("tsc", out),
+    ] {
+        let barrel = format!("export * from '{from}'\n");
         ts_write_file(&root.join("barrel.ts"), &barrel)?;
         let package = format!(r#"{{"type":"module","scripts":{{"build":"{build}"}}}}"#);
         ts_write_file(&root.join("package.json"), &package)?;
@@ -367,7 +372,7 @@ fn a_barrel_of_build_output_follows_the_current_build_script() -> Result<(), Str
     }
     let _ = std::fs::remove_dir_all(&root);
     let (tied, not) = (ExposureClass::Exposed, ExposureClass::NoStaticPath);
-    assert_eq!(classes, [tied.clone(), not.clone(), tied, not]);
+    assert_eq!(classes, [tied.clone(), not.clone(), not.clone(), tied, not]);
     Ok(())
 }
 

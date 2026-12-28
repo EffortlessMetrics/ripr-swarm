@@ -502,9 +502,7 @@ fn sure_common_directory(
                     pending.push_back(path);
                 }
             } else if is_typescript_source(&path)
-                && include
-                    .iter()
-                    .any(|pattern| include_selects(pattern, &path))
+                && include.iter().any(|entry| include_selects(entry, &path))
                 && add(&path)
             {
                 break 'walk;
@@ -604,25 +602,20 @@ impl LocalBases {
         self.complete && self.found.iter().all(|base| base.get(name).is_none())
     }
 
-    /// Whether no base sets an option that decides where output goes and that
-    /// `options` leaves open. A `rootDir` a package's base sets is not known
-    /// here, but `tsc` refuses one that does not contain every input, so it is
-    /// a candidate anyway.
+    /// Whether no base sets an output option that `options` leaves open. One in
+    /// a package is not known here, but `tsc` refuses a `rootDir` that does not
+    /// contain every input, so it is a candidate anyway.
     fn leave_layout_unset(&self, options: &serde_json::Value) -> bool {
-        self.complete
-            && self
-                .found
-                .iter()
-                .filter_map(|base| base.get("compilerOptions"))
-                .all(|inherited| {
-                    ["rootDir", "composite"].iter().all(|name| {
-                        options.get(*name).is_some()
-                            || matches!(
-                                inherited.get(*name),
-                                None | Some(serde_json::Value::Bool(false))
-                            )
-                    })
-                })
+        let set = |base: &serde_json::Value, name: &str| {
+            let value = &base["compilerOptions"][name];
+            !matches!(
+                value,
+                serde_json::Value::Null | serde_json::Value::Bool(false)
+            )
+        };
+        let names = ["rootDir", "composite"].into_iter();
+        let mut open = names.filter(|name| options.get(name).is_none());
+        self.complete && open.all(|name| !self.found.iter().any(|base| set(base, name)))
     }
 }
 
@@ -763,7 +756,7 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<boo
             (stem, &["tsx"], &["jsx"])
         } else if let Some(stem) = rest.strip_suffix(".js") {
             (stem, &["ts", "tsx"], &["js", "jsx"])
-        } else if is_typescript_source(rest) || rest.ends_with(".d.ts") {
+        } else if is_typescript_source(rest) {
             // The compiler never emits TypeScript sources.
             return BuildOutput::Unmapped(UnmappedCause::NoSource);
         } else {

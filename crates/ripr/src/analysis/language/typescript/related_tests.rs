@@ -9983,9 +9983,9 @@ pub(crate) fn normalized_relative_import_module(
     resolved
 }
 
-/// Where a module's own `export ... from` points, for facts that are kept
-/// across runs: the module, a NUL and the extension it was written with.
-/// [`settled_export_target`] reads it back in each run.
+/// Where a module's `export ... from` points inside the workspace, as cached
+/// facts keep it for [`settled_export_target`]: the module, a NUL and the
+/// extension it was written with.
 pub(super) fn export_target_module(
     importer: &Path,
     source: &str,
@@ -10043,6 +10043,9 @@ fn normalized_relative_import_module_uncached(
         }
         let joined = parts.join("/");
         let module = strip_typescript_module_extension(&joined);
+        if escaped_root && !ties_build_output {
+            return None;
+        }
         // Build output maps back to its source where the project establishes
         // it (#4551, #21707). An entry the repository keeps wins (#4800); an
         // ignored, untracked one reads as absent (#17559). This comes before
