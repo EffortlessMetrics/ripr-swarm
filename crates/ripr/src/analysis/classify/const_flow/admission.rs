@@ -215,6 +215,41 @@ pub(in crate::analysis) fn test_calls_the_readers(
     })
 }
 
+/// Like [`test_calls_the_readers`], but scans the whole test for `name(` call
+/// sites (including bindings such as `let got = scale(2);`) and fails closed
+/// when there is none to replay (#22119 import redirect).
+pub(in crate::analysis) fn test_replay_calls_the_readers(
+    test: &TestSummary,
+    readers: &[&FunctionSummary],
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    readers.iter().all(|reader| {
+        let Some(prefixes) = reader_call_prefixes_in_test(test, &reader.name) else {
+            return false;
+        };
+        if prefixes.is_empty() {
+            return false;
+        }
+        prefixes.iter().all(|prefix| {
+            targeted_free_call_reaches_owner(test, reader, prefix.as_deref(), index, syntax)
+        })
+    })
+}
+
+fn reader_call_prefixes_in_test(test: &TestSummary, name: &str) -> Option<Vec<Option<String>>> {
+    let mut prefixes = call_prefixes(&test.body, name)?;
+    for oracle in &test.assertions {
+        if mentions_call(&oracle.text, name) {
+            let Some(more) = call_prefixes(&oracle.text, name) else {
+                return None;
+            };
+            prefixes.extend(more);
+        }
+    }
+    Some(prefixes)
+}
+
 /// The path before each `name(` in `text`: `Some("demo")` for
 /// `demo::name(..)`, `None` for a bare call. No answer for a path written with
 /// a space or a comment in it.

@@ -276,3 +276,51 @@ fn changed_constant_with_unrelated_re_export_turn_still_classifies_scale() -> Re
     );
     Ok(())
 }
+
+fn write_scale_fixture(root: &Path, test_body: &str) -> Result<(), String> {
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(root, "src/rates.rs", &rates_body(5))?;
+    write(
+        root,
+        "src/tw.rs",
+        "pub static scale: fn(u32) -> u32 = |n| n * 5;\n",
+    )?;
+    write(
+        root,
+        "src/lib.rs",
+        "pub mod rates;\npub mod tw;\npub use self::rates::scale;\n",
+    )?;
+    write(
+        root,
+        "tests/t.rs",
+        &format!("use fx::scale;\n\n#[test]\nfn scales() {{\n    {test_body}\n}}\n"),
+    )
+}
+
+#[test]
+fn re_export_turn_with_call_bound_to_local_is_not_exposed() -> Result<(), String> {
+    let root = temp_root("local-call-redirect")?;
+    write_scale_fixture(&root, "let got = scale(2);\n    assert_eq!(got, 10);")?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub mod rates;\n pub mod tw;\n-pub use self::tw::scale;\n+pub use self::rates::scale;\n\ndiff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn local_call_without_import_turn_stays_exposed() -> Result<(), String> {
+    let root = temp_root("local-call-control")?;
+    write_scale_fixture(&root, "let got = scale(2);\n    assert_eq!(got, 10);")?;
+    let diff = "diff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/rates.rs line 2".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}

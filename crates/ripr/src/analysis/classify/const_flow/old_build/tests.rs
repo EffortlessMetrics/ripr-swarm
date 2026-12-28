@@ -38,6 +38,15 @@ fn a_moved_cargo_lib_path_counts_as_a_redirect() {
         "[lib]\nname = \"fx\"\ncrate-type = [\"rlib\"]\npath = \"src/old.rs\"\n",
         "[lib]\nname = \"fx\"\ncrate-type = [\"rlib\"]\npath = \"src/lib.rs\"\n"
     ));
+    let package = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n";
+    assert!(!super::cargo_lib_root_moved(
+        &format!("{package}[lib]\npath = \"src/lib.rs\"\n"),
+        &format!("{package}[lib]\npath = \"src/lib.rs\" # still default\n"),
+    ));
+    assert!(!super::cargo_lib_root_moved(
+        &format!("{package}[lib]\npath = \"src/lib.rs\"\n"),
+        &format!("{package}[lib]\nname = \"fx\"\n"),
+    ));
 }
 
 #[test]

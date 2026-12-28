@@ -10,10 +10,11 @@
 //! `routes` passes over (`extern crate`, `macro_rules!`, types) need no look: the
 //! lookup follows none of them to a reader today.
 
-use super::admission::{enclosing, is_inert, test_calls_the_readers, tokens};
+use super::admission::{enclosing, is_inert, test_replay_calls_the_readers, tokens};
 use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::call_identity::{integration_test_root, prime_call_identity_shapes};
 use crate::analysis::classify::related_tests::normalize_path;
+use crate::analysis::committed_source;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::cfg_predicates::attributes_require_test;
 use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
@@ -170,7 +171,7 @@ impl OldBuild {
             };
             before.push(reader);
         }
-        test_calls_the_readers(test, &before, old, syntax)
+        test_replay_calls_the_readers(test, &before, old, syntax)
     }
 }
 
@@ -361,12 +362,10 @@ fn changed_names(
         {
             continue;
         }
-        let after_owned = index
-            .files()
-            .get(&file.path)
-            .map(|facts| facts.source.to_string())
-            .or_else(|| std::fs::read_to_string(root.join(&file.path)).ok());
+        let after_owned = manifest_after_text(root, &file.path, index);
         let Some(after) = after_owned.as_deref() else {
+            changed.names.insert(ANY.to_string());
+            changed.cargo_root_moved = true;
             continue;
         };
         let before = sources
@@ -374,6 +373,8 @@ fn changed_names(
             .cloned()
             .or_else(|| reconstruct_old_source(after, file));
         let Some(before) = before else {
+            changed.names.insert(ANY.to_string());
+            changed.cargo_root_moved = true;
             continue;
         };
         if cargo_lib_root_moved(&before, after) {
@@ -436,32 +437,41 @@ fn layout_deleted_modules(changed: &mut Changed, deleted_paths: &[PathBuf]) {
 }
 
 pub(super) fn cargo_lib_root_moved(before: &str, after: &str) -> bool {
-    lib_root_path_line(before) != lib_root_path_line(after)
+    resolved_lib_target_path(before) != resolved_lib_target_path(after)
 }
 
-fn lib_root_path_line(manifest: &str) -> Option<String> {
-    let mut in_lib = false;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_lib = line == "[lib]";
-            continue;
-        }
-        if !in_lib {
-            continue;
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let line = line.trim_end_matches(',');
-        if line
-            .strip_prefix("path")
-            .is_some_and(|rest| rest.trim_start().starts_with('='))
-        {
-            return Some(line.to_string());
-        }
+/// The `[lib].path` Cargo compiles, defaulting to `src/lib.rs` when omitted.
+fn resolved_lib_target_path(manifest: &str) -> Option<String> {
+    let value = toml::from_str::<toml::Value>(manifest).ok()?;
+    if value.get("workspace").is_some() && value.get("package").is_none() {
+        return None;
     }
-    None
+    if value
+        .get("lib")
+        .is_some_and(|lib| lib.as_bool() == Some(false))
+    {
+        return None;
+    }
+    if value.get("package").is_none() && value.get("lib").is_none() {
+        return None;
+    }
+    let path = value
+        .get("lib")
+        .and_then(|lib| lib.as_table())
+        .and_then(|lib| lib.get("path"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .unwrap_or("src/lib.rs");
+    Some(path.replace('\\', "/"))
+}
+
+fn manifest_after_text(root: &Path, path: &Path, index: &RustIndex) -> Option<String> {
+    if let Some(facts) = index.files().get(path) {
+        return Some(facts.source.to_string());
+    }
+    let bytes = committed_source::read_source_bytes(root, path).ok()??;
+    String::from_utf8(bytes).ok()
 }
 
 /// Whether the project had a `#[macro_use]` module of the name that the new file

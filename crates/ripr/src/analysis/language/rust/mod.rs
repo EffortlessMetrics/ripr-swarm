@@ -4453,11 +4453,9 @@ impl RustAdapter {
                 .with_changed_consts({
                     let read_every_changed_file = every_changed_file;
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
-                        .with_old_build(
-                            &options.root,
-                            read_every_changed_file,
-                            || deleted_paths.to_vec(),
-                        )
+                        .with_old_build(&options.root, read_every_changed_file, || {
+                            deleted_paths.to_vec()
+                        })
                 })
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
