@@ -2117,6 +2117,26 @@ fn python_first_test_of_a_new_function_opens_its_own_reason() {
     assert_eq!(reason("return_value", &[beside, new]), first);
     assert_eq!(reason("return_value", &[new]), None);
     assert_eq!(reason("error_path", &[beside, new]), None);
+
+    // Refused on Windows, it opens no other reason either.
+    let windows = format!("{}packages/shop", crate::domain::WINDOWS_PYTEST_PROJECT_CWD);
+    assert_eq!(reason("return_value", &[beside, new, &windows]), None);
+    let alignment = |action: &str, evidence: &[&str]| {
+        let finding = serde_json::json!({
+            "oracle_alignment": "unknown",
+            "probe": {"family": "return_value"},
+            "evidence": evidence
+        });
+        let card = serde_json::json!({
+            "repair_action": action,
+            "suggested_location": {"test_name": "test_area"}
+        });
+        python_card_oracle_alignment(&finding, &card).map(str::to_string)
+    };
+    let known = Some("unknown".to_string());
+    assert_eq!(alignment("add_new_test", &[beside, new]), known);
+    assert_eq!(alignment("add_new_test", &[beside, new, &windows]), None);
+    assert_eq!(alignment("strengthen_existing_test", &[&windows]), known);
 }
 
 #[test]

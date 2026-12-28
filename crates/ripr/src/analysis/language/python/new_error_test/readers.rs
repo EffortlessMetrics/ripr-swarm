@@ -498,7 +498,7 @@ const MAX_OTHER_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The files in which something other than Python code can name a function to
 /// call: settings (a console script), templates, notebooks, test tables and
-/// scripts. Prose counts only when it holds code, which a test can run. A
+/// scripts. Prose outside the tests counts only when it holds code. A
 /// report that ripr wrote does not count, wherever it was saved.
 fn other_texts(root: &Path) -> Option<Vec<String>> {
     let mut texts = Vec::new();
@@ -525,7 +525,14 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
             let extension = path
                 .extension()
                 .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
-            let prose = matches!(extension.as_deref(), Some("md" | "rst" | "txt"));
+            // A test may read its cases from a text file beside it.
+            let prose = matches!(extension.as_deref(), Some("md" | "rst" | "txt"))
+                && !path.strip_prefix(root).unwrap_or(&path).iter().any(|part| {
+                    matches!(
+                        part.to_str(),
+                        Some("test" | "tests" | "testing" | "testdata" | "fixtures" | "data")
+                    )
+                });
             if !kind.is_file() || extension.as_deref().is_some_and(names_no_call) {
                 continue;
             }

@@ -815,7 +815,8 @@ all of these hold:
 
 - the changed line is the `return` of a value that ends the function, and no
   statement before it plainly stops every call (`sys.exit()`, `assert False`,
-  an `if` whose branches all leave). An exact check of a call that gets there
+  an `if` whose branches all leave; a `try` that may leave counts as one that
+  does, because a call that gets past it cannot be told apart). An exact check of a call that gets there
   is what the classifier credits for that line. A function has at most one such
   line, so it gets at most one start;
 - the change adds every line of the function, and removes no line anywhere that
@@ -831,7 +832,8 @@ all of these hold:
   `getmembers`, `sys.modules` and the like), hands the module over, or holds
   the start of the name as a text (`"cmd_"`); and no other file names it that a
   program or a test runner reads (settings, templates, notebooks, tables,
-  scripts, prose that holds code: `>>>`, a fence or an rst directive). ripr's own reports do not count;
+  scripts, text files of the tests, other prose that holds code: `>>>`, a fence
+  or an rst directive). ripr's own reports do not count;
 - the analysis root is the top of the repository, so no test beside it is
   missed;
 - a pytest function, the only one of its name in its file, calls another

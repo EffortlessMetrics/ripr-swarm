@@ -33,7 +33,7 @@ use crate::domain::{
     MissingDiscriminatorFact, OwnerKind, PYTHON_NEW_FUNCTION, PYTHON_NEW_TEST_BESIDE, ProbeFamily,
     UNREFERENCED_IN_WORKSPACE,
 };
-use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
+use rustpython_parser::ast::{Constant, Expr, Mod, Pattern, Stmt};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -184,9 +184,17 @@ fn line_ends_the_function(owner: &PythonOwner, source: &str, line: usize) -> boo
         && line_for_range_start(&text, last.range) == line
         && !before
             .iter()
-            .any(|stmt| always_leaves(stmt) || plainly_ends(stmt))
+            .any(|stmt| always_leaves(stmt) && !may_match_nothing(stmt) || plainly_ends(stmt))
         && !deferred_body(&function.body)
         && !bound_again(&module.body, &owner.name)
+}
+
+/// Whether the statement is a `match` without a case that takes every value.
+fn may_match_nothing(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Match(node) if !node.cases.iter().any(|case| {
+        case.guard.is_none()
+            && matches!(&case.pattern, Pattern::MatchAs(all) if all.pattern.is_none())
+    }))
 }
 
 /// Whether nothing runs after the statement: `sys.exit(..)`, `assert False` or
@@ -277,17 +285,27 @@ fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
     (same_name == 1 && plain).then(|| (file, beside.name.clone()))
 }
 
-/// Whether an import of the test file names the module or a package around it.
+/// Whether the test file imports from the module or a package around it. The
+/// first name of the import decides: `vendor.core` is not `shop/core.py`.
 fn imports_the_module(test_source: &str, module: &Path) -> bool {
     let module = module.with_extension("");
-    test_source
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("import ") || line.starts_with("from "))
-        .any(|line| {
-            module
-                .components()
-                .filter_map(|part| part.as_os_str().to_str())
-                .any(|part| part != "src" && mentions_identifier(line, part))
-        })
+    test_source.lines().map(str::trim_start).any(|line| {
+        line.strip_prefix("from ")
+            .or_else(|| line.strip_prefix("import "))
+            .into_iter()
+            .flat_map(|imported| imported.split(','))
+            .filter_map(|imported| {
+                imported
+                    .trim_start()
+                    .split(|ch: char| ch == '.' || ch.is_whitespace())
+                    .next()
+            })
+            .any(|first| {
+                first.is_empty() && line.starts_with("from .")
+                    || first != "src"
+                        && module
+                            .components()
+                            .any(|part| part.as_os_str().to_str() == Some(first))
+            })
+    })
 }

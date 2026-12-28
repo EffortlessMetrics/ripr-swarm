@@ -1945,7 +1945,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         command_displays_are_complete(&verification_commands),
         anchor.file.is_some() && anchor.line.is_some(),
         "actionable",
-        string_at(finding, &["oracle_alignment"]),
+        python_card_oracle_alignment(finding, card),
         string_at(finding, &["alignment_reason"]),
         python_card_unread_owner_result_field(finding, card),
         python_card_len_only_append_effect(finding, card),
@@ -2072,6 +2072,16 @@ fn python_card_adds_new_test(finding: &Value, card: &Value) -> Option<&'static s
                 .eq([name])
         });
     adds.then_some(reason)
+}
+
+/// The alignment a repair may rest on. A card that adds a new test and may not
+/// start has none: no other reason fits a test that does not exist yet.
+fn python_card_oracle_alignment<'a>(finding: &'a Value, card: &Value) -> Option<&'a str> {
+    let refused = string_at(card, &["repair_action"]) == Some("add_new_test")
+        && python_card_adds_new_test(finding, card).is_none();
+    (!refused)
+        .then(|| string_at(finding, &["oracle_alignment"]))
+        .flatten()
 }
 
 /// Whether the card's selected test observes the mutated container only
