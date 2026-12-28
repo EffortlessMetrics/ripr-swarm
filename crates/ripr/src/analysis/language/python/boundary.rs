@@ -108,9 +108,26 @@ pub(super) fn strong_owner_call_values(
     if gaps {
         return None;
     }
-    let rows = rows
-        .into_iter()
-        .map(|row| PythonOwnerCallValues {
+    Some(rows.into_iter().map(PythonOwnerCallValues::from).collect())
+}
+
+/// The owner calls of the related tests that [`strong_owner_call_values`]
+/// leaves out because their assertion is weaker. None when one of those tests
+/// calls the owner in a way no row binds, and for a method, whose weaker
+/// tests are not read.
+pub(super) fn other_owner_call_values(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<Vec<PythonOwnerCallValues>> {
+    let constants = unrebound_constants(owner, related_candidates);
+    let rows = weaker_owner_call_rows(owner, &constants, related_candidates, focus)?;
+    Some(rows.into_iter().map(PythonOwnerCallValues::from).collect())
+}
+
+impl From<CallRow> for PythonOwnerCallValues {
+    fn from(row: CallRow) -> Self {
+        Self {
             file: row.file,
             line: row.line,
             text: row.text,
@@ -121,9 +138,8 @@ pub(super) fn strong_owner_call_values(
                 .collect(),
             elements: row.elements,
             dict_keys: row.dict_keys,
-        })
-        .collect();
-    Some(rows)
+        }
+    }
 }
 
 /// The owner's module constants no related test file reassigns
