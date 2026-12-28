@@ -837,4 +837,6 @@ fn outer_function_spans_a_change(working_set: &AgentBriefResolvedWorkingSet) -> 
 }
 
 #[cfg(test)]
+mod receipt_build_identity_tests;
+#[cfg(test)]
 mod tests;

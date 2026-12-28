@@ -120,6 +120,7 @@ impl ReviewCommentsReceiptRun {
                 root_identity,
                 base_sha,
                 head_sha,
+                analyzer_version: Some(crate::build_identity::cache_identity().to_string()),
                 configured_timeout_ms: timeout_ms,
                 last_completed_phase: None,
                 active_phase: Some("input_validation".to_string()),

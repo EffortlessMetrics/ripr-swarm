@@ -436,6 +436,10 @@ pub(crate) fn build_gate_decision_report_for(
     // candidates from either is not a clean result. The warnings keep the
     // top-level status off `pass` and reach the Markdown warnings section.
     let mut unjudged_blocking = 0usize;
+    let trust_producer_scope_statements = producer_scope_statements_trusted(&pr_guidance);
+    if let Some(warning) = pr_guidance_producer_build_warning(&pr_guidance) {
+        warnings.push(warning);
+    }
     if let Some(scope) = analysis_scope.as_ref() {
         let declined = parser_declined_scope_warning(scope);
         // #14485: calibrated-gate is the mode whose job is to stop a merge, so
@@ -476,7 +480,7 @@ pub(crate) fn build_gate_decision_report_for(
         // calibrated-gate by the rule for an unparsed or absent file. With a
         // gap ledger the candidates are the ledger's and are not capped, so
         // the review's count is not carried into that scope.
-        let capped = cap_omitted_scope_warning(scope);
+        let capped = cap_omitted_scope_warning(scope, trust_producer_scope_statements);
         if capped.is_some() && input.mode == GateMode::CalibratedGate {
             unjudged_blocking = 1;
             warnings.push(CAP_BLOCK_WARNING.to_string());
@@ -1947,6 +1951,50 @@ fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
 /// candidates (the changed-scope gap seams among them are evaluated as
 /// `suppressed`, #13892) and their absence is not a clean result. A value that is not a
 /// non-negative integer warns too.
+/// Whether `analysis_scope` statements whose meaning can change across ripr
+/// builds may be taken at face value (#21666). Guidance without a
+/// `run_receipt` is unchanged legacy input (fixtures and minimal tests).
+fn producer_scope_statements_trusted(pr_guidance: &Value) -> bool {
+    let Some(receipt) = pr_guidance.get("run_receipt") else {
+        return true;
+    };
+    match receipt
+        .get("analyzer_version")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+    {
+        Some(producer) => producer == crate::build_identity::cache_identity(),
+        None => false,
+    }
+}
+
+/// Warn when saved guidance was written by another build or predates build
+/// identity on the receipt (#21666).
+fn pr_guidance_producer_build_warning(pr_guidance: &Value) -> Option<String> {
+    let receipt = pr_guidance.get("run_receipt")?;
+    let evaluator = crate::build_identity::cache_identity();
+    match receipt
+        .get("analyzer_version")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+    {
+        None => Some(format!(
+            "PR guidance run_receipt carries no analyzer_version (producing build identity); \
+             this gate evaluates with `{evaluator}`, so analysis_scope statements that depend on \
+             producer build semantics are not established; regenerate the guidance with the \
+             same ripr build you use for `ripr gate evaluate`, or run `ripr gate check` to write \
+             and evaluate in one command"
+        )),
+        Some(producer) if producer == evaluator => None,
+        Some(producer) => Some(format!(
+            "PR guidance producer build `{producer}` differs from the evaluating build \
+             `{evaluator}`; analysis_scope statements that depend on producer build semantics \
+             are not established; regenerate the guidance with the same ripr build you use for \
+             `ripr gate evaluate`, or run `ripr gate check` to write and evaluate in one command"
+        )),
+    }
+}
+
 fn static_limited_scope_warning(scope: &Value) -> Option<String> {
     let value = scope.get("static_limited_omitted_seams")?;
     Some(match value.as_u64() {
@@ -1977,12 +2025,19 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
 /// another line of its function did, and the producer's statement covers
 /// both. A count that is not a non-negative integer warns too, and so does a
 /// statement that is not a boolean.
-fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
+fn cap_omitted_scope_warning(
+    scope: &Value,
+    trust_producer_scope_statements: bool,
+) -> Option<String> {
     let value = scope.get("cap_omitted_seams")?;
     let may_include_changed_lines = scope.get("cap_omitted_seams_may_include_changed_lines");
     Some(match value.as_u64() {
         Some(0) => return None,
-        Some(_) if may_include_changed_lines == Some(&Value::Bool(false)) => return None,
+        Some(_) if trust_producer_scope_statements
+            && may_include_changed_lines == Some(&Value::Bool(false)) =>
+        {
+            return None
+        }
         Some(count) if may_include_changed_lines.is_none_or(|statement| statement.is_boolean()) => {
             format!(
                 "analysis_scope lists cap_omitted_seams: {count} seam(s) in the reviewed scope \
@@ -2011,7 +2066,7 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
 /// CLI prints it on stderr, so a run that exits 0 does not keep it only in
 /// the written report.
 pub(crate) fn gate_decision_cap_omission_notice(report: &GateDecisionReport) -> Option<String> {
-    cap_omitted_scope_warning(report.analysis_scope.as_ref()?)
+    cap_omitted_scope_warning(report.analysis_scope.as_ref()?, true)
 }
 
 /// The gate warning for a review-comments scope whose second stage stopped
