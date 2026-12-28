@@ -187,11 +187,21 @@ fn only_the_inputs_of_an_owner_call_are_blanked() -> Result<(), String> {
         impl_type: Some("V"),
         free: false,
     };
+    let step_free = Callee {
+        name: "step",
+        impl_type: None,
+        free: true,
+    };
     for (owner, text, expected) in [
         (
             step,
             "assert_eq!(V::new(1, u64::MAX).step(), None)",
             "assert_eq!(                   .step(), None)",
+        ),
+        (
+            step_free,
+            "assert_eq!(step(&Version::new(1, u64::MAX)), None)",
+            "assert_eq!(step(                              ), None)",
         ),
         (method, "V::new(1, m(2)).next(), None", ".next(), None"),
         (

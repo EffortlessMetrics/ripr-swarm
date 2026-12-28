@@ -2533,6 +2533,23 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let chain_entry_calless: Vec<_> = context
+            .helper_chain
+            .as_ref()
+            .zip(context.owner_fn)
+            .map(|(chain, owner)| {
+                chain
+                    .hops
+                    .iter()
+                    .filter(|hop| {
+                        hop.caller.name != owner.name
+                            || hop.caller.file != owner.file
+                            || hop.caller.start_line != owner.start_line
+                    })
+                    .map(|hop| crate::analysis::classify::callee_for_function(&hop.caller))
+                    .collect()
+            })
+            .unwrap_or_default();
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2565,14 +2582,7 @@ impl ClassifiedProbeEvidence {
                         )
                     },
                 ),
-                chain_entry_callee: context.helper_chain.as_ref().and_then(|chain| {
-                    let entry = &chain.hops.last()?.caller;
-                    let owner = context.owner_fn?;
-                    (entry.name != owner.name
-                        || entry.file != owner.file
-                        || entry.start_line != owner.start_line)
-                        .then(|| crate::analysis::classify::callee_for_function(entry))
-                }),
+                chain_entry_calless: &chain_entry_calless,
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
