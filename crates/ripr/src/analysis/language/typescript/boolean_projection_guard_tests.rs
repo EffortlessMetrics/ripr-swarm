@@ -9,6 +9,10 @@ const RELATIONAL: (OracleKind, OracleStrength) =
     (OracleKind::RelationalCheck, OracleStrength::Weak);
 
 fn read(observed: &str, expected: &str) -> (OracleKind, OracleStrength) {
+    read_in(observed, expected, observed)
+}
+
+fn read_in(observed: &str, expected: &str, file: &str) -> (OracleKind, OracleStrength) {
     let allocator = Allocator::default();
     let actual = Parser::new(&allocator, observed, SourceType::ts()).parse_expression();
     assert!(actual.is_ok());
@@ -21,6 +25,7 @@ fn read(observed: &str, expected: &str) -> (OracleKind, OracleStrength) {
         &[],
         "toBe",
         false,
+        file,
     )
 }
 
@@ -141,16 +146,17 @@ fn only_a_boolean_literal_expected_and_an_exact_grade_are_demoted() {
             expected.as_ref().ok(),
             &[],
             "toBe",
-            false
+            false,
+            ""
         ),
         RELATIONAL
     );
     assert_eq!(
-        demote_boolean_projection(EXACT, None, expected.as_ref().ok(), &[], "toBe", false),
+        demote_boolean_projection(EXACT, None, expected.as_ref().ok(), &[], "toBe", false, ""),
         EXACT
     );
     assert_eq!(
-        demote_boolean_projection(EXACT, actual.as_ref().ok(), None, &[], "toBe", false),
+        demote_boolean_projection(EXACT, actual.as_ref().ok(), None, &[], "toBe", false, ""),
         EXACT
     );
 }
@@ -284,4 +290,91 @@ fn projections_resolve_only_direct_const_bindings_in_the_callback() -> Result<()
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
+    for (observed, expected) in [
+        ("Boolean(get(1) === 2 && get(2) === 3)", "true"),
+        ("!!(get(1) === 2 && get(2) === 3)", "true"),
+        ("!(get(1) !== 2 || get(2) !== 3)", "true"),
+        ("!(get(1) === 2 && get(2) === 3)", "false"),
+        ("(get(1) === 2 && get(2) === 3) ? true : false", "true"),
+        (
+            "Boolean(get(1) === 2 && (get(2) === 3 && !(get(3) !== 4)))",
+            "true",
+        ),
+    ] {
+        assert_eq!(read(observed, expected), EXACT, "{observed}");
+    }
+    for (observed, expected) in [
+        // Either clause may be the one that failed or held.
+        ("Boolean(get(1) === 2 && get(2) === 3)", "false"),
+        ("Boolean(get(1) === 2 || get(2) === 3)", "true"),
+        // One value ruled out, not one pinned.
+        ("!(get(1) === 5 || get(1) === 6)", "true"),
+        ("Boolean((get(1) === 5) === false && n === 2)", "true"),
+        ("Boolean(get(1) == 2 && get(2) === 3)", "true"),
+        // The clause that reads the owner leaves its value open.
+        ("Boolean(get(1) > 0 && n === 2)", "true"),
+        ("Boolean(get(1) && n === 2)", "true"),
+        ("Boolean(get(1) ?? n === 2)", "true"),
+        // Two readings that agree, or one part of the result.
+        ("Boolean(get(1) === get(1) && get(2) === 3)", "true"),
+        (
+            "Boolean((get(1) > 0) === (get(1) < 10) && get(2) === 3)",
+            "true",
+        ),
+        ("Boolean(get(1).length === 2 && get(2) === 3)", "true"),
+        ("Boolean(String(get(1)) === '2' && get(2) === 3)", "true"),
+        ("Boolean(parseInt(get(1)) === 2 && get(2) === 3)", "true"),
+        ("Boolean(pick(get(1)) === 2 && get(2) === 3)", "true"),
+        (
+            "[1].some(() => Boolean(get(1) === 2 && get(2) === 3))",
+            "true",
+        ),
+        // Another function may be one that no reader follows.
+        ("Boolean(get(1) === 2 && xs.indexOf(2) === 1)", "true"),
+        ("Boolean(api.get(1) === 2 && api.put(2) === 3)", "true"),
+        // The names of types.
+        ("Boolean((get(1) as any) === 2 && get(2) === 3)", "true"),
+        ("Boolean((get(1) === 2 && get(2) === 3) as boolean)", "true"),
+        ("Boolean(get(1) === 2 && get(2) === 3) as boolean", "true"),
+        ("!!(get(1) === 2 && get(2) === 3) satisfies boolean", "true"),
+        ("Boolean(get<number>(1) === 2 && get(2) === 3)", "true"),
+        ("Boolean(get(1 as const) === 2 && get(2) === 3)", "true"),
+        ("Boolean(1 === 1 && get(1) === 2)", "true"),
+    ] {
+        assert_ne!(read(observed, expected), EXACT, "{observed}");
+    }
+}
+
+#[test]
+fn a_join_under_boolean_stays_smoke_where_the_file_may_rename_it() {
+    let observed = "Boolean(get(1) === 2 && get(2) === 3)";
+    for beside in [
+        "",
+        "xs.filter(Boolean);",
+        "isBoolean(1);",
+        "// a Boolean value",
+        "const kind = 'Boolean';",
+        "Boolean(1);",
+    ] {
+        let file = format!("{beside}\n{observed}");
+        assert_eq!(read_in(observed, "true", &file), EXACT, "{beside}");
+    }
+    for beside in [
+        "interface Boolean { x?: number }",
+        "import { Boolean } from './own';",
+        "const { Boolean } = own;",
+        "function Boolean(v: any) { return v; }",
+        "function* Boolean(v: any) { yield v; }",
+        "const echo = (Boolean) => Boolean;",
+        "function echo(Boolean) { return 1; }",
+        "Boolean = own;",
+        "try { run(); } catch (Boolean) {}",
+    ] {
+        let file = format!("{beside}\n{observed}");
+        assert_ne!(read_in(observed, "true", &file), EXACT, "{beside}");
+    }
 }

@@ -893,3 +893,340 @@ fn a_same_file_helper_another_item_may_replace_is_not_credited() -> Result<(), S
     assert_eq!(credited, Vec::<String>::new());
     Ok(())
 }
+
+/// The unasserted call every row below shares: it relates the test to the
+/// method, so a refusal is about the asserted receiver.
+const RELATE: &str = "let _ = ::factory_receiver::version_of(\"a\").is_prerelease();\n    ";
+
+#[test]
+fn a_constructor_unwrapped_in_the_assertion_pins_the_method() -> Result<(), String> {
+    let import = "use factory_receiver::Version;\n";
+    let util = "mod util;\nuse crate::util::*;\n";
+    for (items, body) in [
+        (
+            import,
+            "assert_eq!(Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
+        (
+            import,
+            "assert_eq!(Version::parse(\"1.0.0\").expect(\"a (plain) version\").is_prerelease(), false);",
+        ),
+        (
+            "",
+            "assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
+        (
+            "",
+            "let v = factory_receiver::Version::parse(\"1.0.0-a\").unwrap();\n    assert_eq!(v.is_prerelease(), true);",
+        ),
+        // As rustfmt writes a chain that is too long for one line.
+        (
+            "",
+            "assert_eq!(\n        factory_receiver::Version::parse(\"1.0.0-a\")\n            .unwrap()\n            .is_prerelease(),\n        true\n    );",
+        ),
+        (
+            "extern crate factory_receiver;\n",
+            "assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
+        (
+            "use factory_receiver::{self, version_of};\n",
+            "let _ = version_of(\"\");\n    assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
+        // Attributes and derives that write no item with a name.
+        (
+            "#[derive(Debug, Clone)]\n#[doc(hidden)]\nstruct Row;\n\n#[test]\n#[ignore]\nfn later() {}\n",
+            "#[rustfmt::skip]\n    let v = factory_receiver::Version::parse(\"1.0.0-a\").unwrap();\n    assert_eq!(v.is_prerelease(), true);",
+        ),
+        // A glob of a module that holds no `factory_receiver`, in a file two
+        // tests share, as semver's `tests/util/mod.rs`.
+        (
+            util,
+            "assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
+        (
+            util,
+            "#[derive(Debug)]\n    struct Row;\n    use std::fmt::Debug;\n    let v = factory_receiver::Version::parse(\"1.0.0-a\").unwrap();\n    assert_eq!(v.is_prerelease(), true);",
+        ),
+    ] {
+        let class = class_beside_util(items, body, "pub fn noise() -> u32 {\n    1\n}\n")?;
+        assert_eq!(class, ExposureClass::Exposed, "{items}{body}");
+    }
+    Ok(())
+}
+
+/// [`class_of`] with `util` in `tests/util/mod.rs`, which a second test file
+/// mounts too.
+fn class_beside_util(items: &str, body: &str, util: &str) -> Result<ExposureClass, String> {
+    let file = format!("{items}\n#[test]\nfn reads_the_answer() {{\n    {body}\n}}\n");
+    TempRepo::create(
+        "",
+        &[
+            ("tests/answer.rs", &file),
+            ("tests/other.rs", "mod util;\n\n#[test]\nfn other() {}\n"),
+            ("tests/util/mod.rs", util),
+        ],
+    )?
+    .class()
+}
+
+/// The library's type and its two functions are named as the standard
+/// `Duration`'s, so a module named as the library can answer every call.
+#[test]
+fn a_crate_name_another_item_may_supply_is_not_credited() -> Result<(), String> {
+    let as_duration = |text: &str| {
+        text.replace("Version", "Duration")
+            .replace("is_prerelease", "is_zero")
+            .replace("parse(text: &str)", "try_from_secs_f64(secs: f64)")
+            .replace("match text.", "match secs.to_string().")
+            .replace("if text.is_empty()", "if secs.is_nan()")
+    };
+    let as_library = "pub mod factory_receiver {\n    pub use std::time::Duration;\n}\n";
+    let rival = "pub mod rival {\n    pub use std::time::Duration;\n}\n";
+    // Beside the test file, which must not spell the standard type itself: an
+    // earlier rule refuses that.
+    let in_deep = format!("{rival}pub mod deep {{\n{as_library}}}\n");
+    let mounted = "mod rv;\n";
+    let run_with = |items: &str, before: &str, util: &str, asserted: &str| {
+        let file = format!(
+            "{items}\n#[test]\nfn reads_the_answer() {{\n    let _ = ::factory_receiver::version_of(\"\").is_zero();\n    {before}{asserted}\n}}\n"
+        );
+        TempRepo::create_named(
+            "src/lib.rs",
+            &as_duration,
+            "\nimpl Duration {\n    pub fn std_of(secs: f64) -> Result<std::time::Duration, String> {\n        std::time::Duration::try_from_secs_f64(secs).map_err(|error| error.to_string())\n    }\n}\n",
+            &[
+                ("tests/answer.rs", &file),
+                ("tests/other.rs", "mod util;\n\n#[test]\nfn other() {}\n"),
+                ("tests/util/mod.rs", util),
+                ("tests/rv.rs", &in_deep),
+                ("tests/factory_receiver.rs", "pub use std::time::Duration;\n"),
+                ("tests/alt/mod.rs", as_library),
+                ("tests/last.rs", "#[path = \"alt/mod.rs\"]\nmod util;\n"),
+            ],
+        )?
+        .class()
+    };
+    let inline =
+        "assert_eq!(factory_receiver::Duration::try_from_secs_f64(0.0).unwrap().is_zero(), true);";
+    let run = |items: &str, before: &str, util: &str| run_with(items, before, util, inline);
+    let glob = "mod util;\nuse util::*;\n";
+    // The control: the glob's module holds no such name.
+    assert_eq!(run(glob, "", rival)?, ExposureClass::Exposed);
+    let alias = format!("{rival}pub use self::rival as factory_receiver;\n");
+    let nested = format!("pub mod deep {{\n{as_library}}}\npub use self::deep::*;\n");
+    let emitted = "macro_rules! mount {\n    ($name:ident) => {\n        pub mod $name {\n            pub use std::time::Duration;\n        }\n    };\n}\nmount!(factory_receiver);\n";
+    let moved = "#[path = \"alt/mod.rs\"]\nmod util;\nuse util::*;\n";
+    for (row, items, before, util) in [
+        ("glob of a module", glob, "", as_library),
+        ("glob of an alias", glob, "", alias.as_str()),
+        ("glob of a glob", glob, "", nested.as_str()),
+        ("glob of a macro", glob, "", emitted),
+        ("glob of a moved module", moved, "", ""),
+        ("own module", "mod factory_receiver;\n", "", ""),
+        (
+            "own alias",
+            "mod rv;\nuse rv::rival as factory_receiver;\n",
+            "",
+            "",
+        ),
+        (
+            "attribute macro",
+            "#[elsewhere::write]\nfn other() {}\n",
+            "",
+            "",
+        ),
+        (
+            "derive macro",
+            "#[derive(elsewhere::Write)]\nstruct Row;\n",
+            "",
+            "",
+        ),
+        (
+            "derive macro named as a standard one",
+            "use elsewhere::Debug;\n#[cfg_attr(test, derive(Debug))]\nstruct Row;\n",
+            "",
+            "",
+        ),
+        (
+            "body derive macro",
+            "",
+            "#[derive(elsewhere::Write)]\n    struct Row;\n    ",
+            "",
+        ),
+        (
+            "body alias",
+            mounted,
+            "use rv::rival as factory_receiver;\n    ",
+            "",
+        ),
+        ("body glob", mounted, "use rv::deep::*;\n    ", ""),
+        (
+            "body import of the module itself",
+            mounted,
+            "use rv::deep::factory_receiver::{self};\n    ",
+            "",
+        ),
+        (
+            "import of the module itself",
+            "mod rv;\nuse rv::deep::factory_receiver::{self};\n",
+            "",
+            "",
+        ),
+        (
+            "body macro that writes a module",
+            "mod rv;\nmacro_rules! k {\n    () => {\n        mod factory_receiver {\n            pub use crate::rv::rival::*;\n        }\n    };\n}\n",
+            "k!();\n    ",
+            "",
+        ),
+        (
+            "body macro",
+            mounted,
+            "macro_rules! k { () => { use rv::rival as factory_receiver; } }\n    k!();\n    ",
+            "",
+        ),
+    ] {
+        assert_ne!(run(items, before, util)?, ExposureClass::Exposed, "{row}");
+    }
+    // An associated function that builds the standard type.
+    for before in [
+        "assert_eq!(factory_receiver::Duration::std_of(0.0).unwrap().is_zero(), true);\n    ",
+        "let d = factory_receiver::Duration::std_of(0.0).unwrap();\n    assert_eq!(d.is_zero(), true);\n    ",
+    ] {
+        assert_ne!(
+            run_with("", before, "", "let _ = 0;")?,
+            ExposureClass::Exposed,
+            "{before}"
+        );
+    }
+    // The same rebindings, for a receiver bound by `let`.
+    let bound = "let d = factory_receiver::Duration::try_from_secs_f64(0.0).unwrap();\n    assert_eq!(d.is_zero(), true);";
+    assert_eq!(run_with(glob, "", rival, bound)?, ExposureClass::Exposed);
+    for (items, before) in [
+        (mounted, "use rv::rival as factory_receiver;\n    "),
+        (mounted, "use rv::deep::*;\n    "),
+    ] {
+        assert_ne!(
+            run_with(items, before, "", bound)?,
+            ExposureClass::Exposed,
+            "{before}"
+        );
+    }
+    Ok(())
+}
+
+/// `extern crate .. as name` at a crate's root names the crate in every module
+/// of it, and the test may sit in another file than the root.
+#[test]
+fn a_crate_renamed_to_the_library_at_the_root_is_not_credited() -> Result<(), String> {
+    let run = |root: &str, library: &str| {
+        let kid = format!(
+            "#[test]\nfn reads_the_answer() {{\n    {RELATE}assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);\n}}\n"
+        );
+        TempRepo::create(
+            library,
+            &[
+                ("tests/answer.rs", &format!("{root}\nmod kid;\n")),
+                ("tests/kid/mod.rs", &kid),
+            ],
+        )?
+        .class()
+    };
+    for (root, library) in [
+        ("", ""),
+        ("extern crate factory_receiver as lib;", ""),
+        ("", "extern crate self as factory_receiver;\n"),
+    ] {
+        assert_eq!(
+            run(root, library)?,
+            ExposureClass::Exposed,
+            "{root}{library}"
+        );
+    }
+    for root in [
+        "extern crate self as factory_receiver;",
+        "extern crate self as r#factory_receiver;",
+        "#[cfg(unix)]\nextern crate core as factory_receiver;",
+        "extern crate core as factory_receiver;",
+        "extern crate core;\nextern crate self as factory_receiver;",
+        "macro_rules! k {\n    () => {\n        extern crate self as factory_receiver;\n    };\n}\nk!();",
+        "macro_rules! k {\n    ($name:ident) => {\n        extern crate self as $name;\n    };\n}\nk!(factory_receiver);",
+    ] {
+        assert_ne!(run(root, "")?, ExposureClass::Exposed, "{root}");
+    }
+    // The library's root has the type from a glob, which an item that a
+    // dependency's macro writes there would hide.
+    let by_glob = |beside: &str, within: &str| {
+        let test = &format!(
+            "#[test]\nfn reads_the_answer() {{\n    {RELATE}assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);\n}}\n"
+        );
+        TempRepo::create_named(
+            "src/version.rs",
+            &|text| text.to_string(),
+            "",
+            &[
+                (
+                    "src/lib.rs",
+                    &format!("mod version;\nmod inner {{\n    pub use crate::version::*;\n{within}}}\npub use inner::*;\n{beside}"),
+                ),
+                ("tests/answer.rs", test),
+            ],
+        )?
+        .class()
+    };
+    for kept in [
+        "",
+        "#[derive(Debug, Clone)]\npub struct Row;\n",
+        "#[macro_export]\nmacro_rules! row {\n    () => {};\n}\n",
+    ] {
+        assert_eq!(by_glob(kept, "")?, ExposureClass::Exposed, "{kept}");
+        assert_eq!(by_glob("", kept)?, ExposureClass::Exposed, "{kept}");
+    }
+    for written in [
+        "elsewhere::items!();\n",
+        "#[derive(elsewhere::Write)]\npub struct Row;\n",
+    ] {
+        assert_ne!(by_glob(written, "")?, ExposureClass::Exposed, "{written}");
+        assert_ne!(by_glob("", written)?, ExposureClass::Exposed, "{written}");
+    }
+    // ripr leaves generated files out, so nothing says what the root holds.
+    let generated = "// @generated\nextern crate self as factory_receiver;";
+    assert_ne!(run(generated, "")?, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_unwrapped_call_that_builds_another_type_is_not_credited() -> Result<(), String> {
+    let import = "use factory_receiver::Version;\n";
+    for (row, items, receiver) in [
+        (
+            "a trait's constructor",
+            format!(
+                "{import}{RIVAL}trait Build {{\n    fn build(text: &str) -> Result<Rival, String>;\n}}\nimpl Build for Version {{\n    fn build(_: &str) -> Result<Rival, String> {{\n        Ok(Rival)\n    }}\n}}\n"
+            ),
+            "Version::build(\"1.0.0-a\").unwrap()",
+        ),
+        (
+            "a constructor the library does not have",
+            String::new(),
+            "factory_receiver::Version::build(\"1.0.0-a\").unwrap()",
+        ),
+        (
+            "the owner's name in the argument",
+            import.to_string(),
+            "Version::parse(is_prerelease(\"1.0.0-a\")).unwrap()",
+        ),
+        (
+            "a type of the test file",
+            format!(
+                "{}impl Version {{\n    fn parse(_: &str) -> Result<Self, String> {{\n        Ok(Version)\n    }}\n}}\n",
+                RIVAL.replace("Rival", "Version")
+            ),
+            "Version::parse(\"1.0.0-a\").unwrap()",
+        ),
+    ] {
+        let body = format!("{RELATE}assert_eq!({receiver}.is_prerelease(), true);");
+        let class = class_of(&items, &body)?;
+        assert_ne!(class, ExposureClass::Exposed, "{row}");
+    }
+    Ok(())
+}
