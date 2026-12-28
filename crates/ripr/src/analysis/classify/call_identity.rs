@@ -7383,11 +7383,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_binding(
         return false;
     }
     // A generated test is read from its expanded body, so it reads as its
-    // hand-written twin does; an expansion that declares its own items may
-    // import the name and keeps the earlier reading.
+    // hand-written twin does, `for gate in ..` included (#21380).
     let generated_body = match test.generated.as_ref() {
         None => None,
-        Some(origin) if origin.body_declares_items => return false,
         Some(_) => match index.source_syntax.parse_fragment(&test.body) {
             Some(parse) => Some(parse.tree()),
             None => return false,

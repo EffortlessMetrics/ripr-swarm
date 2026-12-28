@@ -308,6 +308,9 @@ pub(in crate::analysis) use pinned_shape::{
 };
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
+    ENTERED_EXIT_LIMITATION, PathCompleteness, entered_exit_witness,
+};
+pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,

@@ -591,7 +591,7 @@ impl ClassifiedProbeEvidence {
         // The text's own words in an assertion say nothing about which exit the
         // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
         let owned_text_pin_required = owned_text_witness.is_some();
-        let propagation_witness = current_path_witness_with_operators(
+        let read_witness = current_path_witness_with_operators(
             context.probe,
             &flow_sinks,
             &|path| {
@@ -699,8 +699,26 @@ impl ClassifiedProbeEvidence {
             returned_ledger.as_ref().and_then(|_| {
                 crate::analysis::classify::returned_ledger_witness(context.probe, &flow_sinks)
             })
-        })
-        .map(|mut witness| {
+        });
+        // #21380: only where no other reading completes the path, because the
+        // pin that rests on this one asks more of the test.
+        let entered_exit = match &read_witness {
+            Some(witness)
+                if witness.completeness
+                    == crate::analysis::classify::PathCompleteness::Complete =>
+            {
+                None
+            }
+            _ => context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::entered_exit_witness(
+                    context.probe,
+                    owner,
+                    context.index,
+                    &flow_sinks,
+                )
+            }),
+        };
+        let propagation_witness = entered_exit.or(read_witness).map(|mut witness| {
             if let (Some(owner), Some(ledger)) = (context.owner_fn, returned_ledger.as_ref()) {
                 crate::analysis::classify::retain_returned_ledger(
                     &mut witness,
@@ -1652,6 +1670,16 @@ impl ClassifiedProbeEvidence {
                 context.owner_old_body.as_deref(),
             )
         });
+        // #21380: this witness says only that the line leaves the owner. The
+        // pin must then run both versions on its call, and no other reading of
+        // an assertion stands in for that pin.
+        let rests_on_both_versions = propagation_witness.as_ref().is_some_and(|found| {
+            found
+                .witness()
+                .limitations
+                .iter()
+                .any(|limit| limit == crate::analysis::classify::ENTERED_EXIT_LIMITATION)
+        });
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
@@ -1672,7 +1700,12 @@ impl ClassifiedProbeEvidence {
                     old,
                     context.owner_file_changed_lines.as_deref(),
                     context.owner_old_body.as_deref(),
-                )?
+                )?;
+                let pin = if rests_on_both_versions {
+                    pin.running_both_versions(owner, context.probe, context.index)?
+                } else {
+                    pin
+                }
                 .with_float_tail_sole_change(
                     context
                         .owner_sole_change
@@ -1685,6 +1718,11 @@ impl ClassifiedProbeEvidence {
                     context.owner_sole_change.as_deref(),
                     owner,
                     context.probe.location.line,
+                    context.index,
+                    // The line counts are there only for a diff read in full.
+                    context
+                        .changed_files
+                        .filter(|_| context.changed_line_counts.is_some()),
                 )
             })
             // #19190: a whole-value field pin's old reading takes the owner's
@@ -2093,6 +2131,7 @@ impl ClassifiedProbeEvidence {
             )
         });
         let map_callback_pin_required = context.whole_function_arm.is_some()
+            || rests_on_both_versions
             || inline_tail_if_arm_pin_required
             || matches!(
                 &propagation_witness,
@@ -3566,22 +3605,26 @@ impl ClassifiedProbeEvidence {
         } else {
             discriminate
         };
+        let unpaired_gate = |grouped: bool| {
+            let owner = context.owner_fn?;
+            crate::analysis::classify::unpaired_return_gate(
+                grouped,
+                context.probe,
+                owner,
+                &test_summaries,
+                context.index,
+                |test, assertion| {
+                    assertion_admitted(test, assertion)
+                        && (crate::analysis::classify::assertion_is_discriminating(assertion)
+                            || owner_pin_admits(test, assertion))
+                        && !import_defeats(test, &owner.name)
+                        && !cross_package_defeats(test, &owner.name)
+                },
+            )
+        };
         let propagate = if matches!(propagate.state, StageState::Yes | StageState::Weak)
-            && let Some(reason) = context.owner_fn.and_then(|owner| {
-                crate::analysis::classify::unpaired_return_gate(
-                    context.probe,
-                    owner,
-                    &test_summaries,
-                    context.index,
-                    |test, assertion| {
-                        assertion_admitted(test, assertion)
-                            && (crate::analysis::classify::assertion_is_discriminating(assertion)
-                                || owner_pin_admits(test, assertion))
-                            && !import_defeats(test, &owner.name)
-                            && !cross_package_defeats(test, &owner.name)
-                    },
-                )
-            }) {
+            && let Some(reason) = unpaired_gate(false)
+        {
             StageEvidence::new(StageState::Unknown, Confidence::Low, reason)
         } else {
             propagate
@@ -3932,6 +3975,23 @@ impl ClassifiedProbeEvidence {
             )
         } else {
             discriminate
+        };
+
+        // #21403: for a comparison in parentheses the same refusal takes back
+        // credit only, so it is asked last and of an `exposed` finding alone.
+        let propagate = if classify(
+            &reach,
+            &infect,
+            &propagate,
+            &observe,
+            &discriminate,
+            context.probe,
+        ) == ExposureClass::Exposed
+            && let Some(reason) = unpaired_gate(true)
+        {
+            StageEvidence::new(StageState::Unknown, Confidence::Low, reason)
+        } else {
+            propagate
         };
 
         let ripr = RiprEvidence {
