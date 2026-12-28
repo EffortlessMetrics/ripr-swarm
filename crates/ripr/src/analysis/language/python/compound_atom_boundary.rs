@@ -48,7 +48,7 @@ pub(super) fn python_compound_atom_boundary_evidence(
         None,
         related_candidates,
         focus,
-        None,
+        Default::default(),
     ) {
         Some(evidence) => evidence,
         None => {
