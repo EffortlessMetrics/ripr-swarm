@@ -385,6 +385,20 @@ pub(crate) fn resolve_package_discovery(
     }
 }
 
+/// `scripts.test` as written in the manifest (original casing), when the
+/// manifest parses as JSON. Framework and runner heuristics keep using the
+/// lowercased [`ManifestFacts::test_script`].
+fn package_json_test_script_raw(pkg_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(pkg_json).ok()?;
+    let object = value.as_object()?;
+    object
+        .get("scripts")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|scripts| scripts.get("test"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Read this package's `scripts.test` for per-file verify routing (#22346).
 pub(crate) fn package_test_script(
     workspace_root: &Path,
@@ -394,7 +408,7 @@ pub(crate) fn package_test_script(
     let manifest_path = workspace_root.join(pkg_root).join("package.json");
     read_config_capped(workspace_root, &manifest_path)
         .ok()
-        .and_then(|text| parse_manifest_facts(&text).and_then(|facts| facts.test_script))
+        .and_then(|text| package_json_test_script_raw(&text))
 }
 
 /// The limitations of a manifest that matched `framework_signals` distinct
@@ -1508,13 +1522,53 @@ fn node_script_targets_test_file(test_script: &str) -> bool {
     false
 }
 
+/// One file a `node` invocation in `scripts.test` names for its test runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NodeScriptExplicitTestTarget {
+    path: String,
+    /// When false, a bare `node --test <path>` verify command would drop
+    /// required preload/loader flags from the script.
+    bare_runnable: bool,
+}
+
+/// Strip one matching pair of outer quotes from a whitespace token; leave
+/// opaque shell syntax untouched.
+fn node_script_unquote_literal_token(token: &str) -> Option<&str> {
+    if token.len() >= 2 {
+        if let Some(inner) = token
+            .strip_prefix('"')
+            .and_then(|stripped| stripped.strip_suffix('"'))
+            && !inner.is_empty()
+            && !inner.contains('"')
+        {
+            return Some(inner);
+        }
+        if let Some(inner) = token
+            .strip_prefix('\'')
+            .and_then(|stripped| stripped.strip_suffix('\''))
+            && !inner.is_empty()
+            && !inner.contains('\'')
+        {
+            return Some(inner);
+        }
+    }
+    (!token.contains(['\'', '"'])).then_some(token)
+}
+
 /// Paths to test files that an explicit `node --test <file>` or direct
 /// `node <test-file>` invocation in `scripts.test` names. Empty when the
 /// script only starts Node's runner without selecting a file (for example
 /// bare `node --test`).
 fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
+    node_script_explicit_test_targets(test_script)
+        .into_iter()
+        .map(|target| target.path)
+        .collect()
+}
+
+fn node_script_explicit_test_targets(test_script: &str) -> Vec<NodeScriptExplicitTestTarget> {
     let tokens: Vec<&str> = test_script.split_whitespace().collect();
-    let mut files = Vec::new();
+    let mut targets = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
         if tokens[index] != "node" && tokens[index] != "node.exe" {
@@ -1524,6 +1578,7 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
         index += 1;
         let mut pending_option_value = false;
         let mut saw_test_flag = false;
+        let mut loader_options_seen = false;
         while index < tokens.len() {
             let arg = tokens[index];
             if arg == "node" || arg == "node.exe" {
@@ -1533,7 +1588,7 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
                 index += 1;
                 break;
             }
-            let (path_token, ends_command) = match arg.strip_suffix(';') {
+            let (raw_token, ends_command) = match arg.strip_suffix(';') {
                 Some("") => {
                     index += 1;
                     break;
@@ -1541,9 +1596,19 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
                 Some(stripped) => (stripped, true),
                 None => (arg, false),
             };
+            let Some(path_token) = node_script_unquote_literal_token(raw_token) else {
+                index += 1;
+                if ends_command {
+                    break;
+                }
+                continue;
+            };
             if path_token.starts_with('-') {
                 if path_token == "--test" {
                     saw_test_flag = true;
+                }
+                if NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token) {
+                    loader_options_seen = true;
                 }
                 pending_option_value = NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token);
                 index += 1;
@@ -1563,7 +1628,10 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
             if script_token_names_test_file(path_token)
                 || saw_test_flag && node_script_plain_js_ts_path(path_token)
             {
-                files.push(path_token.to_string());
+                targets.push(NodeScriptExplicitTestTarget {
+                    path: path_token.to_string(),
+                    bare_runnable: !loader_options_seen,
+                });
                 if !saw_test_flag {
                     index += 1;
                     break;
@@ -1578,7 +1646,7 @@ fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
             }
         }
     }
-    files
+    targets
 }
 
 /// Plain relative path to a JS/TS file (no shell metacharacters).
@@ -1954,14 +2022,14 @@ pub(crate) fn verify_command_for_test_file(
         return Some(format!("node --test {file_str}"));
     }
     if let Some(script) = test_script {
-        let explicit_paths = node_script_explicit_test_file_paths(script);
-        if !explicit_paths.is_empty() && registered_with_node() {
+        let explicit_targets = node_script_explicit_test_targets(script);
+        if !explicit_targets.is_empty() && registered_with_node() {
             let target = package_relative_normalized_path(discovery, test_file)?;
-            let script_selects_file = explicit_paths
+            let selected = explicit_targets
                 .iter()
-                .any(|path| super::paths::normalized_path_eq(Path::new(path), &target));
-            if script_selects_file {
-                if node_test_cannot_load(test_file) {
+                .find(|entry| super::paths::normalized_path_eq(Path::new(&entry.path), &target));
+            if let Some(entry) = selected {
+                if !entry.bare_runnable || node_test_cannot_load(test_file) {
                     return None;
                 }
                 let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;

@@ -2368,5 +2368,48 @@ fn node_script_explicit_paths_extracts_direct_and_flagged_invocations() {
         ),
         vec!["test/a.test.js".to_string()]
     );
+    assert_eq!(
+        node_script_explicit_test_file_paths(r#"node --test "test/s.test.js""#),
+        vec!["test/s.test.js".to_string()]
+    );
+    assert_eq!(
+        node_script_explicit_test_file_paths("node --test 'test/s.test.js'"),
+        vec!["test/s.test.js".to_string()]
+    );
     assert!(node_script_explicit_test_file_paths("node --test").is_empty());
+}
+
+#[test]
+fn verify_command_matches_node_script_paths_with_original_casing() {
+    let discovery = vitest_with_node_test_script_discovery("node --test test/User.test.js");
+    let matching = PathBuf::from("test/User.test.js");
+    let cmd = verify_command_for_test_file(
+        &discovery,
+        &matching,
+        Some("node --test test/User.test.js"),
+        || true,
+    );
+    assert_eq!(cmd.as_deref(), Some("node --test test/User.test.js"));
+    let mismatch = PathBuf::from("test/user.test.js");
+    let withheld = verify_command_for_test_file(
+        &discovery,
+        &mismatch,
+        Some("node --test test/User.test.js"),
+        || true,
+    );
+    assert_eq!(withheld, None);
+}
+
+#[test]
+fn verify_command_withholds_bare_node_when_script_names_loader_flags() {
+    let discovery =
+        vitest_with_node_test_script_discovery("node --import tsx --test test/s.test.js");
+    let test_file = PathBuf::from("test/s.test.js");
+    let cmd = verify_command_for_test_file(
+        &discovery,
+        &test_file,
+        Some("node --import tsx --test test/s.test.js"),
+        || true,
+    );
+    assert_eq!(cmd, None);
 }
