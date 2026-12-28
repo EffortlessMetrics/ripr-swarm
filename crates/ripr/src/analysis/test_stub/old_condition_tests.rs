@@ -352,6 +352,15 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     let imported = "pub fn owner(v: i64) -> bool {\n    v >= MAX\n}\n";
     let mut index = diff("src/lib.rs", &imported.replace(">=", ">"), imported);
     assert_eq!(side_in(&index, None, imported, "v >= MAX")?, was("v > MAX"));
+    // The file that held it may be one the diff deletes.
+    let mut deleted = index.clone();
+    deleted.record_deleted("src/old.rs".to_string());
+    let side = side_in(&deleted, None, imported, "v >= MAX")?;
+    assert_eq!(side, OldSide::Unknown);
+    let number = imported.replace("MAX", "9");
+    let mut deleted = diff("src/lib.rs", &number.replace(">=", ">"), &number);
+    deleted.record_deleted("src/old.rs".to_string());
+    assert_eq!(side_in(&deleted, None, &number, "v >= 9")?, was("v > 9"));
     let renamed = format!(
         "use crate::limits::MAX as CAP;\n{}",
         imported.replace("MAX", "CAP")

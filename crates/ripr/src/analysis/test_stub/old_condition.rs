@@ -296,12 +296,18 @@ impl Constants<'_> {
     /// The names that the declarations of `name` in the diff's other files
     /// read. `None` when the diff changes one of those declarations.
     fn elsewhere(&self, name: &str) -> Option<Vec<String>> {
+        // A deleted file, whose lines the index does not hold, may be where a
+        // constant came from. Every other name reads as it did.
+        let constant = name.chars().any(|c| c.is_ascii_uppercase())
+            && !name.chars().any(|c| c.is_ascii_lowercase());
+        if constant && self.diff.deleted_files().any(|path| path.ends_with(".rs")) {
+            return None;
+        }
         let mut read = Vec::new();
         for (path, added) in self.diff.changed_files() {
             if path == self.path || !path.ends_with(".rs") {
                 continue;
             }
-            // A deleted file has only its old side.
             let text = std::fs::read(self.change.root.join(path)).unwrap_or_default();
             let new = rust_source_text(&text);
             let old = old_file(new.text.as_ref(), added, self.diff.removed_lines_of(path));
