@@ -623,6 +623,44 @@ impl MemberCrates {
             .is_some_and(|directory| nearest_package(&root, directory).is_some())
     }
 
+    /// Whether a bare `use` path in `file` (root-relative) starts at the crate
+    /// root, as in edition 2015 (#20447). An edition that cannot be read,
+    /// or that a target sets for itself, answers yes; an index without a manifest root answers no.
+    pub(crate) fn use_paths_start_at_the_root(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        let Some((package, _)) = file
+            .parent()
+            .and_then(|directory| nearest_package(&root, directory))
+        else {
+            return true;
+        };
+        let sets_edition = |target: &toml::Value| target.get("edition").is_some();
+        let by_target = ["lib", "bin", "test", "example", "bench"]
+            .iter()
+            .any(|key| {
+                package.manifest.get(*key).is_some_and(|target| {
+                    sets_edition(target)
+                        || target
+                            .as_array()
+                            .is_some_and(|targets| targets.iter().any(sets_edition))
+                })
+            });
+        by_target
+            || package
+                .manifest
+                .get("package")
+                .and_then(toml::Value::as_table)
+                .and_then(|table| {
+                    let manifest = package.directory.join("Cargo.toml");
+                    crate::analysis::test_stub::package_edition(&root, &manifest, table)
+                })
+                .is_none_or(|edition| edition < 2018)
+    }
+
     /// Whether the nearest package manifests of `left` and `right`,
     /// root-relative files, are read and are two different ones (#21601).
     pub(crate) fn of_two_packages(&self, left: &Path, right: &Path) -> bool {
