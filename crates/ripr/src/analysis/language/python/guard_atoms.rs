@@ -29,9 +29,7 @@
 
 use super::PythonOwner;
 use super::arm_activation::{ScalarKind, builtin_names_intact, scalar_kind};
-use super::boundary::{
-    CallRow, PARAMETRIZE_ROW_MARKER, canonical_decimal, literal_elements, resolve_operand,
-};
+use super::boundary::{CallRow, canonical_decimal, literal_elements, resolve_operand};
 use super::guard_activation::{
     compare_literal_values, condition_holds, conjunct_can_rebind, keyword_outside_quotes,
     parameter_rebound_before,
@@ -316,12 +314,9 @@ impl Reader<'_> {
         if self.row.bindings.contains_key(name) {
             return None;
         }
-        // A parametrized container is one object the test body may grow or
-        // shrink before the call, so only a display the call spells is read.
-        if self.row.text.contains(PARAMETRIZE_ROW_MARKER) {
-            return None;
-        }
         let elements = self.row.elements.get(name)?;
+        // Parametrize rows record container displays only when the test body
+        // is shown not to mutate that argument before the call (#21452).
         (!self.container_may_change(name)).then_some(elements)
     }
 
@@ -428,6 +423,9 @@ impl Reader<'_> {
         if !self.stable(name) {
             return None;
         }
+        if let Some(&length) = self.row.lengths.get(name) {
+            return Some(length > 0);
+        }
         if let Some(elements) = self.elements(name) {
             return Some(!elements.is_empty());
         }
@@ -458,31 +456,35 @@ impl Reader<'_> {
         if !self.stable(name) || !builtin_names_intact(self.owner, self.owner_source, &["len"]) {
             return None;
         }
-        let length = match self.elements(name) {
-            // A set display drops equal elements, so the count stands only
-            // when the elements are provably distinct.
-            Some(elements) => {
-                let mut seen: Vec<String> = Vec::with_capacity(elements.len());
-                for element in elements {
-                    let key = match scalar_kind(element)? {
-                        ScalarKind::Str => format!("s{}", &element[1..element.len() - 1]),
-                        ScalarKind::Int => format!("i{}", canonical_decimal(element)?),
-                        _ if elements.len() == 1 => String::new(),
-                        _ => return None,
-                    };
-                    if seen.contains(&key) {
+        let length = if let Some(&length) = self.row.lengths.get(name) {
+            length
+        } else {
+            match self.elements(name) {
+                // A set display drops equal elements, so the count stands only
+                // when the elements are provably distinct.
+                Some(elements) => {
+                    let mut seen: Vec<String> = Vec::with_capacity(elements.len());
+                    for element in elements {
+                        let key = match scalar_kind(element)? {
+                            ScalarKind::Str => format!("s{}", &element[1..element.len() - 1]),
+                            ScalarKind::Int => format!("i{}", canonical_decimal(element)?),
+                            _ if elements.len() == 1 => String::new(),
+                            _ => return None,
+                        };
+                        if seen.contains(&key) {
+                            return None;
+                        }
+                        seen.push(key);
+                    }
+                    elements.len()
+                }
+                None => {
+                    let value = self.scalar(name)?;
+                    if scalar_kind(&value)? != ScalarKind::Str {
                         return None;
                     }
-                    seen.push(key);
+                    value.get(1..value.len().checked_sub(1)?)?.chars().count()
                 }
-                elements.len()
-            }
-            None => {
-                let value = self.scalar(name)?;
-                if scalar_kind(&value)? != ScalarKind::Str {
-                    return None;
-                }
-                value.get(1..value.len().checked_sub(1)?)?.chars().count()
             }
         };
         Some(match operator {

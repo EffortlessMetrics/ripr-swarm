@@ -66,6 +66,7 @@ use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
+use rustpython_parser::ast::Ranged;
 use std::collections::BTreeMap;
 
 mod after_guards;
@@ -3111,9 +3112,12 @@ fn candidate_call_rows(
                             .collect();
                         rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
                             let mut row = parametrize_case_row(
-                                &candidate.test.file,
-                                line,
-                                &text,
+                                ParametrizeCaseInputs {
+                                    test: candidate.test,
+                                    file: &candidate.test.file,
+                                    line,
+                                    text: &text,
+                                },
                                 &bindings,
                                 (&elements, &dict_keys, &lengths),
                                 &case_arguments,
@@ -3397,7 +3401,9 @@ fn bind_call_arguments(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
         }
-        if let Some(length) = length_boundary::display_length(value) {
+        if let Some(length) =
+            length_boundary::display_length(value).or_else(|| empty_collection_length(value))
+        {
             lengths.insert(name.clone(), length);
         }
         if let Some(literals) = literal_elements(value) {
@@ -3407,6 +3413,9 @@ fn bind_call_arguments(
         }) {
             lengths.insert(name.clone(), 0);
             elements.insert(name, Vec::new());
+        } else if empty_collection_length(value) == Some(0) {
+            lengths.insert(name.clone(), 0);
+            elements.insert(name.clone(), Vec::new());
         } else if let Some(value) = literal_value(value)
             .or_else(|| super::integer_expression::folded_integer(value))
             .or_else(|| imported_constant_value(owner, constants, test, value))
@@ -3428,13 +3437,35 @@ fn bind_call_arguments(
                     from_default: false,
                 },
             );
-        } else if let Some(value) = super::test_local_literal::test_module_constant(test, value) {
-            bindings.insert(
-                name,
-                Binding {
-                    value,
-                    from_default: false,
-                },
+        } else if let Some(constant_value) =
+            super::test_local_literal::test_module_constant(test, value)
+        {
+            bind_literal_argument_fields(
+                &name,
+                &constant_value,
+                true,
+                &mut bindings,
+                &mut elements,
+                &mut dict_keys,
+                &mut lengths,
+            );
+        } else if let Some(constant) = test
+            .constant_rebinding
+            .module_constants
+            .iter()
+            .find(|constant| constant.name == value)
+            && empty_collection_length(&constant.value) == Some(0)
+            && !test_body_binds_local(test, value)
+            && !case_name_may_be_rebound(&test.body_text, value)
+        {
+            bind_literal_argument_fields(
+                &name,
+                &constant.value,
+                true,
+                &mut bindings,
+                &mut elements,
+                &mut dict_keys,
+                &mut lengths,
             );
         } else if test
             .parametrize
@@ -3536,45 +3567,156 @@ pub(super) fn literal_elements(text: &str) -> Option<Vec<String>> {
 /// before the call.
 pub(super) const PARAMETRIZE_ROW_MARKER: &str = " [parametrize ";
 
+/// Whether a parametrize argument's container value is still what the decorator
+/// gave at the owner call (#21452; see `guard_or_len_tests` for mutation).
+fn parametrize_arg_container_stable(test: &PythonTest, argname: &str) -> bool {
+    !test_body_binds_local(test, argname)
+        && !case_name_may_be_rebound(&test.body_text, argname)
+        && length_boundary::named_once(&test.body_text, argname)
+        && !parametrize_arg_mutated_inplace(&test.body_text, argname)
+}
+
+fn parametrize_arg_mutated_inplace(text: &str, name: &str) -> bool {
+    let Some(body) = test_body_after_header(text) else {
+        return true;
+    };
+    [
+        "extend", "append", "insert", "clear", "pop", "remove", "sort", "reverse",
+    ]
+    .into_iter()
+    .any(|method| body.contains(&format!("{name}.{method}")))
+        || body.contains(&format!("{name} +="))
+        || body.contains(&format!("{name} *="))
+}
+
+/// Item count of a closed empty collection literal or call (`[]`, `set()`,
+/// `range(0)`, `iter([])`, `[x for x in []]`, ...). None when not provably empty.
+pub(super) fn empty_collection_length(text: &str) -> Option<usize> {
+    let compact: String = text.split_whitespace().collect();
+    if matches!(
+        compact.as_str(),
+        "[]" | "()" | "{}" | "set()" | "list()" | "dict()" | "range(0)" | "range(0,0)"
+    ) || compact == "iter([])"
+    {
+        return Some(0);
+    }
+    if let Some(length) = length_boundary::display_length(text) {
+        return (length == 0).then_some(0);
+    }
+    let trimmed = text.trim();
+    let parsed = rustpython_parser::parse(
+        trimmed,
+        rustpython_parser::Mode::Expression,
+        "<empty-collection>",
+    )
+    .ok()
+    .and_then(|module| {
+        let rustpython_parser::ast::Mod::Expression(expression) = module else {
+            return None;
+        };
+        Some(expression.body)
+    });
+    let parsed = parsed?;
+    let rustpython_parser::ast::Expr::ListComp(comp) = parsed.as_ref() else {
+        return None;
+    };
+    let [generator] = comp.generators.as_slice() else {
+        return None;
+    };
+    if !generator.ifs.is_empty() {
+        return None;
+    }
+    let source = if trimmed.len() == text.len() {
+        text
+    } else {
+        trimmed
+    };
+    let iter_text = source.get(
+        usize::from(generator.iter.range().start())..usize::from(generator.iter.range().end()),
+    )?;
+    (empty_collection_length(iter_text.trim()) == Some(0)).then_some(0)
+}
+
+/// Bind literal argument displays into a call row's maps.
+fn bind_literal_argument_fields(
+    parameter: &str,
+    value: &str,
+    container_stable: bool,
+    bindings: &mut BTreeMap<String, Binding>,
+    elements: &mut BTreeMap<String, Vec<String>>,
+    dict_keys: &mut BTreeMap<String, Vec<String>>,
+    lengths: &mut BTreeMap<String, usize>,
+) {
+    if container_stable {
+        if let Some(keys) = super::call_variant::literal_dict_keys(value) {
+            dict_keys.insert(parameter.to_string(), keys);
+        }
+        if let Some(length) =
+            length_boundary::display_length(value).or_else(|| empty_collection_length(value))
+        {
+            lengths.insert(parameter.to_string(), length);
+        }
+        if let Some(literals) = literal_elements(value) {
+            elements.insert(parameter.to_string(), literals);
+        } else if empty_collection_length(value) == Some(0) {
+            lengths.insert(parameter.to_string(), 0);
+            elements.insert(parameter.to_string(), Vec::new());
+        }
+    }
+    if let Some(value) =
+        literal_value(value).or_else(|| super::integer_expression::folded_integer(value))
+    {
+        bindings.insert(
+            parameter.to_string(),
+            Binding {
+                value,
+                from_default: false,
+            },
+        );
+    }
+}
+
+struct ParametrizeCaseInputs<'a> {
+    test: &'a PythonTest,
+    file: &'a std::path::Path,
+    line: usize,
+    text: &'a str,
+}
+
 /// One call row per parametrize case: each paired owner parameter binds the
 /// case's argvalue when it is a literal and stays unresolved otherwise.
 fn parametrize_case_row(
-    file: &std::path::Path,
-    line: usize,
-    text: &str,
+    inputs: ParametrizeCaseInputs<'_>,
     bindings: &BTreeMap<String, Binding>,
     (elements, dict_keys, lengths): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
+    let ParametrizeCaseInputs {
+        test,
+        file,
+        line,
+        text,
+    } = inputs;
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
     let mut dict_keys = dict_keys.clone();
+    let mut lengths = lengths.clone();
     let mut shown = Vec::new();
     for (parameter, argname) in case_arguments {
         let Some(value) = case.get(argname) else {
             continue;
         };
         shown.push(format!("{argname}={value}"));
-        if let Some(literals) = literal_elements(value) {
-            elements.insert(parameter.clone(), literals);
-        }
-        if let Some(keys) = super::call_variant::literal_dict_keys(value) {
-            dict_keys.insert(parameter.clone(), keys);
-        }
-        // A row spelled `1024 * 1024` binds the value it computes
-        // (`integer_expression.rs`).
-        if let Some(value) =
-            literal_value(value).or_else(|| super::integer_expression::folded_integer(value))
-        {
-            bindings.insert(
-                parameter.clone(),
-                Binding {
-                    value,
-                    from_default: false,
-                },
-            );
-        }
+        bind_literal_argument_fields(
+            parameter,
+            value,
+            parametrize_arg_container_stable(test, argname),
+            &mut bindings,
+            &mut elements,
+            &mut dict_keys,
+            &mut lengths,
+        );
     }
     CallRow {
         expansion: Some(CaseExpansion {

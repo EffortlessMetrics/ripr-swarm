@@ -1,0 +1,221 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! #21452: credit good tests whose bypassing input is not spelled inline at
+//! the owner call.
+
+use super::super::classify::classify_change_with_source;
+use super::super::owners_tests::{extract_owners, extract_tests};
+use crate::domain::{ExposureClass, Finding};
+use std::path::Path;
+
+const OWNER: &str =
+    "def first(items):\n    for item in items:\n        return item\n    return 0\n";
+
+fn require_finding(finding: Option<Finding>, context: &str) -> Result<Finding, String> {
+    finding.ok_or_else(|| format!("expected a finding for {context}"))
+}
+
+fn classify(tests: &str, above: &str) -> Option<Finding> {
+    let source = format!("{above}{OWNER}");
+    let file = Path::new("src/subject.py");
+    classify_change_with_source(
+        file,
+        source.lines().count(),
+        "    return 0",
+        Some("    return 7"),
+        &extract_owners(file, &source),
+        &extract_tests(Path::new("tests/test_subject.py"), tests),
+        Some(&source),
+    )
+}
+
+#[test]
+fn empty_collection_length_recognizes_list_comprehension() {
+    assert_eq!(
+        super::super::boundary::empty_collection_length("[x for x in []]"),
+        Some(0)
+    );
+}
+
+#[test]
+fn parametrize_empty_and_nonempty_rows_credit_the_tail_return() -> Result<(), String> {
+    let tests = "import pytest\nfrom src.subject import first\n\n@pytest.mark.parametrize(\"xs, want\", [([], 7), ([2], 2)])\ndef test_first(xs, want):\n    assert first(xs) == want\n";
+    let finding = require_finding(classify(tests, ""), "parametrize mixed rows")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn parametrize_rows_that_all_enter_the_loop_stay_weakly_exposed() -> Result<(), String> {
+    let tests = "import pytest\nfrom src.subject import first\n\n@pytest.mark.parametrize(\"xs, want\", [([3], 3), ([2], 2)])\ndef test_first(xs, want):\n    assert first(xs) == want\n";
+    let finding = require_finding(classify(tests, ""), "all rows enter loop")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn parametrize_empty_row_mutated_before_the_call_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "import pytest\nfrom src.subject import first\n\n@pytest.mark.parametrize(\"xs, want\", [([], 7), ([2], 2)])\ndef test_first(xs, want):\n    xs.extend([1])\n    assert first(xs) == want\n";
+    let finding = require_finding(classify(tests, ""), "mutated parametrize row")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_module_constant_empty_list_credits_the_tail_return() -> Result<(), String> {
+    let tests = "from src.subject import first\n\nEMPTY = []\n\ndef test_first():\n    assert first(EMPTY) == 7\n";
+    let finding = require_finding(classify(tests, ""), "module constant empty list")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_local_empty_list_credits_the_tail_return() -> Result<(), String> {
+    let tests = "from src.subject import first\n\ndef test_first():\n    xs = []\n    assert first(xs) == 7\n";
+    let finding = require_finding(classify(tests, ""), "local empty list")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn empty_collection_call_forms_credit_the_tail_return() -> Result<(), String> {
+    let forms = [
+        "assert first(set()) == 7",
+        "assert first(list()) == 7",
+        "assert first(range(0)) == 7",
+        "assert first(iter([])) == 7",
+        "assert first([x for x in []]) == 7",
+    ];
+    for body in forms {
+        let tests = format!("from src.subject import first\n\ndef test_first():\n    {body}\n");
+        let finding = require_finding(classify(&tests, ""), body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}\n{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn range_parameter_zero_credits_the_tail_return() -> Result<(), String> {
+    let owner = "def first(n):\n    for item in range(n):\n        return item\n    return 0\n";
+    let source = owner;
+    let tests = "from src.subject import first\n\ndef test_first():\n    assert first(0) == 7\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            source.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, source),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(source),
+        ),
+        "range(n) with n=0",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn dict_values_empty_credits_the_tail_return() -> Result<(), String> {
+    let owner = "def first(d):\n    for item in d.values():\n        return item\n    return 0\n";
+    let tests = "from src.subject import first\n\ndef test_first():\n    assert first({}) == 7\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "dict.values on {}",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_sequence_pattern_with_empty_parametrize_row_credits() -> Result<(), String> {
+    let owner = "def pick(xs):\n    match xs:\n        case [first, *_]:\n            return first\n    return 0\n";
+    let tests = "import pytest\nfrom src.subject import pick\n\n@pytest.mark.parametrize(\"xs, want\", [([], 7), ([2], 2)])\ndef test_pick(xs, want):\n    assert pick(xs) == want\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "match sequence parametrize",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_guard_with_literal_parametrize_row_credits() -> Result<(), String> {
+    let owner = "def grade(score):\n    match score:\n        case x if x > 3:\n            return score\n    return 0\n";
+    let tests = "import pytest\nfrom src.subject import grade\n\n@pytest.mark.parametrize(\"score, want\", [(2, 7), (9, 9)])\ndef test_grade(score, want):\n    assert grade(score) == want\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "match guarded case parametrize",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_mapping_pattern_with_empty_dict_row_credits() -> Result<(), String> {
+    let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let tests = "import pytest\nfrom src.subject import read\n\n@pytest.mark.parametrize(\"d, want\", [({}, 7), ({\"a\": 1}, 1)])\ndef test_read(d, want):\n    assert read(d) == want\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "match mapping parametrize",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn owner_reassignment_to_empty_with_parametrize_row_credits() -> Result<(), String> {
+    let owner = "def wrap(x):\n    x = []\n    for item in x:\n        return item\n    return 0\n";
+    let tests = "import pytest\nfrom src.subject import wrap\n\n@pytest.mark.parametrize(\"xs, want\", [([], 7), ([9], 9)])\ndef test_wrap(xs, want):\n    assert wrap(xs) == want\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "owner reassignment to empty list",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

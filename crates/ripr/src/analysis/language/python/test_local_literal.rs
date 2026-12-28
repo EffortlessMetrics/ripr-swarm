@@ -4,7 +4,7 @@
 //! bound once, to a literal, by a statement that runs unconditionally before
 //! the call, and nothing else in the test can write or shadow it.
 
-use super::boundary::literal_value;
+use super::boundary::{empty_collection_length, literal_value};
 use super::module_constants::mentions_identifier;
 use super::source_facts::parse_module_result;
 use super::{PythonTest, static_limits::is_simple_python_identifier};
@@ -238,7 +238,6 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
     if !is_simple_python_identifier(name)
         || rebinding.rebinds(name)
         || rebinding.module_opaque
-        || rebinding.implicit_reach
         || rebinding.edited_in_diff
         || rebinding.assigns_attribute(name)
         || REPLACERS
@@ -250,11 +249,14 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
     if !body_never_binds(test, name) {
         return None;
     }
-    rebinding
+    let constant = rebinding
         .module_constants
         .iter()
-        .find(|constant| constant.name == name)
-        .map(|constant| constant.value.clone())
+        .find(|constant| constant.name == name)?;
+    if rebinding.implicit_reach && empty_collection_length(&constant.value) != Some(0) {
+        return None;
+    }
+    Some(constant.value.clone())
 }
 
 /// Whether the parsed test body binds `name` nowhere, in any scope.

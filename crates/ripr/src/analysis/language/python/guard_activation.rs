@@ -22,8 +22,11 @@
 //! whose mixed-kind inequality stays unknown for the boundary rule's credit.
 
 #[cfg(test)]
+mod earlier_exit_input_forms_tests;
+#[cfg(test)]
 mod earlier_exit_tests;
 mod earlier_exits;
+mod loop_iterable;
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -504,6 +507,15 @@ fn guarded_arm_gap(
     crate::analysis::classify::sort_value_facts(&mut observed_values);
 
     if !every_exit_shown {
+        if rows.iter().any(|row| {
+            !excluded(row)
+                && !unproven(row)
+                && exits
+                    .iter()
+                    .all(|exit| !exit.needs_proof_of_passage() || leaves(exit, row) == Some(false))
+        }) {
+            return None;
+        }
         let names = exits
             .iter()
             .filter(|exit| exit.needs_proof_of_passage())

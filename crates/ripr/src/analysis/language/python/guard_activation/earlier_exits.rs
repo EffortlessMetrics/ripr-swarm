@@ -27,6 +27,7 @@ use super::super::module_parse::parse_module_shared;
 use super::super::oracles::constant_truth;
 use super::compare_literal_values;
 use rustpython_parser::ast::{self, Expr, Mod, Pattern, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 
 /// The exits that stand between the owner header and a changed line.
 #[derive(Default)]
@@ -57,8 +58,8 @@ enum ExitKind {
     /// `match SUBJECT:` with at least one leaving `case`.
     Match {
         subject: String,
-        /// Per case: its pattern, its guard presence and whether it leaves.
-        cases: Vec<(Pattern, String, bool, bool)>,
+        /// Per case: its pattern, its display text, optional guard source, and whether it leaves.
+        cases: Vec<(Pattern, String, Option<String>, bool)>,
     },
 }
 
@@ -141,14 +142,27 @@ impl EarlierExit {
             ExitKind::Condition(condition) => {
                 guard_condition_holds(owner, condition, self.line, row, constants, owner_source)
             }
-            ExitKind::Loop { name, .. } => guard_condition_holds(
-                owner,
-                &format!("len({}) > 0", name.as_ref()?),
-                self.line,
-                row,
-                constants,
-                owner_source,
-            ),
+            ExitKind::Loop { iterable, name, .. } => {
+                if let Some(name) = name {
+                    if let Some(literal) =
+                        owner_reassigned_iterable(owner_source, owner.start_line, self.line, name)
+                    {
+                        return super::loop_iterable::loop_iterable_enters(
+                            &literal, row, constants,
+                        );
+                    }
+                    guard_condition_holds(
+                        owner,
+                        &format!("len({name}) > 0"),
+                        self.line,
+                        row,
+                        constants,
+                        owner_source,
+                    )
+                } else {
+                    super::loop_iterable::loop_iterable_enters(iterable, row, constants)
+                }
+            }
             ExitKind::Match { subject, cases } => {
                 if !owner.parameters.iter().any(|p| p.name == *subject) {
                     return None;
@@ -158,19 +172,47 @@ impl EarlierExit {
                 let mut may_leave = false;
                 let mut may_pass = false;
                 let mut taken = false;
-                for (pattern, _, guarded, leaves) in cases {
+                for (pattern, _, guard, leaves) in cases {
                     let matched = pattern_matches(pattern, &value, owner_source, builtins);
                     if matched == Some(false) {
                         continue;
                     }
-                    if *leaves {
-                        may_leave = true;
-                    } else {
-                        may_pass = true;
+                    let mut case_applies = matched == Some(true);
+                    if case_applies && let Some(guard_text) = guard {
+                        let Some(guard_text) =
+                            substitute_match_guard(pattern, subject, guard_text, &value)
+                        else {
+                            case_applies = false;
+                            continue;
+                        };
+                        match super::condition_holds(
+                            &guard_text,
+                            self.line,
+                            row,
+                            constants,
+                            owner_source,
+                            owner.start_line,
+                        ) {
+                            Some(false) => continue,
+                            Some(true) => {}
+                            None => case_applies = false,
+                        }
                     }
-                    if matched == Some(true) && !guarded {
+                    if case_applies {
+                        if *leaves {
+                            may_leave = true;
+                        } else {
+                            may_pass = true;
+                        }
                         taken = true;
                         break;
+                    }
+                    if matched.is_none() {
+                        if *leaves {
+                            may_leave = true;
+                        } else {
+                            may_pass = true;
+                        }
                     }
                 }
                 // No case certainly taken: the row may fall past them all.
@@ -280,8 +322,129 @@ fn pattern_matches(
                 _ => None,
             }
         }
-        Pattern::MatchMapping(_) | Pattern::MatchStar(_) => None,
+        Pattern::MatchMapping(mapping) => mapping_matches(mapping, value, source),
+        Pattern::MatchStar(_) => None,
     }
+}
+
+fn mapping_matches(
+    mapping: &ast::PatternMatchMapping,
+    value: &RowSubject,
+    source: &str,
+) -> Option<bool> {
+    let RowSubject::Scalar(display) = value else {
+        return Some(false);
+    };
+    let keys = super::super::call_variant::literal_dict_keys(display)?;
+    let entries = literal_dict_entries(display)?;
+    let key_set: std::collections::BTreeSet<&str> = keys.iter().map(|key| key.as_str()).collect();
+    let mut unknown = false;
+    for (key_expr, value_pattern) in mapping.keys.iter().zip(&mapping.patterns) {
+        let key_text = source.get(std::ops::Range::<usize>::from(key_expr.range()))?;
+        let key_literal = literal_value(key_text)?;
+        if !key_set.contains(key_literal.as_str()) {
+            return Some(false);
+        }
+        let Some(entry_value) = entries.get(&key_literal) else {
+            unknown = true;
+            continue;
+        };
+        let element = RowSubject::Scalar(entry_value.clone());
+        match pattern_matches(value_pattern, &element, source, true) {
+            Some(true) => {}
+            Some(false) => return Some(false),
+            None => unknown = true,
+        }
+    }
+    if mapping.rest.is_none() && keys.len() > mapping.keys.len() {
+        return Some(false);
+    }
+    (!unknown).then_some(true)
+}
+
+fn literal_dict_entries(display: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let text = display.trim();
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<dict>").ok()? else {
+        return None;
+    };
+    let Expr::Dict(dict) = expression.body.as_ref() else {
+        return None;
+    };
+    let mut entries = std::collections::BTreeMap::new();
+    for (key, value) in dict.keys.iter().zip(&dict.values) {
+        let key = key.as_ref()?;
+        let key_text = text.get(std::ops::Range::<usize>::from(key.range()))?;
+        let key_literal = literal_value(key_text)?;
+        let value_text = text.get(std::ops::Range::<usize>::from(value.range()))?;
+        let value_literal = literal_value(value_text)?;
+        entries.insert(key_literal, value_literal);
+    }
+    Some(entries)
+}
+
+fn substitute_match_guard(
+    pattern: &Pattern,
+    subject: &str,
+    guard: &str,
+    value: &RowSubject,
+) -> Option<String> {
+    let RowSubject::Scalar(scalar) = value else {
+        return None;
+    };
+    let mut spelled = guard.to_string();
+    if let Some(name) = match_capture_name(pattern) {
+        spelled = spelled.replace(name, scalar);
+    } else if spelled.contains(subject) {
+        spelled = spelled.replace(subject, scalar);
+    } else if let Some(name) = guard
+        .split_whitespace()
+        .next()
+        .filter(|token| super::super::static_limits::is_simple_python_identifier(token))
+    {
+        spelled = spelled.replace(name, scalar);
+    }
+    Some(spelled)
+}
+
+fn match_capture_name(pattern: &Pattern) -> Option<&str> {
+    match pattern {
+        Pattern::MatchAs(as_pattern) => {
+            as_pattern
+                .name
+                .as_ref()
+                .map(|name| name.as_str())
+                .or_else(|| {
+                    as_pattern
+                        .pattern
+                        .as_ref()
+                        .and_then(|inner| match_capture_name(inner))
+                })
+        }
+        _ => None,
+    }
+}
+
+fn owner_reassigned_iterable(
+    owner_source: &str,
+    owner_start: usize,
+    loop_line: usize,
+    name: &str,
+) -> Option<String> {
+    if !super::parameter_rebound_before(owner_source, owner_start, loop_line, name) {
+        return None;
+    }
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
+        .unwrap_or(owner_start);
+    let prefix = format!("{name} =");
+    let mut last = None;
+    for raw in lines.get(owner_start..loop_line).unwrap_or(&[]) {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            last = Some(rest.trim().to_string());
+        }
+    }
+    last
 }
 
 /// The exits above 1-based `changed_line` within its innermost function.
@@ -486,7 +649,9 @@ fn read_exit(statement: &Stmt, source: &str, found: &mut EarlierExits) {
                     (
                         case.pattern.clone(),
                         source.get(range).unwrap_or("_").to_string(),
-                        case.guard.is_some(),
+                        case.guard
+                            .as_ref()
+                            .and_then(|guard| slice(guard).map(|text| text.to_string())),
                         block_leaves(&case.body),
                     )
                 })
