@@ -141,9 +141,9 @@ impl<'a> Before<'a> {
         let Some(old_runs) = called_function(path, &old_here, &old, index) else {
             return false;
         };
-        old_runs.returned(&old).is_some_and(|returned| {
-            declares_same_type(&returned, changed) && declares_same_type(&old_target, changed)
-        })
+        old_runs
+            .returned(&old)
+            .is_some_and(|returned| declares_same_type(&returned, &old_target))
     }
 
     /// Whether an error-producing call reached the same error type before.
