@@ -34,6 +34,7 @@ use super::{
     free_call_reaches_definition, is_plain_identifier, matching_close, next_call_dot,
     same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
 };
+use crate::analysis::classify::call_identity::entry_prelude_macros_are_std;
 use crate::analysis::classify::related_tests::{
     declared_return_type, may_be_mounted_module_function, test_root_binds_module_function,
 };
@@ -42,7 +43,7 @@ use crate::analysis::facts::{FunctionContainer, inert_attribute::attribute_is_in
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxNode,
     ast::{self, HasAttrs},
 };
 use std::collections::BTreeMap;
@@ -59,9 +60,10 @@ pub(super) struct FactoryMemo {
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// The workspace's one declaration of a type name.
     declarations: BTreeMap<String, Option<Arc<Declaration>>>,
-    /// By the test's file, first line and name: whether `krate::Type` is that
-    /// type.
-    paths: BTreeMap<(PathBuf, usize, String, String), bool>,
+    /// By file, module and path: whether `krate::Type` is that type there.
+    paths: BTreeMap<CratePathKey, bool>,
+    /// Whether the derives a file spells are the standard library's.
+    std_derives: BTreeMap<PathBuf, bool>,
     /// Each name an `extern crate .. as name` gives, with its file and whether
     /// it renames `self`.
     crate_aliases: Option<Arc<CrateAliases>>,
@@ -293,20 +295,41 @@ pub(in crate::analysis::classify) fn test_path_names_type(
     index: &RustIndex,
 ) -> bool {
     let syntax = &index.call_identity_memos.receiver_pin_syntax;
-    let memo = &syntax.factory_memo;
-    let key = (
-        test.file.clone(),
-        test.start_line,
-        test.name.clone(),
-        format!("{krate}::{type_name}"),
-    );
+    known_declaration(type_name, index)
+        .is_some_and(|declaration| crate_path_names_type(&declaration, krate, test, index, syntax))
+}
+
+/// A file, a module stack in it and `krate::Type`.
+type CratePathKey = (PathBuf, Vec<String>, String);
+
+pub(super) fn known_crate_path(
+    index: &RustIndex,
+    key: CratePathKey,
+    read: impl FnOnce() -> bool,
+) -> bool {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
     if let Some(known) = memo.borrow().paths.get(&key) {
         return *known;
     }
-    let named = known_declaration(type_name, index)
-        .is_some_and(|declaration| crate_path_names_type(&declaration, krate, test, index, syntax));
-    memo.borrow_mut().paths.insert(key, named);
-    named
+    let answer = read();
+    memo.borrow_mut().paths.insert(key, answer);
+    answer
+}
+
+pub(super) fn derives_are_std(
+    index: &RustIndex,
+    file: &Path,
+    root: impl FnOnce() -> SyntaxNode,
+) -> bool {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = memo.borrow().std_derives.get(file) {
+        return *known;
+    }
+    let answer = entry_prelude_macros_are_std(index, &root());
+    memo.borrow_mut()
+        .std_derives
+        .insert(file.to_path_buf(), answer);
+    answer
 }
 
 pub(super) fn known_crate_aliases(index: &RustIndex) -> Arc<CrateAliases> {

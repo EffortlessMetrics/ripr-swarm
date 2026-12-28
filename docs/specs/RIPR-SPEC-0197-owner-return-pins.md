@@ -1085,13 +1085,14 @@ wrong credits.
      derive that is not known to be the compiler's or the standard library's,
      since a macro can write an item beside the one it marks. An
      `extern crate .. as krate` in any file ripr indexes refuses too, with or
-     without a `cfg`, because at a crate's root it names the crate for every
-     module; `extern crate self as krate` in the library's own root does not.
+     without a `cfg` and also in a macro, because at a crate's root it names
+     the crate for every module; `extern crate self as krate` in the library's own root does not.
      The file that roots the test's crate must be one ripr indexed and Cargo
-     builds, and the library one that Cargo links (not only a `cdylib` or
-     `staticlib`). A root that has the type from a glob alone must hold no
-     item macro call and no attribute or derive of another crate. A `mod util;` that several test files mount is read from its
-     default path; one with a `#[path]` is not. `::krate::Version::parse(..)`,
+     builds, and the library's manifest must not make it only a `cdylib` or
+     `staticlib`, which Cargo links to no test. A module of the library that
+     passes the type on by a glob must hold no item macro call and no attribute
+     or derive of another crate. A `mod util;` that several test files mount is
+     read from its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`,
      documentation tests and a nested module of edition 2015 keep the earlier
      reading, and so does `assert!(T::f(..).unwrap().name())`: this rule reads
      `assert_eq!` and a `let`-bound receiver.

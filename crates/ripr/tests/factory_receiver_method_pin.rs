@@ -926,7 +926,7 @@ fn a_constructor_unwrapped_in_the_assertion_pins_the_method() -> Result<(), Stri
         ),
         // Attributes and derives that write no item with a name.
         (
-            "#[derive(Debug, Clone)]\n#[allow(dead_code)]\nstruct Row;\n\n#[test]\n#[ignore]\nfn later() {}\n",
+            "#[derive(Debug, Clone)]\n#[doc(hidden)]\nstruct Row;\n\n#[test]\n#[ignore]\nfn later() {}\n",
             "#[rustfmt::skip]\n    let v = factory_receiver::Version::parse(\"1.0.0-a\").unwrap();\n    assert_eq!(v.is_prerelease(), true);",
         ),
         // A glob of a module that holds no `factory_receiver`, in a file two
@@ -1034,6 +1034,12 @@ fn a_crate_name_another_item_may_supply_is_not_credited() -> Result<(), String> 
             "",
         ),
         (
+            "derive macro named as a standard one",
+            "use elsewhere::Debug;\n#[cfg_attr(test, derive(Debug))]\nstruct Row;\n",
+            "",
+            "",
+        ),
+        (
             "body derive macro",
             "",
             "#[derive(elsewhere::Write)]\n    struct Row;\n    ",
@@ -1115,13 +1121,18 @@ fn a_crate_renamed_to_the_library_at_the_root_is_not_credited() -> Result<(), St
         "extern crate self as r#factory_receiver;",
         "#[cfg(unix)]\nextern crate core as factory_receiver;",
         "extern crate core as factory_receiver;",
+        "extern crate core;\nextern crate self as factory_receiver;",
+        "macro_rules! k {\n    () => {\n        extern crate self as factory_receiver;\n    };\n}\nk!();",
+        "macro_rules! k {\n    ($name:ident) => {\n        extern crate self as $name;\n    };\n}\nk!(factory_receiver);",
     ] {
         assert_ne!(run(root, "")?, ExposureClass::Exposed, "{root}");
     }
     // The library's root has the type from a glob, which an item that a
     // dependency's macro writes there would hide.
-    let by_glob = |beside: &str| {
-        let test = "#[test]\nfn reads_the_answer() {\n    assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);\n}\n";
+    let by_glob = |beside: &str, within: &str| {
+        let test = &format!(
+            "#[test]\nfn reads_the_answer() {{\n    {RELATE}assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);\n}}\n"
+        );
         TempRepo::create_named(
             "src/version.rs",
             &|text| text.to_string(),
@@ -1129,19 +1140,21 @@ fn a_crate_renamed_to_the_library_at_the_root_is_not_credited() -> Result<(), St
             &[
                 (
                     "src/lib.rs",
-                    &format!("mod version;\npub use version::*;\n{beside}"),
+                    &format!("mod version;\nmod inner {{\n    pub use crate::version::*;\n{within}}}\npub use inner::*;\n{beside}"),
                 ),
                 ("tests/answer.rs", test),
             ],
         )?
         .class()
     };
-    assert_eq!(by_glob("")?, ExposureClass::Exposed);
-    assert_ne!(by_glob("elsewhere::items!();\n")?, ExposureClass::Exposed);
-    assert_ne!(
-        by_glob("#[derive(elsewhere::Write)]\npub struct Row;\n")?,
-        ExposureClass::Exposed
-    );
+    assert_eq!(by_glob("", "")?, ExposureClass::Exposed);
+    for written in [
+        "elsewhere::items!();\n",
+        "#[derive(elsewhere::Write)]\npub struct Row;\n",
+    ] {
+        assert_ne!(by_glob(written, "")?, ExposureClass::Exposed, "{written}");
+        assert_ne!(by_glob("", written)?, ExposureClass::Exposed, "{written}");
+    }
     // ripr leaves generated files out, so nothing says what the root holds.
     let generated = "// @generated\nextern crate self as factory_receiver;";
     assert_ne!(run(generated, "")?, ExposureClass::Exposed);
