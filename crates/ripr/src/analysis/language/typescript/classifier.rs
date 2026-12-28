@@ -13091,7 +13091,7 @@ fn classify_resolved_owner_once(
     } else {
         None
     };
-    let predicate_activations: Vec<_> = row_evidence.iter().map(|row| row.activation).collect();
+    let mut predicate_activations: Vec<_> = row_evidence.iter().map(|row| row.activation).collect();
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
     // new `return` evaluate differently is the witness instead. So it is for
@@ -15203,6 +15203,17 @@ fn classify_resolved_owner_once(
             .retain(|cap| *cap != crate::domain::ConfidenceCap::PreviewStagesNotModeled);
     }
 
+    // The selected field assertion is last for oracle metadata. Move
+    // its row and activation together before selecting the headline,
+    // including when several assertions check the same boundary.
+    if field_order.is_some()
+        && matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed)
+        && static_limit.is_none()
+    {
+        related.rotate_right(1);
+        predicate_activations.rotate_right(1);
+    }
+
     let mut evidence = vec![format!("owner: {}", owner.name)];
     // Both the boundary activation and the exact-return witness pair a live
     // assertion with its input. Their indices follow the same candidate order
@@ -15210,13 +15221,9 @@ fn classify_resolved_owner_once(
     if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
-        && let Some(index) = field_order
-            .and_then(|order| order.len().checked_sub(1))
-            .or_else(|| {
-                predicate_activations
-                    .iter()
-                    .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
-            })
+        && let Some(index) = predicate_activations
+            .iter()
+            .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
             .or(exact_return_observer)
             .or(separating_observer)
         && let Some(row) = related.get(index)
@@ -15233,12 +15240,6 @@ fn classify_resolved_owner_once(
             witness.before,
             witness.after
         ));
-    }
-    if field_order.is_some()
-        && matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed)
-        && static_limit.is_none()
-    {
-        related.rotate_right(1);
     }
     if let Some(witness) = &comparison {
         evidence.push(format!(
