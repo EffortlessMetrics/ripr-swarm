@@ -20713,14 +20713,15 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
     Ok(())
 }
 
-/// #4099 end-to-end: a VALID tagged-template `.each` registration (the table
-/// jest itself accepts) parses cleanly, is not extractable by design, and
-/// must surface `typescript_test_extraction_partial` through `analyze_diff`
-/// — not only at the detector level. (The original #4104 fx13 fixture was
+/// #4099 end-to-end: a tagged-template `.each` table that is not one full grid
+/// of cells (here the last row lacks one, #21890 reads the others) parses
+/// cleanly, is not extracted, and must surface
+/// `typescript_test_extraction_partial` through `analyze_diff`, not only at
+/// the detector level. (The original #4104 fx13 fixture was
 /// malformed JavaScript — a stray `}` before the call, rejected by node
 /// itself — so its silence was the parse-error lane, not this disclosure.)
 #[test]
-fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
+fn analyze_diff_discloses_an_unread_tagged_template_each() -> Result<(), String> {
     let root = ts_unique_tempdir("fx13-repro")?;
     ts_write_file(
         &root.join("src/pricing.ts"),
@@ -20728,7 +20729,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     let adapter = TypeScriptAdapter;
     let options = ts_analysis_options(root.clone());
@@ -20747,7 +20748,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|detail| detail.contains("typescript_test_extraction_partial"))
         }),
-        "a valid tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
+        "an unread tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
         result.limitations
     );
     Ok(())
@@ -20768,7 +20769,7 @@ fn analyze_diff_withholds_extraction_partial_when_no_typescript_owner_changed() 
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     ts_write_file(
         &root.join("src/lib.rs"),
@@ -20954,7 +20955,7 @@ fn detect_partial_flags_tagged_template_each() -> Result<(), String> {
     let extracted = extract_tests(file, source);
     assert!(
         extracted.is_empty(),
-        "tagged-template .each is not extractable by design, got {extracted:?}"
+        "a tagged-template .each without cells is not extracted, got {extracted:?}"
     );
     let gap = detect_partial_test_extraction(file, source, &extracted)
         .ok_or_else(|| "tagged-template .each must be disclosed".to_string())?;

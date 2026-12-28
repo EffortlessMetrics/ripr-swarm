@@ -3062,7 +3062,7 @@ pub(super) fn target_binds_name(target: &Expr, name: &str) -> bool {
     }
 }
 
-fn dedent_python(source: &str) -> String {
+pub(super) fn dedent_python(source: &str) -> String {
     let min_indent = source
         .lines()
         .filter(|line| !line.trim().is_empty())
