@@ -9,6 +9,7 @@ fn unreadable_jest_entries_expand_to_nothing() {
     for raw in [
         "{*/,*/*/}**/src/*/checks.ts",
         "*/@(**|x)/src/*/checks.ts",
+        "*/@(a|@(b)|**)/src/*/checks.ts",
         "[*]/**/src/*/checks.ts",
     ] {
         assert_eq!(jest_patterns(raw), Some(Vec::new()), "{raw}");
@@ -55,6 +56,13 @@ fn optional_src_directory_branch_keeps_globstar_tail() {
             "**/**/checks.ts".to_string()
         ])
     );
+}
+
+#[test]
+#[test]
+fn literal_src_after_star_slash_does_not_false_credit() {
+    assert_eq!(jest_patterns("*/src/**/tests.ts"), Some(Vec::new()));
+    assert_eq!(jest_patterns("**//**/checks.ts"), Some(Vec::new()));
 }
 
 #[test]

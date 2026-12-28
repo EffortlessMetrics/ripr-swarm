@@ -435,6 +435,17 @@ fn jest_patterns_must_match_absolute_test_paths() {
 }
 
 #[test]
+fn jest_literal_segment_patterns_do_not_false_credit() {
+    let jest = |pattern: &str, files: &[(&str, &str)]| {
+        let source = format!("module.exports = {{ testMatch: ['{pattern}'] }};");
+        added(("jest.config.js", &source), files)
+    };
+    assert!(jest("*/src/**/tests.ts", &[("x/src/a/tests.ts", TEST_SOURCE)]).is_empty());
+    assert!(jest("{*/,a/}src/checks.ts", &[("x/src/checks.ts", TEST_SOURCE)]).is_empty());
+    assert!(jest("**//**/checks.ts", &[("src/tz/checks.ts", TEST_SOURCE)]).is_empty());
+}
+
+#[test]
 fn jest_rare_testmatch_false_credit_patterns_select_no_tests() {
     let checks = ("src/tz/checks.ts", TEST_SOURCE);
     let jest = |pattern: &str| {

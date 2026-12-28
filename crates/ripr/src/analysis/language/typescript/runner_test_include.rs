@@ -664,7 +664,7 @@ pub(crate) fn jest_patterns(raw: &str) -> Option<Vec<String>> {
         written
             .into_iter()
             .filter_map(|pattern| {
-                if pattern.contains("//**") {
+                if !entry.contains("//") && pattern.contains("//**") {
                     join_normalized("", &pattern)
                 } else {
                     Some(pattern)
@@ -684,50 +684,84 @@ fn jest_testmatch_unreadable(raw: &str) -> bool {
     let mut search_from = 0;
     while let Some(rel) = raw[search_from..].find("@(") {
         let at = search_from + rel;
-        let body_start = at + 2;
-        let Some(close_rel) = raw[body_start..].find(')') else {
+        let Some(body) = jest_at_extglob_body(raw, at) else {
             return true;
         };
-        if raw[body_start..body_start + close_rel].contains("**") {
+        if body.contains("**") {
             return true;
         }
-        search_from = body_start + close_rel + 1;
+        search_from = at + 2 + body.len() + 1;
     }
     false
+}
+
+/// Body of `@(...)` starting at the `@` byte index of `raw`.
+fn jest_at_extglob_body(raw: &str, at: usize) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    let mut depth = 1usize;
+    let mut index = at + 2;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return raw.get(at + 2..index);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Whether every `/`-segment before the first `**/` is only `*` and `?`.
+fn jest_wildcard_only_before_globstar(tail: &str) -> bool {
+    if tail == "**" {
+        return true;
+    }
+    let Some(slash_index) = tail.find("**/") else {
+        return false;
+    };
+    tail[..slash_index]
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .all(|segment| {
+            segment
+                .chars()
+                .all(|character| character == '*' || character == '?')
+        })
 }
 
 /// One expanded Jest `testMatch` glob relative to the config directory.
 fn jest_testmatch_glob(entry: &str, pattern: &str) -> Option<String> {
     /// Leading `*/` segments that any absolute checkout path satisfies.
     const MAX_LEADING_STAR_SEGMENTS: usize = 2;
-    let normalized = if entry.starts_with("./") {
-        pattern.strip_prefix("./").unwrap_or(pattern)
-    } else {
-        pattern
-    };
     let mut leading = 0usize;
-    let mut tail = normalized;
+    let mut tail = pattern;
     while let Some(rest) = tail.strip_prefix("*/") {
         tail = rest;
         leading += 1;
     }
-    if entry.starts_with("*/") {
-        if leading > MAX_LEADING_STAR_SEGMENTS {
-            return Some(normalized.to_string());
+    let reaches_globstar = tail == "**" || tail.starts_with("**/");
+    if reaches_globstar {
+        if entry.starts_with("*/") {
+            if leading <= MAX_LEADING_STAR_SEGMENTS {
+                return Some(tail.to_string());
+            }
+            return Some(pattern.to_string());
         }
-        if tail == "**" || tail.starts_with("**/") {
+        if leading == 0 {
             return Some(tail.to_string());
         }
-        return Some(normalized.to_string());
+        if leading > MAX_LEADING_STAR_SEGMENTS {
+            return Some(pattern.to_string());
+        }
+        return None;
     }
-    if leading >= 3 {
-        return Some(normalized.to_string());
-    }
-    if leading > 0 {
-        return Some(normalized.to_string());
-    }
-    if tail == "**" || tail.starts_with("**/") {
-        return Some(tail.to_string());
+    if entry.starts_with("*/") && jest_wildcard_only_before_globstar(tail) {
+        return Some(pattern.to_string());
     }
     None
 }
