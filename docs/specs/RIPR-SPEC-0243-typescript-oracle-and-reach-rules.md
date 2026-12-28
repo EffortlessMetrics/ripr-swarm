@@ -1616,8 +1616,11 @@ error assertion (#21337). Exercise the changed line and check what reaches
 the caller. A handler can turn a throw or awaited rejection into a return
 value or another observable effect. A promise's `.catch(onRejected)` or
 `.then(ok, onRejected)` can handle a rejection of the receiver. An error
-thrown in the callback rejects the next promise. Returning a rejected
-promise directly bypasses the local `try` block's `catch`. For an escaping error,
+thrown in the callback rejects the next promise. A local can receive that
+promise at declaration or by direct assignment. A later write replaces it
+and a block-local declaration can shadow it. Inside a `try` block,
+`return await pending` lets the local `catch` handle an earlier promise's
+rejection. Returning `pending` directly bypasses that handler. For an escaping error,
 compare the changed property exactly (full message, code or constructor).
 A Jest or Vitest string matcher can also match the old message. Check that
 the assertion passes on the new version and fails on the old one. This

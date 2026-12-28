@@ -261,6 +261,31 @@ fn a_rejection_handler_observes_its_receiver_not_its_own_callback() -> Result<()
             true,
         ),
         (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  try { return await p } catch (e) { return (e as Error).message }",
+            true,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  try { return p } catch (e) { return (e as Error).message }",
+            false,
+        ),
+        (
+            "let p: Promise<never>\n  p = Promise.resolve().then(() => {",
+            "})\n  return await p.catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "let p = Promise.resolve().then(() => {",
+            "})\n  const initial = p\n  p = Promise.reject(new Error('different'))\n  await p.catch((e: Error) => e.message)\n  return initial",
+            false,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  { const p = Promise.resolve(1); await p.catch(() => 0) }\n  return p",
+            false,
+        ),
+        (
             "return Promise.resolve().then(() => {",
             "}).then(value => value)",
             false,

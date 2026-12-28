@@ -173,7 +173,8 @@ fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
             caught: false,
             returned_rejection: false,
             replaced: false,
-            local_receivers: Vec::new(),
+            protected_await: false,
+            scopes: Vec::new(),
         };
         oxc_ast_visit::Visit::visit_program(&mut handlers, &parsed.program);
         handlers.replaced || (handlers.caught && !handlers.returned_rejection)
@@ -187,7 +188,14 @@ struct ErrorHandlers<'s> {
     caught: bool,
     returned_rejection: bool,
     replaced: bool,
-    local_receivers: Vec<String>,
+    protected_await: bool,
+    scopes: Vec<ReceiverScope<'s>>,
+}
+
+struct ReceiverScope<'s> {
+    // An untracked binding still shadows an outer promise of the same name.
+    locals: std::collections::HashMap<&'s str, bool>,
+    outer_await: Option<bool>,
 }
 
 impl ErrorHandlers<'_> {
@@ -213,22 +221,72 @@ impl ErrorHandlers<'_> {
             receiver = member.object().get_inner_expression();
         }
         matches!(receiver, Expression::Identifier(id)
-            if self.local_receivers.iter().any(|name| name == id.name.as_str()))
+            if self.scopes.iter().rev().find_map(|s| s.locals.get(id.name.as_str())) == Some(&true))
+    }
+
+    fn assign(&mut self, name: &str, changed: bool) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(value) = scope.locals.get_mut(name) {
+                *value = changed;
+                break;
+            }
+            if scope.outer_await.is_some() {
+                break;
+            }
+        }
     }
 }
 
-impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'_> {
-    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
-        // A later `await p.catch(...)` may handle the changed initializer.
-        if decl
-            .init
-            .as_ref()
-            .is_some_and(|init| self.covers(init.span()))
-            && let BindingPattern::BindingIdentifier(binding) = &decl.id
-        {
-            self.local_receivers.push(binding.name.to_string());
+impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'a> {
+    fn enter_scope(
+        &mut self,
+        flags: oxc_syntax::scope::ScopeFlags,
+        _: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+    ) {
+        // A nested function's awaits and writes run separately from its caller.
+        self.scopes.push(ReceiverScope {
+            locals: Default::default(),
+            outer_await: flags
+                .is_function()
+                .then(|| std::mem::take(&mut self.protected_await)),
+        });
+    }
+
+    fn leave_scope(&mut self) {
+        if let Some(outer) = self.scopes.pop().and_then(|scope| scope.outer_await) {
+            self.protected_await = outer;
         }
+    }
+
+    fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.locals.insert(id.name.as_str(), false);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
         oxc_ast_visit::walk::walk_variable_declarator(self, decl);
+        if let BindingPattern::BindingIdentifier(id) = &decl.id
+            && let Some(init) = &decl.init
+        {
+            self.assign(id.name.as_str(), self.receives_change(init));
+        }
+    }
+
+    fn visit_assignment_expression(&mut self, expr: &oxc_ast::ast::AssignmentExpression<'a>) {
+        oxc_ast_visit::walk::walk_assignment_expression(self, expr);
+        if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left {
+            self.assign(
+                id.name.as_str(),
+                expr.operator.is_assign() && self.receives_change(&expr.right),
+            );
+        }
+    }
+
+    fn visit_await_expression(&mut self, expr: &oxc_ast::ast::AwaitExpression<'a>) {
+        // A promise created earlier can reject at this protected await.
+        self.replaced |= self.protected_await && self.receives_change(&expr.argument);
+        oxc_ast_visit::walk::walk_await_expression(self, expr);
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
@@ -248,17 +306,29 @@ impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'_> {
 
     fn visit_try_statement(&mut self, stmt: &oxc_ast::ast::TryStatement<'a>) {
         let in_body = self.covers(stmt.block.span);
-        self.caught |= in_body
-            && stmt
-                .handler
-                .as_ref()
-                .is_some_and(|h| !catch_only_rethrows_caught_error(h));
-        self.replaced |= (in_body || stmt.handler.as_ref().is_some_and(|h| self.covers(h.span)))
-            && stmt
-                .finalizer
-                .as_ref()
-                .is_some_and(|f| finalizer_can_replace_completion(&f.body));
-        oxc_ast_visit::walk::walk_try_statement(self, stmt);
+        let catches = stmt
+            .handler
+            .as_ref()
+            .is_some_and(|h| !catch_only_rethrows_caught_error(h));
+        let replaces = stmt
+            .finalizer
+            .as_ref()
+            .is_some_and(|f| finalizer_can_replace_completion(&f.body));
+        self.caught |= in_body && catches;
+        self.replaced |=
+            replaces && (in_body || stmt.handler.as_ref().is_some_and(|h| self.covers(h.span)));
+
+        let outer = self.protected_await;
+        self.protected_await = outer || catches || replaces;
+        self.visit_block_statement(&stmt.block);
+        if let Some(handler) = &stmt.handler {
+            self.protected_await = outer || replaces;
+            self.visit_catch_clause(handler);
+        }
+        self.protected_await = outer;
+        if let Some(finalizer) = &stmt.finalizer {
+            self.visit_block_statement(finalizer);
+        }
     }
 
     fn visit_return_statement(&mut self, stmt: &oxc_ast::ast::ReturnStatement<'a>) {
