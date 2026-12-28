@@ -2985,7 +2985,9 @@ call on a target of another name replaces nothing here.
 Not read: a computed key, a spread source, a bare, aliased or computed
 specifier, a local name or a parameter that aliases the class
 (`const D = Cart`, `patch(Cart)`), a binding from `vi.importActual` or
-`jest.requireActual`, a `require` assigned to a declared name, a write through `vi.mocked(Cart)`, a cast or a
+`jest.requireActual`, a `require` assigned to a declared name, a default
+export the test file itself takes from `await import('...')` or from a barrel
+and then writes by key, a write through `vi.mocked(Cart)`, a cast or a
 destructuring pattern on the written member itself, a default import of a
 class its module exports by name as well, unless it has the class's name, and
 a class a barrel exports under another name when the writer imports that name.
