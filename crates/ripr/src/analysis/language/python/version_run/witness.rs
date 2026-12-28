@@ -25,8 +25,8 @@ pub(super) struct Subject<'m, 'a> {
     names: &'m [String],
     /// The names the test gives its module.
     modules: &'m [String],
-    owner: &'m str,
-    module: &'m Module<'a>,
+    pub(super) owner: &'m str,
+    pub(super) module: &'m Module<'a>,
 }
 
 impl<'m, 'a> Subject<'m, 'a> {
@@ -73,30 +73,44 @@ pub(super) fn with_versions<R>(
     site: WitnessSite<'_>,
     read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
 ) -> Option<R> {
-    if !matches!(owner.owner_kind, Some(OwnerKind::Function))
-        || !owner.decorators.is_empty()
-        || !owner.class_path.is_empty()
-        || site.source.len() > MAX_SOURCE
-    {
+    if site.source.len() > MAX_SOURCE {
         return None;
     }
     let old_source = with_line(site.source, site.line, site.old_line_text)?;
+    with_sources(owner, (&old_source, site.source), site.line, read)
+}
+
+/// The same for two whole files; `line` is a line of the new one.
+pub(super) fn with_sources<R>(
+    owner: &PythonOwner,
+    (old_source, source): (&str, &str),
+    line: usize,
+    read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
+) -> Option<R> {
+    if !matches!(owner.owner_kind, Some(OwnerKind::Function))
+        || !owner.decorators.is_empty()
+        || !owner.class_path.is_empty()
+        || source.len() > MAX_SOURCE
+        || old_source.len() > MAX_SOURCE
+    {
+        return None;
+    }
     let (old_tree, new_tree) = (
-        parse_module_shared(&owner.file, &old_source).ok()?,
-        parse_module_shared(&owner.file, site.source).ok()?,
+        parse_module_shared(&owner.file, old_source).ok()?,
+        parse_module_shared(&owner.file, source).ok()?,
     );
     let (Mod::Module(old_tree), Mod::Module(new_tree)) = (old_tree.as_ref(), new_tree.as_ref())
     else {
         return None;
     };
-    let old = Module::read(&old_source, &old_tree.body);
-    let new = Module::read(site.source, &new_tree.body);
+    let old = Module::read(old_source, &old_tree.body);
+    let new = Module::read(source, &new_tree.body);
     // The changed line is the owner's own: a module may hold another
     // function of the name inside a class.
     let function = new.functions.get(owner.name.as_str())?;
-    let first = line_at(site.source, usize::from(function.range().start()))?;
-    let last = line_at(site.source, usize::from(function.range().end()))?;
-    if !(first..=last).contains(&site.line) || !old.functions.contains_key(owner.name.as_str()) {
+    let first = line_at(source, usize::from(function.range().start()))?;
+    let last = line_at(source, usize::from(function.range().end()))?;
+    if !(first..=last).contains(&line) || !old.functions.contains_key(owner.name.as_str()) {
         return None;
     }
     read(&old, &new)

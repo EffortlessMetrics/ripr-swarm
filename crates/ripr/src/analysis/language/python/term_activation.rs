@@ -633,6 +633,8 @@ pub(super) struct PythonTermEvidence {
     pub(super) reason: String,
     /// The infection-stage summary the downgrade reports.
     pub(super) infection: String,
+    /// The discriminator is a check no test makes of a call a test does make.
+    pub(super) unchecked: bool,
 }
 
 /// Inactive-term evidence for a changed line, or None when the change is not
@@ -743,6 +745,7 @@ pub(super) fn python_inactive_term_evidence(
         .collect::<Vec<_>>()
         .join(" and ");
     Some(PythonTermEvidence {
+        unchecked: false,
         infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
         discriminator: format!("{} != 0", term.text),
         reason: format!(
