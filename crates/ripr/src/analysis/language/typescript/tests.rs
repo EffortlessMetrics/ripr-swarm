@@ -7206,11 +7206,14 @@ fn a_one_line_method_is_read_by_its_statement() {
             "return a > 1;",
         ),
         ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        ("functional(a) { return a > 1; }", "return a > 1;"),
     ] {
         assert_eq!(first(line), statement, "{line}");
     }
     for line in [
         "if (a > 1) { return 2 }",
+        "if (a > 0) { return a >= 3; }",
+        "while (a > 0) { return a >= 3; }",
         "} else if (a > 1) { return 2 }",
         "while (a > 1) { a -= 1 }",
         "switch (a) { default: return a > 1 }",

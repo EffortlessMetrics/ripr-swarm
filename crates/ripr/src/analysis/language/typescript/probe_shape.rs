@@ -108,7 +108,7 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
     // `functionality(a) { ... }` and `functionHandler = ...` are not a
     // `function` declaration: the keyword ends at whitespace or `*`.
     if !rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*') {
-        return line_text;
+        return one_line_method_body(line_text).unwrap_or(line_text);
     }
     let Some(open) = rest.find('(') else {
         return line_text;
