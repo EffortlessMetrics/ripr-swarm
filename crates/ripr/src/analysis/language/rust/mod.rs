@@ -2655,7 +2655,15 @@ fn apply_rust_no_static_path_limit(
         &probe.location.file,
         property_macro_mentions.subprocess_package_filter(&probe.location.file),
     ) {
-        limit.record(finding, index);
+        // A test that only another package or a `cfg` build has is no better
+        // than the place where this package's own tests name the program.
+        if !limit.always_built
+            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
+        {
+            replace_witnessed_no_path_infection_summary(finding);
+        } else {
+            limit.record(finding);
+        }
     } else if oracles::apply_unresolved_property_macro_limit(
         finding,
         &owner_name,
@@ -3106,15 +3114,17 @@ fn replace_unresolved_reach_advice(finding: &mut Finding, next_step: String) {
 
 struct SubprocessBinaryLimitation<'a> {
     inspection_test: Option<&'a crate::analysis::facts::TestFact>,
+    /// The inspection test is in every build of the owner's own package's
+    /// tests, so it replaces the advice to add one.
+    always_built: bool,
 }
 
 impl SubprocessBinaryLimitation<'_> {
-    fn record(self, finding: &mut Finding, index: &RustIndex) {
+    fn record(self, finding: &mut Finding) {
         finding.static_limit_kind = Some(StaticLimitKind::RustSubprocessBinaryReachUnresolved);
         finding.evidence.push(
             "An integration test invokes a Cargo-built binary, but ripr cannot yet map that binary back to the changed owner; no subprocess reach or receipt claim is made.".to_string(),
         );
-        // Only a test of the owner's own package replaces the advice to add one.
         let Some(test) = self.inspection_test else {
             return;
         };
@@ -3122,21 +3132,16 @@ impl SubprocessBinaryLimitation<'_> {
         finding
             .evidence
             .push(format!("Where to inspect: {place} ({})", test.name));
-        if !index
-            .files()
-            .get(&test.file)
-            .is_some_and(|facts| program_tests::is_test_built(&facts.source, test.start_line))
-        {
-            return;
+        if self.always_built {
+            replace_unresolved_reach_advice(
+                finding,
+                format!(
+                    "Check whether `{}` ({}), which runs a built program, checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test.",
+                    test.name,
+                    place.replace('\\', "/")
+                ),
+            );
         }
-        replace_unresolved_reach_advice(
-            finding,
-            format!(
-                "Check whether `{}` ({}), which runs a built program, checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test.",
-                test.name,
-                place.replace('\\', "/")
-            ),
-        );
     }
 }
 
@@ -3148,17 +3153,23 @@ fn find_subprocess_binary_test<'a>(
     if !is_binary_source_path(owner_file) {
         return None;
     }
-    index
+    let mut tests: Vec<_> = index
         .tests()
         .iter()
         .filter(|test| {
             rust_index::is_test_file(&test.file) && is_cargo_binary_invocation(&test.body)
         })
         .map(|test| (!eligible_package(&test.file), test))
-        .min_by_key(|(foreign, test)| (*foreign, &test.file, test.start_line, &test.name))
-        .map(|(foreign, test)| SubprocessBinaryLimitation {
-            inspection_test: (!foreign).then_some(test),
-        })
+        .collect();
+    tests.sort_by_key(|(foreign, test)| (*foreign, &test.file, test.start_line, &test.name));
+    let always_built = tests
+        .iter()
+        .find(|(foreign, test)| !foreign && program_tests::is_always_built(index, test));
+    let (foreign, test) = always_built.or_else(|| tests.first())?;
+    Some(SubprocessBinaryLimitation {
+        inspection_test: (!foreign).then_some(test),
+        always_built: always_built.is_some(),
+    })
 }
 
 fn is_binary_source_path(path: &Path) -> bool {

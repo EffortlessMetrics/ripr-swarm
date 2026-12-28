@@ -46,8 +46,8 @@ these hold:
   `cargo_bin_cmd!`, or `cargo_bin(..)` with the name of one of the package's
   programs or `env!("CARGO_PKG_NAME")`. A comment, a text, another package's
   program and code that a `cfg` may remove from the test build do not count.
-  Cargo must build the file: `tests/a.rs`, `tests/a/main.rs`, or a file below
-  `tests/a/` that a test declares with `mod a`. Both files must have one known
+  Cargo must build the file: `tests/a.rs`, `tests/a/main.rs`, or a module that
+  such a file declares. Both files must have one known
   manifest in common.
 
 The finding keeps its class, and no test is credited or related. Its next step

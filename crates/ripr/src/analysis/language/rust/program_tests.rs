@@ -8,6 +8,7 @@
 //! (RIPR-SPEC-0166).
 
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::TestFact;
 use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
 use crate::analysis::rust_index::{self, RustIndex};
 use crate::domain::{Finding, RelationReason, StaticLimitKind};
@@ -72,27 +73,42 @@ fn package_directory(identity: &str) -> Option<&str> {
     (directory.is_empty() || directory.ends_with('/')).then_some(directory)
 }
 
-/// Whether Cargo builds `file` into an integration test of the package in
-/// `directory`: `tests/a.rs`, `tests/a/main.rs`, or a file below `tests/a/`
-/// when that directory has a `main.rs` or a file beside it declares `mod a`. A
-/// data file such as `tests/ui/input.rs` is not built.
+/// Whether every test build of the package in `directory` compiles `file` into
+/// an integration test: `tests/a.rs`, `tests/a/main.rs`, or a module that such
+/// a file declares where no `cfg` may remove it. A data file such as
+/// `tests/ui/input.rs` is not compiled.
 fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> bool {
-    let tests = format!("{directory}tests/");
-    let within = |path: &Path| {
-        let path = path.display().to_string().replace('\\', "/");
-        path.strip_prefix(&tests).map(str::to_string)
-    };
-    let Some(relative) = within(file) else {
-        return false;
-    };
-    let Some((folder, _)) = relative.split_once('/') else {
+    let path = file.display().to_string().replace('\\', "/");
+    path.strip_prefix(directory)
+        .and_then(|path| path.strip_prefix("tests/")?.strip_suffix(".rs"))
+        .is_some_and(|module| is_mounted(index, &format!("{directory}tests/"), module))
+}
+
+/// `module` is a path below `tests`, without its `.rs`.
+fn is_mounted(index: &RustIndex, tests: &str, module: &str) -> bool {
+    let Some((folder, name)) = module.rsplit_once('/') else {
         return true;
     };
-    let main = format!("{folder}/main.rs");
-    index.files().iter().any(|(other, facts)| {
-        within(other).is_some_and(|path| {
-            path == main || (!path.contains('/') && declares_module(&facts.source, folder))
-        })
+    let (parent, name) = match name {
+        "main" if !folder.contains('/') => return true,
+        "mod" => folder.rsplit_once('/').unwrap_or(("", folder)),
+        _ => (folder, name),
+    };
+    let declares = |declarer: &str| {
+        let declarer_file = PathBuf::from(format!("{tests}{declarer}.rs"));
+        let facts = index.files().get(&declarer_file);
+        facts.is_some_and(|facts| declares_module(&facts.source, name))
+            && is_mounted(index, tests, declarer)
+    };
+    if !parent.is_empty() {
+        let inside = ["main", "mod"].map(|file| format!("{parent}/{file}"));
+        return inside.iter().any(|file| declares(file)) || declares(parent);
+    }
+    index.files().iter().any(|(file, _)| {
+        let file = file.display().to_string().replace('\\', "/");
+        file.strip_prefix(tests)
+            .and_then(|file| file.strip_suffix(".rs"))
+            .is_some_and(|file| !file.contains('/') && declares(file))
     })
 }
 
@@ -106,7 +122,10 @@ fn declares_module(source: &str, name: &str) -> bool {
         .descendants()
         .filter_map(ast::Module::cast)
         .any(|module| {
-            module.name().is_some_and(|own| own.text() == name) && is_built(module.syntax())
+            module
+                .name()
+                .is_some_and(|own| own.text().trim_start_matches("r#") == name)
+                && is_built(module.syntax())
         })
 }
 
@@ -231,15 +250,29 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
     Some(source.get(..at)?.matches('\n').count() + 1)
 }
 
-/// Whether the test that starts on `line` of `source` is in every test build.
-pub(super) fn is_test_built(source: &str, line: usize) -> bool {
-    let before = source.split_inclusive('\n').take(line.saturating_sub(1));
+/// Whether `test` is in every build of its package's integration tests.
+pub(super) fn is_always_built(index: &RustIndex, test: &TestFact) -> bool {
+    let authority = index.workspace_authority.as_ref();
+    let directory = authority
+        .and_then(|authority| authority.files.get(&test.file))
+        .filter(|authority| authority.valid)
+        .and_then(|authority| package_directory(&authority.package_identity));
+    let (Some(directory), Some(facts)) = (directory, index.files().get(&test.file)) else {
+        return false;
+    };
+    let source: &str = &facts.source;
+    let before = source
+        .split_inclusive('\n')
+        .take(test.start_line.saturating_sub(1));
     let start: usize = before.map(str::len).sum();
     let indent = source
         .get(start..)
         .map_or(0, |rest| rest.len() - rest.trim_start().len());
-    let file = SourceFile::parse(source, Edition::CURRENT).tree();
-    is_built_at(&file, start + indent)
+    is_built_with_the_tests(index, directory, &test.file)
+        && is_built_at(
+            &SourceFile::parse(source, Edition::CURRENT).tree(),
+            start + indent,
+        )
 }
 
 fn is_built_at(file: &SourceFile, at: usize) -> bool {
@@ -257,6 +290,8 @@ fn is_built(node: &SyntaxNode) -> bool {
     around
         .flat_map(|outer| outer.attrs().collect::<Vec<_>>())
         .all(|attr| {
-            attribute_test_build_availability(&attr.syntax().text().to_string()) == Some(true)
+            let text = attr.syntax().text().to_string();
+            let path = text.trim_start_matches(|c: char| "#![".contains(c) || c.is_whitespace());
+            !path.starts_with("cfg") || attribute_test_build_availability(&text) == Some(true)
         })
 }

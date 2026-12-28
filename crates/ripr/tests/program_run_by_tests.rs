@@ -250,18 +250,40 @@ fn only_a_built_test_that_names_the_packages_own_program_counts() -> Result<(), 
         ],
     )?;
     assert!(limited(&shared), "{shared:?}");
-    let gated = check(
-        "gated_module",
-        &[
-            ("src/lib.rs", LIB.to_string()),
-            ("tests/common/mod.rs", HARNESS.to_string()),
-            (
-                "tests/lib.rs",
-                format!("#[cfg(feature = \"cli\")]\nmod common;\n{NAMED}"),
-            ),
-        ],
-    )?;
-    assert!(!limited(&gated), "{gated:?}");
+    let gate = "#[cfg(feature = \"cli\")]\n";
+    for (name, root, module, gate, expected) in [
+        (
+            "gated_module",
+            "tests/lib.rs",
+            "tests/common/mod.rs",
+            gate,
+            false,
+        ),
+        (
+            "gated_in_main",
+            "tests/it/main.rs",
+            "tests/it/common.rs",
+            gate,
+            false,
+        ),
+        (
+            "declared_in_main",
+            "tests/it/main.rs",
+            "tests/it/common.rs",
+            "",
+            true,
+        ),
+    ] {
+        let found = check(
+            name,
+            &[
+                ("src/lib.rs", LIB.to_string()),
+                (module, HARNESS.to_string()),
+                (root, format!("{gate}mod common;\n{NAMED}")),
+            ],
+        )?;
+        assert_eq!(limited(&found), expected, "{name}: {found:?}");
+    }
     Ok(())
 }
 
@@ -275,20 +297,22 @@ fn a_test_that_starts_the_program_itself_is_the_one_to_read() -> Result<(), Stri
         body.ok_or("no body")?
     );
     let starts = "#[test]\nfn prints() -> std::io::Result<()> {\n    let out = std::process::Command::new(env!(\"CARGO_BIN_EXE_subject\")).output()?;\n    assert_eq!(out.stdout, b\"6\\n\");\n    Ok(())\n}\n";
+    let off = format!("#[cfg(any())]\nmod off {{\n{starts}}}\n");
     for (name, path, text, named) in [
         ("main_body", "tests/run.rs", starts.to_string(), true),
+        (
+            "main_after_cfg_off",
+            "tests/run.rs",
+            format!("{}{starts}", off.replace("prints", "never")),
+            true,
+        ),
         (
             "main_foreign",
             "other/tests/run.rs",
             starts.replace("subject", "other"),
             false,
         ),
-        (
-            "main_cfg_off",
-            "tests/run.rs",
-            format!("#[cfg(any())]\nmod off {{\n{starts}}}\n"),
-            false,
-        ),
+        ("main_cfg_off", "tests/run.rs", off.clone(), false),
     ] {
         let found = check(name, &[("src/main.rs", main.clone()), (path, text)])?;
         for finding in &found {
