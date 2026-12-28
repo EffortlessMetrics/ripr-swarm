@@ -388,29 +388,38 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) struct ClassifyRelationGuard;
+/// Clears a relation scope installed for one workspace classify run.
+pub(super) struct ClassifyRelationGuard {
+    active: bool,
+}
 
 impl Drop for ClassifyRelationGuard {
     fn drop(&mut self) {
-        CLASSIFY_RELATION_SCOPE.with(|cell| {
-            cell.replace(None);
-        });
+        if self.active {
+            CLASSIFY_RELATION_SCOPE.with(|cell| {
+                cell.replace(None);
+            });
+        }
     }
 }
 
+/// Install workspace sources and owners once for a classify run (#22149).
 #[must_use]
 pub(super) fn push_classify_relation_scope(
-    workspace_sources: Option<std::collections::HashMap<PathBuf, String>>,
+    workspace_sources: Option<&std::collections::HashMap<PathBuf, String>>,
     owners: &[PythonOwner],
 ) -> ClassifyRelationGuard {
+    if CLASSIFY_RELATION_SCOPE.with(|cell| cell.borrow().is_some()) {
+        return ClassifyRelationGuard { active: false };
+    }
     let scope = std::rc::Rc::new(ClassifyRelationScope {
-        workspace_sources: workspace_sources.map(std::rc::Rc::new),
+        workspace_sources: workspace_sources.cloned().map(std::rc::Rc::new),
         owners: std::rc::Rc::new(owners.to_vec()),
     });
     CLASSIFY_RELATION_SCOPE.with(|cell| {
         cell.replace(Some(scope));
     });
-    ClassifyRelationGuard
+    ClassifyRelationGuard { active: true }
 }
 
 fn classify_relation_scope() -> Option<std::rc::Rc<ClassifyRelationScope>> {
@@ -2570,6 +2579,7 @@ fn related_test_relation_with(
             .is_some_and(|subcommand| mentions(&subcommand.group))
         && !super::decorator_guidance::model_validator_class(owner)
             .is_some_and(|class| mentions(class_top(class)))
+        && !may_relate_without_spelling_owner_name(test, owner)
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),
@@ -2579,6 +2589,19 @@ fn related_test_relation_with(
         return None;
     }
     related_test_relation_scan(test, owner)
+}
+
+/// Import shapes that can relate a test without its body naming the owner
+/// (`from pkg import lazy` through package `__getattr__`, #22149).
+fn may_relate_without_spelling_owner_name(test: &PythonTest, owner: &PythonOwner) -> bool {
+    let Some(scope) = classify_relation_scope() else {
+        return false;
+    };
+    test.imports.iter().any(|import| {
+        package_getattr_import_may_reach(import, owner, &scope.owners)
+            && !test_rebinds_import_alias(test, &import.alias)
+            && !another_import_binds(test, import)
+    })
 }
 
 /// The bare name a test calls or imports to run the enclosing function of a
@@ -4882,6 +4905,9 @@ pub(super) fn submodule_receivers(
     // Every owner module path joins segments of the owner's file path, so a
     // bound name whose last segment that path never spells reaches none of
     // them; this skips the allocations below for most imports (#10914).
+    if import.imported == "*" {
+        return submodule_receivers_scan(import, owner, test_file);
+    }
     let last = import.imported.rsplit('.').next().unwrap_or_default();
     if !last.is_empty() && owner.file.to_str().is_some_and(|file| !file.contains(last)) {
         debug_assert!(

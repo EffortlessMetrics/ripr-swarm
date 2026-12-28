@@ -213,9 +213,16 @@ pub(in crate::analysis::language::python) fn is_test_support_bridge_file(path: &
     if !is_test_file(path) {
         return false;
     }
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if file_name == "conftest.py" || file_name == "__init__.py" || !file_name.ends_with(".py") {
+        return false;
+    }
+    let stem = file_name.strip_suffix(".py").unwrap_or(file_name);
     matches!(
-        path.file_name().and_then(|name| name.to_str()),
-        Some("helpers.py") | Some("test_utils.py")
+        stem,
+        "helpers" | "test_utils" | "utils" | "common" | "support"
     )
 }
 

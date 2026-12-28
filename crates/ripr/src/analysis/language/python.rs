@@ -2734,6 +2734,8 @@ impl PythonAdapter {
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
         let unnamed_uses = new_error_test::UnnamedUses::default();
+        let _classify_relation_scope =
+            related_tests::push_classify_relation_scope(Some(&workspace_read.sources), &all_owners);
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;

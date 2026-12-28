@@ -4,14 +4,13 @@
 
 use super::super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::super::owners_tests::{extract_owners, extract_tests};
-use super::super::source_facts::extract_source_facts;
 use super::super::reexports;
+use super::super::source_facts::extract_source_facts;
 use super::super::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const CHECK: &str = "def check(a, b):\n    return bool(a or b == 2)\n";
-const BLIND: &str = "    assert check(1, 0) is True\n";
 
 fn classify_edit(
     owner_path: &str,
@@ -237,6 +236,121 @@ fn plain_operand_chain_reads_the_same() -> Result<(), String> {
         &sources,
     )?;
     assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn tests_utils_support_path_is_followed() -> Result<(), String> {
+    let helper = "from m import check\n\n\ndef run():\n    return check(0, 5)\n";
+    let sources = HashMap::from([
+        (PathBuf::from("m.py"), CHECK.to_string()),
+        (PathBuf::from("tests/utils.py"), helper.to_string()),
+    ]);
+    let class = classify_edit(
+        "m.py",
+        CHECK,
+        &[
+            (
+                "tests/test_m.py",
+                "from m import check\n\n\ndef test_row():\n    assert check(1, 0) is True\n",
+            ),
+            (
+                "tests/test_other.py",
+                "from utils import run\n\n\ndef test_other():\n    assert run() is False\n",
+            ),
+        ],
+        &[("tests/utils.py", helper)],
+        &sources,
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn raising_call_set_aside_while_helper_still_exposes() -> Result<(), String> {
+    const OWNER: &str = "def check(a, b):\n    if not isinstance(a, int):\n        raise TypeError\n    return bool(a or b == 2)\n";
+    let helper = "from m import check\n\n\ndef run():\n    f = check\n    return f(0, 5)\n";
+    let sources = HashMap::from([
+        (PathBuf::from("m.py"), OWNER.to_string()),
+        (PathBuf::from("tests/helpers.py"), helper.to_string()),
+    ]);
+    let class = classify_edit(
+        "m.py",
+        OWNER,
+        &[
+            (
+                "tests/test_m.py",
+                "import pytest\nfrom m import check\n\n\ndef test_row():\n    with pytest.raises(TypeError):\n        check('a', 5)\n    assert check(1, 0) is True\n",
+            ),
+            (
+                "tests/test_other.py",
+                "from helpers import run\n\n\ndef test_other():\n    assert run() is False\n",
+            ),
+        ],
+        &[("tests/helpers.py", helper)],
+        &sources,
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn related_test_relation_lazy_import_does_not_panic() -> Result<(), String> {
+    let init = "from .m import check\n\n\ndef __getattr__(name):\n    return check(0, 5)\n";
+    let sources = HashMap::from([
+        (PathBuf::from("pkg/__init__.py"), init.to_string()),
+        (PathBuf::from("pkg/m.py"), CHECK.to_string()),
+    ]);
+    let mut owners = extract_owners(Path::new("pkg/m.py"), CHECK);
+    owners.extend(extract_owners(Path::new("pkg/__init__.py"), init));
+    related_tests::apply_project_module_names(&mut owners, sources.keys(), |_| true);
+    let owner = owners
+        .iter()
+        .find(|row| row.name == "check" && row.file == Path::new("pkg/m.py"))
+        .ok_or("owner")?;
+    let test = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg import lazy\n\n\ndef test_other():\n    assert lazy is False\n",
+    )
+    .into_iter()
+    .next()
+    .ok_or("test")?;
+    let _guard = related_tests::push_classify_relation_scope(Some(&sources), &owners);
+    assert!(
+        related_tests::related_test_relation(&test, owner).is_some(),
+        "lazy import through package __getattr__ should relate"
+    );
+    Ok(())
+}
+
+#[test]
+fn submodule_receivers_star_import_returns_receiver() -> Result<(), String> {
+    let init = "__all__ = [\"m\"]\n";
+    let sources = HashMap::from([
+        (PathBuf::from("pkg/__init__.py"), init.to_string()),
+        (PathBuf::from("pkg/m.py"), CHECK.to_string()),
+    ]);
+    let owners = extract_owners(Path::new("pkg/m.py"), CHECK);
+    let owner = owners
+        .iter()
+        .find(|row| row.name == "check")
+        .ok_or("owner")?;
+    let import = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg import *\n\n\ndef test_other():\n    f = m.check\n    assert f(0, 5) is False\n",
+    )
+    .into_iter()
+    .next()
+    .ok_or("test")?
+    .imports
+    .into_iter()
+    .find(|import| import.imported == "*")
+    .ok_or("star import")?;
+    let _guard = related_tests::push_classify_relation_scope(Some(&sources), &owners);
+    assert_eq!(
+        related_tests::submodule_receivers(&import, owner, Path::new("tests/test_other.py")),
+        vec!["m".to_string()]
+    );
     Ok(())
 }
 
