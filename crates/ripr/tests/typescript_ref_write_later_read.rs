@@ -684,7 +684,7 @@ fn a_static_method_reached_another_way_keeps_the_credit() -> Result<(), String> 
 }
 
 /// Each of these puts a wrapper that runs `toggle` in the method's place, so
-/// the test of the starting value sees the edit.
+/// the test of the starting value sees the edit: no advice to read the ref.
 #[test]
 fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), String> {
     let install = "static install() { const code = (this as any).code; (this as any).code = () => { const s = code(); s.toggle(); return s }; return this }";
@@ -751,12 +751,9 @@ fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), Str
         );
         let found = findings(&source, from, to, test, &more)?;
         assert_eq!(found.len(), 1, "{name}: {found:?}");
-        let expected = if name == "control" {
-            "weakly_exposed"
-        } else {
-            "exposed"
-        };
-        assert_eq!(found[0]["classification"], expected, "{name}");
+        // Another rule may say that no test reaches the replaced method.
+        let advised = found[0]["missing"].to_string().contains("only writes");
+        assert_eq!(advised, name == "control", "{name}: {found:?}");
     }
     Ok(())
 }

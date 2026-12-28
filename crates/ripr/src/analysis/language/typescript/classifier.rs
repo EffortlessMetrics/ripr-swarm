@@ -16596,9 +16596,12 @@ fn ts_unread_returned_member(
     if owner.owner_kind == OwnerKind::ClassMethod {
         let class = owner.class_name.as_deref()?;
         let old = context.ref_write?.old_source.as_deref()?;
-        if [source.as_str(), old]
-            .iter()
-            .any(|source| super::returned_member_effect::hands_on(source, class))
+        // An edit that renames the class leaves nothing to look for.
+        let renamed = !old.contains(&format!("class {class}"));
+        if renamed
+            || [source.as_str(), old]
+                .iter()
+                .any(|source| super::returned_member_effect::hands_on(source, class))
         {
             return None;
         }
