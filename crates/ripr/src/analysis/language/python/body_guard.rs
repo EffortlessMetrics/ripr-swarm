@@ -156,6 +156,8 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
         own: &own,
         imports: &test.imports,
         set: Vec::new(),
+        with_targets: Vec::new(),
+        consts: std::collections::HashMap::new(),
         presence: false,
         swallowed: 0,
         swallowed_failed: 0,
@@ -187,6 +189,9 @@ enum SetName {
     /// The leftmost name of what a call or a write changes: `sys` for
     /// `monkeypatch.setattr(sys, "platform", ..)` or `sys.platform = ..`.
     Root(String),
+    /// One attribute of a root name when a whole-module write would be too
+    /// broad (`sys.argv = ..` does not set `sys.platform`, #21368).
+    Attr { root: String, attr: String },
     /// One environment key (`monkeypatch.setenv("RUN_SLOW", ..)`,
     /// `os.environ["RUN_SLOW"] = ..`), or any key when it is not a literal
     /// (#19466).
@@ -208,6 +213,11 @@ struct Scan<'a> {
     /// every inner chain per level (exponential in the nesting depth; review
     /// on #18189).
     presence: bool,
+    /// Names a surrounding `with` binds: a method on one writes only inside
+    /// its block (#21368).
+    with_targets: Vec<String>,
+    /// String literals the body binds to a name (`name = "K"` or `"a" + "b"`).
+    consts: std::collections::HashMap<String, String>,
     /// Depth of `with` blocks whose context manager swallows a failure
     /// (`contextlib.suppress(..)`): an assertion there is not an unguarded
     /// one (#19466). It is still an assertion a guard can keep from running,
@@ -318,35 +328,66 @@ impl Scan<'_> {
                     written_names(&node.target, self.imports, &mut self.set);
                     self.statements(&node.body, guarded, false);
                     self.statements(&node.orelse, guarded, false);
+                    if let Some(keys) = literal_dict_loop_env_keys(node) {
+                        for key in keys {
+                            self.set.push(SetName::Env(Some(key)));
+                        }
+                    }
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
                 }
                 Stmt::AsyncFor(node) => {
                     written_names(&node.target, self.imports, &mut self.set);
                     self.statements(&node.body, guarded, false);
                     self.statements(&node.orelse, guarded, false);
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
                 }
                 Stmt::While(node) => {
                     self.statements(&node.body, guarded, false);
                     self.statements(&node.orelse, guarded, false);
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
                 }
-                Stmt::With(node) => self.with_block(&node.items, &node.body, guarded),
-                Stmt::AsyncWith(node) => self.with_block(&node.items, &node.body, guarded),
-                Stmt::Try(node) => self.try_block(
-                    &node.body,
-                    &node.handlers,
-                    &node.orelse,
-                    &node.finalbody,
-                    guarded,
-                ),
-                Stmt::TryStar(node) => self.try_block(
-                    &node.body,
-                    &node.handlers,
-                    &node.orelse,
-                    &node.finalbody,
-                    guarded,
-                ),
+                Stmt::With(node) => {
+                    self.with_block(&node.items, &node.body, guarded);
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
+                }
+                Stmt::AsyncWith(node) => {
+                    self.with_block(&node.items, &node.body, guarded);
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
+                }
+                Stmt::Try(node) => {
+                    self.try_block(
+                        &node.body,
+                        &node.handlers,
+                        &node.orelse,
+                        &node.finalbody,
+                        guarded,
+                    );
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
+                }
+                Stmt::TryStar(node) => {
+                    self.try_block(
+                        &node.body,
+                        &node.handlers,
+                        &node.orelse,
+                        &node.finalbody,
+                        guarded,
+                    );
+                    self.absorb_outside_exit_from_block(&node.body, &mut guarded);
+                }
                 _ => {}
             }
-            statement_writes(statement, self.imports, &mut self.set);
+            record_const_assign(statement, &mut self.consts);
+            if is_monkeypatch_undo(statement) {
+                self.set.clear();
+            } else {
+                statement_writes(
+                    statement,
+                    self.imports,
+                    &mut self.set,
+                    &self.with_targets,
+                    &self.consts,
+                );
+            }
         }
     }
 
@@ -392,20 +433,26 @@ impl Scan<'_> {
                 .is_some_and(|args| args.iter().any(catches_everything))
         }));
         let mark = self.set.len();
+        let mut targets = Vec::new();
         for item in items {
             if let Expr::Call(call) = &item.context_expr {
-                call_set_names(call, self.imports, &mut self.set);
+                call_set_names(call, self.imports, &mut self.set, &[], &self.consts);
             }
         }
         let patches = self.set.len() - mark;
         for item in items {
+            if let Some(Expr::Name(name)) = item.optional_vars.as_deref() {
+                targets.push(name.id.to_string());
+            }
             if let Some(target) = item.optional_vars.as_deref() {
                 written_names(target, self.imports, &mut self.set);
             }
         }
+        let saved_targets = std::mem::replace(&mut self.with_targets, targets);
         self.swallowed += swallows;
         self.swallowed_failed += swallows_failed;
         self.statements(body, guarded, false);
+        self.with_targets = saved_targets;
         self.swallowed -= swallows;
         self.swallowed_failed -= swallows_failed;
         // The items' patches are undone when the block ends; what the body
@@ -434,19 +481,19 @@ impl Scan<'_> {
             }
             (false, false) => {
                 if let Some(asked) = asked_key(&branch.test, self.imports) {
-                    let (unset, present) = if asked.unset_in_body {
-                        (&body, &branch.orelse)
+                    let (unset_stmts, present_stmts) = if asked.unset_in_body {
+                        (&branch.body, &branch.orelse)
                     } else {
-                        (&orelse, &branch.body)
+                        (&branch.orelse, &branch.body)
                     };
-                    let key = SetName::Env(Some(asked.key.clone()));
-                    if unset.contains(&key)
+                    let key = asked.key.as_str();
+                    if arm_establishes_env_key(unset_stmts, key, self.imports)
                         || (asked.missing
-                            && present
+                            && present_stmts
                                 .iter()
-                                .any(|statement| removes_key(statement, &asked.key, self.imports)))
+                                .any(|statement| removes_key(statement, key, self.imports)))
                     {
-                        self.set.push(key);
+                        self.set.push(SetName::Env(Some(asked.key.clone())));
                     }
                 }
                 for set in body {
@@ -468,6 +515,25 @@ impl Scan<'_> {
         }
     }
 
+    fn note_outside_exit_in_block(&mut self, statements: &[Stmt]) {
+        for statement in statements {
+            let Stmt::If(branch) = statement else {
+                continue;
+            };
+            if let Some(exit) = self.exiting_branch(branch) {
+                self.note(GUARDED_EXIT, exit);
+                return;
+            }
+        }
+    }
+
+    fn absorb_outside_exit_from_block(&mut self, statements: &[Stmt], guarded: &mut bool) {
+        if block_has_outside_exit(statements, self) {
+            *guarded = true;
+            self.note_outside_exit_in_block(statements);
+        }
+    }
+
     /// Whether the condition names at least one thing and nothing the test
     /// supplies or has set (`set`) by this point. An expression form outside
     /// the plain ones `readable_names` reads is not read.
@@ -479,27 +545,20 @@ impl Scan<'_> {
         {
             return false;
         }
+        let mut reads = Vec::new();
+        environment_reads(condition, self.imports, &mut reads);
+        if !reads.is_empty() {
+            // Environment reads settle first; a local that names a key does
+            // not credit `get(KEY)` (#21368).
+            return reads.iter().any(|read| !env_read_is_settled(read, set));
+        }
         if names
             .iter()
             .any(|name| self.own.contains(name) || self.root_is_set(name, set))
         {
             return false;
         }
-        if !set.iter().any(|set| matches!(set, SetName::Env(_))) {
-            return true;
-        }
-        // A key read the test has set is the test's own, and so is a key
-        // the reader cannot name once the test has set any key (review round
-        // 1 on #19466). A named key it has not set stays outside.
-        let mut reads = Vec::new();
-        environment_reads(condition, self.imports, &mut reads);
-        !reads.iter().any(|read| {
-            set.iter().any(|set| match (set, read) {
-                (SetName::Env(None), _) | (SetName::Env(Some(_)), None) => true,
-                (SetName::Env(Some(set)), Some(read)) => set == read,
-                (SetName::Root(_), _) => false,
-            })
-        })
+        true
     }
 
     /// A module the test sets is set under every local name that binds it:
@@ -583,6 +642,8 @@ impl Scan<'_> {
             own: self.own,
             imports: self.imports,
             set: std::mem::take(set),
+            with_targets: Vec::new(),
+            consts: std::collections::HashMap::new(),
             presence: true,
             swallowed: 0,
             swallowed_failed: 0,
@@ -680,7 +741,7 @@ impl Scan<'_> {
                     let mut set = set.to_vec();
                     for item in items {
                         if let Expr::Call(call) = &item.context_expr {
-                            call_set_names(call, self.imports, &mut set);
+                            call_set_names(call, self.imports, &mut set, &[], &self.consts);
                         }
                     }
                     // A block that may swallow its failure needs an assertion
@@ -698,16 +759,106 @@ impl Scan<'_> {
 /// targets (`monkeypatch.setenv(..)`, `x = mock.patch.dict(..)`) and an
 /// attribute or item target (`sys.platform = ..`, `del os.environ["K"]`).
 /// A compound statement's own writes are added by the scan that enters it.
-fn statement_writes(statement: &Stmt, imports: &[super::PythonImport], out: &mut Vec<SetName>) {
+fn env_read_is_settled(read: &Option<String>, set: &[SetName]) -> bool {
+    set.iter().any(|set| match (set, read) {
+        (SetName::Env(None), _) => true,
+        (SetName::Env(Some(set)), Some(read)) => set == read,
+        (SetName::Env(Some(_)), None) => false,
+        (SetName::Root(_), _) | (SetName::Attr { .. }, _) => false,
+    })
+}
+
+/// Keys a `for key, _ in {"K": ..}.items(): monkeypatch.setenv(key, ..)` loop
+/// establishes.
+fn literal_dict_loop_env_keys(node: &ast::StmtFor) -> Option<Vec<String>> {
+    let Expr::Call(call) = node.iter.as_ref() else {
+        return None;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return None;
+    };
+    if attribute.attr.as_str() != "items" {
+        return None;
+    }
+    let Expr::Dict(dict) = attribute.value.as_ref() else {
+        return None;
+    };
+    let key_name = match node.target.as_ref() {
+        Expr::Tuple(tuple) => match tuple.elts.first()? {
+            Expr::Name(name) => name.id.as_str(),
+            _ => return None,
+        },
+        Expr::Name(name) => name.id.as_str(),
+        _ => return None,
+    };
+    let Stmt::Expr(expr) = node.body.first()? else {
+        return None;
+    };
+    let Expr::Call(setenv) = expr.value.as_ref() else {
+        return None;
+    };
+    let Expr::Attribute(method) = setenv.func.as_ref() else {
+        return None;
+    };
+    if method.attr.as_str() != "setenv" {
+        return None;
+    }
+    let Expr::Name(arg) = setenv.args.first()? else {
+        return None;
+    };
+    if arg.id.as_str() != key_name {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for key in &dict.keys {
+        keys.push(key.as_ref().and_then(literal_text)?);
+    }
+    Some(keys)
+}
+
+fn record_const_assign(statement: &Stmt, consts: &mut std::collections::HashMap<String, String>) {
+    let Stmt::Assign(assign) = statement else {
+        return;
+    };
+    let [target] = assign.targets.as_slice() else {
+        return;
+    };
+    let Expr::Name(name) = target else {
+        return;
+    };
+    if let Some(text) = literal_text(&assign.value) {
+        consts.insert(name.id.to_string(), text);
+    }
+}
+
+fn env_key_from_expr(
+    expr: &Expr,
+    consts: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    literal_text(expr).or_else(|| {
+        let Expr::Name(name) = expr else {
+            return None;
+        };
+        consts.get(name.id.as_str()).cloned()
+    })
+}
+
+fn statement_writes(
+    statement: &Stmt,
+    imports: &[super::PythonImport],
+    out: &mut Vec<SetName>,
+    with_targets: &[String],
+    consts: &std::collections::HashMap<String, String>,
+) {
     match statement {
         Stmt::Expr(expr) => {
             if let Expr::Call(call) = expr.value.as_ref() {
-                call_set_names(call, imports, out);
+                call_set_names(call, imports, out, with_targets, consts);
             }
         }
         Stmt::Assign(assign) => {
             if let Expr::Call(call) = assign.value.as_ref() {
-                call_set_names(call, imports, out);
+                call_set_names(call, imports, out, with_targets, consts);
             }
             for target in &assign.targets {
                 written_names(target, imports, out);
@@ -877,9 +1028,14 @@ fn handlers_catch_failed(handlers: &[ast::ExceptHandler]) -> bool {
     })
 }
 
-/// `raise SkipTest(..)`, `raise pytest.skip.Exception(..)` or `raise
-/// pytest.skip(..)`: the raise leaves the test without failing it.
+/// `raise SkipTest(..)`, `Skip`, `raise pytest.skip.Exception(..)` or `raise
+/// pytest.skip(..)`: the raise leaves the test without failing it (#21368).
 fn raises_a_skip(raised: &Expr) -> bool {
+    if let Expr::Name(name) = raised
+        && name.id.as_str() == "Skip"
+    {
+        return true;
+    }
     expr_full_name(raised).is_some_and(|name| {
         name.rsplit('.').next() == Some("SkipTest")
             || name.starts_with("pytest.skip")
@@ -1047,8 +1203,15 @@ fn is_exit_call(call: &ast::ExprCall) -> bool {
     expr_full_name(call.func.as_ref()).is_some_and(|name| {
         matches!(
             name.as_str(),
-            "pytest.skip" | "pytest.xfail" | "skip" | "xfail" | "self.skipTest"
-        )
+            "pytest.skip"
+                | "pytest.xfail"
+                | "skip"
+                | "xfail"
+                | "self.skipTest"
+                | "pt.skip"
+                | "pt.xfail"
+        ) || name.starts_with("pytest.skip.")
+            || name.starts_with("pt.skip.")
     })
 }
 
@@ -1058,11 +1221,7 @@ fn exits_quietly(statement: &Stmt) -> bool {
     match statement {
         Stmt::Return(_) => true,
         Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(call) if is_exit_call(call)),
-        Stmt::Raise(raise) => raise
-            .exc
-            .as_deref()
-            .and_then(expr_full_name)
-            .is_some_and(|name| name.rsplit('.').next() == Some("SkipTest")),
+        Stmt::Raise(raise) => raise.exc.as_deref().is_some_and(raises_a_skip),
         _ => false,
     }
 }
@@ -1177,7 +1336,26 @@ const MONKEYPATCH_METHODS: [&str; 7] = [
 /// os.environ, "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only `K`
 /// (#19466). Reading calls such as `print(sys.platform)` set nothing, so a
 /// real guard stays a guard.
-fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &mut Vec<SetName>) {
+fn call_on_with_target(call: &ast::ExprCall, with_targets: &[String]) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    let Expr::Name(name) = attribute.value.as_ref() else {
+        return false;
+    };
+    with_targets.iter().any(|target| target == name.id.as_str())
+}
+
+fn call_set_names(
+    call: &ast::ExprCall,
+    imports: &[super::PythonImport],
+    out: &mut Vec<SetName>,
+    with_targets: &[String],
+    consts: &std::collections::HashMap<String, String>,
+) {
+    if call_on_with_target(call, with_targets) {
+        return;
+    }
     let Some(full) = expr_full_name(&call.func) else {
         return;
     };
@@ -1209,7 +1387,9 @@ fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &m
                 .find(|keyword| keyword.arg.as_deref() == Some("name"))
                 .map(|keyword| &keyword.value)
         });
-        out.push(SetName::Env(key.and_then(literal_text)));
+        if let Some(key) = key.and_then(|expr| env_key_from_expr(expr, consts)) {
+            out.push(SetName::Env(Some(key)));
+        }
         return;
     }
     let names_environ = |arg: &Expr| {
@@ -1220,7 +1400,11 @@ fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &m
     {
         match method {
             "setitem" | "delitem" => {
-                out.push(SetName::Env(call.args.get(1).and_then(literal_text)));
+                if let Some(arg) = call.args.get(1)
+                    && let Some(key) = env_key_from_expr(arg, consts)
+                {
+                    out.push(SetName::Env(Some(key)));
+                }
             }
             // `patch.dict(os.environ, {..}, clear=True)` empties the rest.
             "dict"
@@ -1248,6 +1432,12 @@ fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &m
         }
         return;
     }
+    if monkeypatch && method == "setattr" {
+        let attr = call.args.get(1).and_then(literal_text);
+        if attr.as_deref() != Some("platform") {
+            return;
+        }
+    }
     for arg in &call.args {
         match literal_text(arg) {
             Some(target) => {
@@ -1260,6 +1450,55 @@ fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &m
             None => root_name(arg, out),
         }
     }
+}
+
+fn arm_establishes_env_key(
+    statements: &[Stmt],
+    key: &str,
+    imports: &[super::PythonImport],
+) -> bool {
+    for statement in statements {
+        if let Stmt::Assign(assign) = statement {
+            for target in &assign.targets {
+                if matches!(target, Expr::Subscript(subscript)
+                    if is_os_environ(&subscript.value, imports)
+                        && literal_text(&subscript.slice).as_deref() == Some(key))
+                {
+                    return true;
+                }
+            }
+        }
+        let Stmt::Expr(expr) = statement else {
+            continue;
+        };
+        let Expr::Call(call) = expr.value.as_ref() else {
+            continue;
+        };
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            continue;
+        };
+        if matches!(attribute.attr.as_str(), "setenv") {
+            let literal = call.args.first().or_else(|| {
+                call.keywords
+                    .iter()
+                    .find(|keyword| keyword.arg.as_deref() == Some("name"))
+                    .map(|keyword| &keyword.value)
+            });
+            if literal.and_then(literal_text).as_deref() == Some(key) {
+                return true;
+            }
+        }
+        if matches!(attribute.attr.as_str(), "setitem")
+            && call
+                .args
+                .first()
+                .is_some_and(|mapping| is_os_environ(mapping, imports))
+            && call.args.get(1).and_then(literal_text).as_deref() == Some(key)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The environment keys a mapping argument and keywords name: each literal
@@ -1297,8 +1536,22 @@ fn written_names(target: &Expr, imports: &[super::PythonImport], out: &mut Vec<S
             .iter()
             .for_each(|elt| written_names(elt, imports, out)),
         Expr::Starred(starred) => written_names(&starred.value, imports, out),
-        Expr::Subscript(subscript) if is_os_environ(&subscript.value, imports) => {
-            out.push(SetName::Env(literal_text(&subscript.slice)));
+        Expr::Subscript(subscript)
+            if is_os_environ(&subscript.value, imports)
+                || is_environ_on_os_name(&subscript.value) =>
+        {
+            if let Some(key) = literal_text(&subscript.slice) {
+                out.push(SetName::Env(Some(key)));
+            }
+        }
+        Expr::Attribute(attribute)
+            if matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "sys")
+                && attribute.attr.as_str() == "argv" =>
+        {
+            out.push(SetName::Attr {
+                root: "sys".to_string(),
+                attr: "argv".to_string(),
+            });
         }
         Expr::Attribute(_) | Expr::Subscript(_) => root_name(target, out),
         _ => {}
@@ -1321,6 +1574,27 @@ fn literal_text(expr: &Expr) -> Option<String> {
             value: ast::Constant::Str(text),
             ..
         }) => Some(text.to_string()),
+        Expr::BinOp(binary)
+            if matches!(binary.op, ast::Operator::Add)
+                && matches!(
+                    binary.left.as_ref(),
+                    Expr::Constant(ast::ExprConstant {
+                        value: ast::Constant::Str(_),
+                        ..
+                    })
+                )
+                && matches!(
+                    binary.right.as_ref(),
+                    Expr::Constant(ast::ExprConstant {
+                        value: ast::Constant::Str(_),
+                        ..
+                    })
+                ) =>
+        {
+            let mut merged = literal_text(&binary.left)?;
+            merged.push_str(&literal_text(&binary.right)?);
+            Some(merged)
+        }
         _ => None,
     }
 }
@@ -1332,9 +1606,16 @@ fn is_false(expr: &Expr) -> bool {
 /// Whether `expr` is `os.environ`, read through a name a plain `import os`
 /// (or `import os as alias`) binds, or a name `from os import environ` binds,
 /// and that no other import rebinds.
-fn is_os_environ(expr: &Expr, imports: &[super::PythonImport]) -> bool {
+fn is_environ_on_os_name(expr: &Expr) -> bool {
     matches!(expr, Expr::Attribute(attribute)
-        if attribute.attr.as_str() == "environ" && is_os_module(&attribute.value, imports))
+        if attribute.attr.as_str() == "environ"
+            && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "os"))
+}
+
+fn is_os_environ(expr: &Expr, imports: &[super::PythonImport]) -> bool {
+    is_environ_on_os_name(expr)
+        || matches!(expr, Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "environ" && is_os_module(&attribute.value, imports))
         || is_bound_only_by(expr, imports, |import| {
             import.source_module == "os" && import.imported == "environ"
         })
@@ -1384,10 +1665,7 @@ fn expanded_keys(call: &ast::ExprCall) -> Option<Vec<Option<String>>> {
         return None;
     };
     match attribute.attr.as_str() {
-        "expanduser" => Some(vec![
-            Some("HOME".to_string()),
-            Some("USERPROFILE".to_string()),
-        ]),
+        "expanduser" => Some(vec![Some("HOME".to_string())]),
         "expandvars" => Some(vec![None]),
         _ => None,
     }
@@ -1589,11 +1867,23 @@ fn environment_reads(expr: &Expr, imports: &[super::PythonImport], out: &mut Vec
             environment_reads(&subscript.slice, imports, out);
         }
         Expr::Compare(compare)
-            if matches!(compare.ops.as_slice(), [ast::CmpOp::In | ast::CmpOp::NotIn])
-                && matches!(compare.comparators.as_slice(), [environ] if is_os_environ(environ, imports)) =>
+            if matches!(compare.ops.as_slice(), [ast::CmpOp::In | ast::CmpOp::NotIn]) =>
         {
-            out.push(literal_text(&compare.left));
-            environment_reads(&compare.left, imports, out);
+            if let [environ] = compare.comparators.as_slice()
+                && is_os_environ(environ, imports)
+            {
+                out.push(literal_text(&compare.left));
+                environment_reads(&compare.left, imports, out);
+            } else if let [Expr::Call(call)] = compare.comparators.as_slice()
+                && is_environ_keys_call(call, imports)
+            {
+                out.push(literal_text(&compare.left));
+            } else {
+                environment_reads(&compare.left, imports, out);
+                for comparator in &compare.comparators {
+                    environment_reads(comparator, imports, out);
+                }
+            }
         }
         Expr::Compare(compare) => {
             environment_reads(&compare.left, imports, out);
@@ -1627,11 +1917,20 @@ fn environment_reads(expr: &Expr, imports: &[super::PythonImport], out: &mut Vec
     }
 }
 
+fn is_environ_keys_call(call: &ast::ExprCall, imports: &[super::PythonImport]) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    attribute.attr.as_str() == "keys" && is_os_environ(&attribute.value, imports)
+}
+
 fn shows_assertion(statements: &[Stmt]) -> bool {
     let mut scan = Scan {
         own: &[],
         imports: &[],
         set: Vec::new(),
+        with_targets: Vec::new(),
+        consts: std::collections::HashMap::new(),
         presence: true,
         swallowed: 0,
         swallowed_failed: 0,
@@ -1642,6 +1941,40 @@ fn shows_assertion(statements: &[Stmt]) -> bool {
     };
     scan.statements(statements, false, false);
     scan.guarded + scan.unguarded > 0
+}
+
+fn branch_has_outside_exit(branch: &ast::StmtIf, scan: &Scan<'_>) -> bool {
+    if !scan.outside(&branch.test, &scan.set) {
+        return false;
+    }
+    if exits_without_asserting(&branch.body) {
+        return true;
+    }
+    match branch.orelse.as_slice() {
+        [Stmt::If(next)] => branch_has_outside_exit(next, scan),
+        other => exits_without_asserting(other),
+    }
+}
+
+fn block_has_outside_exit(statements: &[Stmt], scan: &Scan<'_>) -> bool {
+    statements.iter().any(
+        |statement| matches!(statement, Stmt::If(branch) if branch_has_outside_exit(branch, scan)),
+    )
+}
+
+fn is_monkeypatch_undo(statement: &Stmt) -> bool {
+    let Stmt::Expr(expr) = statement else {
+        return false;
+    };
+    let Expr::Call(call) = expr.value.as_ref() else {
+        return false;
+    };
+    expr_full_name(call.func.as_ref()).is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            "monkeypatch.undo" | "MonkeyPatch.undo" | "pytest.MonkeyPatch.undo"
+        )
+    })
 }
 
 /// `sys.version_info >= (3, N)` (or `>`) for a Python 3 release every
