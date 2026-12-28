@@ -1271,7 +1271,24 @@ reading does not follow, and a payload with any other matcher keep the
 ladder's reading. So does an error the test may not see as thrown: the throw
 stands in a `try` block or before a promise handler of the owner, inside a
 callback handed to another call, or the matched expression is not itself a
-call of the owner.
+call of the owner. A name the file binds itself (`import { SyntaxError } from
+"./errors"`) is no built-in class. An edited argument that reads a member which
+the old one read only behind a guard (`user ? user.name : "?"` to `user.name`)
+can throw an error of its own, and the payload keeps the ladder's reading too.
+The guard must be about the value the member is read of: a truthy value, a
+comparison, `typeof` or `instanceof`. The payload loses exact credit when each
+member the new argument reads is safe: with `?.`, of `this`, or of a value that
+the arguments show to be neither `null` nor `undefined`, by a guard or because
+the old call always read a member of it. A new `"name" in user` in the
+arguments makes a new read unsafe unless `user` is known to be an object,
+because `in` throws for anything else. An edit in which each new argument reads only
+members that its old one names also loses exact credit when nothing shows that it dropped a
+needed guard: the dropped guard was about something else
+(`debug ? user.name : "?"`), the new one still asks for the value in another
+way, or the test of an `if` around the throw read a member of the value or
+asked for it. ripr does not follow `switch`, loops and statements before the
+throw (`if (!user) return`), so a guard they made needless still counts
+(amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
@@ -1708,7 +1725,8 @@ A `reject` handed on (`.catch(reject)`, `fail = reject`) is one, because it
 forwards an error ripr cannot read (amended 2026-12-24, #19416). A name
 counts as a parameter only when `=>` or the body `{` follows its list on
 the same line: `g(reject)` before a block on the next line is a call
-(amended 2026-12-26, #19416). An anchored regex credits only when ripr can match it as a plain literal
+(amended 2026-12-26, #19416). After `function`, `function name` or `function name<T>` a list is
+always one of parameters (amended 2026-12-28, #22004). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -4825,6 +4843,10 @@ that doubles in each call spends the budget, ends the reading and leaves the
 class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
+
+A test file reads the same as its plain ASCII form when it has other letters
+in a comment, a title or a string no check reads, non-ASCII spaces in its
+code, or Windows line ends (#22251).
 
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
