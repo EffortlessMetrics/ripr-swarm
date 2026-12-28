@@ -234,7 +234,7 @@ pub(crate) fn argument_is_definitely_defined(argument: &str) -> bool {
 /// The expression under trailing TypeScript casts (`x as T`,
 /// `x satisfies T`, `x!`), which do not change the runtime value. Only a
 /// plain type name, dotted, with optional `[]`, is read as the cast type.
-fn strip_type_casts(argument: &str) -> &str {
+pub(super) fn strip_type_casts(argument: &str) -> &str {
     let mut argument = argument;
     loop {
         let before = argument;
