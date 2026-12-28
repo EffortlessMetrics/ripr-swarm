@@ -1113,10 +1113,12 @@ boundary without changing the guards (#4104 E):
       `new X("...")` or an object with only literal `name`, `message` and
       `instanceOf` keys.
 
-  The one-line form starts no guided repair (RIPR-SPEC-0087). A finding short
-  of `exposed` carries `typescript_one_line_guard: no_guided_repair`, on which
-  the packet projection refuses, and neither `typescript_error_message_pin` nor
-  `typescript_error_class_pin`.
+  The one-line form starts no guided repair (RIPR-SPEC-0087). A finding read as
+  the braced spelling and short of `exposed` carries
+  `typescript_one_line_guard: no_guided_repair`, on which the packet projection
+  refuses, and neither `typescript_error_message_pin` nor
+  `typescript_error_class_pin`. A line that keeps its previous reading carries
+  no such fact and gets no packet, as before.
   Receiver calls, methods, `const` function expressions and variable arguments
   are not read. A comment naming the owner does not count as a second use in
   the guard-entry rule, for either spelling.

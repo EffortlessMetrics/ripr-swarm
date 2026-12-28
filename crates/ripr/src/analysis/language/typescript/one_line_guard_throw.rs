@@ -198,9 +198,6 @@ pub(crate) fn entry_is_witnessed(
             return false;
         }
         let test = candidate.test;
-        if rebinds_any(root, &test.file, &classes, &[]) {
-            return false;
-        }
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
@@ -254,6 +251,8 @@ pub(crate) fn entry_is_witnessed(
                         })
                 })
             })
+            // Last, because it parses the whole test file.
+            && !rebinds_any(root, &test.file, &classes, &[])
     })
 }
 
