@@ -12,7 +12,10 @@
 //! gives `None`, and the payload keeps the credit it had. So does an error
 //! the owner may catch again: the test then sees whatever the handler throws.
 
+mod argument_reads;
+
 use super::*;
+use argument_reads::Reads;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
     MethodDefinitionKind, NewExpression, TryStatement,
@@ -90,6 +93,7 @@ pub(super) fn moved_error_keys(
             name: &edit.class,
             positions: &edit.positions,
             site,
+            aside: false,
             found: Vec::new(),
         };
         finder.visit_program(&parsed.program);
@@ -280,7 +284,7 @@ fn argument_edit(old: &Expression<'_>, new: &Expression<'_>, text: &str) -> Opti
             continue;
         }
         let (before, after) = (Reads::of(old, text), Reads::of(new, text));
-        if after.calls || !after.members.iter().all(|read| before.covers(read)) {
+        if !after.throws_only_as(&before) {
             return None;
         }
         positions.push(position);
@@ -308,139 +312,15 @@ fn constructed<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e NewExpressi
     }
 }
 
-/// A member an argument reads, and what must hold for it to get there: `user`
-/// for the read in `user ? user.name : "?"`.
-struct MemberRead<'t> {
-    text: &'t str,
-    guards: Vec<(Guard, &'t str)>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Guard {
-    Truthy,
-    Falsy,
-    Nullish,
-    /// Inside a function that may not run.
-    Called,
-}
-
-/// What can make an argument throw an error of its own: a call, or a member
-/// read of a missing value.
-struct Reads<'t> {
-    text: &'t str,
-    members: Vec<MemberRead<'t>>,
-    guards: Vec<(Guard, &'t str)>,
-    calls: bool,
-}
-
-impl<'t> Reads<'t> {
-    fn of(expression: &Expression<'_>, text: &'t str) -> Self {
-        let mut reads = Self {
-            text,
-            members: Vec::new(),
-            guards: Vec::new(),
-            calls: false,
-        };
-        reads.visit_expression(expression);
-        reads
-    }
-
-    fn written(&self, span: oxc_span::Span) -> &'t str {
-        self.text
-            .get(span.start as usize..span.end as usize)
-            .unwrap_or_default()
-    }
-
-    /// Whether this argument reads the same member wherever `read` is reached:
-    /// it asks for no guard that `read` does not stand behind.
-    fn covers(&self, read: &MemberRead<'_>) -> bool {
-        self.members.iter().any(|known| {
-            known.text == read.text
-                && known.guards.iter().all(|(kind, condition)| {
-                    read.guards.iter().any(|(other, written)| {
-                        kind == other
-                            && condition
-                                .split_whitespace()
-                                .flat_map(str::chars)
-                                .eq(written.split_whitespace().flat_map(str::chars))
-                    })
-                })
-        })
-    }
-
-    fn behind(&mut self, guard: Guard, condition: &'t str, walk: impl FnOnce(&mut Self)) {
-        self.guards.push((guard, condition));
-        walk(self);
-        self.guards.pop();
-    }
-}
-
-impl<'a> Visit<'a> for Reads<'_> {
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let safe =
-            matches!(&call.callee, Expression::Identifier(callee) if callee.name == "String");
-        self.calls |= !safe;
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
-        self.calls = true;
-    }
-
-    fn visit_await_expression(&mut self, _: &oxc_ast::ast::AwaitExpression<'a>) {
-        self.calls = true;
-    }
-
-    fn visit_member_expression(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) {
-        self.members.push(MemberRead {
-            text: self.written(member.span()),
-            guards: self.guards.clone(),
-        });
-        walk::walk_member_expression(self, member);
-    }
-
-    fn visit_conditional_expression(&mut self, choice: &oxc_ast::ast::ConditionalExpression<'a>) {
-        self.visit_expression(&choice.test);
-        let test = self.written(choice.test.span());
-        self.behind(Guard::Truthy, test, |reads| {
-            reads.visit_expression(&choice.consequent);
-        });
-        self.behind(Guard::Falsy, test, |reads| {
-            reads.visit_expression(&choice.alternate);
-        });
-    }
-
-    fn visit_logical_expression(&mut self, choice: &oxc_ast::ast::LogicalExpression<'a>) {
-        self.visit_expression(&choice.left);
-        let guard = match choice.operator {
-            oxc_syntax::operator::LogicalOperator::And => Guard::Truthy,
-            oxc_syntax::operator::LogicalOperator::Or => Guard::Falsy,
-            oxc_syntax::operator::LogicalOperator::Coalesce => Guard::Nullish,
-        };
-        let left = self.written(choice.left.span());
-        self.behind(guard, left, |reads| reads.visit_expression(&choice.right));
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        self.behind(Guard::Called, "", |reads| {
-            walk::walk_function(reads, function, flags);
-        });
-    }
-
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.behind(Guard::Called, "", |reads| {
-            walk::walk_arrow_function_expression(reads, arrow);
-        });
-    }
-}
-
 /// Finds the class that a name means at the throw.
 struct ClassFinder<'e> {
     name: &'e str,
     positions: &'e [usize],
-    /// The offset of the throw. A binding in a function or block that does
-    /// not hold it says nothing about the name there.
+    /// The offset of the throw. A binding in a scope that does not hold it
+    /// says nothing about the name there.
     site: u32,
+    /// Inside a block that does not hold the throw: only a `var` leaves it.
+    aside: bool,
     /// One entry per declaration of the name.
     found: Vec<Option<BTreeSet<String>>>,
 }
@@ -449,13 +329,37 @@ impl ClassFinder<'_> {
     fn holds_throw(&self, span: oxc_span::Span) -> bool {
         span.start <= self.site && self.site < span.end
     }
+
+    /// Walks a block or another scope that a `var` declaration leaves.
+    fn in_block(&mut self, span: oxc_span::Span, walk: impl FnOnce(&mut Self)) {
+        let outer = self.aside;
+        self.aside |= !self.holds_throw(span);
+        walk(self);
+        self.aside = outer;
+    }
 }
 
 impl<'a> Visit<'a> for ClassFinder<'_> {
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
         // An import, a parameter or a variable of the same name.
-        if identifier.name == self.name {
+        if !self.aside && identifier.name == self.name {
             self.found.push(None);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        let outer = self.aside;
+        self.aside &= !declaration.kind.is_var();
+        for declarator in &declaration.declarations {
+            self.visit_binding_pattern(&declarator.id);
+        }
+        self.aside = outer;
+        for value in declaration
+            .declarations
+            .iter()
+            .filter_map(|declarator| declarator.init.as_ref())
+        {
+            self.visit_expression(value);
         }
     }
 
@@ -474,14 +378,50 @@ impl<'a> Visit<'a> for ClassFinder<'_> {
     }
 
     fn visit_block_statement(&mut self, block: &oxc_ast::ast::BlockStatement<'a>) {
-        if self.holds_throw(block.span) {
-            walk::walk_block_statement(self, block);
-        }
+        self.in_block(block.span, |finder| {
+            walk::walk_block_statement(finder, block);
+        });
     }
 
     fn visit_catch_clause(&mut self, clause: &oxc_ast::ast::CatchClause<'a>) {
-        if self.holds_throw(clause.span) {
-            walk::walk_catch_clause(self, clause);
+        self.in_block(clause.span, |finder| {
+            walk::walk_catch_clause(finder, clause);
+        });
+    }
+
+    fn visit_for_statement(&mut self, each: &oxc_ast::ast::ForStatement<'a>) {
+        self.in_block(each.span, |finder| walk::walk_for_statement(finder, each));
+    }
+
+    fn visit_for_in_statement(&mut self, each: &oxc_ast::ast::ForInStatement<'a>) {
+        self.in_block(each.span, |finder| {
+            walk::walk_for_in_statement(finder, each);
+        });
+    }
+
+    fn visit_for_of_statement(&mut self, each: &oxc_ast::ast::ForOfStatement<'a>) {
+        self.in_block(each.span, |finder| {
+            walk::walk_for_of_statement(finder, each);
+        });
+    }
+
+    fn visit_switch_statement(&mut self, choice: &oxc_ast::ast::SwitchStatement<'a>) {
+        self.in_block(choice.span, |finder| {
+            walk::walk_switch_statement(finder, choice);
+        });
+    }
+
+    fn visit_static_block(&mut self, block: &oxc_ast::ast::StaticBlock<'a>) {
+        if self.holds_throw(block.span) {
+            walk::walk_static_block(self, block);
+        }
+    }
+
+    fn visit_ts_module_declaration(&mut self, module: &oxc_ast::ast::TSModuleDeclaration<'a>) {
+        if self.holds_throw(module.span) {
+            walk::walk_ts_module_declaration(self, module);
+        } else {
+            self.visit_ts_module_declaration_name(&module.id);
         }
     }
 
@@ -498,6 +438,9 @@ impl<'a> Visit<'a> for ClassFinder<'_> {
         }
     }
 
+    // `(Error: string) => void` names a parameter that no code sees.
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+
     fn visit_ts_type_parameter(&mut self, _: &oxc_ast::ast::TSTypeParameter<'a>) {}
 
     fn visit_ts_interface_declaration(&mut self, _: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {}
@@ -505,7 +448,10 @@ impl<'a> Visit<'a> for ClassFinder<'_> {
     fn visit_ts_type_alias_declaration(&mut self, _: &oxc_ast::ast::TSTypeAliasDeclaration<'a>) {}
 
     fn visit_class(&mut self, class: &Class<'a>) {
-        if class.is_declaration() && class.id.as_ref().is_some_and(|id| id.name == self.name) {
+        if class.is_declaration()
+            && !self.aside
+            && class.id.as_ref().is_some_and(|id| id.name == self.name)
+        {
             self.found.push(class_keys(class, self.positions));
             walk::walk_class_body(self, &class.body);
             return;

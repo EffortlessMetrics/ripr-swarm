@@ -588,6 +588,99 @@ fn a_message_that_keeps_its_null_guard_earns_no_exact_credit() -> Result<(), Str
     )
 }
 
+/// Controls: the guard is written another way or says more, so the read is
+/// still safe.
+#[test]
+fn a_message_that_rewrites_its_null_guard_earns_no_exact_credit() -> Result<(), String> {
+    let edits: Vec<Edit> = [
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user && user.ok === false ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(!user ? "?" : user.name)"#,
+        ),
+        (
+            r#"new HttpError(user != null ? user.name : "?")"#,
+            r#"new HttpError(user ? user.name : "none")"#,
+        ),
+        (
+            r#"new HttpError(user && user.tag && user.name)"#,
+            r#"new HttpError(user && (user.tag && user.name) + "!")"#,
+        ),
+        (
+            r#"new HttpError(user && user.n > 1 ? user.name : "one")"#,
+            r#"new HttpError(user && 2 < user.n ? user.name : "single")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user?.ok ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user?.n > 1 ? user.name : "?")"#,
+            r#"new HttpError(user?.n > 5 ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(!user || !user.ok ? "?" : user.name)"#,
+            r#"new HttpError(user && user.ok ? user.name : "none")"#,
+        ),
+        // Without the guard on `ok` the read is as safe.
+        (
+            r#"new HttpError(user && user.ok ? user.name : "?")"#,
+            r#"new HttpError(user ? user.name : "?")"#,
+        ),
+        // The old argument read the member inside an `await` or a `new`.
+        (
+            r#"new HttpError("no " + (await user.name))"#,
+            r#"new HttpError("no " + user.name)"#,
+        ),
+        (
+            r#"new HttpError("no " + new Set(user.tags).size)"#,
+            r#"new HttpError("no " + user.tags)"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(old, new)| guarded(old, new))
+    .collect();
+    let cases: Vec<_> = edits
+        .iter()
+        .map(|edit| (edit.new, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "weakly_exposed")
+}
+
+/// Weaker guards let the read of a missing user through.
+#[test]
+fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String> {
+    let edits: Vec<Edit> = [
+        (
+            r#"new HttpError(user && user.name)"#,
+            r#"new HttpError(user || user.name)"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user || !user ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user ? "?" : user.name)"#,
+        ),
+        (
+            r#"new HttpError(user != null ? user.name : "?")"#,
+            r#"new HttpError(user == null ? user.name : "?")"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(old, new)| guarded(old, new))
+    .collect();
+    let cases: Vec<_> = edits
+        .iter()
+        .map(|edit| (edit.new, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "exposed")
+}
+
 /// #22004: an imported class can store its first argument anywhere, also when
 /// it is named like a built-in error.
 #[test]
@@ -639,6 +732,20 @@ export function echo(Error: string): string {
     return "";
   }
 }
+let callback: ((Error: unknown) => void) | undefined;
+export class Runner {
+  static {
+    const Error = 1;
+    callback = () => void Error;
+  }
+  on!: (Error: unknown) => void;
+}
+namespace Codes {
+  export const Error = "E";
+}
+for (const Error of [1]) {
+  callback?.(Error);
+}
 export async function load(n: number): Promise<number> {
   if (n < 0) {
     throw @@;
@@ -651,4 +758,33 @@ export async function load(n: number): Promise<number> {
         &[("other scopes", &elsewhere, file(REJECTS_CODE))],
         "weakly_exposed",
     )
+}
+
+/// A `var` leaves its block, so the name means that class at the throw.
+#[test]
+fn a_class_bound_by_a_var_in_a_block_keeps_its_credit() -> Result<(), String> {
+    let edit = Edit {
+        source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+}
+export async function load(n: number): Promise<number> {
+  {
+    var HttpError: any = class extends Error {
+      code: string;
+      constructor(message: string) {
+        super(message);
+        this.code = message;
+      }
+    };
+  }
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+        old: r#"new HttpError("E_BAD")"#,
+        new: r#"new HttpError("E_WORSE")"#,
+    };
+    assert_class(&[("var", &edit, file(REJECTS_CODE))], "exposed")
 }
