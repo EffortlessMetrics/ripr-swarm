@@ -188,6 +188,96 @@ fn an_explicit_else_or_the_end_of_a_chain_can_give_the_old_result() -> Result<()
 }
 
 #[test]
+fn the_returned_local_can_keep_the_old_value_on_the_other_path() -> Result<()> {
+    let local = "def pick(n):\n    y = n\n    return y\n";
+    let direct = "def pick(n):\n    return n\n";
+    let initial = "def pick(n):\n    y = 6\n    if n <= 5:\n        y = n\n    return y\n";
+    let adjacent = initial.replace("return y", "return y + 0");
+    let otherwise =
+        "def pick(n):\n    if n <= 5:\n        y = n\n    else:\n        y = 6\n    return y\n";
+    let early = otherwise.replace("y = 6", "return 6");
+    let late = otherwise.replace("y = n", "return n");
+    let bound = "assert pick(5) == 5";
+    for (old, new, line) in [
+        (local, initial, 3),
+        (local, &adjacent, 3),
+        (local, otherwise, 2),
+        (local, &early, 2),
+        (direct, &late, 2),
+    ] {
+        for assertions in [bound.to_string(), format!("{bound}\nassert pick(6) == 6")] {
+            check(old, new, line, &assertions, "weakly_exposed", "n == 7")?;
+        }
+        check(
+            old,
+            new,
+            line,
+            &format!("{bound}\nassert pick(7) == 6"),
+            "exposed",
+            "",
+        )?;
+    }
+    let reversed = initial
+        .replace("n <= 5", "5 <= n")
+        .replace("y = 6", "y = 4");
+    check(
+        local,
+        &reversed,
+        3,
+        &format!("{bound}\nassert pick(4) == 4"),
+        "weakly_exposed",
+        "n == 3",
+    )?;
+    check(
+        local,
+        &reversed,
+        3,
+        &format!("{bound}\nassert pick(3) == 4"),
+        "exposed",
+        "",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_following_elif_can_decide_which_input_changes_the_result() -> Result<()> {
+    let old = "def pick(n):\n    return n\n";
+    let new = "def pick(n):\n    if n <= 5:\n        return n\n    elif n == 6:\n        return 6\n    return 0\n";
+    let bound = "assert pick(5) == 5";
+    check(old, new, 2, bound, "weakly_exposed", "n == 7")?;
+    check(
+        old,
+        new,
+        2,
+        &format!("{bound}\nassert pick(6) == 6"),
+        "weakly_exposed",
+        "n == 7",
+    )?;
+    check(
+        old,
+        new,
+        2,
+        &format!("{bound}\nassert pick(7) == 0"),
+        "exposed",
+        "",
+    )?;
+
+    let changed = new
+        .replace("return 6", "return 7")
+        .replace("return 0", "return 6");
+    check(old, &changed, 2, bound, "weakly_exposed", "n == 6")?;
+    check(
+        old,
+        &changed,
+        2,
+        &format!("{bound}\nassert pick(6) == 7"),
+        "exposed",
+        "",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn a_preceding_edit_in_the_same_hunk_is_not_part_of_the_body() -> Result<()> {
     let prior = "def pick(n):\n    if n == 0:\n        return 'x'\n    return 'a'\n";
     let after = "def pick(n):\n    if n == 0:\n        return 'z'\n    if n <= 5:\n        return 'a'\n    return 'c'\n";

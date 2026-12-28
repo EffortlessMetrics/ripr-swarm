@@ -299,7 +299,10 @@ struct Arm<'a> {
     found: &'a ast::StmtIf,
     /// A wrapped arm requires positive reach for both requested inputs.
     wrapped: bool,
-    /// The statement a call that skips the arm runs next.
+    /// A local's initial value may be assigned immediately before the guard.
+    previous: Option<&'a Stmt>,
+    /// For a wrapper, the statement after the chain. A strict arm considers
+    /// only the next statement in its own block when it has no alternative.
     next: Option<&'a Stmt>,
     /// What a call that falls out of the arm goes on with, block by block.
     after: Vec<flow::After<'a>>,
@@ -317,22 +320,32 @@ struct Step<'a> {
     raises: bool,
 }
 
-/// The `if` whose condition starts on `line`, and the statement a call that
-/// skips it runs next in its block. `after` collects the statements that follow
-/// it in its block, then those after each enclosing block.
+/// The condition's immediate neighbors in its own block.
+struct Located<'a> {
+    found: &'a ast::StmtIf,
+    previous: Option<&'a Stmt>,
+    next: Option<&'a Stmt>,
+}
+
+/// Find the `if` whose condition starts on `line`. `after` collects the
+/// statements after it and after each enclosing block.
 fn find_arm<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
     after: &mut Vec<flow::After<'a>>,
-) -> Option<(&'a ast::StmtIf, Option<&'a Stmt>)> {
+) -> Option<Located<'a>> {
     for (index, stmt) in body.iter().enumerate() {
         let rest = &body[index + 1..];
         let inner = match stmt {
             Stmt::If(found) => {
                 if text.line_for_offset(start_of(found.test.as_ref())) == line {
                     after.push(flow::After::Block(rest));
-                    return Some((found, rest.first().filter(|_| found.orelse.is_empty())));
+                    return Some(Located {
+                        found,
+                        previous: body[..index].last(),
+                        next: rest.first(),
+                    });
                 }
                 find_arm(&found.body, line, text, after)
                     .or_else(|| find_arm(&found.orelse, line, text, after))
@@ -433,11 +446,15 @@ impl<'a> Arm<'a> {
         let function = owner_function(module, source, owner)?;
         let text = SourceText::new(source);
         let mut after = Vec::new();
-        let (found, next) = find_arm(&function.body, line, &text, &mut after)?;
-        // A skipped wrapper runs its else suite or continues after the
-        // chain. Follow empty enclosing blocks, stopping at try/finally.
-        let next = if wrapped && next.is_none() {
-            found.orelse.first().or_else(|| {
+        let Located {
+            found,
+            previous,
+            next,
+        } = find_arm(&function.body, line, &text, &mut after)?;
+        // The final elif may continue after the enclosing chain. Follow
+        // empty enclosing blocks, stopping at try/finally.
+        let next = if wrapped {
+            next.or_else(|| {
                 after
                     .iter()
                     .map_while(|step| match step {
@@ -447,7 +464,7 @@ impl<'a> Arm<'a> {
                     .find_map(|rest| rest.first())
             })
         } else {
-            next
+            next.filter(|_| found.orelse.is_empty())
         };
         let mut path = Vec::new();
         let start = start_of(found.test.as_ref());
@@ -457,6 +474,7 @@ impl<'a> Arm<'a> {
             function,
             found,
             wrapped,
+            previous,
             next,
             after,
             path: reached.then_some(path),
@@ -592,12 +610,21 @@ impl<'a> Arm<'a> {
         flow::shown(self.source, &own, &self.found.body, &self.after)
     }
 
-    /// The new and the old result where both are plain expressions the
-    /// evaluator computes, or one pair of equal values where both are spelled
-    /// alike: the body is one `return`, or rebinds one name, and
-    /// the statement a call that skips it runs next is a `return`.
-    fn results(&self, owner: &PythonOwner, row: &CallRow) -> Option<(Value, Value)> {
-        let Some(Stmt::Return(next)) = self.next else {
+    /// Compare entering and skipping an arm that returns or rebinds one
+    /// name. For a wrapper, entering the arm runs the old body. Each path
+    /// can return directly or continue to the return after the condition.
+    fn results(
+        &self,
+        owner: &PythonOwner,
+        row: &CallRow,
+        constants: &[PythonModuleConstant],
+    ) -> Option<(Value, Value)> {
+        let (other, fallback) = if self.wrapped {
+            wrapped::alternative(self, owner, row, constants)?
+        } else {
+            (self.next?, None)
+        };
+        let Stmt::Return(next) = other else {
             return None;
         };
         let [body] = self.found.body.as_slice() else {
@@ -615,7 +642,7 @@ impl<'a> Arm<'a> {
         });
         // The arm itself may rebind the parameter: the call's value holds up
         // to it.
-        let mut bindings: Vec<(String, Value)> = row
+        let bindings: Vec<(String, Value)> = row
             .bindings
             .iter()
             .filter(|(name, _)| {
@@ -627,20 +654,32 @@ impl<'a> Arm<'a> {
             })
             .collect();
         let next = next.value.as_deref()?;
-        if self.returns_alike() || self.returns_empty(body, next, row) {
+        if self.returns_alike(Some(other)) || self.returns_empty(body, next, row) {
             return Some((Value::Bool(true), Value::Bool(true)));
         }
-        let old = computed(next, &bindings)?;
+        let assigned = |assign: &ast::StmtAssign, returned: &Expr| {
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                return None;
+            };
+            let value = computed(&assign.value, &bindings)?;
+            let mut changed = bindings.clone();
+            changed.retain(|(name, _)| name != target.id.as_str());
+            changed.push((target.id.to_string(), value));
+            computed(returned, &changed)
+        };
+        let old = match fallback {
+            Some(assign) => assigned(assign, next)?,
+            None => computed(next, &bindings)?,
+        };
         let new = match body {
             Stmt::Return(new) => computed(new.value.as_deref()?, &bindings)?,
+            // The selected arm continues after the chain even when the
+            // skipped path has its own early return.
             Stmt::Assign(assign) => {
-                let [Expr::Name(target)] = assign.targets.as_slice() else {
+                let Stmt::Return(after) = self.next? else {
                     return None;
                 };
-                let value = computed(&assign.value, &bindings)?;
-                bindings.retain(|(name, _)| name != target.id.as_str());
-                bindings.push((target.id.to_string(), value));
-                computed(next, &bindings)?
+                assigned(assign, after.value.as_deref()?)?
             }
             _ => return None,
         };
@@ -648,13 +687,13 @@ impl<'a> Arm<'a> {
     }
 
     /// Whether the body returns what the next statement returns, word for word.
-    fn returns_alike(&self) -> bool {
+    fn returns_alike(&self, other: Option<&Stmt>) -> bool {
         let value = |stmt: Option<&Stmt>| match stmt {
             Some(Stmt::Return(found)) => found.value.as_deref().map(|value| self.text(value)),
             _ => None,
         };
         self.found.body.len() == 1
-            && value(self.found.body.first()).is_some_and(|new| value(self.next) == Some(new))
+            && value(self.found.body.first()).is_some_and(|new| value(other) == Some(new))
     }
 
     /// `return []` above `return items`, for a call that passes no item.
@@ -672,8 +711,13 @@ impl<'a> Arm<'a> {
 
     /// Whether the call gets different values from the new and the old code.
     /// None when they are not both computed.
-    fn tells(&self, owner: &PythonOwner, row: &CallRow) -> Option<bool> {
-        let (new, old) = self.results(owner, row)?;
+    fn tells(
+        &self,
+        owner: &PythonOwner,
+        row: &CallRow,
+        constants: &[PythonModuleConstant],
+    ) -> Option<bool> {
+        let (new, old) = self.results(owner, row, constants)?;
         Some(!equal_values(&new, &old)?)
     }
 }
@@ -793,13 +837,14 @@ impl<'a> EnteringLength<'a> {
         row: &CallRow,
         related: &[PythonRelatedCandidate<'_>],
     ) -> bool {
-        !self.arm.shows(&self.shown, row, related) || self.arm.tells(owner, row) == Some(false)
+        !self.arm.shows(&self.shown, row, related) || self.arm.tells(owner, row, &[]) == Some(false)
     }
 
     /// Whether no length would help: nothing shows the body, or both returns
     /// are spelled alike.
     pub(super) fn helps_no_length(&self) -> bool {
-        (!self.shown.result && self.shown.attributes.is_empty()) || self.arm.returns_alike()
+        (!self.shown.result && self.shown.attributes.is_empty())
+            || self.arm.returns_alike(self.arm.next)
     }
 }
 
@@ -937,7 +982,7 @@ fn nearest(
         if held == Some(false) || reach == Some(false) || (arm.wrapped && reach.is_none()) {
             continue;
         }
-        if arm.tells(owner, &tried) == Some(false) {
+        if arm.tells(owner, &tried, calls.constants) == Some(false) {
             found.all_same = true;
             continue;
         }
@@ -1077,7 +1122,7 @@ pub(super) fn evidence(
         }
         if !arm.shows(&shown, row, calls.related) {
             hidden = true;
-        } else if arm.tells(owner, row) == Some(false) {
+        } else if arm.tells(owner, row, calls.constants) == Some(false) {
             same = true;
         } else {
             observed = true;
@@ -1221,8 +1266,8 @@ pub(super) fn binds_above(source: &str, owner: &PythonOwner, line: usize, name: 
     let mut after = Vec::new();
     let Some((function, start)) =
         owner_function(&module.body, source, owner).and_then(|function| {
-            let (found, _) = find_arm(&function.body, line, &text, &mut after)?;
-            Some((function, start_of(found.test.as_ref())))
+            let arm = find_arm(&function.body, line, &text, &mut after)?;
+            Some((function, start_of(arm.found.test.as_ref())))
         })
     else {
         return true;

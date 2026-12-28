@@ -6,8 +6,8 @@ use super::super::discarded_call::strong_assertion_reads;
 use super::{
     Arm, BoundaryActivation, CallRow, Calls, ChangedFile, Entering, Expr, Mod,
     PythonModuleConstant, PythonOwner, PythonRelatedCandidate, SourceText, Stmt, Strict,
-    ValueContext, ValueFact, Verdict, ast, compare, end_of, nearest, parameters,
-    parse_module_shared, resolve_gate_operand, span, start_of, static_operand,
+    ValueContext, ValueFact, Verdict, ast, compare, end_of, guard_condition_holds, nearest,
+    parameters, parse_module_shared, resolve_gate_operand, span, start_of, static_operand,
     visit_exprs_in_statements, visit_statements,
 };
 use crate::analysis::language::python::admission::mentions_word;
@@ -95,7 +95,7 @@ pub(super) fn old_body<'a>(
     while start > 1 && added.contains(&(start - 1)) {
         start -= 1;
     }
-    let mut removed: Vec<_> = changed
+    let removed: Vec<_> = changed
         .removed_lines
         .iter()
         .filter(|old| old.new_side_line == start)
@@ -117,33 +117,84 @@ pub(super) fn old_body<'a>(
             && prior.alternatives.get(&at).copied()
                 == Some(&source[start_of(first)..end_of(last)]);
     }
-    // Walk complete statements backwards from the edit. A prior return
-    // changed in the same run may precede the moved statement, but cannot
-    // supply any part of its text.
-    for stmt in arm.body.iter().rev() {
-        let Some(&(end, _)) = removed.last() else {
-            return false;
-        };
-        let mut beginning = None;
-        for code in source[span(stmt)]
-            .lines()
-            .rev()
-            .map(|s| strip_trailing_comment(s).trim())
-            .filter(|s| !s.is_empty())
-        {
-            let Some((at, old)) = removed.pop() else {
+    // A replacement before or after the arm can share this run. Require
+    // room for those other lines on their own side of the new arm, and
+    // exactly one matching sequence of whole statements in this block.
+    let end = source.line_for_offset(end_of(arm));
+    let following = (end + 1..).take_while(|at| added.contains(at)).count();
+    if removed.is_empty() || removed.iter().any(|(_, old)| !old.starts_with(indent)) {
+        return false;
+    }
+    let matches = |offset: &usize| {
+        let mut lines = removed[*offset..].iter();
+        for stmt in &arm.body {
+            let Some(&(at, first)) = lines.as_slice().first() else {
                 return false;
             };
-            if old.trim_start() != code {
+            if !aligned(first) {
                 return false;
             }
-            beginning = Some((at, old));
+            let mut last = None;
+            for code in source[span(stmt)]
+                .lines()
+                .map(|s| strip_trailing_comment(s).trim())
+                .filter(|s| !s.is_empty())
+            {
+                let Some((old_line, old)) = lines.next() else {
+                    return false;
+                };
+                if old.trim_start() != code {
+                    return false;
+                }
+                last = Some(old_line);
+            }
+            if last.is_none() || last != prior.ends.get(&at) {
+                return false;
+            }
         }
-        if !beginning.is_some_and(|(at, old)| aligned(old) && prior.ends.get(&at) == Some(&end)) {
-            return false;
-        }
+        lines.len() <= following
+    };
+    (0..removed.len().min(line - start + 1))
+        .filter(matches)
+        .take(2)
+        .count()
+        == 1
+}
+
+/// The skipped path either returns directly or supplies the other value
+/// of a local read by the return after the chain. Only use the assignment
+/// immediately before the guard or the single one in the selected suite.
+pub(super) fn alternative<'a>(
+    arm: &Arm<'a>,
+    owner: &PythonOwner,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+) -> Option<(&'a Stmt, Option<&'a ast::StmtAssign>)> {
+    let mut branch = arm.found.orelse.as_slice();
+    while let [Stmt::If(next)] = branch {
+        let test = next.test.as_ref();
+        let at = arm.source[..start_of(test)].matches('\n').count();
+        let holds = guard_condition_holds(owner, arm.text(test), at, row, constants, arm.source)?;
+        branch = if holds { &next.body } else { &next.orelse };
     }
-    removed.len() <= line - start && removed.iter().all(|(_, s)| s.starts_with(indent))
+    match branch {
+        [ret @ Stmt::Return(_), ..] => return Some((ret, None)),
+        [Stmt::Assign(assign)] => return Some((arm.next?, Some(assign))),
+        [] => {}
+        _ => return None,
+    }
+    let initial = match (arm.found.body.as_slice(), arm.previous) {
+        ([Stmt::Assign(body)], Some(Stmt::Assign(assign)))
+            if matches!(
+                (body.targets.as_slice(), assign.targets.as_slice()),
+                ([Expr::Name(left)], [Expr::Name(right)]) if left.id == right.id
+            ) =>
+        {
+            Some(assign)
+        }
+        _ => None,
+    };
+    Some((arm.next?, initial))
 }
 
 /// A line can include both a strong assertion and an unrelated call. Use
@@ -344,7 +395,7 @@ impl<'a> Wrapper<'a> {
                 (Some(false), _, _) | (_, Some(false), Some(false)) => continue,
                 (Some(true), Some(bound), Some(outside)) => {
                     if !arm.shows(&shown, row, calls.related)
-                        || (outside && arm.tells(owner, row) == Some(false))
+                        || (outside && arm.tells(owner, row, calls.constants) == Some(false))
                     {
                         continue;
                     }
