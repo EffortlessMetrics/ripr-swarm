@@ -15198,10 +15198,11 @@ fn classify_resolved_owner_once(
                 crate::domain::STRONG_CHECK_UNTIED_NEXT_STEP.to_string()
             }
         }
-        // `toBe` / `toEqual` check a returned value, and a changed `throw` or
-        // rejection returns none (#21212).
+        // A local handler may turn the error into a return value (#22005).
         _ if matches!(family, ProbeFamily::ErrorPath) => {
             super::oracle::throws_advice::error_path_recommendation(
+                owner,
+                line,
                 matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
             )
         }
