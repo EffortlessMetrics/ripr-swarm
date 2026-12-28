@@ -2565,6 +2565,14 @@ impl ClassifiedProbeEvidence {
                         )
                     },
                 ),
+                chain_entry_callee: context.helper_chain.as_ref().and_then(|chain| {
+                    let entry = &chain.hops.last()?.caller;
+                    let owner = context.owner_fn?;
+                    (entry.name != owner.name
+                        || entry.file != owner.file
+                        || entry.start_line != owner.start_line)
+                        .then(|| crate::analysis::classify::callee_for_function(entry))
+                }),
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,

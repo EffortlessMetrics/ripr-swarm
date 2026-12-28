@@ -72,6 +72,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// #21840: a call of the changed owner may end without evaluating the
     /// changed line, and a name in the test's own input then confirms nothing.
     pub(in crate::analysis) changed_line_reach: LineReach,
+    /// #22270: when a test reaches the owner through a helper-chain entry,
+    /// names in what it passes that entry are its own input, not the changed
+    /// owner return.
+    pub(in crate::analysis) chain_entry_callee: Option<owner_call_inputs::Callee<'a>>,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
     /// the owner pin and constructor-name token confirmation (rule 6).
@@ -335,6 +339,7 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
+            chain_entry_callee: None,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -407,6 +412,7 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
+            chain_entry_callee: None,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -497,6 +503,7 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             changed_line_reach: LineReach::Always,
+            chain_entry_callee: None,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -7448,7 +7455,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 }
 
 mod owner_call_inputs;
-pub(in crate::analysis) use owner_call_inputs::{LineReach, line_reach};
+pub(in crate::analysis) use owner_call_inputs::{LineReach, callee_for_function, line_reach};
 
 #[cfg(any(test, kani))]
 mod cap_contract;
@@ -8472,7 +8479,13 @@ fn tokens_outside_owner_inputs(
     {
         return None;
     }
-    let outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
+    let mut outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
+    if let Some(entry) = admission
+        .chain_entry_callee
+        .filter(|entry| entry.name != owner.name)
+    {
+        outside = owner_call_inputs::without_owner_call_inputs(&outside, entry);
+    }
     if outside == assertion_text {
         return None;
     }
