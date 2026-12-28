@@ -19,7 +19,8 @@ use super::guard_entry_guard::{
 };
 use super::*;
 use oxc_ast::ast::{
-    Expression, ObjectPropertyKind, SimpleAssignmentTarget, Statement, VariableDeclarationKind,
+    Expression, MemberExpression, ObjectPropertyKind, SimpleAssignmentTarget, Statement,
+    VariableDeclarationKind,
 };
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
@@ -553,7 +554,12 @@ fn equalities_in_owner(
                     .iter()
                     .all(|at| value.span().start as usize > *at);
                 // `return null` has no property that an assertion can read.
-                let nothing = value.is_literal() || value.is_undefined();
+                let nothing = value.is_undefined()
+                    || (value.is_literal()
+                        && !matches!(
+                            value,
+                            Expression::StringLiteral(_) | Expression::RegExpLiteral(_)
+                        ));
                 if field.is_some() || (later && !nothing) {
                     self.fields.push(field);
                 }
@@ -725,7 +731,18 @@ fn assigned_place(
     }
     let mut member = target.as_member_expression()?;
     loop {
-        field.insert(0, member.static_property_name()?.to_string());
+        let name = match (member.static_property_name(), member) {
+            (Some(name), _) => name.to_string(),
+            // `r[1] = ..`
+            (None, MemberExpression::ComputedMemberExpression(member)) => {
+                let Expression::NumericLiteral(index) = &member.expression else {
+                    return None;
+                };
+                index.value.to_string()
+            }
+            _ => return None,
+        };
+        field.insert(0, name);
         let object = member.object().get_inner_expression();
         if let Some(name) = place_name(object) {
             return Some((name.to_string(), field));

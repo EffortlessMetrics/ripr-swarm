@@ -777,8 +777,9 @@ The rule holds wherever the compared value goes (#22229): a condition, a
 returned value (`return d == null`, `` return `${d == null ? 1 : 2}` ``) and an
 assigned value or object property (`r = d == null ? 1 : 2`, also when the
 comparison stands on a line of its own). A test may read the property the value is
-returned in (`expect(f(undefined).kind)`, or `r.kind` of `const r = f(undefined)`) in
-place of the whole result; a sibling property (`f(undefined).other`) earns nothing.
+returned in (`expect(f(undefined).kind)`) in place of the whole result, and the same
+property of a local that holds the result, where the reading without this rule
+credits that local; a sibling property (`f(undefined).other`) earns nothing.
 The property is known for object and array literals and for a write such as
 `r.kind = d == null` with a later `return r`. These earn no credit there, also when
 a test passes the input:
@@ -787,6 +788,10 @@ a test passes the input:
   `?:` (`Object.freeze({ kind: d == null })`, `{ ...r, a: 1 }`), when a return below
   the comparison gives anything else but a plain value such as `null`, or as part
   of a larger asserted expression (`f(undefined).kind + 1`);
+- an array element after a spread, a property of a returned part of the object
+  (`r.a.b = d == null; return r.a;`), the outer target of a chained write
+  (`q.z = r.kind = ..`), and a property of what a returned function returns;
+- a function with another parameter that is destructured with a default inside;
 - a declaration of a local by a comparison (`const r = d == null;`), which reads weak
   as before, and one with `let` or `var` whose comparison stands on its own line;
 - a value joined with `&&` or `||`, except when the equality is itself a

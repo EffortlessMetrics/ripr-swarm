@@ -1198,5 +1198,17 @@ fn a_test_may_read_the_property_the_value_is_returned_in() -> Result<(), String>
     assert!(reading.exposed, "{reading:?}");
     let reading = member(line, "expect(isBlank(undefined).other).toBe(7);")?;
     assert!(!reading.exposed, "{reading:?}");
+    let line = "  r[1] = d == null;\n";
+    let reading = member(line, "expect(isBlank(undefined)[1]).toBe(false);")?;
+    assert!(reading.exposed, "{reading:?}");
+    // Text has a length of its own.
+    let reading = read_edit(
+        &format!("{head}  const r: any = {{}};\n"),
+        "  r.length = d == null ? 1 : 2;\n",
+        "  r.length = d === null ? 1 : 2;\n",
+        "  if (!e) return 'abc';\n  return r;\n}\n",
+        &["expect(isBlank(undefined).length).toBe(3);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
     Ok(())
 }
