@@ -1,0 +1,1 @@
+crates/ripr/tests/program_run_by_tests.rs|Command::new|1|rust-analysis|#21323: the text is source code of a fixture test that ripr only reads; the test file itself starts no process.

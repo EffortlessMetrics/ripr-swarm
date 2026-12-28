@@ -155,7 +155,7 @@ fn declares_module(source: &str, name: &str) -> Option<bool> {
 /// `src/main.rs`, the files and directories of `src/bin/`, and each `[[bin]]`.
 fn own_programs(root: &Path, directory: &str) -> BTreeSet<String> {
     let package = root.join(directory);
-    let manifest = crate::bounded_input::read_repository_file_bytes(&package.join("Cargo.toml"))
+    let manifest = crate::bounded_input::read_repository_file_bytes(package.join("Cargo.toml"))
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|text| text.parse::<toml::Table>().ok())
