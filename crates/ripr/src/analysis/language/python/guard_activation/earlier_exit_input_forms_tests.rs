@@ -15,15 +15,25 @@ fn require_finding(finding: Option<Finding>, context: &str) -> Result<Finding, S
 }
 
 fn classify(tests: &str, above: &str) -> Option<Finding> {
+    classify_with_implicit_reach(tests, above, false)
+}
+
+fn classify_with_implicit_reach(tests: &str, above: &str, implicit_reach: bool) -> Option<Finding> {
     let source = format!("{above}{OWNER}");
     let file = Path::new("src/subject.py");
+    let mut extracted = extract_tests(Path::new("tests/test_subject.py"), tests);
+    if implicit_reach {
+        for test in &mut extracted {
+            test.constant_rebinding.implicit_reach = true;
+        }
+    }
     classify_change_with_source(
         file,
         source.lines().count(),
         "    return 0",
         Some("    return 7"),
         &extract_owners(file, &source),
-        &extract_tests(Path::new("tests/test_subject.py"), tests),
+        &extracted,
         Some(&source),
     )
 }
@@ -65,6 +75,25 @@ fn a_module_constant_empty_list_credits_the_tail_return() -> Result<(), String> 
     let tests = "from src.subject import first\n\nEMPTY = []\n\ndef test_first():\n    assert first(EMPTY) == 7\n";
     let finding = require_finding(classify(tests, ""), "module constant empty list")?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_module_constant_empty_list_mutated_in_the_test_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "from src.subject import first\n\nEMPTY = []\n\ndef test_first():\n    EMPTY.append(1)\n    assert first(EMPTY) == 7\n";
+    let finding = require_finding(classify(tests, ""), "module constant mutated before call")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_module_constant_empty_list_under_implicit_reach_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "from src.subject import first\n\nITEMS = []\n\ndef test_first():\n    assert first(ITEMS) == 7\n";
+    let finding = require_finding(
+        classify_with_implicit_reach(tests, "", true),
+        "implicit reach on mutable module empty list",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

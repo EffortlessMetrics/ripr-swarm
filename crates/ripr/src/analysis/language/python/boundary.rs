@@ -3443,25 +3443,7 @@ fn bind_call_arguments(
             bind_literal_argument_fields(
                 &name,
                 &constant_value,
-                true,
-                &mut bindings,
-                &mut elements,
-                &mut dict_keys,
-                &mut lengths,
-            );
-        } else if let Some(constant) = test
-            .constant_rebinding
-            .module_constants
-            .iter()
-            .find(|constant| constant.name == value)
-            && empty_collection_length(&constant.value) == Some(0)
-            && !test_body_binds_local(test, value)
-            && !case_name_may_be_rebound(&test.body_text, value)
-        {
-            bind_literal_argument_fields(
-                &name,
-                &constant.value,
-                true,
+                argument_container_stable(test, value),
                 &mut bindings,
                 &mut elements,
                 &mut dict_keys,
@@ -3567,13 +3549,17 @@ pub(super) fn literal_elements(text: &str) -> Option<Vec<String>> {
 /// before the call.
 pub(super) const PARAMETRIZE_ROW_MARKER: &str = " [parametrize ";
 
-/// Whether a parametrize argument's container value is still what the decorator
-/// gave at the owner call (#21452; see `guard_or_len_tests` for mutation).
+/// Whether a named test input's container value is still what the decorator or
+/// module constant gave at the owner call (#21452; see `guard_or_len_tests`).
+fn argument_container_stable(test: &PythonTest, name: &str) -> bool {
+    !test_body_binds_local(test, name)
+        && !case_name_may_be_rebound(&test.body_text, name)
+        && length_boundary::named_once(&test.body_text, name)
+        && !parametrize_arg_mutated_inplace(&test.body_text, name)
+}
+
 fn parametrize_arg_container_stable(test: &PythonTest, argname: &str) -> bool {
-    !test_body_binds_local(test, argname)
-        && !case_name_may_be_rebound(&test.body_text, argname)
-        && length_boundary::named_once(&test.body_text, argname)
-        && !parametrize_arg_mutated_inplace(&test.body_text, argname)
+    argument_container_stable(test, argname)
 }
 
 fn parametrize_arg_mutated_inplace(text: &str, name: &str) -> bool {
@@ -3635,6 +3621,55 @@ pub(super) fn empty_collection_length(text: &str) -> Option<usize> {
         usize::from(generator.iter.range().start())..usize::from(generator.iter.range().end()),
     )?;
     (empty_collection_length(iter_text.trim()) == Some(0)).then_some(0)
+}
+
+/// Whether a provably empty collection literal still denotes length zero when
+/// setup, autouse fixtures, or helpers may mutate module containers
+/// (`implicit_reach`).
+pub(super) fn empty_collection_implicit_reach_safe(text: &str) -> bool {
+    let compact: String = text.split_whitespace().collect();
+    if matches!(
+        compact.as_str(),
+        "()" | "range(0)" | "range(0,0)" | "frozenset()" | "iter([])"
+    ) {
+        return true;
+    }
+    let trimmed = text.trim();
+    let parsed = rustpython_parser::parse(
+        trimmed,
+        rustpython_parser::Mode::Expression,
+        "<implicit-reach-empty>",
+    )
+    .ok()
+    .and_then(|module| {
+        let rustpython_parser::ast::Mod::Expression(expression) = module else {
+            return None;
+        };
+        Some(expression.body)
+    });
+    let Some(parsed) = parsed else {
+        return false;
+    };
+    let rustpython_parser::ast::Expr::ListComp(comp) = parsed.as_ref() else {
+        return false;
+    };
+    let [generator] = comp.generators.as_slice() else {
+        return false;
+    };
+    if !generator.ifs.is_empty() {
+        return false;
+    }
+    let source = if trimmed.len() == text.len() {
+        text
+    } else {
+        trimmed
+    };
+    let Some(iter_text) = source.get(
+        usize::from(generator.iter.range().start())..usize::from(generator.iter.range().end()),
+    ) else {
+        return false;
+    };
+    empty_collection_implicit_reach_safe(iter_text.trim())
 }
 
 /// Bind literal argument displays into a call row's maps.

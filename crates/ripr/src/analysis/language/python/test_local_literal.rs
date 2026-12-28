@@ -4,7 +4,7 @@
 //! bound once, to a literal, by a statement that runs unconditionally before
 //! the call, and nothing else in the test can write or shadow it.
 
-use super::boundary::{empty_collection_length, literal_value};
+use super::boundary::literal_value;
 use super::module_constants::mentions_identifier;
 use super::source_facts::parse_module_result;
 use super::{PythonTest, static_limits::is_simple_python_identifier};
@@ -253,8 +253,13 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
         .module_constants
         .iter()
         .find(|constant| constant.name == name)?;
-    if rebinding.implicit_reach && empty_collection_length(&constant.value) != Some(0) {
-        return None;
+    if rebinding.implicit_reach {
+        let Some(0) = super::boundary::empty_collection_length(&constant.value) else {
+            return None;
+        };
+        if !super::boundary::empty_collection_implicit_reach_safe(&constant.value) {
+            return None;
+        }
     }
     Some(constant.value.clone())
 }
