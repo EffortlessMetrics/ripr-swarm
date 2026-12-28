@@ -834,8 +834,9 @@ fn observed_owner_call(observed: &str, owner_name: Option<&str>) -> Option<Stati
 }
 
 /// The owner call of `observed` when it holds the boundary value but nothing
-/// shows that the comparison reads it there (`f(99, 10)` for `x == 10`). An
-/// exact check of such a call that the test has already is not worth a second.
+/// shows that the comparison reads it there (`f(99, 10)` for `x == 10`), or the
+/// boundary is a keyword (`f(null)`). An exact check of such a call that the
+/// test has already is not worth a second.
 fn call_with_an_unplaced_boundary(
     observed: &str,
     owner_name: Option<&str>,
@@ -2143,8 +2144,6 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let target_shape = match (&target_shape, missing_discriminator.as_deref()) {
         (TargetAssertionShape::Observed { .. }, Some(discriminator))
             if finding.probe.family == ProbeFamily::Predicate
-                // That fact places the value, and is judged above.
-                && typescript_boundary_keyword_fact(finding).is_none()
                 && !names_a_result(&finding.probe.family, discriminator)
                 && checked_exactly(
                     proof_ref

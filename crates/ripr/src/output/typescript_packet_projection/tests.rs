@@ -2452,6 +2452,10 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ),
     ] {
         let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
+        // An exact check of the call would not be asked for twice.
+        for row in &mut finding.related_tests {
+            row.oracle_strength = OracleStrength::Weak;
+        }
         // `boundary_finding` writes the producer's witness for a bare call only.
         if observed.contains("login") && parse_static_call_expression(observed).is_none() {
             finding
@@ -2952,6 +2956,8 @@ fn an_exact_check_with_an_unplaced_boundary_is_not_repeated() -> Result<(), Stri
             false,
         ),
         (OracleStrength::Weak, "login({ n: 5 }, 1)", "o.n == 5", true),
+        (OracleStrength::Strong, "login(null)", "n == null", false),
+        (OracleStrength::Weak, "login(null)", "n == null", true),
     ] {
         let mut finding = boundary_finding(observed, "1", discriminator);
         for row in &mut finding.related_tests {
