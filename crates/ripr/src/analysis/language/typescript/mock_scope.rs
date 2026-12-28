@@ -112,6 +112,7 @@ fn with_candidates<'a>(
         tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
+        untied_build_output: context.untied_build_output.clone(),
         changed_paths: context.changed_paths.clone(),
         changed_module: context.changed_module.clone(),
         named_object_sites: context.named_object_sites.clone(),
