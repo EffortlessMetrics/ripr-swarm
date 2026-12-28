@@ -339,18 +339,9 @@ that ineligibility and remains the sole packet-readiness authority.
   an escape.
   Without that evidence, or without literal arguments at both positions, the
   packet fails closed with the boundary placeholder.
-  A dotted member-path boundary (`pricingConfig.discountThreshold`,
-  `DiscountTier.Volume`, #9107) is a mutable property or enum member that this
-  projection never resolves, so it fails closed with the same placeholder. A
-  member path opposite a literal or constant is the receiver, not the
-  boundary, and keeps its previous verdict.
-  A compared local the owner computes itself (`typescript_boundary_local`
-  evidence, #20482) also fails closed with the placeholder: an argument equal
-  to the boundary literal is not shown to reach the comparison
-  (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
   A result held in a local (`const r = area(2, 3); expect(r).toBe(1)`, #22152,
   #22166) is judged by the call that the analysis side states in
-  `typescript_oracle_local_call`, by all the rules above. `expect(r)` stays the
+  `typescript_oracle_local_call`, by all the rules of this item. `expect(r)` stays the
   shape only where that call is shown to meet the missing check. That takes a
   boundary fact that names the argument the comparison reads, and a literal
   there. Any other input (a text, a fraction, a member, a spread, a name, or a
@@ -370,6 +361,17 @@ that ineligibility and remains the sole packet-readiness authority.
   call and the assertion or in a function inside the test (a change through a
   method, through another name or in a function outside the test is not seen), and where the
   test waits through `.resolves` or `.rejects`.
+  A dotted member-path boundary (`pricingConfig.discountThreshold`,
+  `DiscountTier.Volume`, #9107) is a mutable property or enum member that this
+  projection never resolves, so it fails closed with the same placeholder. A
+  member path opposite a literal or constant is the receiver, not the
+  boundary, and keeps its previous verdict.
+  A compared local the owner computes itself (`typescript_boundary_local`
+  evidence, #20482) also fails closed with the placeholder: an argument equal
+  to the boundary literal is not shown to reach the comparison
+  (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  So does an input beside a changed operator that has no boundary-input fact
+  (`typescript_boundary_unconfirmed` evidence, #22276).
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is

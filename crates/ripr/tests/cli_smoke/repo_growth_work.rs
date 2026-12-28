@@ -303,6 +303,18 @@ fn commit_step_git(changed: usize) -> TestResult<Vec<String>> {
         ("src/lib.rs".to_string(), format!("{duration}{modules}")),
     )?;
     write(&root, (".gitignore".to_string(), "target\n".to_string()))?;
+    // `ripr` lists the ignored files of the work tree while another thread
+    // creates its cache under `target/`. A listing that already sees a
+    // `target/` without a Cargo marker asks Git which files in it are tracked,
+    // so whichever came first decided the count (#22354). A built repository
+    // has the marker.
+    write(
+        &root,
+        (
+            "target/CACHEDIR.TAG".to_string(),
+            "Signature: 8a477f597d28d172789f06886806bc55\n".to_string(),
+        ),
+    )?;
     for index in 0..CHANGED {
         write(&root, module(index, 1))?;
     }

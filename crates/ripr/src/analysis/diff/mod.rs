@@ -14,7 +14,7 @@ mod separator;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
-    ModuleDeclarations, OmittedGateSources, added_owner_may_be_swapped,
+    BaseOwner, ModuleDeclarations, OldSources, OmittedGateSources, added_owner_may_be_swapped,
     function_gates_hold_by_default, function_gates_provably, may_declare_module,
     owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
