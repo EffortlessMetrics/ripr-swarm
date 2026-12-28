@@ -46,6 +46,15 @@ fn finding_of(module: &str, test: &str) -> Result<Value, String> {
 
 /// The one finding for the line `old` of `module` becoming `new`.
 fn finding_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Value, String> {
+    let findings = findings_of_edit(module, old, new, test)?;
+    match findings.as_slice() {
+        [finding] => Ok(finding.clone()),
+        _ => Err(format!("expected one finding: {findings:?}")),
+    }
+}
+
+/// The findings for each line `old` of `module` becoming `new`.
+fn findings_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-object-methods-{}-{}",
@@ -55,12 +64,17 @@ fn finding_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Val
     std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
     let workspace = Workspace(root);
     let root = &workspace.0;
-    let at = module
+    let edits: Vec<usize> = module
         .lines()
-        .position(|line| line == old)
-        .ok_or("the module has no such line")?;
+        .zip(1..)
+        .filter_map(|(line, at)| (line == old).then_some(at))
+        .collect();
+    let hunks: String = edits
+        .iter()
+        .map(|at| format!("@@ -{at} +{at} @@\n-{old}\n+{new}\n"))
+        .collect();
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
-    write_file(root, "src/m.ts", &module.replacen(old, new, 1))?;
+    write_file(root, "src/m.ts", &module.replace(old, new))?;
     write_file(
         root,
         "src/m.test.ts",
@@ -69,10 +83,7 @@ fn finding_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Val
     write_file(
         root,
         "change.diff",
-        &format!(
-            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -{at} +{at} @@\n-{old}\n+{new}\n",
-            at = at + 1,
-        ),
+        &format!("diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n{hunks}"),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -91,10 +102,16 @@ fn finding_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Val
     }
     let report: Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("check output is not JSON ({error})"))?;
-    match report["findings"].as_array().map(Vec::as_slice) {
-        Some([finding]) if finding["probe"]["line"] == at + 1 => Ok(finding.clone()),
-        _ => Err(format!("expected one finding on line {}: {report}", at + 1)),
+    let findings = report["findings"].as_array().cloned().unwrap_or_default();
+    let lines: Vec<_> = findings
+        .iter()
+        .map(|finding| finding["probe"]["line"].as_u64())
+        .collect();
+    let edited: Vec<_> = edits.iter().map(|at| u64::try_from(*at).ok()).collect();
+    if edits.is_empty() || lines != edited {
+        return Err(format!("expected findings on lines {edits:?}: {report}"));
     }
+    Ok(findings)
 }
 
 fn class_of(module: &str, test: &str) -> Result<String, String> {
@@ -319,6 +336,29 @@ fn a_finding_keeps_the_id_of_its_object() -> Result<(), String> {
     let other = id("min", "expect(min.code(1, 3)).toBe(true);")?;
     assert_eq!(untested, tested);
     assert_ne!(tested, other);
+
+    // Of two equal lines in one object, the first keeps the plain id.
+    for (first, second) in [("code", "other"), ("other", "code"), ("a", "b"), ("b", "a")] {
+        let method = |name: &str| {
+            format!("  {name}(data: number, limit: number) {{\n    return data <= limit;\n  }},\n")
+        };
+        let module = format!(
+            "export const def = {{\n{}{}}};",
+            method(first),
+            method(second)
+        );
+        let findings = findings_of_edit(
+            &module,
+            "    return data <= limit;",
+            "    return data < limit;",
+            &test_file(NAMED, &format!("expect(def.{first}(1, 3)).toBe(true);")),
+        )?;
+        let ids: Vec<_> = findings.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert!(
+            matches!(ids.as_slice(), [plain, second] if *second == format!("{plain}.2")),
+            "{first}, {second}: {ids:?}"
+        );
+    }
     Ok(())
 }
 

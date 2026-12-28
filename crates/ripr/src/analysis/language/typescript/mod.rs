@@ -2481,6 +2481,9 @@ impl TypeScriptAdapter {
                             crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX
                         ));
                     }
+                    if let Some((_, constant)) = line_owner.filter(|_| method.is_some()) {
+                        minted_owners.insert(findings.len(), constant.symbol_id().0);
+                    }
                     findings.push(finding);
                 } else if let Some(identity) = enum_member_lines.get(&added.line) {
                     let mut finding =
