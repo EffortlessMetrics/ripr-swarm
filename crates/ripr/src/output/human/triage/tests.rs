@@ -311,18 +311,26 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
     hidden.probe.location.line = 42;
     hidden.recommended_next_step = Some("inspect the boundary".to_string());
     assert!(offers_test_stub(&hidden), "eligible hidden subject");
-    let output = test_output(vec![top.clone(), hidden.clone()]);
-    let triage = HumanTriage {
-        state: HumanTriageState::TopGap,
-        selected: Some(&top),
-        omitted: vec![&hidden],
-    };
-    let render = |decision| {
+    let render = |hidden: &Finding, decision| {
+        let output = test_output(vec![top.clone(), hidden.clone()]);
+        let triage = HumanTriage {
+            state: HumanTriageState::TopGap,
+            selected: Some(&top),
+            omitted: vec![hidden],
+        };
+        let ambiguous = matches!(decision, StubRouteDecision::Ambiguous { .. });
         let navigation =
             crate::app::FindingNavigation::legacy().with_stub_routes(vec![StubRoute {
                 finding_id: hidden.id.clone(),
                 decision,
             }]);
+        if ambiguous {
+            assert!(
+                finding_routes_json(&navigation, hidden)
+                    .get("stub_command")
+                    .is_none()
+            );
+        }
         let drill_in = FindingDrillIn::Commands(navigation);
         let mut text = String::new();
         render_human_triage(
@@ -335,31 +343,54 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         );
         text
     };
-    let unique = render(StubRouteDecision::Stub {
-        file: "src/lib.rs".to_string(),
-        line: 42,
-        kind: "predicate",
-        preview: crate::app::test_stub::StubPreview::default(),
-        was: None,
-    });
+    let unique = render(
+        &hidden,
+        StubRouteDecision::Stub {
+            file: "src/lib.rs".to_string(),
+            line: 42,
+            kind: "predicate",
+            preview: crate::app::test_stub::StubPreview::default(),
+            was: None,
+        },
+    );
     let hidden_block = unique
         .split_once("Hidden:")
         .map(|(_, block)| block)
         .unwrap_or_default();
     assert!(hidden_block.contains("src/lib.rs:42"));
     assert!(!hidden_block.contains("ripr agent stub"), "{unique}");
-    let ambiguous = render(StubRouteDecision::Ambiguous {
+    let choice = |was: &str| StubChoice {
+        was: Some(was.to_string()),
+        known_preview: Some(StubPreview {
+            derived_inputs: vec!["v = 9".to_string()],
+        }),
+    };
+    let routes = |first| StubRouteDecision::Ambiguous {
         reason: "choose the intended predicate".to_string(),
-        seam_ids: vec![
-            "0123456789abcdef".to_string(),
-            "fedcba9876543210".to_string(),
+        choices: vec![
+            ("0123456789abcdef".to_string(), first),
+            ("fedcba9876543210".to_string(), choice("v < 9")),
         ],
-        // #21814: the second spot's inputs depend on its old condition.
-        was: std::iter::once(("fedcba9876543210".to_string(), "v < 9".to_string())).collect(),
-    });
+    };
     let was = crate::agent::loop_commands::shell_arg("v < 9");
+    let changed = render(&hidden, routes(StubChoice::default()));
+    let conditional = "Finding id: finding:hidden-unique\n      If no existing test covers it, start one:\n        Inputs from the changed code: v = 9\n";
+    assert!(changed.contains(conditional), "{changed}");
+    assert!(changed.contains(&format!("--seam-id fedcba9876543210 --was {was}\n")));
+    assert!(!changed.contains("0123456789abcdef") && !changed.contains("Choose a test-stub spot"));
+    // Like guard_operand_added_deciding_row, the hidden predicate alone
+    // is limited. Its heading cannot inherit the lead's assessment.
+    let mut limited = hidden.clone();
+    limited.class = ExposureClass::InfectionUnknown;
+    let uncertain = render(&limited, routes(StubChoice::default()));
+    assert!(uncertain.contains(conditional), "{uncertain}");
+    limited.recommended_next_step =
+        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+    let first = render(&limited, routes(StubChoice::default()));
+    assert!(first.contains("Finding id: finding:hidden-unique\n      Write a test for it:\n        Inputs from the changed code: v = 9\n"), "{first}");
+    let ambiguous = render(&hidden, routes(choice("true")));
     assert!(ambiguous.contains(&format!("--seam-id fedcba9876543210 --was {was}\n")));
-    assert!(ambiguous.contains("--seam-id 0123456789abcdef\n"));
+    assert!(ambiguous.contains("--seam-id 0123456789abcdef --was true\n"));
     assert!(ambiguous.contains("Choose a test-stub spot for finding:hidden-unique:"));
     assert!(ambiguous.contains("--seam-id 0123456789abcdef"));
     assert!(ambiguous.contains("--seam-id fedcba9876543210"));

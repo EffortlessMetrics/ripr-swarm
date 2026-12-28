@@ -676,11 +676,20 @@ order and under the label `ripr agent stub` prints for the same stub. The
 line restates that stub: it comes from the stub `check` built to validate the
 route, it is spelled single-line and terminal-safe, and it does not change
 the finding's class, readiness, routes or JSON. A stub that derived no input
-adds no line. Only the `--at` form for the finding's own function carries the
-line: a changed constant routed to a consuming function and the `--seam-id`
-form print the command alone, because `check` does not hold the exact stub
-those commands produce. The line is not shortened, so it stays equal to the
-stub command's own line.
+adds no line. The line accompanies `--at` for the finding's own function
+and the single changed comparison below (#22054). A changed constant
+routed to a consuming function and other `--seam-id` commands still print
+without inputs. The line stays equal to the stub command's own line.
+
+When several comparisons share a line, `check` offers one test if exactly
+one validated choice has a known old side and that choice needs `--was`.
+The command keeps `--seam-id` because `--at` still cannot choose between
+comparisons. Each finding uses its own evidence for the test heading above.
+A hidden row retains its finding ID and asks the reader to check existing
+tests first when coverage is uncertain, unless ripr found no tests.
+Otherwise the list stays in order, including when a whole new guard gives
+several comparisons an old side but only one needs `--was`. The repair
+decision and JSON `stub_command` remain unchanged.
 
 A named input gives the old and the new condition different answers (#21814).
 `check` rebuilds the old function from the diff and reads the condition the
@@ -1291,7 +1300,10 @@ whose changed line holds several same-kind seams, none more specific than the
 others (one per comparison in `a < b && c == d`), says the changed line holds
 N spots, names up to three of them (`and N more` beyond that), says ripr will not
 pick one, and sends the reader to the Next step above, instead of claiming no
-spot could be tied to the line (#15157); several binding seams say `ripr repair` needs the ID of
+spot could be tied to the line (#15157). When the test advice above names
+one changed comparison, the refusal explains that multiple spots still
+share the line and points to that test (#22054). Several binding seams
+say `ripr repair` needs the ID of
 the chosen seam without promising a listing; a repair route that is not ready
 says ripr cannot build a repair packet for the finding yet, lists the
 producer-owned missing evidence in plain words (an `incomplete evidence stage: <stage>` code reads as the test evidence that stage still needs, #11025; or says the static evidence is not complete

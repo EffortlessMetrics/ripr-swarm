@@ -570,6 +570,32 @@ impl StubPreview {
     }
 }
 
+/// One validated choice on a line where `--at` would refuse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StubChoice {
+    /// A command needs `--was` only if the old condition changes its inputs.
+    pub(crate) was: Option<String>,
+    /// None when the resolver could not establish the old side. A stub
+    /// with a known old side may still have no concrete inputs.
+    pub(crate) known_preview: Option<StubPreview>,
+}
+
+impl StubChoice {
+    /// #22054: give human advice only for a single known change. An added
+    /// guard can change two comparisons even if only one needs `--was`.
+    pub(crate) fn only_changed(choices: &[(String, Self)]) -> Option<(&str, &str, &StubPreview)> {
+        let mut known = choices.iter().filter_map(|(id, choice)| {
+            Some((
+                id.as_str(),
+                choice.was.as_deref(),
+                choice.known_preview.as_ref()?,
+            ))
+        });
+        let (id, was, preview) = known.next()?;
+        known.next().is_none().then_some((id, was?, preview))
+    }
+}
+
 /// What `ripr check` prints under its selected finding for the test-stub
 /// route (#5471).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -594,14 +620,11 @@ pub(crate) enum StubRouteDecision {
     /// assertion; the guidance names that test, so it is already the next
     /// step and no hand-written-test step is added after it (#10710).
     WeakOracle { guidance: String },
-    /// Unvalidated syntax selectors from the resolver; classification or
-    /// stub generation can still refuse them. No seam or repair is selected.
+    /// Validated commands in resolver order. Even if the human advice can
+    /// name the changed comparison, no seam or repair is selected.
     Ambiguous {
         reason: String,
-        seam_ids: Vec<String>,
-        /// The old condition to name with `--was`, by seam id, for each seam
-        /// whose stub needs it (#21814).
-        was: BTreeMap<String, String>,
+        choices: Vec<(String, StubChoice)>,
     },
     /// Several seams share the finding's line and ripr could not check which
     /// of them produces a stub (too many to validate, the inventory could not
@@ -626,9 +649,7 @@ const AMBIGUOUS_VALIDATION_LIMIT: usize = 8;
 /// its assertion fixed, which is not a "write one by hand" refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SeamStubOutcome {
-    Stub {
-        was: Option<String>,
-    },
+    Stub(StubChoice),
     Refused(String),
     WeakOracle(String),
     /// The seam is not in the classified inventory, which `agent stub` words
@@ -675,9 +696,10 @@ fn seam_stub_outcome(
     match (resolution.weak_oracle_guidance, resolution.outcome) {
         (Some(guidance), _) => SeamStubOutcome::WeakOracle(guidance),
         (None, Err(refusal)) => SeamStubOutcome::Refused(refusal.reason().to_string()),
-        (None, Ok(stub)) => SeamStubOutcome::Stub {
+        (None, Ok(stub)) => SeamStubOutcome::Stub(StubChoice {
+            known_preview: (!resolution.old_condition_unknown).then(|| StubPreview::of(&stub)),
             was: stub.replaced_condition,
-        },
+        }),
     }
 }
 
@@ -695,7 +717,7 @@ fn fold_seam_outcomes(
     let mut first_weak = None;
     for (seam_id, outcome) in outcomes {
         match outcome {
-            SeamStubOutcome::Stub { was } => stubbable.push((seam_id, was)),
+            SeamStubOutcome::Stub(choice) => stubbable.push((seam_id, choice)),
             SeamStubOutcome::Refused(why) => {
                 first_refusal.get_or_insert(why);
             }
@@ -716,16 +738,15 @@ fn fold_seam_outcomes(
         // survivor is still just one of the seams on the line (it may be the
         // unchanged field), so it stays a choice.
         1 if narrowed => {
-            let (seam_id, was) = stubbable.swap_remove(0);
-            StubRouteDecision::SeamStub { seam_id, was }
+            let (seam_id, choice) = stubbable.swap_remove(0);
+            StubRouteDecision::SeamStub {
+                seam_id,
+                was: choice.was,
+            }
         }
         _ => StubRouteDecision::Ambiguous {
             reason: plain_ambiguity_reason(&reason),
-            was: stubbable
-                .iter()
-                .filter_map(|(seam_id, was)| Some((seam_id.clone(), was.clone()?)))
-                .collect(),
-            seam_ids: stubbable.into_iter().map(|(seam_id, _)| seam_id).collect(),
+            choices: stubbable,
         },
     }
 }

@@ -2224,6 +2224,99 @@ fn ambiguous_at_files_refuse_with_disambiguation_and_no_write() -> Result<(), St
     scratch.cleanup()
 }
 
+/// RIPR-SPEC-0122 (#22054): the new line is identical for both edits. The old line alone
+/// determines which seam to suggest, including when it is the second one.
+#[test]
+fn check_offers_only_the_comparison_with_an_old_condition() -> Result<(), String> {
+    let line = "    if age >= 21 && total > 50 { 1 } else { 0 }";
+    let scratch = kind_refusal_crate(&format!(
+        "pub fn eligible(age: u32, total: u32) -> u32 {{\n{line}\n}}\n"
+    ))?;
+    let root = &scratch.directory;
+    let mut ids = Vec::new();
+    for (old, was, input) in [
+        (line.replace("21", "18"), "age >= 18", "age = 18"),
+        (line.replace("50", "55"), "total > 55", "total = 55"),
+    ] {
+        let diff = one_line_diff(&scratch, "src/lib.rs", &old, line)?;
+        let check = check_human(root, &diff)?;
+        let block = check
+            .split_once("Write a test for it:\n")
+            .ok_or_else(|| format!("no unique advice: {check}"))?
+            .1;
+        assert!(!check.contains("Choose a test-stub spot"), "{check}");
+        assert!(
+            check.contains("no repair start offered") && !check.contains("will not pick one"),
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .filter(|line| line.trim_start().starts_with("ripr agent stub "))
+                .count(),
+            1,
+            "{check}"
+        );
+        let mut lines = block.lines();
+        let preview = format!("Inputs from the changed code: {input}");
+        assert_eq!(
+            lines.next().map(str::trim),
+            Some(preview.as_str()),
+            "{check}"
+        );
+        let command = lines.next().ok_or("missing stub command")?;
+        assert!(!command.contains("--at "), "{command}");
+        let (id, quoted) = command
+            .split_once("--seam-id ")
+            .and_then(|(_, arg)| arg.split_once(" --was "))
+            .ok_or_else(|| format!("missing explicit selector: {command}"))?;
+        assert_eq!(
+            quoted,
+            if cfg!(windows) {
+                format!("\"{was}\"")
+            } else {
+                format!("'{was}'")
+            }
+        );
+        let mut stub = ripr_command();
+        stub.args(["agent", "stub", "--root"])
+            .arg(root)
+            .args(["--seam-id", id, "--was", was]);
+        let actual = run_bounded(stub, root, "changed-stub", Duration::from_mins(2))?;
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&actual.stdout)
+                .lines()
+                .any(|l| l == preview)
+        );
+        ids.push(id.to_string());
+    }
+    assert_ne!(ids[0], ids[1]);
+    // Adding the whole guard gives both comparisons an old side. Only
+    // the second needs --was because the first's own limit already works.
+    let guard = "    if age >= 21 && total > 50 { return 1; } 0";
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub fn eligible(age: u32, total: u32) -> u32 {{\n{guard}\n}}\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    let diff = one_line_diff(&scratch, "src/lib.rs", "    0", guard)?;
+    let check = check_human(root, &diff)?;
+    assert!(
+        check.contains("Choose a test-stub spot") && !offers_stub(&check),
+        "{check}"
+    );
+    for id in ids {
+        assert!(check.contains(&format!("--seam-id {id}")), "{check}");
+    }
+    assert_eq!(check.matches("--was false").count(), 1, "{check}");
+    scratch.cleanup()
+}
+
 #[test]
 fn limited_journey_check_names_ambiguous_stub_seams() -> Result<(), String> {
     let scratch = kind_refusal_crate(
