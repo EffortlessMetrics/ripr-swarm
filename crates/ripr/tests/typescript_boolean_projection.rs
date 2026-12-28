@@ -894,6 +894,20 @@ fn a_joined_exact_comparison_keeps_its_credit_under_a_wrapper() -> Result<(), St
                 "smoke_only",
                 "weakly_exposed",
             ),
+            (
+                "agreeing-readings",
+                Style::Vitest,
+                "expect(Boolean(get({ a: 1 }, 'a') === get({ a: 1 }, 'a') && get({ a: 2 }, 'a') === 3)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "held-in-a-local",
+                Style::Vitest,
+                "const ok = Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3);\n  expect(ok).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
         ],
     )
 }
@@ -933,6 +947,15 @@ fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
         let seen = observe("floor", floor, Style::Vitest, &assertion)?;
         assert_ne!(seen.class, "exposed", "{observed}");
     }
+    // Held in a local, the check reads as it did before the join was followed.
+    let held = "const ok = Boolean(next(1) === 2 && next(2) === 3);\n  expect(ok).toBe(true);";
+    let seen = observe("held", floor, Style::Vitest, held)?;
+    assert_ne!(seen.class, "exposed");
+    // A method with the built-in's name can run the owner on another input.
+    let own =
+        "const own = { Boolean: (v) => next(3) };\n  expect(own.Boolean(next(1) === 2)).toBe(6);";
+    let seen = observe("own-method", owner, Style::Vitest, own)?;
+    assert_eq!(seen.class, "exposed");
     for observed in [
         "Boolean(next(3) === 6)",
         "Boolean(next(1) === 2 && next(3) === 6)",

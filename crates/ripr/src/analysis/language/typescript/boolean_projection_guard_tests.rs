@@ -313,6 +313,15 @@ fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
         ("Boolean(get(1) > 0 && n === 2)", "true"),
         ("Boolean(get(1) && n === 2)", "true"),
         ("Boolean(get(1) ?? n === 2)", "true"),
+        // Two readings that agree, or one part of the result.
+        ("Boolean(get(1) === get(1) && get(2) === 3)", "true"),
+        (
+            "Boolean((get(1) > 0) === (get(1) < 10) && get(2) === 3)",
+            "true",
+        ),
+        ("Boolean(get(1).length === 2 && get(2) === 3)", "true"),
+        ("Boolean(String(get(1)) === '2' && get(2) === 3)", "true"),
+        ("Boolean(1 === 1 && get(1) === 2)", "true"),
     ] {
         assert_ne!(read(observed, expected), EXACT, "{observed}");
     }

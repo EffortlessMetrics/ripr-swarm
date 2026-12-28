@@ -59,8 +59,7 @@ impl<'a> TestFile<'a> {
             .chain(modules.iter().map(|module| format!("{module}.{owner}")))
             .collect();
         let facts = facts::FileFacts::read(program, &readers);
-        let replaced = facts.replaces_boolean()
-            || sources.iter().any(|module| facts.mocked.contains(*module))
+        let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
             || modules.iter().any(|module| !facts.only_reads(module))
             || file.source.contains(".prototype");
         (!replaced).then(|| Self {
@@ -84,6 +83,8 @@ impl<'a> TestFile<'a> {
             &format!("({});", observed.text.trim()),
             allocator,
         )?;
+        version.run.builtin_boolean =
+            !version.facts.replaces_boolean() && !self.facts.replaces_boolean();
         let mut scopes: Scopes<'a> = Vec::new();
         match observed.start {
             Some(start) => self.enter_statements(&self.program.body, start, &mut scopes)?,
@@ -92,7 +93,7 @@ impl<'a> TestFile<'a> {
             None => {
                 let names = facts::FileFacts::read(expression, &[]);
                 let known = |name: &str| {
-                    name == "Boolean"
+                    (name == "Boolean" && !self.facts.replaces_boolean())
                         || (self.owners.contains(&name) || self.modules.contains(&name))
                             && self.facts.declared_once(name)
                 };

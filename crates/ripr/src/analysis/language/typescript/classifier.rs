@@ -3840,7 +3840,11 @@ pub(crate) fn ts_returned_expression_unexercised(
             }
             // Only direct owner calls may make up the observed value: any
             // other call (`g(2)` that itself calls the owner) is opaque.
-            if observed_has_other_call(observed, &owner.name) {
+            let builtin_boolean = observed.contains("Boolean")
+                && workspace_root
+                    .and_then(|root| super::read_source_text(&root.join(&candidate.test.file)))
+                    .is_some_and(|source| boolean_is_only_called(&source));
+            if observed_has_other_call(observed, &owner.name, builtin_boolean) {
                 return false;
             }
             if floor_separates
@@ -5422,9 +5426,29 @@ fn nested_method_head(line: &str) -> bool {
     trimmed.trim_end().ends_with('{')
 }
 
+/// Whether a test file mentions `Boolean` only to call it, so nothing in the
+/// file gives the name another meaning. `x.Boolean` is another name.
+fn boolean_is_only_called(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    let word = |c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$');
+    masked.match_indices("Boolean").all(|(at, name)| {
+        let before = &masked[..at];
+        let after = &masked[at + name.len()..];
+        if before.ends_with(word) || after.starts_with(word) {
+            return true;
+        }
+        let before = before.trim_end();
+        before.ends_with('.')
+            || (after.trim_start().starts_with('(')
+                && !before.ends_with('*')
+                && !before.ends_with("function"))
+    })
+}
+
 /// Whether `observed` calls anything other than `owner_name` (an identifier
-/// directly followed by `(`). `Boolean(..)` only converts a value (#21991).
-fn observed_has_other_call(observed: &str, owner_name: &str) -> bool {
+/// directly followed by `(`). The built-in `Boolean(..)` only converts a value
+/// (#21991).
+fn observed_has_other_call(observed: &str, owner_name: &str, builtin_boolean: bool) -> bool {
     let bytes = observed.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -5439,7 +5463,11 @@ fn observed_has_other_call(observed: &str, owner_name: &str) -> bool {
                 i += 1;
             }
             let rest = observed[i..].trim_start();
-            if rest.starts_with('(') && ![owner_name, "Boolean"].contains(&&observed[start..i]) {
+            let name = &observed[start..i];
+            let converts = builtin_boolean
+                && name == "Boolean"
+                && !observed[..start].trim_end().ends_with('.');
+            if rest.starts_with('(') && name != owner_name && !converts {
                 return true;
             }
         } else if b == b'"' || b == b'\'' || b == b'`' {

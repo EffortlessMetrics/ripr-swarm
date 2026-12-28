@@ -281,6 +281,12 @@ fn a_boolean_call_is_read_like_a_double_negation() {
     ));
     let own = format!("import {{ Boolean }} from \"./own\";\n{source}");
     assert!(!blind(&own, "", "Boolean(f(1) === 2)"));
+    // The name in another scope does not stop a check that never calls it.
+    let echo = "function echo(Boolean: any) { return Boolean; }\n";
+    let beside = format!("{echo}{source}");
+    assert!(blind(&beside, "", "!!(f(1) === 2)"));
+    assert!(blind(source, echo, "!!(f(1) === 2)"));
+    assert!(!blind(&beside, "", "Boolean(f(1) === 2)"));
 }
 
 #[test]

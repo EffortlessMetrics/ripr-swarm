@@ -1391,10 +1391,13 @@ For a fixed boolean expectation, regrade these actual expressions.
   `!(get(x) === 2)` can discriminate 2, while `!(get(x) !== 4)` against
   `false` only rules 4 out.
   Comparisons joined under such a wrapper keep the grade when the required
-  outcome needs all of them and each pins its value: `Boolean(get(1) === 2 &&
-  get(2) === 3)` against `true`, `!(get(1) !== 2 || get(2) !== 3)` against
-  `true` (#21991). One clause that leaves a value open (`get(1) > 0 && n ===
-  2`), or an outcome one clause alone can give, reads smoke.
+  outcome needs all of them and each compares a plain call with a written
+  number, string or `null`: `Boolean(get(1) === 2 && get(2) === 3)` against
+  `true`, `!(get(1) !== 2 || get(2) !== 3)` against `true` (#21991). One
+  clause of another form (`get(1) > 0 && n === 2`, `get(1) === get(1)`,
+  `get(1).length === 2`), or an outcome one clause alone can give, reads
+  smoke. So does a wrapped join held in a local before it is asserted: the
+  readings that withdraw a check passing on both versions do not follow it.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after
@@ -4673,8 +4676,8 @@ tells the versions apart, with both results.
 The reading covers literals, operators, arrays, objects, defaults, `const`
 and `let` locals, `if`, and other functions and constants of the same file,
 over ASCII text. In the test it follows locals, module constants and table
-rows. `Boolean(...)` is read like `!!(...)` unless a file declares or writes
-that name (#21991). Everything else ends the reading and the class stays as it
+rows. A call of `Boolean(...)` is read like `!!(...)` unless a file declares or
+writes that name (#21991). Everything else ends the reading and the class stays as it
 was: any other built-in function or method, a template, a spread, a destructured name, a
 loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
 state that is written or exported, a test file that mocks the module or

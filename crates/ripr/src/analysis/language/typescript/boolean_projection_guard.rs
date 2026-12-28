@@ -15,6 +15,10 @@ enum Projection {
     /// A known boolean that can still pin the value. Comparing it with
     /// `false` using `!==` affirms it, unlike excluding one unknown value.
     Preserve,
+    /// Joined exact comparisons (`every_clause_pins`). A checked local that
+    /// holds them stays smoke: the readers that withdraw a check passing on
+    /// both versions do not look into that local.
+    Joined,
 }
 
 /// Return the original grade unless the entire comparison checks only
@@ -82,10 +86,13 @@ pub(crate) fn demote_boolean_projection(
         (_, Some(value)) => fixed_boolean(initializer(value, statements)),
         _ => None,
     };
-    match want.and_then(|want| projection(initializer(actual, statements), want, 0)) {
+    let read = initializer(actual, statements);
+    let held_in_local = !std::ptr::eq(read, actual);
+    match want.and_then(|want| projection(read, want, 0)) {
+        Some(Projection::Joined) if held_in_local => (OracleKind::SmokeOnly, OracleStrength::Smoke),
         Some(Projection::Truthiness) => (OracleKind::SmokeOnly, OracleStrength::Smoke),
         Some(Projection::Relational) => (OracleKind::RelationalCheck, OracleStrength::Weak),
-        Some(Projection::Preserve) | None => grade,
+        Some(Projection::Preserve | Projection::Joined) | None => grade,
     }
 }
 
@@ -234,17 +241,17 @@ fn truthiness(operand: &Expression<'_>, mut want: bool, depth: u8) -> Projection
     } else if matches!(operand, Expression::LogicalExpression(_))
         && every_clause_pins(operand, want, depth)
     {
-        Projection::Preserve
+        Projection::Joined
     } else {
         Projection::Truthiness
     }
 }
 
-/// Whether `clause` coming out as `want` fixes every value it compares:
-/// `get(1) === 2 && get(2) === 3` when true, `get(1) !== 2 || get(2) !== 3`
-/// when false. One clause that leaves its value open (`get(1) > 0 && n === 2`)
-/// may be the only one that reads the owner, so all of them must pin
-/// (#21991).
+/// Whether `clause` coming out as `want` fixes the result of every call it
+/// compares: `get(1) === 2 && get(2) === 3` when true, `get(1) !== 2 ||
+/// get(2) !== 3` when false. One clause that leaves its value open
+/// (`get(1) > 0 && n === 2`) may be the only one that reads the owner, so
+/// all of them must pin (#21991).
 fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
     if depth >= 8 {
         return false;
@@ -268,12 +275,45 @@ fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
                 // `get(1) == "2"` also holds for the number.
                 _ => return false,
             };
-            // `(get(1) === 5) === false` only rules 5 out.
+            // Two results that agree (`get(1) === get(1)`), or a part of one
+            // (`get(1).length === 2`), leave the value open.
             equal == want
-                && [&binary.left, &binary.right]
-                    .iter()
-                    .all(|side| fixed_boolean(side).is_none())
+                && ((is_plain_call(&binary.left) && is_written_value(&binary.right))
+                    || (is_written_value(&binary.left) && is_plain_call(&binary.right)))
         }
+        _ => false,
+    }
+}
+
+/// `get(1)` or `api.get(1)`, not `get(1).trim()` or `String(get(1))`.
+fn is_plain_call(expr: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return false;
+    };
+    let callee = call.callee.get_inner_expression();
+    let root = match callee {
+        Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
+        _ => callee,
+    };
+    matches!(root, Expression::Identifier(_))
+        && !matches!(
+            global_name(root),
+            Some("Boolean" | "String" | "Number" | "Math" | "Object" | "Array" | "JSON")
+        )
+}
+
+/// A number, a string or `null` written out.
+fn is_written_value(expr: &Expression<'_>) -> bool {
+    match expr.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(text) => text.expressions.is_empty(),
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => matches!(
+            u.argument.get_inner_expression(),
+            Expression::NumericLiteral(_) | Expression::BigIntLiteral(_)
+        ),
         _ => false,
     }
 }

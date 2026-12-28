@@ -154,9 +154,6 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
-        if facts.replaces_boolean() {
-            return None;
-        }
         let names = steady_names(&program.body, &facts);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
@@ -171,6 +168,7 @@ impl<'a> Version<'a> {
             return None;
         }
         let mut run = Run::new();
+        run.builtin_boolean = !facts.replaces_boolean();
         let module = run.frame(None, true, names);
         let owner = run.follow_owner(name, module)?;
         Some(Self {
