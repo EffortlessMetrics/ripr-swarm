@@ -51,7 +51,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let promoted: BTreeMap<usize, (PythonTest, usize)> = related_candidates
+    let mut promoted: Vec<(PythonTest, usize, usize)> = related_candidates
         .iter()
         .enumerate()
         .filter(|(_, candidate)| candidate.relation.uses_oracle())
@@ -123,19 +123,21 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                         .cloned(),
                 );
             }
-            Some((index, (test, count)))
+            Some((test, index, count))
         })
         .collect();
     if promoted.is_empty() {
         return None;
     }
     // The other input of a wrapped guard can also come from a separate
-    // test. Include those candidates only in this advice check.
+    // test. Read the promoted tests in the same order as the candidates,
+    // substituting each by position so a second route cannot borrow it.
+    let mut substitutions = promoted.iter().peekable();
     let candidates: Vec<_> = related_candidates
         .iter()
         .enumerate()
         .filter_map(|(index, candidate)| {
-            if let Some((test, _)) = promoted.get(&index) {
+            if let Some((test, _, _)) = substitutions.next_if(|(_, at, _)| *at == index) {
                 Some(PythonRelatedCandidate { test, ..*candidate })
             } else {
                 header.1.is_some().then_some(*candidate)
@@ -158,10 +160,15 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     {
         return None;
     }
+    // Exact companions help establish the pair, but the advice must name
+    // one of the promoted assertions. Keep only that original prefix.
+    for (test, _, count) in &mut promoted {
+        test.assertions.truncate(*count);
+    }
     // The witness must be the asserted call itself, not another owner call in
     // the same test body that the row reader also saw.
-    promoted.values().find_map(|(test, count)| {
-        test.assertions.iter().take(*count).find_map(|assertion| {
+    promoted.iter().find_map(|(test, _, _)| {
+        test.assertions.iter().find_map(|assertion| {
             evidence
                 .observed_calls
                 .iter()
