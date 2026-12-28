@@ -198,7 +198,9 @@ fn collect_written_paths(file: &SourceFile, uses: &mut FileUses) {
 }
 
 /// Every module path of the crate with its file, `None` for an inline one.
-fn module_files(files: &BTreeMap<String, FileUses>) -> BTreeMap<ModulePath, Option<String>> {
+pub(super) fn module_files(
+    files: &BTreeMap<String, FileUses>,
+) -> BTreeMap<ModulePath, Option<String>> {
     let mut modules = BTreeMap::new();
     let mut pending = vec![(ModulePath::new(), "lib.rs".to_string())];
     while let Some((path, file)) = pending.pop() {
@@ -255,15 +257,15 @@ fn absolute(scope: &[String], written: &[String]) -> Option<ModulePath> {
 pub(crate) fn gated_uses(
     sources: &BTreeMap<String, String>,
     files: &BTreeMap<String, FileUses>,
+    modules: &BTreeMap<ModulePath, Option<String>>,
 ) -> Vec<GatedUse> {
-    let modules = module_files(files);
     let area_of = |path: &[String]| {
         let file = modules.get(path)?.as_ref()?;
         let area = gate_area(sources.get(file)?.lines().next()?)?;
         Some((file, area))
     };
     let mut found = BTreeSet::new();
-    for (module, file) in &modules {
+    for (module, file) in modules {
         let Some((file, uses)) = file
             .as_ref()
             .and_then(|file| Some((file, files.get(file)?)))

@@ -33,9 +33,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile};
+use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, T};
 
-use super::lib_test_area_uses::{file_uses, gated_uses};
+use super::lib_test_area_uses::{file_uses, gated_uses, module_files};
 
 const SOURCE_ROOT: &str = "crates/ripr/src/";
 const SHARED_PATH: &str = "policy/lib-test-area-shared.txt";
@@ -171,6 +171,7 @@ fn parse(source: &str) -> Result<SourceFile, String> {
 pub(crate) struct AreaFindings {
     pub(crate) violations: Vec<String>,
     pub(crate) notes: Vec<String>,
+    perl_areas: BTreeMap<String, String>,
 }
 
 /// Findings for `sources` (path below `src` to text) and the shared list.
@@ -182,9 +183,16 @@ pub(crate) fn area_findings(
     let mut notes = Vec::new();
     let mut targets = BTreeSet::new();
     let mut uses = BTreeMap::new();
+    let mut perl_files = BTreeSet::new();
     for (relative, text) in sources {
         match parse(text) {
             Ok(file) => {
+                if text.starts_with(GATE_PREFIX)
+                    && text.contains(PERL_FILTER)
+                    && holds_perl_named_item(&file)
+                {
+                    perl_files.insert(relative.clone());
+                }
                 uses.insert(relative.clone(), file_uses(relative, &file));
                 for candidates in declared_test_module_files(relative, &file) {
                     if let Some(found) = candidates.into_iter().find(|c| sources.contains_key(c)) {
@@ -201,9 +209,27 @@ pub(crate) fn area_findings(
                 .to_string(),
         );
     }
+    // libtest names a module by its declaration, even when #[path] mounts
+    // that file or one of its ancestors under a different name.
+    let modules = module_files(&uses);
+    for (path, file) in &modules {
+        if let Some(file) = file
+            && path.iter().any(|part| part.contains(PERL_FILTER))
+        {
+            perl_files.insert(file.clone());
+        }
+    }
+    let mut perl_areas = BTreeMap::new();
     for (relative, text) in sources {
         let first = text.lines().next().unwrap_or_default();
         let gated = gate_area(first);
+        if let Some(area) = gated
+            && (relative.contains(PERL_FILTER) || perl_files.contains(relative))
+        {
+            perl_areas
+                .entry(area.to_string())
+                .or_insert_with(|| relative.clone());
+        }
         let is_target = targets.contains(relative);
         let is_shared = shared.contains(relative);
         let path = format!("{SOURCE_ROOT}{relative}");
@@ -230,7 +256,7 @@ pub(crate) fn area_findings(
             (false, _, None) => {}
         }
     }
-    for used in gated_uses(sources, &uses) {
+    for used in gated_uses(sources, &uses, &modules) {
         let area = &used.target_area;
         let user = &used.user;
         let repair = if targets.contains(user) && !shared.contains(user) && area_for(user) == *area
@@ -254,7 +280,11 @@ pub(crate) fn area_findings(
             ));
         }
     }
-    Ok(AreaFindings { violations, notes })
+    Ok(AreaFindings {
+        violations,
+        notes,
+        perl_areas,
+    })
 }
 
 const PERL_WORKFLOW: &str = ".github/workflows/rust-test-shards.yml";
@@ -283,37 +313,32 @@ pub(crate) fn perl_step_areas(workflow: &str) -> Result<BTreeSet<String>, String
     Ok(areas)
 }
 
-/// Whether the `perl` filter can select a test in this gated file: the file's
-/// path, or a function or module it declares, carries the filter text. A
-/// helper function can match too, which only asks for an area more.
-fn holds_perl_named_item(relative: &str, source: &str) -> bool {
-    let mut words = source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .filter(|word| !word.is_empty());
-    let mut previous = "";
-    relative.contains(PERL_FILTER)
-        || words.any(|word| {
-            let declared = matches!(previous, "fn" | "mod") && word.contains(PERL_FILTER);
-            previous = word;
-            declared
-        })
+/// Follow written function and module names, including those in macro
+/// input. A helper can match too. Comments and strings are not declarations.
+fn holds_perl_named_item(file: &SourceFile) -> bool {
+    let mut declaration = false;
+    for token in file
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|item| item.into_token())
+    {
+        if token.kind().is_trivia() {
+            continue;
+        }
+        if declaration && token.kind() == SyntaxKind::IDENT && token.text().contains(PERL_FILTER) {
+            return true;
+        }
+        declaration = matches!(token.kind(), T![fn] | T![mod]);
+    }
+    false
 }
 
 /// Violations for gated files whose Perl-named tests the hosted Perl step
 /// would leave out, and for step areas that hold no such test.
 pub(crate) fn perl_step_violations(
-    sources: &BTreeMap<String, String>,
+    needed: &BTreeMap<String, String>,
     selected: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
-    let mut needed = BTreeMap::new();
-    for (relative, text) in sources {
-        let first = text.lines().next().unwrap_or_default();
-        if let Some(area) = gate_area(first)
-            && holds_perl_named_item(relative, text)
-        {
-            needed.entry(area.to_string()).or_insert(relative);
-        }
-    }
     if needed.is_empty() {
         return Err(
             "lib-test area check found zero Perl-named tests; zero subjects is not a pass"
@@ -379,7 +404,7 @@ pub(crate) fn violations(files: &[String]) -> Result<Vec<String>, String> {
     let workflow = crate::read_text_lossy(Path::new(PERL_WORKFLOW))?;
     let mut violations = findings.violations;
     violations.extend(perl_step_violations(
-        &sources,
+        &findings.perl_areas,
         &perl_step_areas(&workflow)?,
     )?);
     Ok(violations)

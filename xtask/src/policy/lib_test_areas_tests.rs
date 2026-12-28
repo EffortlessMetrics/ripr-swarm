@@ -162,12 +162,21 @@ fn perl_step_areas_must_cover_every_perl_named_test() -> Result<(), String> {
     let mut files = sources(&[
         ("analysis/language/perl/facts.rs", "pub fn read() {}\n"),
         ("cli/commands.rs", "fn perl_command() {}\n"),
+        ("analysis/language/perl.rs", "#[cfg(test)] mod tests;"),
+        ("app.rs", "#[cfg(test)] mod tests;"),
+        ("config.rs", "#[cfg(test)] mod tests;"),
+        (
+            "lib.rs",
+            r#"#[cfg(test)] #[path = "domain/cases.rs"] mod perl_checks;"#,
+        ),
+        ("output/json.rs", "#[cfg(test)] mod tests;"),
+        ("lsp.rs", "#[cfg(test)] mod tests;"),
     ]);
     let mut add = |path: &str, body: &str| {
         files.insert(path.to_string(), gated(&area_for(path), body));
     };
-    // The path, a function name and an inline module name each reach the
-    // filter; a comment or string that mentions Perl does not.
+    // Rust uses declared names, including #[path] mounts and names after a
+    // comment. A declaration quoted in a comment or string must not count.
     add(
         "analysis/language/perl/tests.rs",
         "#[test]\nfn reads() {}\n",
@@ -180,22 +189,26 @@ fn perl_step_areas_must_cover_every_perl_named_test() -> Result<(), String> {
         "app/tests.rs",
         "mod perl_cases {\n    #[test]\n    fn one() {}\n}\n",
     );
+    add("domain/cases.rs", "#[test] fn handles_extension() {}");
+    add("config/tests.rs", "#[test] fn /* why */ handles_perl() {}");
     add(
         "lsp/tests.rs",
-        "// fn of perl\n#[test]\nfn opens() { let _ = \"perl\"; }\n",
+        "// fn fake_perl()\n#[test]\nfn opens() { let _ = \"fn fake_perl()\"; }\n",
     );
     let areas = |value: &str| perl_step_areas(&format!("env:\n  RIPR_LIB_TEST_AREAS: {value}\n"));
 
-    let complete = areas("analysis::language::perl,app,output")?;
+    let findings = area_findings(&files, &shared(&[]))?;
+    assert!(findings.violations.is_empty(), "{findings:?}");
+    let complete = areas("analysis::language::perl,app,config,domain,output")?;
     assert_eq!(
-        perl_step_violations(&files, &complete)?,
+        perl_step_violations(&findings.perl_areas, &complete)?,
         Vec::<String>::new()
     );
 
-    for missing in ["analysis::language::perl", "app", "output"] {
+    for missing in &complete {
         let mut partial = complete.clone();
         partial.remove(missing);
-        let violations = perl_step_violations(&files, &partial)?;
+        let violations = perl_step_violations(&findings.perl_areas, &partial)?;
         assert_eq!(violations.len(), 1, "{missing}: {violations:?}");
         assert!(
             violations[0].contains(&format!("add `{missing}` to the step's")),
@@ -203,7 +216,9 @@ fn perl_step_areas_must_cover_every_perl_named_test() -> Result<(), String> {
         );
     }
 
-    let extra = perl_step_violations(&files, &areas("analysis::language::perl,app,lsp,output")?)?;
+    let mut wider = complete;
+    wider.insert("lsp".to_string());
+    let extra = perl_step_violations(&findings.perl_areas, &wider)?;
     assert_eq!(extra.len(), 1, "{extra:?}");
     assert!(extra[0].contains("lib-test area `lsp`"), "{extra:?}");
     Ok(())
@@ -223,7 +238,7 @@ fn perl_step_areas_come_from_exactly_one_line() {
             "{workflow:?}: {refused:?}"
         );
     }
-    let empty = perl_step_violations(&sources(&[]), &shared(&["app"]));
+    let empty = perl_step_violations(&BTreeMap::new(), &shared(&["app"]));
     assert!(
         matches!(&empty, Err(text) if text.contains("zero Perl-named tests")),
         "{empty:?}"
