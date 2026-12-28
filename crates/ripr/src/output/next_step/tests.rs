@@ -85,6 +85,25 @@ fn a_test_in_the_owners_file_gets_the_direct_test_route() {
 }
 
 #[test]
+fn a_step_that_names_the_test_file_is_printed_as_written() {
+    // #21363: the producer's sentence wins over the edge wording, which names
+    // no test.
+    use crate::domain::StaticLimitKind::RustTransitiveReachUnresolved;
+    let step = "No test is seen calling `double_quoted_ok` directly, but `src/bytes.rs` uses `try_quote`, and ripr matched calls from `try_quote` to `double_quoted_ok` by name only. ripr cannot tell whether that test would notice this change. Read `quotes` (line 9). If it would not fail when this line is wrong, add a test that would.";
+    for (route, rest) in [
+        (None, " This limitation does not establish a missing test."),
+        (
+            Some(DIRECT_ROUTE),
+            " `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
+        ),
+    ] {
+        let mut finding = helper_path_finding(RustTransitiveReachUnresolved, route);
+        finding.recommended_next_step = Some(step.to_string());
+        assert_eq!(reconcile_next_step(&finding), format!("{step}{rest}"));
+    }
+}
+
+#[test]
 fn without_a_recorded_direct_route_the_limit_wording_stays() {
     use crate::domain::StaticLimitKind::{
         RustIntegrationPublicApiPathUnresolved, RustTransitiveReachUnresolved,

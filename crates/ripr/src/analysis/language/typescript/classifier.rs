@@ -8936,6 +8936,102 @@ fn ts_observes_leading_spread_call(
     })
 }
 
+/// The `file:line` of each exact assertion on an owner call that spells its
+/// arguments and its expected value. A test that spreads its arguments or
+/// compares against a variable is left out (#22023).
+fn ts_readable_exact_checks(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut sites = Vec::new();
+    // The candidates come ranked by how they reach the owner. The list names
+    // only a few places, so the test files closest to the owner go first.
+    let mut candidates: Vec<_> = candidates.iter().collect();
+    candidates.sort_by_key(|candidate| {
+        std::cmp::Reverse(super::related_tests::shared_directory_depth(
+            &owner.file,
+            &candidate.test.file,
+        ))
+    });
+    for candidate in candidates {
+        let test = candidate.test;
+        if !candidate.relation.uses_oracle()
+            || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        {
+            continue;
+        }
+        let mut names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        // `import { f as real } from owner` beside `import { f } from other`:
+        // the bare name is another function's. When it is the only way the test
+        // has to the owner, it is the owner's, also through a re-export.
+        if (names.len() > 1 || !receivers.is_empty())
+            && owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
+        {
+            names.retain(|name| *name != owner.name.as_str());
+        }
+        for assertion in &test.assertions {
+            if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && ts_oracle_kind_matches_seam(&assertion.oracle_kind, &ProbeFamily::Predicate)
+                && assertion.expected_value_or_variant.is_some()
+                && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
+                    .or_else(|| {
+                        ts_generic_owner_call_arguments(
+                            assertion.observed_expression.as_deref()?,
+                            &names,
+                            owner,
+                            &receivers,
+                        )
+                    })
+                    .is_some_and(|args| {
+                        args.iter()
+                            .all(|arg| super::local_boundary_operand::spells_its_value(arg))
+                    })
+            {
+                let site = format!(
+                    "{}:{}",
+                    normalized_path(&test.file),
+                    test.evidence_line(assertion)
+                );
+                if !sites.contains(&site) {
+                    sites.push(site);
+                }
+            }
+        }
+    }
+    sites
+}
+
+/// The arguments of the owner call `observed` is, whole, when it writes its
+/// type arguments: `name<T>(...)` or `ns.owner<T>(...)`, optionally awaited.
+fn ts_generic_owner_call_arguments(
+    observed: &str,
+    names: &[&str],
+    owner: &TypeScriptOwner,
+    receivers: &[String],
+) -> Option<Vec<String>> {
+    let observed = observed.trim();
+    let observed = observed
+        .strip_prefix("await ")
+        .map_or(observed, str::trim_start);
+    let qualified = receivers
+        .iter()
+        .filter_map(|receiver| observed.strip_prefix(receiver.as_str()))
+        .filter_map(|rest| rest.trim_start().strip_prefix('.'))
+        .map(|callee| (callee.trim_start(), owner.name.as_str()));
+    names
+        .iter()
+        .map(|name| (observed, *name))
+        .chain(qualified)
+        .filter_map(|(callee, name)| generic_owner_argument_list(callee, name))
+        .find(|rest| ts_is_one_argument_list(rest))
+        .and_then(|rest| balanced_call_arguments(&rest[1..]))
+        .map(positional_prefix)
+}
+
 /// Build the named limitation for a predicate whose boundary no strong
 /// assertion reaches (RIPR-SPEC-0027 boundary witness).
 pub(crate) fn ts_predicate_boundary_limitation(
@@ -11323,14 +11419,21 @@ pub(crate) fn ts_push_raw_eligible(
     push_facts: &super::push_argument_guard::PushArgumentFacts,
     family: &ProbeFamily,
 ) -> bool {
-    candidates.iter().any(|candidate| {
-        candidate.relation.uses_oracle()
-            && candidate_observes_owner_call(candidate)
-            && candidate.test.assertions.iter().any(|assertion| {
-                push_facts.withhold(candidate.test, assertion)
-                    && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
-            })
+    let related = || {
+        candidates.iter().filter(|candidate| {
+            candidate.relation.uses_oracle() && candidate_observes_owner_call(candidate)
+        })
+    };
+    // Another test can see the change through a check that ripr does not read
+    // as exact. The sentence about the mock check would then be untrue.
+    let all_blind = related().all(|candidate| push_facts.is_blind(candidate.test));
+    related().any(|candidate| {
+        candidate.test.assertions.iter().any(|assertion| {
+            push_facts.withhold(candidate.test, assertion)
+                && (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    || all_blind && assertion.mock_payload.is_some())
+                && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
+        })
     })
 }
 
@@ -11418,7 +11521,11 @@ pub(crate) fn strongest_family_matching_oracle(
         for (assertion_index, assertion) in candidate.test.assertions.iter().enumerate() {
             let (kind, strength) = match (&assertion.error_payload, &assertion.mock_payload) {
                 _ if push_facts.withhold(candidate.test, assertion) => {
-                    (OracleKind::ExactValue, OracleStrength::Weak)
+                    let kind = match assertion.oracle_kind {
+                        OracleKind::MockExpectation => OracleKind::MockExpectation,
+                        _ => OracleKind::ExactValue,
+                    };
+                    (kind, OracleStrength::Weak)
                 }
                 // #18988: the edited predicate can be on a different line
                 // from the throw. A verified boundary call pins whether
@@ -11774,6 +11881,7 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
@@ -11901,6 +12009,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
         removed_lines_keep_names: false,
@@ -12858,6 +12967,13 @@ fn classify_resolved_owner_once(
         .flatten();
     let mut mock_facts = MockCallFacts::read(line_text, owner_body, &owner.name, &owner.params);
     mock_facts.mark_line_added(old_line_text.is_none());
+    mock_facts.prove_separation(
+        old_line_text,
+        line_text,
+        &context.old_owner,
+        owner,
+        related_candidates,
+    );
     // RIPR-SPEC-0247 rule 4: a spy on an exported module object the changed
     // line calls. The module and the test files are read as the owner was
     // (committed history reads HEAD), so the file checks see the same text
@@ -12997,6 +13113,13 @@ fn classify_resolved_owner_once(
             related_candidates,
         )
         .with_unseen_write(old_line_text, line_text, owner)
+        .with_callback_argument(
+            old_line_text,
+            line_text,
+            &context.old_owner,
+            owner,
+            related_candidates,
+        )
     } else {
         super::push_argument_guard::PushArgumentFacts::default()
     }
@@ -13900,7 +14023,9 @@ fn classify_resolved_owner_once(
                 changed_field.as_ref(),
                 related_candidates,
             )
-        } else if let Some(limitation) = &spread_limitation {
+        } else if boundary_on_local.is_none()
+            && let Some(limitation) = &spread_limitation
+        {
             limitation.clone()
         } else {
             let limitation = match &boundary_on_local {
@@ -15033,7 +15158,12 @@ fn classify_resolved_owner_once(
         // changed predicate boundary. An unrecognised line shape has no
         // predicate to witness, so it must not claim one (#8672).
         match missing_discriminators.first() {
-            _ if let Some(limitation) = &spread_limitation => limitation.clone(),
+            // A computed local is the nearer reason, as in `missing` (#22023).
+            _ if boundary_on_local.is_none()
+                && let Some(limitation) = &spread_limitation =>
+            {
+                limitation.clone()
+            }
             _ if !probe_shape.specific => {
                 untied_strong_oracle = Some("line_shape_unrecognised");
                 "TypeScript preview adapter: strong oracle found but the preview adapter does not recognise the shape of the changed line; discriminate unknown.".to_string()
@@ -15581,6 +15711,9 @@ fn classify_resolved_owner_once(
         && let Some(comparison) = &boundary_on_local
     {
         evidence.push(comparison.evidence_line());
+        evidence.extend(super::local_boundary_operand::readable_checks_line(
+            &ts_readable_exact_checks(owner, related_candidates, alias_map, workspace_root),
+        ));
     }
     // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
