@@ -30,7 +30,6 @@ pub(super) struct CodeFacts {
     globals: BTreeSet<String>,
 }
 
-#[derive(Clone)]
 pub(super) struct Call {
     callee: String,
     /// The names it hands over: bare ones, last names of dotted ones and those
@@ -54,7 +53,21 @@ pub(super) struct ParameterWrite {
 
 /// The modules each imported name may come from, as dotted paths that end in
 /// the imported name.
-pub(super) type Modules = BTreeMap<String, BTreeSet<String>>;
+#[derive(Default)]
+pub(super) struct Modules {
+    pub(super) paths: BTreeMap<String, BTreeSet<String>>,
+    /// Each name with the path it stands for itself, by `as` or `from`:
+    /// `import src.prices` binds `src`, which is another module.
+    pub(super) named: BTreeSet<(String, String)>,
+}
+
+impl std::ops::Deref for Modules {
+    type Target = BTreeMap<String, BTreeSet<String>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.paths
+    }
+}
 
 impl Call {
     fn root(&self) -> &str {
@@ -346,16 +359,6 @@ impl CodeFacts {
         false
     }
 
-    /// What [`Self::hands_parameters_on`] reads.
-    pub(super) fn what_it_hands_on(&self) -> Self {
-        Self {
-            calls: self.calls.clone(),
-            aliases: self.aliases.clone(),
-            parameters: self.parameters.clone(),
-            ..Self::default()
-        }
-    }
-
     /// The dotted names `object`, a dotted name, may stand for, itself
     /// included, by the bindings of the code and of `shared`, the module.
     fn stands_for(&self, object: &str, shared: &Self) -> BTreeSet<String> {
@@ -403,13 +406,11 @@ impl CodeFacts {
         for object in self.stands_for(object, shared) {
             let root = object.split('.').next().unwrap_or(&object);
             for module in modules.get(root).into_iter().flatten() {
-                // `import src.prices` binds `src`; `from src import src` and
-                // `import src` bind what they name.
-                let binds_package = module.split('.').next() == Some(root);
-                if binds_package {
+                // `import src.prices` binds `src`.
+                if module.split('.').next() == Some(root) {
                     found.insert(object.clone());
                 }
-                if !binds_package || module.rsplit('.').next() == Some(root) {
+                if modules.named.contains(&(root.to_string(), module.clone())) {
                     found.insert(format!("{module}{}", &object[root.len()..]));
                 }
             }

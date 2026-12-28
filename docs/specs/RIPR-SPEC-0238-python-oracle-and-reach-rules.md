@@ -2004,7 +2004,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    what the called function, and the functions, methods and constructors it names,
    write counts, on whichever argument, or what any function of the file writes when
    the call cannot be followed to one. Handing the module to a function of another
-   test file (`install(prices)`) withholds for everything in it, a string
+   test file (`install(prices)`) withholds for everything in it, and so does
+   handing it to any function of the file once one of them hands its own parameter
+   on to such a function; a string
    (`load("prices.json")`) does not. A write on the imported name itself
    (`prices.price = fake`) or its dotted path in a string, or in a name bound to one
    (`patch("src.prices.price")`, `patch(TARGET)`), counts in a helper, one named

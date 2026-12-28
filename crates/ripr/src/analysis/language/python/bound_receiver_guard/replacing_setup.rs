@@ -166,14 +166,13 @@ pub(in super::super) fn attach_setup_replacements(
         package: package.unwrap_or_default(),
         fixture_aliases: fixture_aliases(imports),
         test_names,
-        modules: BTreeMap::new(),
+        modules: Modules::default(),
         defined: BTreeSet::new(),
         shared: CodeFacts::default(),
         on_request: Vec::new(),
         own: BTreeMap::new(),
         functions: BTreeMap::new(),
         bases: BTreeMap::new(),
-        hand_on: Vec::new(),
         read_functions: 0,
     };
     super::super::module_constants::visit_statements(module, &mut |stmt| {
@@ -224,21 +223,8 @@ struct Outside<'a> {
     functions: BTreeMap<String, (BTreeSet<ParameterWrite>, BTreeSet<String>)>,
     /// The bases of each class of the file, with its metaclass.
     bases: BTreeMap<String, BTreeSet<String>>,
-    /// The names each function goes by in `functions`, with the calls that may
-    /// hand its parameters on.
-    hand_on: Vec<(Vec<String>, CodeFacts)>,
     /// How many functions were read.
     read_functions: usize,
-}
-
-impl ParameterWrite {
-    /// Of any name, on the object itself.
-    fn anything() -> Self {
-        Self {
-            below: String::new(),
-            name: None,
-        }
-    }
 }
 
 /// The functions the runner calls around tests. `setup_prices` is a helper.
@@ -299,7 +285,10 @@ impl Outside<'_> {
                         || module.split('.').next().unwrap_or_default().to_string(),
                         ToString::to_string,
                     );
-                    self.modules.entry(bound).or_default().insert(module);
+                    if name.asname.is_some() {
+                        self.modules.named.insert((bound.clone(), module.clone()));
+                    }
+                    self.modules.paths.entry(bound).or_default().insert(module);
                 }
             }
             Stmt::ImportFrom(import) => {
@@ -327,10 +316,9 @@ impl Outside<'_> {
                         self.shared.bind_name(&bound, name.name.to_string());
                     }
                     // `from tests import helpers` binds a module.
-                    self.modules
-                        .entry(bound)
-                        .or_default()
-                        .insert(format!("{module}.{}", name.name));
+                    let path = format!("{module}.{}", name.name);
+                    self.modules.named.insert((bound.clone(), path.clone()));
+                    self.modules.paths.entry(bound).or_default().insert(path);
                 }
             }
             _ => {}
@@ -455,12 +443,8 @@ impl Outside<'_> {
                     "__init__" | "__post_init__" | "__enter__" | "__call__"
                 )
         });
-        let names: Vec<String> = std::iter::once(name)
-            .chain(class)
-            .map(str::to_string)
-            .collect();
-        for name in &names {
-            let (writes, words) = self.functions.entry(name.clone()).or_default();
+        for name in std::iter::once(name).chain(class) {
+            let (writes, words) = self.functions.entry(name.to_string()).or_default();
             writes.extend(written.iter().cloned());
             words.extend(facts.words.union(&facts.attributes).cloned());
         }
@@ -469,7 +453,6 @@ impl Outside<'_> {
         } else if fixture.is_some() || SETUP_HOOKS.contains(&name) {
             facts.leave_to_fixture_rules(&self.modules);
         }
-        self.hand_on.push((names, facts.what_it_hands_on()));
         self.read_functions += 1;
         facts.keep_names_apart(stmt, self.read_functions, &self.modules);
         // The runner calls a hook, and a decorator may call what it wraps. A
@@ -511,14 +494,6 @@ impl Outside<'_> {
         let hands_on = std::iter::once(&self.shared)
             .chain(self.on_request.iter().map(|fixture| &fixture.facts))
             .any(|facts| facts.hands_parameters_on(&self.modules, &self.shared));
-        for (names, facts) in std::mem::take(&mut self.hand_on) {
-            if facts.hands_parameters_on(&self.modules, &self.shared) {
-                for name in names {
-                    let (writes, _) = self.functions.entry(name).or_default();
-                    writes.insert(ParameterWrite::anything());
-                }
-            }
-        }
         let shared = Arc::new(self.answer(&[&self.shared], hands_on));
         let every_request = {
             let facts: Vec<&CodeFacts> = self
@@ -622,8 +597,9 @@ impl Outside<'_> {
             let mut received: BTreeMap<Runs<'_>, BTreeSet<&str>> = BTreeMap::new();
             for call in &facts.calls {
                 let runs_this_file = call.may_run_this_file(&self.modules, &self.defined);
-                let out_of_sight = facts.may_write(call, &self.modules, &self.shared);
-                if out_of_sight || (hands_on && runs_this_file) {
+                let out_of_sight = (hands_on && runs_this_file)
+                    || facts.may_write(call, &self.modules, &self.shared);
+                if out_of_sight {
                     answer
                         .handed
                         .extend(call.handed.iter().chain(&call.spelled).cloned());
@@ -652,7 +628,10 @@ impl Outside<'_> {
                     continue;
                 }
                 let writes = match runs {
-                    Runs::OutOfSight => BTreeSet::from([ParameterWrite::anything()]),
+                    Runs::OutOfSight => BTreeSet::from([ParameterWrite {
+                        below: String::new(),
+                        name: None,
+                    }]),
                     Runs::AnyFunction => self.written_by(self.functions.keys().map(String::as_str)),
                     Runs::Functions(functions) => self.written_by(functions),
                 };

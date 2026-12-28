@@ -276,6 +276,8 @@ fn a_function_replaced_on_its_module_withholds() -> Result<(), String> {
         "from unittest import mock\n\n\ndef swap(module):\n    mock.patch.dict(module.__dict__, {\"price\": fake}).start()\n\n\nswap(prices)\n",
         "from unittest import mock\n\n\ndef swap(module):\n    mock.patch.dict(module.__dict__, price=fake).start()\n\n\nswap(prices)\n",
         "def bridge(module):\n    install(module)\n\n\nbridge(prices)\n",
+        "bridge = lambda module: install(module)\nbridge(prices)\n",
+        "import src.prices as src\n\n\ndef swap(module):\n    module.price = fake\n\n\nswap(src)\n",
         "class Base:\n    module = prices\n\n    def setup_method(self):\n        self.module.price = fake\n",
         // On the imported name, where the fixture rules do not look.
         "def swap():\n    prices.price = fake\n\n\nswap()\n",
@@ -339,8 +341,6 @@ fn a_write_on_another_object_leaves_the_function_alone() -> Result<(), String> {
         "from . import prices as samples\n\ntarget = samples\ntarget.price = fake\n",
         // The name is a value.
         "def mark(module):\n    setattr(module, \"label\", \"price\")\n\n\nmark(prices)\n",
-        // One helper hands its module on, another is handed this one.
-        "def bridge(module):\n    install(module)\n\n\ndef describe(module):\n    return module.__name__\n\n\ndescribe(prices)\n",
         // A file named like the module.
         "@pytest.fixture(autouse=True)\ndef rows():\n    install(\"prices.json\")\n",
         // Another function of the module, and another module.
