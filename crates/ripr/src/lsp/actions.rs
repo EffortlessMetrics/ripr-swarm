@@ -2301,6 +2301,11 @@ fn typescript_repair_packet_target(
     Some(target)
 }
 
+/// One-line rendering for repository strings copied into repair instructions.
+fn typescript_repair_single_line(text: &str) -> String {
+    crate::terminal_text::single_line(text)
+}
+
 /// The clipboard text of the TypeScript repair-instructions action, worded
 /// from the packet's own fields.
 fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &str) -> String {
@@ -2309,38 +2314,57 @@ fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &
     } else {
         "TypeScript"
     };
-    let list = |key: &str| -> Vec<&str> {
+    let list = |key: &str| -> Vec<String> {
         value_at(packet, &[key])
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(non_empty_string).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(non_empty_string)
+                    .map(typescript_repair_single_line)
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let mut lines = vec![
         format!("# ripr {language} repair instructions (preview, advisory)"),
-        format!("Workspace: {}", root.display()),
+        format!(
+            "Workspace: {}",
+            typescript_repair_single_line(&root.display().to_string())
+        ),
     ];
     if let Some(file) = string_at(packet, &["file"]) {
+        let file = typescript_repair_single_line(file);
         let line = value_at(packet, &["line"])
             .and_then(Value::as_u64)
             .map(|line| format!(":{line}"))
             .unwrap_or_default();
         let owner = string_at(packet, &["owner"])
-            .map(|owner| format!(" (`{owner}`)"))
+            .map(|owner| format!(" (`{}`)", typescript_repair_single_line(owner)))
             .unwrap_or_default();
         lines.push(format!("Changed code: {file}{line}{owner}"));
     }
     if let Some(missing) = string_at(packet, &["missing_discriminator"]) {
-        lines.push(format!("Missing check: {missing}"));
+        lines.push(format!(
+            "Missing check: {}",
+            typescript_repair_single_line(missing)
+        ));
     }
     if let Some(test) = string_at(packet, &["target_test"]) {
-        lines.push(format!("Related test: {test}"));
+        lines.push(format!(
+            "Related test: {}",
+            typescript_repair_single_line(test)
+        ));
     }
     let edit_surface = list("allowed_edit_surface");
     if !edit_surface.is_empty() {
         lines.push(format!("Edit only: {}", edit_surface.join(", ")));
     }
     if let Some(shape) = string_at(packet, &["assertion_shape"]) {
-        lines.push(format!("Assertion shape: {shape}"));
+        lines.push(format!(
+            "Assertion shape: {}",
+            typescript_repair_single_line(shape)
+        ));
         lines.push(
             "Use the value the code is meant to produce for that input, not the value it \
              returns now."
@@ -2351,21 +2375,29 @@ fn typescript_repair_instructions(root: &Path, packet: &Value, verify_command: &
     if !must_not_change.is_empty() {
         lines.push(String::new());
         lines.push("Do not:".to_string());
-        lines.extend(
-            must_not_change
-                .iter()
-                .map(|item| format!("- {}", item.strip_prefix("Do not ").unwrap_or(item))),
-        );
+        lines.extend(must_not_change.iter().map(|item| {
+            let plain = item
+                .strip_prefix("Do not ")
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(item.as_str());
+            format!("- {}", typescript_repair_single_line(plain))
+        }));
     }
     lines.push(String::new());
-    let verify = crate::output::python_repair_card::rooted_verify_display(
-        string_at(packet, &["verify_cwd"]),
-        verify_command,
-    );
+    let verify_cwd = string_at(packet, &["verify_cwd"]).map(typescript_repair_single_line);
+    let verify =
+        typescript_repair_single_line(&crate::output::python_repair_card::rooted_verify_display(
+            verify_cwd.as_deref(),
+            &typescript_repair_single_line(verify_command),
+        ));
     lines.push("Run from the workspace directory.".to_string());
     lines.push(format!("Verify: {verify}"));
     if let Some(receipt) = string_at(packet, &["receipt_command"]) {
-        lines.push(format!("Receipt: {receipt}"));
+        lines.push(format!(
+            "Receipt: {}",
+            typescript_repair_single_line(receipt)
+        ));
     }
     lines.push(
         "For a tracked repair attempt, commit the change, run `ripr check` in the workspace \
