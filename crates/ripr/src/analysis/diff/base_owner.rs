@@ -882,7 +882,7 @@ pub(crate) struct ModuleDeclarations {
     /// enclosing it, or on an inner attribute of its file.
     changed: BTreeSet<String>,
     /// Names that may have reached another module before the diff, read only
-    /// for a name in [`Self::changed`]: each one whose touched declaration is
+    /// for a chain that [`Self::changed`] touches: each one whose touched declaration is
     /// more than an added plain `mod name;`, the
     /// name of every module, inline or out-of-line, whose
     /// declaration the diff removes, and every word of a `use` it removes
@@ -1550,10 +1550,8 @@ impl ModuleDeclarations {
         names: &BTreeSet<String>,
         owner_added: bool,
     ) -> bool {
-        let changed = chain.iter().any(|name| {
-            self.changed.contains(name)
-                && (!owner_added || self.changed_beyond_addition.contains(name))
-        });
+        let changed = !self.changed.is_disjoint(chain)
+            && (!owner_added || !self.changed_beyond_addition.is_disjoint(chain));
         self.unreadable
             || (self.changed_retarget && self.retarget_reaches(owner_file, chain))
             || (self.changed_sysroot_shadow

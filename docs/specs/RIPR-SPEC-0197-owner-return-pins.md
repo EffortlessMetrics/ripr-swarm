@@ -4613,9 +4613,9 @@ out-of-line `mod name;` that carries no attribute, when:
 
 It still counts a declaration with any attribute (`cfg`, `path`, `allow`), one
 under an inline module header or a file attribute the diff touches, a new
-declaration of a name that a removed module declaration, inline or not, or a
-removed `use` spells, and any new declaration when the diff removes a macro
-call or `include!` at item position. A changed function under a new declaration
+declaration on a module path with a name that a removed module declaration,
+inline or not, or a removed `use` spells, and any new declaration when the diff removes a line
+of a macro call or `include!` at item position. A changed function under a new declaration
 keeps the wider question.
 
 Not seen: something of the same value that answered the test's call before the

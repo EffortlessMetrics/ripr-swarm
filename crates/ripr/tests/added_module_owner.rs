@@ -194,6 +194,12 @@ const OLD_ITEM: &str = "pub mod item {
     }
 }
 ";
+const INNER_CONSTANT: &str = "pub mod inner {
+    pub fn read() -> u64 {
+        7
+    }
+}
+";
 const OLD_RAW_ITEM: &str = "pub mod item {
     pub fn r#read() -> u64 {
         7
@@ -358,9 +364,19 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
             ),
             constant(
                 "any attribute",
-                ("", "#[allow(dead_code)]\npub mod item;\n"),
+                ("", "#[doc(hidden)]\npub mod item;\n"),
                 NEW_CONSTANT,
             ),
+            Row {
+                name: "inline module replaced below a new one",
+                root: (
+                    "pub fn old() -> u64 {\n    7\n}\npub mod inner {\n    pub use super::old as read;\n}\n",
+                    "pub fn old() -> u64 {\n    7\n}\nmod item;\npub use item::inner;\n",
+                ),
+                files: &[(ITEM_FILE, "", INNER_CONSTANT)],
+                module: "inner",
+                test: CONSTANT_TEST,
+            },
             constant(
                 "glob import replaced",
                 ("mod old;\npub use old::*;\n", "mod old;\npub mod item;\n"),
