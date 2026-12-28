@@ -177,6 +177,9 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
         let [before, after] = results.as_slice() else {
             return None;
         };
+        if before.holds_function() || after.holds_function() {
+            return None;
+        }
         let differ = !before.same(after);
         budget::is_left().then_some(differ)
     })
