@@ -696,8 +696,9 @@ the function, token for token:
   when the consuming function did not change.
 
 Every other constant the function reads must be unchanged as well, through the
-constants and `const fn`s it is made of, its imports and the diff's other files,
-and the diff must delete no Rust file when the function reads one.
+constants and `const fn`s it is made of, its imports and the diff's other files.
+When one of them is declared outside the function's file, the diff must also
+delete no Rust file.
 Otherwise the old condition is unknown: a rewrite such as swapped branches or
 a clamp turned into a guard can give the same result at the value the
 conditions alone would suggest.

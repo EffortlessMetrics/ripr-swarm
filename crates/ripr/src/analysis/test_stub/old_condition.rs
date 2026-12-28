@@ -281,7 +281,9 @@ impl Constants<'_> {
                 return false;
             }
             queue.extend(read);
-            let constant = name.starts_with(|c: char| c.is_ascii_uppercase())
+            let constant = name
+                .trim_start_matches('_')
+                .starts_with(|c: char| c.is_ascii_uppercase())
                 && !name.contains(|c: char| c.is_ascii_lowercase());
             if constant && here.is_empty() {
                 let Some(elsewhere) = self.elsewhere(&name) else {
@@ -294,13 +296,10 @@ impl Constants<'_> {
     }
 
     /// The names that the declarations of `name` in the diff's other files
-    /// read. `None` when the diff changes one of those declarations.
+    /// read. `None` when the diff changes one of those declarations, or may.
     fn elsewhere(&self, name: &str) -> Option<Vec<String>> {
-        // A deleted file, whose lines the index does not hold, may be where a
-        // constant came from. Every other name reads as it did.
-        let constant = name.chars().any(|c| c.is_ascii_uppercase())
-            && !name.chars().any(|c| c.is_ascii_lowercase());
-        if constant && self.diff.deleted_files().any(|path| path.ends_with(".rs")) {
+        // The index holds no lines of a deleted file, which may have held it.
+        if self.diff.deleted_files().any(|path| path.ends_with(".rs")) {
             return None;
         }
         let mut read = Vec::new();
