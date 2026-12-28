@@ -40,15 +40,7 @@ fn plain_package(root: &Path, owner: &Path, test: &Path) -> Option<()> {
     if crate::analysis::committed_source::superproject_unverified(root) {
         return None;
     }
-    let parents = committed_snapshot::directories_above_root(
-        root,
-        crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,
-    )?;
-    if !related_tests::default_runner_directory(root, root)
-        || parents
-            .iter()
-            .any(|dir| !related_tests::default_runner_directory(dir, dir))
-    {
+    if !related_tests::default_runner_for_root(root) {
         return None;
     }
     let source = bounded_read::read_small_source(root, Path::new("package.json"))?;

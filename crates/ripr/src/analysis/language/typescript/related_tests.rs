@@ -3,7 +3,7 @@
 use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, TsOutDirMap, config_file_owns_paths, load_out_dir_map};
 use super::*;
-pub(super) use default_spy_modules::default_runner_directory;
+pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
