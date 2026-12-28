@@ -15608,7 +15608,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 17] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 18] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15660,6 +15660,8 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // the TypeScript and Python `is_test_file`) and decides no role of
         // its own; it only orders the budget walk.
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
+        // #21323: tests that run the program; no role is decided.
+        "crates/ripr/src/analysis/language/rust/program_tests.rs",
     ];
 
     /// #20854: an expected value moves only when the diff changes a production
@@ -23426,6 +23428,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     ) {
         return Some(
             "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
+        );
+    }
+    if path == "tools/ci/packed-nextest.py" {
+        return Some(
+            "The packed runner captures Nextest's native Cargo graph and executable list, then checks its pinned product before each reader. It records actual commands and refuses a changed producer or CLI before starting Nextest (#8194).",
+        );
+    }
+    if path == "tools/ci/run-packed-partitions.sh" {
+        return Some(
+            "The packed Actions step uses Bash wait and native exit statuses to retain each Nextest partition's receipts before reporting failure. The Linux shard_verifier_artifact tests exercise the launcher and missing-reader refusals (#8194).",
         );
     }
     if matches!(

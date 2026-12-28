@@ -134,6 +134,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -172,6 +173,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
@@ -312,6 +314,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -357,6 +360,7 @@ pub(super) fn direct_test_with_assertion(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -389,6 +393,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -4362,6 +4367,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -4388,6 +4394,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -4477,6 +4484,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -4500,6 +4508,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -5705,6 +5714,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -5793,6 +5803,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -7181,6 +7192,55 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     let new = "function f(n: number) { if (n > 100) return n - 21; return 0 }";
     assert!(inline_guard_condition(new).is_some());
     assert_eq!(inline_guard_condition(old), inline_guard_condition(new));
+}
+
+#[test]
+fn a_one_line_method_is_read_by_its_statement() {
+    use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
+    // #21726: a method head must not hide the returned comparison.
+    for (line, statement) in [
+        ("  ok(a: number) { return a >= 1; }", "return a >= 1;"),
+        ("ok(a: number): boolean { return a >= 1 },", "return a >= 1"),
+        (
+            "static async ok<T>(a: T, sep = ')') { return a > 1; }",
+            "return a > 1;",
+        ),
+        ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        ("functional(a) { return a > 1; }", "return a > 1;"),
+    ] {
+        assert_eq!(first(line), statement, "{line}");
+    }
+    for line in [
+        "if (a > 1) { return 2 }",
+        "if (a > 0) { return a >= 3; }",
+        "while (a > 0) { return a >= 3; }",
+        "} else if (a > 1) { return 2 }",
+        "while (a > 1) { a -= 1 }",
+        "switch (a) { default: return a > 1 }",
+        "return ok(a) { b }",
+        "case ok(a): { return a > 1 }",
+        "ok(a) ? b : { c: a > 1 }",
+        "ok(a) : { c: a > 1 }",
+        "ok(a, () => { return a > 1 })",
+        // Every other body keeps its parsed shape.
+        "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { if (a > 1) { return 2; } return 0; }",
+        "ok(a) { return a > 1 ? 2 : 0; }",
+        "ok(a) { return a === 1; }",
+        "ok(a) { return a > 1; return 2; }",
+        "ok(a) { return a + 1; }",
+        "ok(a) { return a + 1 > 2; }",
+        "ok(a) { return { big: a > 1 }; }",
+        "ok(a) { try { return a > 1 } catch { return false } }",
+        "ok(a) { for (const x of a) this.log.push(x) }",
+        "ok(a) { do { this.n++ } while (this.n < a) }",
+        "ok(a) { a > 1 && this.log.push(a); }",
+        "ok(a) { this.log.push(a); }",
+        "ok(a) {",
+        "ok(a) {}",
+    ] {
+        assert_eq!(one_line_function_body(line), line, "{line}");
+    }
 }
 
 #[test]
@@ -8872,6 +8932,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -8973,6 +9034,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -9228,6 +9290,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9866,6 +9929,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9942,6 +10006,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10002,6 +10067,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10059,6 +10125,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10126,6 +10193,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10708,6 +10776,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11003,6 +11072,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11023,6 +11093,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11128,6 +11199,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11224,6 +11296,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11320,6 +11393,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11414,6 +11488,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11507,6 +11582,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11602,6 +11678,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11623,6 +11700,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11728,6 +11806,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11823,6 +11902,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11920,6 +12000,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12017,6 +12098,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12112,6 +12194,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13554,6 +13637,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13650,6 +13734,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13708,6 +13793,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -14977,6 +15063,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15013,6 +15100,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15110,6 +15198,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15204,6 +15293,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15309,6 +15399,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             // Assertion 2: return-value observer (family-matching for ReturnValue seam).
@@ -15330,6 +15421,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -16383,6 +16475,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -16486,6 +16579,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -20619,14 +20713,15 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
     Ok(())
 }
 
-/// #4099 end-to-end: a VALID tagged-template `.each` registration (the table
-/// jest itself accepts) parses cleanly, is not extractable by design, and
-/// must surface `typescript_test_extraction_partial` through `analyze_diff`
-/// — not only at the detector level. (The original #4104 fx13 fixture was
+/// #4099 end-to-end: a tagged-template `.each` table that is not one full grid
+/// of cells (here the last row lacks one, #21890 reads the others) parses
+/// cleanly, is not extracted, and must surface
+/// `typescript_test_extraction_partial` through `analyze_diff`, not only at
+/// the detector level. (The original #4104 fx13 fixture was
 /// malformed JavaScript — a stray `}` before the call, rejected by node
 /// itself — so its silence was the parse-error lane, not this disclosure.)
 #[test]
-fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
+fn analyze_diff_discloses_an_unread_tagged_template_each() -> Result<(), String> {
     let root = ts_unique_tempdir("fx13-repro")?;
     ts_write_file(
         &root.join("src/pricing.ts"),
@@ -20634,7 +20729,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     let adapter = TypeScriptAdapter;
     let options = ts_analysis_options(root.clone());
@@ -20653,7 +20748,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|detail| detail.contains("typescript_test_extraction_partial"))
         }),
-        "a valid tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
+        "an unread tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
         result.limitations
     );
     Ok(())
@@ -20674,7 +20769,7 @@ fn analyze_diff_withholds_extraction_partial_when_no_typescript_owner_changed() 
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     ts_write_file(
         &root.join("src/lib.rs"),
@@ -20860,7 +20955,7 @@ fn detect_partial_flags_tagged_template_each() -> Result<(), String> {
     let extracted = extract_tests(file, source);
     assert!(
         extracted.is_empty(),
-        "tagged-template .each is not extractable by design, got {extracted:?}"
+        "a tagged-template .each without cells is not extracted, got {extracted:?}"
     );
     let gap = detect_partial_test_extraction(file, source, &extracted)
         .ok_or_else(|| "tagged-template .each must be disclosed".to_string())?;
@@ -22797,6 +22892,7 @@ mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
+mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_receiver_overclaim_tests;
@@ -22824,6 +22920,7 @@ mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
+mod default_object_local_write_tests;
 mod default_object_member_tests;
 mod default_parameter_witness_tests;
 mod derived_operand_tests;
@@ -22866,6 +22963,7 @@ mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_boundary_check_tests;
 mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
@@ -22899,6 +22997,7 @@ mod overloaded_method_factory_tests;
 mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
+mod pending_promise_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
@@ -22911,6 +23010,7 @@ mod registration_table_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
+mod result_reach_tests;
 mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;
@@ -22920,8 +23020,10 @@ mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
+mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
+mod size_field_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_length_boundary_tests;
@@ -22929,8 +23031,10 @@ mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
+mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
+mod type_check_files_tests;
 mod typed_loose_equality_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;

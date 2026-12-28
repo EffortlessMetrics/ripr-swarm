@@ -108,6 +108,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// establishes. Gives the change a return-value sink and decides its
     /// infection; `None` keeps the ordinary reading.
     pub unary_tail: Option<super::UnaryTailChange>,
+    /// #20541: the constant the changed comparison names, when the diff also
+    /// moves its value.
+    pub moved_constant: Option<super::MovedConstant>,
     /// #14816: one `if` condition replaced by a literal `true`/`false`,
     /// with the base-side owner the diff establishes. Decides the
     /// predicate's infection by folding both versions; `None` keeps the
@@ -137,6 +140,10 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #20375: the diff of the owner's file. `None` when it is not at hand.
+    pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
+    /// #20375: the files the diff changes. `None` when they are not at hand.
+    pub changed_files: Option<&'a super::ChangedRustFiles>,
     /// #19190: the owner's text before the diff up to the probe's line, rebuilt
     /// by putting each added line there back to the removed line it replaces;
     /// later lines keep their new text. `None` when the diff is not at hand,
@@ -147,6 +154,14 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
+    /// #19562: the owner's whole text before the diff, when the diff shows
+    /// all of it: every added line inside the owner replaces one removed line
+    /// (the diff's positional pairing) and no removed line inside it replaces
+    /// nothing. `None` when the diff is not at hand, the probe's line is the
+    /// owner's only change, or the old owner has a different shape. Unlike
+    /// `owner_old_body` it covers lines after the probe's line too, since the
+    /// bare-call closed reader reads guards and the tail.
+    pub owner_old_whole_body: Option<String>,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -156,6 +171,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #21971: the whole body of an owner this diff adds, when it only reads
+    /// fields and the probe is that body.
+    pub added_field_read_tail: Option<super::FieldReadTail>,
     /// #20644: the probe changes the owner's whole body, a tail alone
     /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
     /// the diff removes lines inside the owner without the tail line being
@@ -174,6 +192,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// ([`super::attributes_inert`]), so a float literal the owner returns
     /// is the value a call returns in both versions.
     pub owner_file_attributes_inert: bool,
+    /// #21301: `exposed` would rest on a test that ripr linked to the owner by
+    /// a name alone, so the evidence says that it cannot tell.
+    pub credit_rests_on_a_name: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -219,6 +240,7 @@ impl<'a> ProbeContext<'a> {
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
+            moved_constant: None,
             literal_condition: None,
             guarded_return_exposed: false,
             owner_baseline: None,
@@ -229,13 +251,18 @@ impl<'a> ProbeContext<'a> {
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
+            owner_file_diff: None,
+            changed_files: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,
+            owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            added_field_read_tail: None,
             whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
+            credit_rests_on_a_name: false,
         }
     }
 

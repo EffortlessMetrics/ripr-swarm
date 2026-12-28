@@ -1,0 +1,14 @@
+# An async or yielding test method a plain unittest.TestCase never runs (#21844), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs::an_async_test_in_a_plain_test_case_gives_no_credit",
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs::a_test_method_that_yields_gives_no_credit",
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs::an_async_test_that_yields_needs_both_changes",
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs::an_async_test_with_an_indirect_runner_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs::an_async_test_something_awaits_keeps_its_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies.rs",
+  "crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies/mentions.rs",
+]

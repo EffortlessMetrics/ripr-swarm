@@ -195,7 +195,15 @@ mod markdown {
             lines.push(format!("- Recommended test file: `{file}`"));
         }
         if let Some(test) = &manifest.seam.related_test_to_imitate {
-            lines.push(format!("- Imitate: `{test}`"));
+            let form_only = if manifest.seam.imitate_form_only {
+                format!(
+                    " ({})",
+                    crate::output::agent_seam_packets::IMITATE_FORM_ONLY_NOTE
+                )
+            } else {
+                String::new()
+            };
+            lines.push(format!("- Imitate: `{test}`{form_only}"));
         }
         lines.push(String::new());
     }

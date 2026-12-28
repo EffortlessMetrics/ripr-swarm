@@ -20,6 +20,9 @@
 
 use super::*;
 
+mod workspace_vitest;
+pub(crate) use workspace_vitest::{WorkspaceVitest, direct_vitest_lines, file_has_direct_vitest};
+
 // ─── Public types ─────────────────────────────────────────────────────────────
 
 /// Manifest-backed discovery facts for one TypeScript test file.
@@ -137,6 +140,10 @@ pub(crate) enum TsFramework {
     NodeTest,
     /// Ava test runner (<https://github.com/avajs/ava>).
     Ava,
+    /// Vitest behind the `vp test` command of Vite+
+    /// (<https://github.com/voidzero-dev/vite-plus>). A package that also
+    /// installs `vitest` itself reads as [`Self::Vitest`].
+    VitePlus,
 }
 
 impl TsFramework {
@@ -148,6 +155,7 @@ impl TsFramework {
             Self::Mocha => "mocha",
             Self::NodeTest => "node_test",
             Self::Ava => "ava",
+            Self::VitePlus => "vite-plus",
         }
     }
 }
@@ -449,6 +457,8 @@ fn own_framework_from_dependencies(dep_names: &[String]) -> Option<TsFramework> 
         Some(TsFramework::Mocha)
     } else if has("ava") {
         Some(TsFramework::Ava)
+    } else if has("vite-plus") {
+        Some(TsFramework::VitePlus)
     } else {
         None
     }
@@ -1280,7 +1290,7 @@ fn parse_manifest_facts(pkg_json: &str) -> Option<ManifestFacts> {
 
 /// Detect the test framework from `package.json` content.
 ///
-/// Priority (first match wins): jest > vitest > bun-types > ava > mocha > @types/node.
+/// Priority (first match wins): jest > vitest > bun-types > ava > mocha > vite-plus > @types/node.
 ///
 /// Two complementary signals are checked:
 /// 1. `devDependencies` / `dependencies` keys — evidence-backed dep names.
@@ -1330,6 +1340,10 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     }
     if has_dep("mocha") || has_dep("@types/mocha") {
         push_framework_signal(&mut signals, TsFramework::Mocha);
+    }
+    // Vite+ builds as well as tests, so another runner in the manifest wins.
+    if signals.is_empty() && has_dep("vite-plus") {
+        push_framework_signal(&mut signals, TsFramework::VitePlus);
     }
     // `@types/node` is typings, not a runner: nearly every jest/vitest/mocha
     // project carries it, so it counts only when no runner dependency does.
@@ -1631,9 +1645,9 @@ pub(crate) fn verify_route_with_terms(
     if test_package.package_root == changed.package_root {
         return VerifyRoute::ChangedPackage;
     }
-    // No manifest above the related test: the changed file's package keeps the
-    // route, as before. The related test's path then stays relative to the
-    // workspace root (#17529 residual).
+    // Without a manifest above the related test, retain the changed
+    // package's facts (#17529). The file argument check below still
+    // withholds a command from a package that does not contain the test.
     if test_package.package_root.is_none() {
         return VerifyRoute::ChangedPackage;
     }
@@ -1687,6 +1701,7 @@ fn path_is_inside(file: &Path, package_root: &Path, root: &Path) -> bool {
 /// ```text
 /// framework Bun      -> bun test <file>
 /// framework Vitest   -> <launch> vitest run <file>
+/// framework VitePlus -> <launch> vp test run <file>
 /// framework Jest     -> <launch> jest --coverage=false <file>
 /// framework Ava      -> <launch> ava <file>
 /// framework Mocha    -> <launch> mocha <file>
@@ -1735,7 +1750,8 @@ fn verify_command_for_discovery_on(
     test_file: &Path,
     windows: bool,
 ) -> Option<String> {
-    let file_str = package_relative_file_arg(discovery, test_file, windows)?;
+    let node_test = discovery.framework_hint == Some(TsFramework::NodeTest);
+    let file_str = package_relative_file_arg(discovery, test_file, windows, node_test)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
@@ -1743,6 +1759,10 @@ fn verify_command_for_discovery_on(
         Some(TsFramework::Vitest) => {
             let launch = local_binary_launcher(discovery.runner_hint);
             format!("{launch} vitest run {file_str}")
+        }
+        Some(TsFramework::VitePlus) => {
+            let launch = local_binary_launcher(discovery.runner_hint);
+            format!("{launch} vp test run {file_str}")
         }
         Some(TsFramework::Jest) => {
             // A single-file run cannot meet a global `coverageThreshold`, so
@@ -1817,7 +1837,7 @@ pub(crate) fn verify_command_for_test_file(
         if node_test_cannot_load(test_file) {
             return None;
         }
-        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
+        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
         return Some(format!("node --test {file_str}"));
     }
     verify_command_for_discovery(discovery, test_file)
@@ -1880,18 +1900,24 @@ fn package_relative_file_arg(
     discovery: &PackageDiscovery,
     test_file: &Path,
     windows: bool,
+    node_test: bool,
 ) -> Option<String> {
     let pkg_root = discovery.package_root.as_deref()?;
-    // `test_file` may already be relative to the workspace root (which is
-    // what the diff-mode pipeline uses), and `pkg_root` is also relative to
-    // the workspace root.
-    let rel_file = test_file
-        .strip_prefix(pkg_root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| test_file.to_path_buf());
+    // A test with no manifest can inherit a sibling source package's
+    // runner. Only the workspace root can use the workspace-relative
+    // path unchanged. Check the path independently of runner detection.
+    let rel_file = match test_file.strip_prefix(pkg_root) {
+        Ok(relative) => relative,
+        Err(_) if pkg_root == Path::new(".") => test_file,
+        Err(_) => return None,
+    };
     // Normalize separators: CRITICAL for Windows-blessed goldens to pass
     // Linux CI.
-    crate::domain::shell_quote_file_arg_for_host(&normalized_path(&rel_file), windows)
+    let relative = normalized_path(rel_file);
+    if node_test && !super::node_test_selection::runnable_path(&relative) {
+        return None;
+    }
+    crate::domain::shell_quote_file_arg_for_host(&relative, windows)
 }
 
 /// The package runner's launcher for a binary installed in the package's

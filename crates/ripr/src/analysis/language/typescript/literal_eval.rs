@@ -32,7 +32,7 @@ use super::*;
 use oxc_ast::ast::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 #[derive(Clone, Debug, PartialEq)]
-enum Val {
+pub(super) enum Val {
     Num(f64),
     Str(String),
     Bool(bool),
@@ -46,7 +46,7 @@ fn is_array(value: &Val) -> bool {
     matches!(value, Val::Arr(_))
 }
 
-type Env = Vec<(String, Val)>;
+pub(super) type Env = Vec<(String, Val)>;
 
 /// `Some(true)` when the old and new `return` expressions evaluate to the
 /// same value for the literal `arguments` bound to `params` AND are not
@@ -838,7 +838,7 @@ fn parse_expression<'a>(
 
 const MAX_DEPTH: usize = 32;
 
-fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
+pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -1112,6 +1112,22 @@ fn json_quote(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// `Math.min` puts `-0` below `0`; `f64::min` may return either.
+fn smaller(left: f64, right: f64) -> f64 {
+    match left.total_cmp(&right) {
+        std::cmp::Ordering::Greater => right,
+        _ => left,
+    }
+}
+
+/// `Math.max` puts `0` above `-0`.
+fn larger(left: f64, right: f64) -> f64 {
+    match left.total_cmp(&right) {
+        std::cmp::Ordering::Less => right,
+        _ => left,
+    }
+}
+
 fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -> Option<Val> {
     let Expression::StaticMemberExpression(member) = &call.callee else {
         return None;
@@ -1131,8 +1147,8 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
         }
     }
     match (member.property.name.as_str(), numbers.as_slice()) {
-        ("min", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.min(*n))),
-        ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.max(*n))),
+        ("min", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| smaller(acc, *n))),
+        ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| larger(acc, *n))),
         ("abs", [n]) => finite(n.abs()),
         ("floor", [n]) => finite(n.floor()),
         ("ceil", [n]) => finite(n.ceil()),
