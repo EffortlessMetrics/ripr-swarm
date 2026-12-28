@@ -9,7 +9,6 @@
 //! limitations.
 
 use super::bounded_read::CappedWorkspaceSources;
-use super::discovery::is_test_file;
 use super::offpath_mocks::import_specifiers;
 use super::paths::{is_relative_specifier, normalized_path};
 use super::related_tests::normalized_relative_import_module;
@@ -43,6 +42,8 @@ pub(crate) fn last_yarn_bundle_content_skipped_for_test() -> usize {
 #[derive(Debug)]
 pub(crate) struct YarnBundleScanPlan {
     pub(crate) skipped_count: usize,
+    /// Normalized workspace-relative paths intentionally omitted from the read.
+    pub(crate) skipped_paths: BTreeSet<String>,
 }
 
 /// Read workspace sources, deferring unchanged Yarn bundles that no test names.
@@ -55,19 +56,36 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
 ) -> (CappedWorkspaceSources, YarnBundleScanPlan) {
     let yarn_paths = yarn_bundle_paths(workspace_files);
     let changed_yarn = changed_yarn_paths(changed_paths, &yarn_paths);
-    let non_yarn_files: Vec<PathBuf> = workspace_files
+    let first_pass_files: Vec<PathBuf> = workspace_files
         .iter()
-        .filter(|file| !yarn_paths.contains(normalized_path(file).as_str()))
+        .filter(|file| {
+            let normalized = normalized_path(file);
+            !yarn_paths.contains(normalized.as_str()) || changed_yarn.contains(normalized.as_str())
+        })
         .cloned()
         .collect();
     let mut workspace_read = super::bounded_read::read_workspace_sources_capped(
         root,
-        &non_yarn_files,
+        &first_pass_files,
         file_read_limit,
         workspace_read_budget,
     );
-    let imported_yarn =
-        yarn_paths_imported_by_tests(root, workspace_files, &workspace_read.sources, &yarn_paths);
+    let runner_tests = super::runner_test_include::runner_included_test_files(
+        workspace_files,
+        &workspace_read.sources,
+        super::discovery::is_test_file,
+    );
+    let is_test_for_import_scan = |path: &Path| {
+        super::discovery::is_test_file(path)
+            || runner_tests.contains(normalized_path(path).as_str())
+    };
+    let imported_yarn = yarn_paths_imported_by_tests(
+        root,
+        workspace_files,
+        &workspace_read.sources,
+        &yarn_paths,
+        is_test_for_import_scan,
+    );
     let required_yarn: BTreeSet<String> = changed_yarn
         .iter()
         .chain(imported_yarn.iter())
@@ -97,13 +115,21 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         );
         merge_workspace_reads(&mut workspace_read, yarn_read);
     }
-    let skipped_count = yarn_paths
+    let skipped_paths: BTreeSet<String> = yarn_paths
         .iter()
         .filter(|path| !required_yarn.contains(path.as_str()))
-        .count();
+        .cloned()
+        .collect();
+    let skipped_count = skipped_paths.len();
     #[cfg(test)]
     LAST_YARN_BUNDLE_CONTENT_SKIPPED.with(|cell| cell.set(skipped_count));
-    (workspace_read, YarnBundleScanPlan { skipped_count })
+    (
+        workspace_read,
+        YarnBundleScanPlan {
+            skipped_count,
+            skipped_paths,
+        },
+    )
 }
 
 fn merge_workspace_reads(into: &mut CappedWorkspaceSources, extra: CappedWorkspaceSources) {
@@ -136,10 +162,11 @@ fn yarn_paths_imported_by_tests(
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
     yarn_paths: &BTreeSet<String>,
+    is_test_for_import_scan: impl Fn(&Path) -> bool,
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in workspace_files {
-        if !is_test_file(file) {
+        if !is_test_for_import_scan(file) {
             continue;
         }
         let Some(source) = sources.get(file) else {
@@ -230,7 +257,7 @@ pub(crate) fn yarn_bundle_content_skipped_limitation(
     let pronoun = if skipped_count == 1 { "it" } else { "them" };
     Ok(Some(
         AnalysisLimitation::new(
-            AnalysisLimitationKind::LanguageScopeUnsupported,
+            AnalysisLimitationKind::RequestedScopeExcluded,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
                 AnalysisRecoveryKind::Retry,

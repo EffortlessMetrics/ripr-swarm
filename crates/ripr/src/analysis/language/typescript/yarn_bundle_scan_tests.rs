@@ -10,6 +10,7 @@ use super::{
 };
 use crate::analysis::consumed_source::ConsumedRustSources;
 use crate::analysis::diff::ChangedLine;
+use crate::analysis_outcome::AnalysisLimitationKind;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,7 @@ const RELEASE_BUNDLE: &str = ".yarn/releases/yarn-4.0.0.cjs";
 const NESTED_PLUGIN: &str = "packages/template/.yarn/plugins/plugin.cjs";
 const PRODUCTION: &str = "src/value.ts";
 const PRODUCTION_TEST: &str = "tests/value.test.ts";
+const RUNNER_TEST: &str = "src/spec.runner.ts";
 
 fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
     ChangedFile {
@@ -257,11 +259,130 @@ fn capped_test_import_scan_respects_byte_cap_at_utf8_boundary() -> Result<(), St
 fn limitation_helper_counts_skipped_files() -> Result<(), String> {
     let limitation = super::yarn_bundle_content_skipped_limitation(2)?
         .ok_or_else(|| "expected a limitation for a positive skip count".to_string())?;
+    if limitation.kind != AnalysisLimitationKind::RequestedScopeExcluded {
+        return Err(format!(
+            "expected requested-scope exclusion disclosure, got {:?}",
+            limitation.kind
+        ));
+    }
+    if !limitation.kind.is_advisory_disclosure() {
+        return Err("yarn bundle skip must not make analysis partial".to_string());
+    }
     if limitation.affected_items != Some(2) {
         return Err(format!(
             "expected affected_items = 2, got {:?}",
             limitation.affected_items
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn unchanged_yarn_bundle_skip_keeps_advisory_limitation_only() -> Result<(), String> {
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    let (result, _) = run_diff(
+        "yarn-skip-advisory",
+        std::slice::from_ref(&production_change),
+    )?;
+    if result
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.starts_with(YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX))
+        })
+        .any(|limitation| !limitation.kind.is_advisory_disclosure())
+    {
+        return Err("yarn bundle skip limitation must be advisory".to_string());
+    }
+    Ok(())
+}
+
+fn write_sized_source(
+    root: &std::path::Path,
+    relative: &str,
+    target_bytes: usize,
+) -> Result<(), String> {
+    let line = "export const padding = 0;\n";
+    let repeat = target_bytes.div_ceil(line.len()).max(1);
+    let source = line.repeat(repeat);
+    ts_write_file(&root.join(relative), &source)
+}
+
+#[test]
+fn changed_yarn_bundle_read_stays_in_first_pass_under_tight_budget() -> Result<(), String> {
+    let root = ts_unique_tempdir("yarn-first-pass-budget")?;
+    write_sized_source(&root, "src/filler-a.ts", 40_000)?;
+    write_sized_source(&root, RELEASE_BUNDLE, 40_000)?;
+    write_sized_source(&root, "src/filler-b.ts", 40_000)?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), DEFAULT_TEST)?;
+    ts_write_file(&root.join(NESTED_PLUGIN), &large_bundle_source("plugin"))?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-budget-fixture\",\"private\":true}\n",
+    )?;
+    let workspace_files = vec![
+        PathBuf::from("src/filler-a.ts"),
+        PathBuf::from(RELEASE_BUNDLE),
+        PathBuf::from("src/filler-b.ts"),
+        PathBuf::from(PRODUCTION),
+        PathBuf::from(NESTED_PLUGIN),
+        PathBuf::from(PRODUCTION_TEST),
+    ];
+    let changed_paths = vec![RELEASE_BUNDLE.to_string()];
+    let budget = 85_000u64;
+    let (workspace_read, _) = read_workspace_sources_with_yarn_bundle_skips(
+        &root,
+        &workspace_files,
+        &changed_paths,
+        ts_file_read_limit(),
+        budget,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    if !workspace_read
+        .sources
+        .contains_key(Path::new(RELEASE_BUNDLE))
+    {
+        return Err(
+            "changed release bundle must be read in discovery order before the budget is spent"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn runner_included_test_importing_yarn_plugin_still_scanned() -> Result<(), String> {
+    let runner_test = format!(
+        "import \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"./value\";\n\ntest(\"runner\", () => {{ expect(value(0)).toBe(1); }});\n"
+    );
+    let root = ts_unique_tempdir("yarn-runner-import")?;
+    ts_write_file(
+        &root.join("jest.config.cjs"),
+        "module.exports = { testMatch: ['**/spec.runner.ts'] };\n",
+    )?;
+    ts_write_file(&root.join(RUNNER_TEST), &runner_test)?;
+    ts_write_file(&root.join("src/value.ts"), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(RELEASE_BUNDLE), &large_bundle_source("release"))?;
+    ts_write_file(&root.join(NESTED_PLUGIN), &large_bundle_source("plugin"))?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-runner-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines("src/value.ts", &[(2, "  return input + 2;")]);
+    let (result, _) = run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "runner-included import should scan the plugin and skip only the release bundle; got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    if !limitation_discloses_skip(&result.limitations) {
+        return Err("expected disclosure for the skipped release bundle".to_string());
     }
     Ok(())
 }

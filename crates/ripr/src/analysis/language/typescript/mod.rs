@@ -1711,6 +1711,11 @@ impl TypeScriptAdapter {
                 is_test,
                 alias_map_ref,
                 &options.root,
+                |path| {
+                    yarn_bundle_scan_plan
+                        .skipped_paths
+                        .contains(normalized_path(path).as_str())
+                },
             )
         } else {
             std::collections::BTreeSet::new()

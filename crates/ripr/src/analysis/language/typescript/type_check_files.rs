@@ -92,6 +92,7 @@ pub(crate) fn type_check_only_files<'c>(
     is_test: impl Fn(&Path) -> bool,
     alias_map: Option<&TsAliasMap>,
     root: &Path,
+    intentionally_unread: impl Fn(&Path) -> bool,
 ) -> BTreeSet<String> {
     let changed: BTreeSet<String> = changed
         .filter(|path| has_type_check_name(path))
@@ -129,6 +130,9 @@ pub(crate) fn type_check_only_files<'c>(
             break;
         }
         let Some(source) = sources.get(importer) else {
+            if intentionally_unread(importer) {
+                continue;
+            }
             return BTreeSet::new();
         };
         let mut named: BTreeSet<String> = BTreeSet::new();
