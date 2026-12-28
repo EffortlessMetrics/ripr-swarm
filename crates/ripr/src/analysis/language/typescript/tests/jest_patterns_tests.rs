@@ -59,10 +59,10 @@ fn optional_src_directory_branch_keeps_globstar_tail() {
 }
 
 #[test]
-#[test]
 fn literal_src_after_star_slash_does_not_false_credit() {
     assert_eq!(jest_patterns("*/src/**/tests.ts"), Some(Vec::new()));
     assert_eq!(jest_patterns("**//**/checks.ts"), Some(Vec::new()));
+    assert_eq!(jest_patterns("*/?**/checks.ts"), Some(Vec::new()));
 }
 
 #[test]

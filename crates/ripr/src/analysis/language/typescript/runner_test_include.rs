@@ -716,22 +716,23 @@ fn jest_at_extglob_body(raw: &str, at: usize) -> Option<&str> {
     None
 }
 
-/// Whether every `/`-segment before the first `**/` is only `*` and `?`.
+/// Whether a `**` path segment is reached with only `*`/`?` segments before it.
 fn jest_wildcard_only_before_globstar(tail: &str) -> bool {
-    if tail == "**" {
-        return true;
+    for segment in tail.split('/') {
+        if segment == "**" {
+            return true;
+        }
+        if segment.is_empty() {
+            continue;
+        }
+        if !segment
+            .chars()
+            .all(|character| character == '*' || character == '?')
+        {
+            return false;
+        }
     }
-    let Some(slash_index) = tail.find("**/") else {
-        return false;
-    };
-    tail[..slash_index]
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .all(|segment| {
-            segment
-                .chars()
-                .all(|character| character == '*' || character == '?')
-        })
+    false
 }
 
 /// One expanded Jest `testMatch` glob relative to the config directory.
