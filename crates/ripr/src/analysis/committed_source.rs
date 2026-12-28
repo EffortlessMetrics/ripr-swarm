@@ -721,6 +721,15 @@ pub(crate) fn probe(
         };
     let relative_root = nested_prefix.as_deref().unwrap_or("");
     let records = status_records(root, relative_root, true, deadline)?;
+    let prefix = match nested_prefix.clone() {
+        Some(prefix) => prefix,
+        None => repository_prefix(root, deadline)?,
+    };
+    #[cfg(any(test, feature = "lang-typescript"))]
+    let hidden_snapshot_configs =
+        hidden_index_snapshot_configs(root, relative_root, true, deadline)?;
+    #[cfg(not(any(test, feature = "lang-typescript")))]
+    let hidden_snapshot_configs: Vec<String> = Vec::new();
     #[cfg(feature = "lang-typescript")]
     let superproject_unverified = snapshot_superproject::unverified(root, relative_root, deadline);
     #[cfg(not(feature = "lang-typescript"))]
@@ -730,20 +739,17 @@ pub(crate) fn probe(
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
+        && hidden_snapshot_configs.is_empty()
     {
         return Ok(None);
     }
-    let prefix = match nested_prefix {
-        Some(prefix) => prefix,
-        None => repository_prefix(root, deadline)?,
-    };
-    let parent_snapshot_config_changed = records.snapshot_inputs.iter().any(|name| {
-        !name.starts_with(&prefix)
-            && !name.ends_with(".snap")
-            && Path::new(name)
-                .parent()
-                .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
-    });
+    let parent_snapshot_config_changed = records
+        .snapshot_inputs
+        .iter()
+        .any(|name| parent_ancestor_snapshot_config(name, &prefix))
+        || hidden_snapshot_configs
+            .iter()
+            .any(|name| parent_ancestor_snapshot_config(name, &prefix));
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
@@ -764,7 +770,13 @@ pub(crate) fn probe(
     // here, so the output layer can distinguish them from the edits
     // `--worktree` covers.
     let untracked = below_root(records.untracked);
-    let snapshot_inputs = below_root(records.snapshot_inputs);
+    let mut snapshot_status_inputs = records.snapshot_inputs;
+    for path in hidden_snapshot_configs {
+        if path.starts_with(prefix.as_str()) {
+            snapshot_status_inputs.push(path);
+        }
+    }
+    let snapshot_inputs = below_root(snapshot_status_inputs);
     // Snapshot inputs (package.json, tsconfig.json, runner configs) are not
     // adapter-routed, so they are not in `dirty` even when they differ from
     // `HEAD`. Load their committed bytes into the overlay so config readers
@@ -853,6 +865,54 @@ fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, 
         )
     })?;
     Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// A runner config in an ancestor directory shared by every package under
+/// `prefix` sits outside the overlay's source namespace.
+#[cfg(any(test, feature = "lang-typescript"))]
+fn parent_ancestor_snapshot_config(name: &str, prefix: &str) -> bool {
+    !name.starts_with(prefix)
+        && !name.ends_with(".snap")
+        && Path::new(name)
+            .parent()
+            .is_some_and(|dir| Path::new(prefix).starts_with(dir))
+}
+
+/// `git status` reports nothing for a path the index marks skip-worktree
+/// (`ls-files -v` tag `S`, which sparse checkout sets by itself) or
+/// assume-unchanged (a lowercase tag), even when the file was edited or
+/// removed. Returns every matching runner config path.
+#[cfg(any(test, feature = "lang-typescript"))]
+pub(super) fn hidden_index_snapshot_configs(
+    directory: &Path,
+    prefix: &str,
+    include_current: bool,
+    deadline: Option<Duration>,
+) -> Result<Vec<String>, CoreError> {
+    let specs = parent_snapshot_pathspecs(prefix, include_current);
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec![
+        "--no-literal-pathspecs",
+        "ls-files",
+        "-v",
+        "-z",
+        "--full-name",
+        "--",
+    ];
+    args.extend(specs.iter().map(String::as_str));
+    let listing = git_bytes(directory, &args, deadline)?;
+    let mut out = Vec::new();
+    for record in listing.split(|byte| *byte == 0) {
+        if let [tag, b' ', path @ ..] = record
+            && (*tag == b'S' || tag.is_ascii_lowercase())
+            && snapshot_input(path)
+        {
+            out.push(utf8_path(path)?);
+        }
+    }
+    Ok(out)
 }
 
 /// A source probe already covers the local config names through ".".
