@@ -71,14 +71,17 @@ fn signature(owner: &TypeScriptOwner, source: &str, local: usize) -> Option<Argu
             _ => return None,
         };
         let src = SourceText::new(text);
-        let branch = body.statements.iter().find_map(|stmt| match stmt {
-            Statement::IfStatement(branch)
-                if src.line_for_offset(branch.span.start as usize) == local + 1 =>
-            {
-                Some(branch)
-            }
-            _ => None,
-        })?;
+        let [
+            before @ ..,
+            Statement::IfStatement(branch),
+            Statement::ReturnStatement(_),
+        ] = body.statements.as_slice()
+        else {
+            return None;
+        };
+        if src.line_for_offset(branch.span.start as usize) != local + 1 {
+            return None;
+        }
         match &branch.consequent {
             Statement::ReturnStatement(_) => {}
             Statement::BlockStatement(block)
@@ -97,8 +100,13 @@ fn signature(owner: &TypeScriptOwner, source: &str, local: usize) -> Option<Argu
             .collect::<Option<Vec<_>>>()?;
         let (comparison, string) = match branch.test.get_inner_expression() {
             Expression::LogicalExpression(pair) => {
-                let Expression::CallExpression(call) = pair.left.get_inner_expression() else {
-                    return None;
+                let (call, number) = match (
+                    pair.left.get_inner_expression(),
+                    pair.right.get_inner_expression(),
+                ) {
+                    (Expression::CallExpression(call), number)
+                    | (number, Expression::CallExpression(call)) => (call, number),
+                    _ => return None,
                 };
                 let Expression::StaticMemberExpression(member) = &call.callee else {
                     return None;
@@ -115,13 +123,30 @@ fn signature(owner: &TypeScriptOwner, source: &str, local: usize) -> Option<Argu
                 let index = names
                     .iter()
                     .position(|name| member.object.is_specific_id(name))?;
-                (&pair.right, Some(index))
+                (number, Some(index))
             }
             other => (other, None),
         };
         let number = names
             .iter()
             .position(|name| bound(comparison, name, text).is_some())?;
+        // A preceding initializer, member access or arbitrary call can
+        // throw before the guard. An earlier numeric exit is safe to
+        // inspect here. The exit reader must also prove it is not taken.
+        match before {
+            [] => {}
+            [Statement::IfStatement(early)]
+                if early.alternate.is_none()
+                    && matches!(&early.consequent, Statement::ReturnStatement(_))
+                    && let Expression::BinaryExpression(test) =
+                        early.test.get_inner_expression()
+                    && (test.operator.is_compare() || test.operator.is_equality())
+                    && ((test.left.is_specific_id(names[number])
+                        && scalar(&test.right).is_some())
+                        || (test.right.is_specific_id(names[number])
+                            && scalar(&test.left).is_some())) => {}
+            _ => return None,
+        }
         Some(Arguments {
             count: names.len(),
             number,
@@ -139,6 +164,14 @@ impl Arguments {
             number,
             string,
         } = *self;
+        let global_undefined = !test
+            .scope_bindings
+            .iter()
+            .any(|name| name.name == "undefined")
+            && !test
+                .imports_in_file
+                .iter()
+                .any(|import| import.local == "undefined");
         parse_on_worker(&test.file, &test.body_text, move |file, text, arena| {
             let parsed = Parser::new(arena, text, source_type_for(file)).parse();
             if parsed.panicked || !parsed.errors.is_empty() {
@@ -162,7 +195,7 @@ impl Arguments {
                 Expression::StringLiteral(_)
                 | Expression::BooleanLiteral(_)
                 | Expression::NullLiteral(_) => true,
-                _ if expected.is_specific_id("undefined") => true,
+                _ if global_undefined && expected.is_specific_id("undefined") => true,
                 _ => {
                     scalar(expected)?;
                     false

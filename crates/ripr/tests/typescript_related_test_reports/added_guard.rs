@@ -980,13 +980,12 @@ fn a_suggestion_must_be_new_across_the_whole_test_file() -> Result<(), String> {
 
 #[test]
 fn the_independent_literal_reader_still_needs_a_live_assertion() -> Result<(), String> {
-    let cases = [
+    for (arm, tail) in [
         ("'bad'", "'ok'"),
         ("false", "true"),
         ("null", "1"),
         ("undefined", "1"),
-    ];
-    for (arm, tail) in cases {
+    ] {
         let hit = format!("expect(f(-1)).toBe({arm});");
         for (test, observed) in [
             (hit.clone(), true),
@@ -997,6 +996,45 @@ fn the_independent_literal_reader_still_needs_a_live_assertion() -> Result<(), S
                 assert_eq!(finding["classification"] == "exposed", observed, "{test}");
                 assert!(finding["typescript_repair_packet"].is_null());
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_literal_observation_needs_a_reachable_guard_and_an_unshadowed_expected_value()
+-> Result<(), String> {
+    for (prefix, exposed) in [
+        ("\n  const a = new Array(v);", false),
+        ("\n  if (v === 0) return 'early';", true),
+        ("\n  if (v < 0) return 'early';", false),
+    ] {
+        for finding in inspect_after(
+            prefix,
+            "",
+            "  if (v < 0) {\n    return 'bad';\n  }",
+            "'ok'",
+            "expect(f(-1)).toBe('bad');",
+        )? {
+            assert_eq!(finding["classification"] == "exposed", exposed, "{prefix}");
+            assert!(finding["typescript_repair_packet"].is_null());
+        }
+    }
+    let source = "export function f(v: number) {\n  if (v < 0) {\n    return undefined;\n  }\n  return 1;\n}\n";
+    let diff = "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,6 @@\n export function f(v: number) {\n+  if (v < 0) {\n+    return undefined;\n+  }\n   return 1;\n }\n";
+    for (setup, exposed) in [
+        ("const undefined = 'sentinel';", false),
+        (
+            "describe('other', () => { const undefined = 'sentinel'; });",
+            true,
+        ),
+    ] {
+        let test = format!(
+            "import {{ test, expect, describe }} from 'vitest';\nimport {{ f }} from './f';\ndescribe('suite', () => {{ {setup} test('hit', () => {{ expect(f(-1)).toBe(undefined); }}); }});\n"
+        );
+        for finding in run_check(source.to_owned(), test, diff.to_owned(), 2)? {
+            assert_eq!(finding["classification"] == "exposed", exposed, "{setup}");
+            assert!(finding["typescript_repair_packet"].is_null());
         }
     }
     Ok(())

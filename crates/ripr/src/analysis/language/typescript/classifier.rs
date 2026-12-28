@@ -12578,6 +12578,9 @@ fn classify_resolved_owner_once(
     let boundary_may_reject = !oracle_metadata_lines.is_empty()
         && probe_shape.family == ProbeFamily::Predicate
         && super::pending_promise_guard::boundary_call_may_reject(owner, line, sources);
+    if boundary_may_reject {
+        oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
+    }
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
@@ -15436,25 +15439,27 @@ fn classify_resolved_owner_once(
     {
         evidence.push(comparison.evidence_line());
     }
-    if let Some((index, test, assertion)) = display_observer
-        && class == ExposureClass::Exposed
-    {
-        // The advisory card shows the first strongest row. All row-indexed
-        // decisions are complete, so name the same observer there as here.
-        if let Some(prefix) = related.get_mut(..=index) {
-            prefix.rotate_right(1);
-        }
-        oracle_metadata_lines =
-            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion));
-    }
-    if boundary_may_reject {
-        oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
-    }
     // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
     // repair_packet_ready are unchanged. These lines surface the structured
     // metadata needed for a future repair packet.
     evidence.extend(oracle_metadata_lines);
+    if let Some((index, test, assertion)) = display_observer
+        && class == ExposureClass::Exposed
+    {
+        // The card and the oracle must both name the assertion that
+        // separates the results. Other evidence, including the promise
+        // boundary marker, is independent of this assertion selection.
+        if let Some(prefix) = related.get_mut(..=index) {
+            prefix.rotate_right(1);
+        }
+        evidence.retain(|line| !line.starts_with("typescript_oracle_"));
+        evidence.extend(oracle_metadata_evidence_lines(
+            assertion,
+            &test.file,
+            test.evidence_line(assertion),
+        ));
+    }
     evidence.extend(actionability.evidence(typescript_raw_evidence_ref(
         file,
         line,

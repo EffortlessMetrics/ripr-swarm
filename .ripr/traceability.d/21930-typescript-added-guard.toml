@@ -30,6 +30,8 @@ tests = [
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_hook_in_another_suite_does_not_block_this_check",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_unresolved_second_callee_could_be_an_alias_for_the_same_function",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_suggestion_must_be_new_across_the_whole_test_file",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::the_independent_literal_reader_still_needs_a_live_assertion",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_literal_observation_needs_a_reachable_guard_and_an_unshadowed_expected_value",
 ]
 fixtures = [
   "fixtures/typescript_added_guard_same_result",
@@ -40,6 +42,7 @@ code = [
   "crates/ripr/src/analysis/language/typescript/classifier/added_guard.rs",
   "crates/ripr/src/analysis/language/typescript/classifier/added_guard/assertions.rs",
   "crates/ripr/src/analysis/language/typescript/classifier/added_guard/bindings.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/added_guard/mixed.rs",
   "crates/ripr/src/analysis/language/typescript/getter_query_guard.rs",
   "crates/ripr/src/analysis/language/typescript/literal_eval.rs",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
