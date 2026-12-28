@@ -186,6 +186,26 @@ fn a_pinned_parse_notices_the_changed_arm() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "a name that the diff makes public",
+                below: &["-type Size = Unit;", "+pub type Size = Unit;"],
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a name that the diff adds",
+                below: &["+pub use self::Unit as Size;"],
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a glob of a module that the diff adds",
+                below: &["+pub mod prelude { pub use crate::Unit; }"],
+                imports: "use demo::prelude::*;",
+                ..ROW
+            },
+            Row {
                 name: "the whole result",
                 body: r#"assert_eq!("byte".parse::<Unit>(), Ok(Unit::Byte));"#,
                 ..ROW
@@ -396,6 +416,22 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
                 name: "a type name that meant another type",
                 below: &["-pub type Size = v1::Unit;", "+pub type Size = Unit;"],
                 extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a type name that meant a type in a gated module",
+                below: &["-pub type Size = v1::Unit;", "+pub type Size = Unit;"],
+                extra: "#[cfg(not(windows))]\npub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a type name that meant a type with a parameter",
+                below: &["-pub type Size = v1::Unit<u8>;", "+pub type Size = Unit;"],
+                extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit<T> { Byte, Other(T) }\n    impl std::str::FromStr for Unit<u8> {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
                 imports: "use demo::Size;",
                 body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
                 ..ROW

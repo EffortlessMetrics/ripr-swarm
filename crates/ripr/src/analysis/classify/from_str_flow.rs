@@ -1290,8 +1290,10 @@ impl<'a> Before<'a> {
             let function = old.function_at(self.file, "from_str", self.lines.clone())?;
             let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
             let target = implementing_type(&item, self.file, STANDARD, &old)?;
-            let named = old.type_named(&old.module_like(here)?, path);
-            Some(named.map_or(!old.lost_a_file(), |named| named == target))
+            let asking = old.module_like(here)?;
+            old.restart();
+            let named = old.type_named(&asking, path);
+            Some(named.map_or_else(|| old.found_nothing(), |named| named == target))
         };
         let same = read().unwrap_or(false);
         self.same.insert(key, same);

@@ -156,15 +156,6 @@ pub(in crate::analysis::classify) enum Lookup {
     Unknown,
 }
 
-impl Lookup {
-    fn found(self) -> Option<Target> {
-        match self {
-            Self::Found(target) => Some(target),
-            Self::Absent | Self::Unknown => None,
-        }
-    }
-}
-
 /// The builds of the tests seen so far, by crate root.
 #[derive(Default)]
 pub(in crate::analysis::classify) struct Builds<'a> {
@@ -223,7 +214,7 @@ impl<'a> Builds<'a> {
             Rc::new(Names {
                 index,
                 old_sources,
-                lost_a_file: Cell::new(false),
+                absent: Cell::new(false),
                 test_root: root.to_path_buf(),
                 is_test_target,
                 lookups: Cell::new(0),
@@ -244,8 +235,8 @@ pub(in crate::analysis::classify) type ModuleKey = (PathBuf, Vec<String>);
 pub(in crate::analysis::classify) struct Names<'a> {
     index: &'a RustIndex,
     old_sources: Option<&'a OldSources>,
-    /// Whether the file of a declared module was not found or not read.
-    lost_a_file: Cell<bool>,
+    /// Whether a name was certainly not there, or not to be named from there.
+    absent: Cell<bool>,
     /// The root of the tests' crate, the only one built with `cfg(test)`.
     test_root: PathBuf,
     /// Whether that crate is a test target of its own, not a library.
@@ -268,6 +259,7 @@ impl Names<'_> {
     /// Allow the next call its own [`MAX_LOOKUPS`].
     pub(in crate::analysis::classify) fn restart(&self) {
         self.lookups.set(0);
+        self.absent.set(false);
     }
 
     /// The one function of `file` named `name` whose name is on `lines`.
@@ -443,18 +435,17 @@ impl Names<'_> {
         Some(found)
     }
 
-    /// Whether some name may be missing because a file was not read.
-    pub(in crate::analysis::classify) fn lost_a_file(&self) -> bool {
-        self.lost_a_file.get()
+    /// Whether a path read since [`Self::restart`] ended at a name that is not
+    /// there. Code that names it does not compile. `false` when a path stopped at
+    /// something this reader does not follow.
+    pub(in crate::analysis::classify) fn found_nothing(&self) -> bool {
+        self.absent.get()
     }
 
     fn items_of(&self, file: &Path) -> Option<SyntaxNode> {
         if let Some(source) = self.old_sources.and_then(|old| old.get(file)) {
-            let parse = parse_clean_source_file(source.as_ref()?);
-            if parse.is_none() {
-                self.lost_a_file.set(true);
-            }
-            return Some(parse?.tree().syntax().clone());
+            let parse = parse_clean_source_file(source.as_ref()?)?;
+            return Some(parse.tree().syntax().clone());
         }
         if find_file_facts(self.index, file)?.used_lexical_fallback {
             return None;
@@ -485,7 +476,6 @@ impl Names<'_> {
                 let files = [directory.with_extension("rs"), directory.join("mod.rs")];
                 let mut present = files.into_iter().filter(|file| self.has_file(file));
                 let (Some(file), None) = (present.next(), present.next()) else {
-                    self.lost_a_file.set(true);
                     return None;
                 };
                 let items = self.items_of(&file)?;
@@ -587,7 +577,9 @@ impl Names<'_> {
                 } else {
                     Namespace::Type
                 };
-                match self.lookup(module, name, own, through_globs, steps) {
+                let meant = self.lookup(module, name, own, through_globs, steps);
+                let absent = matches!(meant, Lookup::Absent);
+                match meant {
                     Lookup::Found(target) => target,
                     // In an import, a crate and a binding this reader cannot
                     // see are an ambiguity error; in any other path the
@@ -597,10 +589,13 @@ impl Names<'_> {
                     }
                     Lookup::Unknown | Lookup::Absent => {
                         // `use name::*;` is the only crate named alone.
-                        if rest.is_empty() && spelled != Spelled::Glob {
-                            return None;
+                        let named = (!rest.is_empty() || spelled == Spelled::Glob)
+                            .then(|| self.crate_named(module, name))
+                            .flatten();
+                        if named.is_none() && absent {
+                            self.absent.set(true);
                         }
-                        self.crate_named(module, name)?
+                        named?
                     }
                 }
             }
@@ -612,9 +607,17 @@ impl Names<'_> {
                 Namespace::Type
             };
             target = match target {
-                Target::Module(inner) => self
-                    .seen(&inner, name, own, &[module.as_ref()], through_globs, steps)
-                    .found()?,
+                Target::Module(inner) => {
+                    let viewers = &[module.as_ref()];
+                    match self.seen(&inner, name, own, viewers, through_globs, steps) {
+                        Lookup::Found(target) => target,
+                        Lookup::Absent => {
+                            self.absent.set(true);
+                            return None;
+                        }
+                        Lookup::Unknown => return None,
+                    }
+                }
                 Target::Standard(mut path) => {
                     path.push(name.clone());
                     Target::Standard(path)
@@ -775,11 +778,22 @@ impl Names<'_> {
                 self.path_in(module, path, namespace, Spelled::Import, steps)
             }
             ([], []) => {
-                if gated || !wanted.through_globs || bindings.unread_items {
+                let unread_globs = !wanted.through_globs && !bindings.globs.is_empty();
+                if gated || unread_globs || bindings.unread_items {
                     return Lookup::Unknown;
                 }
                 visited.push((Rc::clone(module), open));
                 return self.search_globs(module, &bindings.globs, wanted, viewers, open, visited);
+            }
+            ([item], _) | ([], [(_, item)]) => {
+                // `pub(in path)` is not read, so it may be visible after all.
+                let read = ast::AnyHasVisibility::cast(item.syntax().clone())
+                    .and_then(|item| item.visibility())
+                    .is_none_or(|visibility| visibility.syntax().text() == "pub(crate)");
+                if read && !gated {
+                    self.absent.set(true);
+                }
+                None
             }
             _ => None,
         };
