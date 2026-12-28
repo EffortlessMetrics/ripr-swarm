@@ -581,7 +581,7 @@ fn shape_in_run(
     line: usize,
     source: &str,
     test: &str,
-    filter: Option<&str>,
+    pytest_ini: Option<&str>,
 ) -> Result<crate::domain::Finding, String> {
     use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
     use super::owners_tests::extract_owners;
@@ -591,13 +591,9 @@ fn shape_in_run(
     let mut tests = extract_tests(Path::new("tests/test_lib.py"), test);
     assert!(owners.iter().any(|owner| owner.name == "f"));
     assert_eq!(tests.len(), 1);
-    if let Some(filter) = filter {
+    if let Some(config) = pytest_ini {
         let root = tempfile::tempdir().map_err(|err| err.to_string())?;
-        std::fs::write(
-            root.path().join("pytest.ini"),
-            format!("[pytest]\nfilterwarnings = {filter}\n"),
-        )
-        .map_err(|err| err.to_string())?;
+        std::fs::write(root.path().join("pytest.ini"), config).map_err(|err| err.to_string())?;
         super::collection_config::apply_collection_config(
             &mut tests,
             &std::collections::HashMap::new(),
@@ -699,11 +695,19 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
     use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
     let source = "def helper(x):\n    return x is 1\n\ndef f(n):\n    return [n, n]\n";
     let test = "from src.lib import f\nfrom unittest.mock import ANY\n\ndef test_f():\n    assert f(2) == [ANY]\n";
-    let ordinary = shape_in_run("    return [n]", 5, source, test, Some("ignore"))?;
+    let classify = |config| shape_in_run("    return [n]", 5, source, test, Some(config));
+    let ordinary = classify("[pytest]\nfilterwarnings = ignore\n")?;
     assert_eq!(ordinary.class, Exposed);
-    for filter in ["error", "e", "err::SyntaxWarning"] {
-        let strict = shape_in_run("    return [n]", 5, source, test, Some(filter))?;
-        assert_eq!(strict.class, WeaklyExposed, "{filter}");
+    for config in [
+        "[pytest]\nfilterwarnings = error\n",
+        "[pytest]\nfilterwarnings = e\n",
+        "[pytest]\nfilterwarnings = err::SyntaxWarning\n",
+        "[pytest]\nfilterwarnings =\n    ignore:can't set attribute\n    error\n    ignore:doesn't work\n",
+        "\u{feff}[pytest]\nfilterwarnings = error\n",
+        "[pytest]\nfilterwarnings =\n\u{a0}err::SyntaxWarning\n",
+    ] {
+        let strict = classify(config)?;
+        assert_eq!(strict.class, WeaklyExposed, "{config}");
         assert!(strict.observed_sink.is_none());
     }
     Ok(())

@@ -151,13 +151,10 @@ pub(super) fn apply_collection_config(
             cases.may_have_more = true;
         }
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
-        // Pytest also accepts action prefixes such as "err::SyntaxWarning".
-        // They can block a shape proof. Keep them separate from warning_may_fail,
-        // which can grant identity-swap credit (#20843).
+        // Keep uncertain warning filters local to shape admission. Expanding
+        // warning_may_fail can grant identity-swap credit (#20843).
         if test.constant_rebinding.plain_wildcard_scope
-            && chain
-                .iter()
-                .any(|(_, rules)| rules.configs.iter().any(|config| config.abbreviated_error))
+            && chain.iter().any(|(_, rules)| rules.wildcard_warning_filter)
         {
             test.constant_rebinding.plain_wildcard_scope = false;
         }
@@ -573,6 +570,7 @@ fn read_source(root: &Path, relative: &Path) -> Source {
 struct DirRules {
     conftest: Option<ConftestRules>,
     configs: Vec<IniRules>,
+    wildcard_warning_filter: bool,
 }
 
 impl DirRules {
@@ -582,14 +580,18 @@ impl DirRules {
             Source::Unreadable => Some(ConftestRules::unevaluated()),
             Source::Text(text) => Some(ConftestRules::parse(&text)),
         };
+        let (configs, wildcard_warning_filter) = read_directory_configs(root, dir);
         Self {
             conftest,
-            configs: read_directory_configs(root, dir),
+            configs,
+            wildcard_warning_filter,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
+        !self.wildcard_warning_filter
+            && self.configs.is_empty()
+            && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
 
     fn warning_may_fail(&self) -> bool {
@@ -961,31 +963,52 @@ fn inifile_matches_by_presence(name: &str) -> bool {
     )
 }
 
-fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
-    match select_directory_inifile(root, dir) {
+fn read_directory_configs(root: &Path, dir: &Path) -> (Vec<IniRules>, bool) {
+    let mut hidden_filter = false;
+    let selected = select_directory_inifile(root, dir, |text| {
+        // iniconfig removes a leading BOM and accepts non-ASCII indentation.
+        // A warning option there can be absent from the parsed section.
+        hidden_filter |= text.contains("filterwarnings")
+            && (text.starts_with('\u{feff}')
+                || text.lines().any(|line| {
+                    line.starts_with(char::is_whitespace) && !line.starts_with([' ', '\t'])
+                }));
+    });
+    let configs = match selected {
         ConfigCandidate::Selected(configs) => configs,
         ConfigCandidate::Absent => Vec::new(),
         ConfigCandidate::Unsure => union_directory_configs(root, dir),
-    }
+    };
+    let warning = hidden_filter || configs.iter().any(|config| config.wildcard_warning_filter);
+    (configs, warning)
 }
 
 /// The first matching pytest config supplies pythonpath entries relative to
 /// its directory. Keep the empty inifile distinct from no inifile because the
 /// former stops the search for a parent config.
-fn select_directory_inifile(root: &Path, dir: &Path) -> ConfigCandidate {
+fn select_directory_inifile(
+    root: &Path,
+    dir: &Path,
+    mut inspect_ini: impl FnMut(&str),
+) -> ConfigCandidate {
     for (name, format) in CONFIG_FILES {
         match read_source(root, &dir.join(name)) {
             Source::Missing => {}
             Source::Unreadable => return ConfigCandidate::Unsure,
-            Source::Text(text) => match format.consider(name, &text) {
-                ConfigCandidate::Absent => {}
-                ConfigCandidate::Selected(rules)
-                    if rules.iter().any(IniRules::rewrites_config_file) =>
-                {
-                    return ConfigCandidate::Unsure;
+            Source::Text(text) => {
+                if matches!(format, ConfigFormat::Ini(_)) {
+                    inspect_ini(&text);
                 }
-                result => return result,
-            },
+                match format.consider(name, &text) {
+                    ConfigCandidate::Absent => {}
+                    ConfigCandidate::Selected(rules)
+                        if rules.iter().any(IniRules::rewrites_config_file) =>
+                    {
+                        return ConfigCandidate::Unsure;
+                    }
+                    result => return result,
+                }
+            }
         }
     }
     ConfigCandidate::Absent
@@ -1010,7 +1033,7 @@ pub(super) fn library_import_roots(root: &Path, test_dir: &Path) -> Option<Vec<P
         roots.extend([root.join(project), root.join(project).join("src")]);
     }
     for dir in test_dir.ancestors() {
-        match select_directory_inifile(root, dir) {
+        match select_directory_inifile(root, dir, |_| {}) {
             ConfigCandidate::Absent => continue,
             ConfigCandidate::Unsure => return None,
             ConfigCandidate::Selected(rules) => {
@@ -1242,8 +1265,8 @@ struct IniRules {
     norecursedirs: Option<Vec<String>>,
     /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
     warnings_filtered: bool,
-    /// An abbreviated `error` action in `filterwarnings` (#21970).
-    abbreviated_error: bool,
+    /// A `filterwarnings` action may stop collection before a wildcard assertion.
+    wildcard_warning_filter: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -1303,11 +1326,14 @@ impl IniRules {
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
                 "filterwarnings" => {
-                    rules.abbreviated_error = words.as_ref().is_some_and(|words| {
-                        words.iter().any(|word| {
+                    // Pytest accepts prefixes of "error". Read each line even
+                    // when apostrophes in two filter messages made split_args
+                    // group the intervening action into one word (#21970).
+                    rules.wildcard_warning_filter = words.as_ref().is_some_and(|words| {
+                        words.iter().flat_map(|word| word.lines()).any(|line| {
                             matches!(
-                                word.split(':').next().map(str::trim),
-                                Some("e" | "er" | "err" | "erro")
+                                line.split(':').next().map(str::trim),
+                                Some("e" | "er" | "err" | "erro" | "error")
                             )
                         })
                     });
