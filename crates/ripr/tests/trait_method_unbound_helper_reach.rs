@@ -161,6 +161,27 @@ fn a_helper_a_standard_trait_method_calls_on_a_local_value_is_undecided() -> Res
     Ok(())
 }
 
+/// A test calls the ordinary caller by name, so the chain climbs through it.
+#[test]
+fn a_helper_with_an_ordinary_caller_beside_the_trait_method_is_undecided() -> Result<(), String> {
+    let parses = from_str(
+        "        let d = D { day: s.len() as u8 };\n        if !d.is_valid() {\n            return Err(());\n        }",
+    );
+    let runs = "#[cfg(test)]\nmod tests {\n    use crate::D;\n    #[test]\n    fn runs() {\n        let d = \"ab\".parse::<D>().unwrap();\n        assert!(d.run());\n    }\n}\n";
+    for (name, body) in [
+        (
+            "a built value",
+            "let d = D { day: self.day };\n        d.is_valid()",
+        ),
+        ("self", "self.is_valid()"),
+    ] {
+        let run =
+            format!("impl D {{\n    pub fn run(self) -> bool {{\n        {body}\n    }}\n}}\n");
+        expect_undecided(name, &format!("{parses}\n{run}"), runs, "from_str")?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_helper_two_standard_trait_methods_call_is_undecided() -> Result<(), String> {
     expect_undecided(
