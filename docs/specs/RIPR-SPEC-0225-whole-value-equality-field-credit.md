@@ -178,9 +178,14 @@ field give it no strong grip (#7894):
   assertion loses credit only when no value it reads may derive from a call
   that can run the owner.
 
-Limit: a wrong literal compared with the field itself
-(`assert_eq!(build(3).retries, 99)`) still reads strong. That test fails on
-the code as it stands too, so a passing suite does not contain it.
+A direct field literal (`assert_eq!(build(3).retries, 99)`, either operand
+order, or through a once-bound owner call `let c = build(3);
+assert_eq!(c.retries, 99)`) is read with the same closed field evaluation
+as a whole-record literal (#22063). The pin withholds credit when neither
+diff version (diff mode) or the current owner alone (repo mode) provably
+computes that literal for the call's arguments. Matching the new value keeps
+credit; matching only the old value still separates the versions in diff
+mode and withholds in repo mode; unknown call arguments keep today's credit.
 
 ### Decisions
 

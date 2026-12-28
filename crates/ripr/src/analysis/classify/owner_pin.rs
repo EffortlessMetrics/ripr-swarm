@@ -83,6 +83,7 @@ mod type_name_counts;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
+mod whole_value_direct_field;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -8562,6 +8563,8 @@ impl OwnerReturnPin {
         let closed_input = probe
             .before
             .as_deref()
+            .or(probe.after.as_deref())
+            .or(Some(probe.expression.as_str()))
             .zip(field_ty.as_deref())
             .filter(|_| owner_file_keeps_integer_names(owner, index))
             .map(|(before, field_ty)| ClosedFieldInput {
@@ -9714,6 +9717,8 @@ impl OwnerReturnPin {
         let helper_expected: String;
         let tuple_expected: String;
         let tuple_call: String;
+        let direct_field_expected: String;
+        let direct_field_call_text: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -10050,6 +10055,16 @@ impl OwnerReturnPin {
                     };
                     Some((expected, call))
                 });
+            let direct_field_pin = (reads_assert_eq && spelling == "assert_eq")
+                .then(|| match &self.path {
+                    ReturnPathGate::WholeValueField(gate) => {
+                        whole_value_direct_field::paired_direct_field_literal(
+                            operands, gate, &self.name, test, assertion, index,
+                        )
+                    }
+                    _ => None,
+                })
+                .flatten();
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 // #20377: beside a one-exit owner the unwrapped pin is its
                 // wrapped twin, so the call text is kept and every per-call
@@ -10100,6 +10115,24 @@ impl OwnerReturnPin {
                     };
                     helper_expected = owner_expected;
                     (call, helper_expected.as_str(), Some(inner))
+                }
+                (None, None, None) if direct_field_pin.is_some() => {
+                    let Some((expected_owned, inner)) = direct_field_pin else {
+                        return false;
+                    };
+                    probe.direct_field_literal.set(true);
+                    direct_field_expected = expected_owned;
+                    direct_field_call_text = inner;
+                    let Some(call) =
+                        self.awaited_call_shape(poll_context, &direct_field_call_text, &self.name)
+                    else {
+                        return false;
+                    };
+                    (
+                        call,
+                        direct_field_expected.as_str(),
+                        Some(direct_field_call_text.as_str()),
+                    )
                 }
                 (None, None, None) if tuple_pin.is_some() => {
                     let Some((expected_owned, inner)) = tuple_pin else {
@@ -10629,7 +10662,9 @@ impl OwnerReturnPin {
                 .map(str::to_string)
                 .or(unwrapped_call_read)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
-            && let Some(pinned) = gate.pinned_field_text(expected)
+            && let Some(pinned) = gate
+                .pinned_field_text(expected)
+                .or_else(|| gate.pinned_direct_field_literal(expected, index))
             // An awaited call evaluates like its bare call, as in the
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
@@ -10759,7 +10794,10 @@ impl OwnerReturnPin {
                     {
                         return false;
                     }
-                } else if !path.admits(expected) {
+                } else if !whole_value_direct_field::is_direct_field_literal_comparison(
+                    path, expected, index,
+                ) && !path.admits(expected)
+                {
                     return false;
                 }
                 // RIPR-SPEC-0265 rule 2: the pinned call must run the
@@ -25989,6 +26027,8 @@ struct HelperCallProbe {
     /// Set when the attempt was refused because the owner provably does not
     /// compute the pinned field value (#7894).
     uncomputed_field: Cell<bool>,
+    /// Set when the comparison is `assert_eq!(owner(..).field, literal)` (#22063).
+    direct_field_literal: Cell<bool>,
 }
 
 impl HelperCallProbe {
@@ -25998,6 +26038,7 @@ impl HelperCallProbe {
             skip: 0,
             selected: Cell::new(false),
             uncomputed_field: Cell::new(false),
+            direct_field_literal: Cell::new(false),
         }
     }
 }
