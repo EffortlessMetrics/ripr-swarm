@@ -83,8 +83,9 @@ comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
 For Python, a line in a multiline string can hold both data and code
-(#21928). The reader locates the comma and its insertion point in each
-file's string tokens. A data edit keeps its own source line, even beside a
+(#21928). When a line gains or loses only a trailing comma, the reader
+checks the comma and its insertion point against each file's string tokens.
+If the comma is data, the edit keeps its own source line, even beside a
 changed value or when the text looks like a comment, bracket, parameter or
 annotation. A real comment, docstring or type-only block stays quiet on its
 own side. When a docstring replaces a returned value, the old data belongs
