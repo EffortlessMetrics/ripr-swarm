@@ -1412,6 +1412,14 @@ fn a_helper_file_the_tests_may_leave_out_is_not_credited() -> Result<(), String>
             }
         }
     }
+    let emitting = format!("#[derive(maker::Emit)]\n        struct Made;\n        {ASSERTED}");
+    let beside_the_tests = "use super::*;\n    #[cfg(test)]\n    fn built() -> Duration {\n        version_of(\"\")\n    }";
+    for (body, expected) in [(ASSERTED, true), (&*emitting, false)] {
+        let class = class_beside_test_util("pub mod clock;\n", "", beside_the_tests, body, &[])?;
+        if (class == ExposureClass::Exposed) != expected {
+            credited.push(format!("{class:?}: {beside_the_tests}{body}"));
+        }
+    }
     // An integration test links the library without its test modules.
     let answer = "use factory_receiver::clock::version_of;\nuse factory_receiver::test_util::built;\n\n#[test]\nfn answers() {\n    let _ = version_of(\"\").is_zero();\n    assert_eq!(built().is_zero(), true);\n}\n";
     if class_beside_test_util(

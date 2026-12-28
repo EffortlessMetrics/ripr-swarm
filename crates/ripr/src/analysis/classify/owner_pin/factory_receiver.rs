@@ -162,10 +162,14 @@ fn called_function<'i>(
             .filter_map(|&position| functions.get(position))
             .filter(|function| function.item.container == FunctionContainer::Free)
     };
+    let gated = |function: &FunctionSummary| {
+        let mut attributes = function.attrs.iter();
+        attributes.any(|attribute| gate_holds_in_tests(attribute))
+    };
     if let Some(beside) = free().find(|function| {
         function.file == test.file
             && same_file_free_helper_call_reaches_owner(test, function, None, index, syntax)
-            && call_names_function(test, function, index, syntax, careful)
+            && call_names_function(test, function, index, syntax, careful || gated(function))
     }) {
         return Some(beside);
     }
