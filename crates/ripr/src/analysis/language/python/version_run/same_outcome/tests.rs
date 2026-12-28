@@ -64,9 +64,12 @@ const CAP_STALE_LOCAL: &str =
 
 const CAP_STALE_ATTR: &str = "def f(ttl):\n    if EDIT:\n        return 0\n    return ttl\n";
 
-const CAP_INIT_NESTED: &str = "class Cap:\n    def __init__(self, ttl, strict=False):\n        if EDIT:\n            if strict:\n                raise ValueError(\"bad ttl\")\n";
+const CAP_INIT_NESTED: &str = "class Cap:\n    def __init__(self, ttl, strict=False):\n        if EDIT:\n            if strict:\n                raise ValueError(\"bad ttl\")\n        self.ttl = ttl\n";
 
-const CAP_INIT_LATER: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            raise ValueError(\"bad ttl\")\n        if ttl < 1:\n            raise ValueError(\"bad ttl\")\n";
+const CAP_INIT_LATER: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            raise ValueError(\"bad ttl\")\n        if ttl < 1:\n            raise ValueError(\"bad ttl\")\n        self.ttl = ttl\n";
+
+const CAP_MSG: &str =
+    "def f(n):\n    if EDIT:\n        raise ValueError(\"negative\")\n    return n\n";
 
 const RAISES_ZERO: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1, True)\nassert f(0) == 0\nassert f(5) == 5";
 
@@ -175,11 +178,31 @@ fn shape4_separating_boundary_stays_exposed() -> Result<(), String> {
 #[test]
 fn shape5_module_constant_is_weakly_exposed() -> Result<(), String> {
     let tests = test_of(
-        "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(8)\nassert f(10) == 10",
+        "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nassert f(10) == 10",
     );
     assert_eq!(
-        finding_function(CAP_LIM, "LIM < 9", "ttl <= 9", &tests)?.class,
+        finding_function(CAP_LIM, "ttl < LIM", "ttl <= 9", &tests)?.class,
         ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn shape5_module_constant_separating_call_stays_exposed() -> Result<(), String> {
+    let tests = test_of("assert f(9) == 9");
+    assert_eq!(
+        finding_function(CAP_LIM, "ttl < LIM", "ttl <= 9", &tests)?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn separating_raise_from_return_stays_exposed() -> Result<(), String> {
+    let tests = test_of("assert f(0) == 0");
+    assert_eq!(
+        finding_function(CAP_MSG, "n < 0", "n <= 0", &tests)?.class,
+        ExposureClass::Exposed
     );
     Ok(())
 }

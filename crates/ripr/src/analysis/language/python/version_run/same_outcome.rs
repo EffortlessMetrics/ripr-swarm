@@ -14,64 +14,14 @@ use super::super::boundary::{
     integer_equivalent_rewrite, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use super::super::related_tests::PythonRelatedCandidate;
-use super::super::source_facts::parse_module_result;
-use super::super::static_limits::is_simple_python_identifier;
 use super::telling_input::{Arguments, telling_input};
 use super::witness::{WitnessSite, literal, with_versions};
 use super::{Module, Run};
 use crate::analysis::language::python::OwnerKind;
 use crate::domain::OracleStrength;
-use rustpython_parser::ast::{Expr, Mod, Stmt};
 
 #[cfg(test)]
 mod tests;
-use super::super::module_constants::visit_exprs_in_statements;
-
-/// Names the new condition spells, and owner parameters, are allowed on the old
-/// condition; other reads (a local the edit deletes, an attribute) cannot credit
-/// a boundary the call may not have run.
-fn old_condition_reads_stale_operands(
-    owner: &PythonOwner,
-    old_line: &str,
-    new_line: &str,
-) -> Option<()> {
-    let old = branch_condition(old_line)?;
-    let new = branch_condition(new_line)?;
-    let mut allowed: std::collections::BTreeSet<String> = owner
-        .parameters
-        .iter()
-        .map(|parameter| parameter.name.clone())
-        .collect();
-    for word in new.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_') {
-        if is_simple_python_identifier(word) {
-            allowed.insert(word.to_string());
-        }
-    }
-    let Mod::Module(module) =
-        parse_module_result(&owner.file, &format!("_ = (\n{old}\n)\n")).ok()?
-    else {
-        return None;
-    };
-    let [Stmt::Expr(expression)] = module.body.as_slice() else {
-        return None;
-    };
-    let mut stale = false;
-    visit_exprs_in_statements(
-        std::slice::from_ref(&Stmt::Expr(expression.clone())),
-        &mut |part| match part {
-            Expr::Name(name) if !allowed.contains(name.id.as_str()) => stale = true,
-            Expr::Attribute(attribute) => {
-                if let Expr::Name(base) = attribute.value.as_ref()
-                    && !allowed.contains(base.id.as_str())
-                {
-                    stale = true;
-                }
-            }
-            _ => {}
-        },
-    );
-    stale.then_some(())
-}
 
 fn row_arguments(owner: &PythonOwner, row: &CallRow) -> Option<Arguments> {
     let nothing = Module::read("", &[]);
@@ -181,10 +131,6 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         candidates,
         focus,
     )?;
-    if old_condition_reads_stale_operands(owner, old_line, new_line).is_some() {
-        return (!rows.is_empty())
-            .then(|| stale_operand_evidence(owner, old_condition, new_condition, &rows));
-    }
     if rows.is_empty() || gaps {
         return None;
     }
@@ -233,28 +179,4 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
             "Every strong related call gets the same result from `{old_condition}` and `{new_condition}`; {results_text}"
         ),
     })
-}
-
-fn stale_operand_evidence(
-    owner: &PythonOwner,
-    old_condition: &str,
-    new_condition: &str,
-    rows: &[CallRow],
-) -> PythonBoundaryEvidence {
-    let parameter = owner
-        .parameters
-        .first()
-        .map(|parameter| parameter.name.as_str())
-        .unwrap_or("the parameter");
-    PythonBoundaryEvidence {
-        activation: BoundaryActivation::Missing,
-        discriminator: Some(format!(
-            "{parameter} on which `{old_condition}` and `{new_condition}` differ"
-        )),
-        observed_calls: Default::default(),
-        observed_values: observed_arguments(rows),
-        reason: format!(
-            "The old condition `{old_condition}` reads a name or attribute the new line `{new_condition}` no longer uses, so a call on the limit may not have exercised that read"
-        ),
-    }
 }
