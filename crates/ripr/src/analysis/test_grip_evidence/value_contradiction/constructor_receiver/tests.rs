@@ -440,6 +440,46 @@ fn co_changed_from_str_parse_receiver_hides_changed_size() -> Result<(), String>
 }
 
 #[test]
+fn co_changed_from_str_parse_receiver_hides_changed_size_through_a_let_binding()
+-> Result<(), String> {
+    let body = "        let v = Size::parse(\"m\").unwrap();\n        assert_eq!(v.size(), 40);";
+    let source = with_test(SIZE_COCHANGE_LIB, body);
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    let constructors = ReceiverConstructors::beside_owner(SIZE_COCHANGE_LIB, owner)
+        .ok_or("constructors from current source")?;
+    let baseline_constructors = ReceiverConstructors::beside_owner(SIZE_COCHANGE_BASELINE, owner)
+        .ok_or("constructors from baseline source")?;
+    let receiver = ReceiverReadings {
+        discriminants: None,
+        constructors: Some(&constructors),
+        constructors_baseline: Some(&baseline_constructors),
+        helpers: None,
+    };
+    assert_eq!(
+        change_is_invisible_at_receiver(
+            owner,
+            "self.0 * 20",
+            "self.0 * 10",
+            &tests,
+            receiver,
+            true,
+            None,
+        ),
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[test]
 fn from_str_constructor_lists_the_m_arm() -> Result<(), String> {
     let facts = RaRustSyntaxAdapter
         .summarize_file(std::path::Path::new("src/lib.rs"), SIZE_COCHANGE_LIB)

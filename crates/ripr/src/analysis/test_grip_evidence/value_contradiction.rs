@@ -1182,7 +1182,10 @@ fn change_is_invisible_given(
                     relational_seen = true;
                     relational_mentions += relational.owner_calls;
                 }
-                None => equality_assertions.push(oracle),
+                None if oracle_participates_in_invisibility(&oracle.text) => {
+                    equality_assertions.push(oracle);
+                }
+                None => {}
             }
         }
         let resolved: Vec<Vec<ResolvedOperand>> = equality_assertions
@@ -2076,9 +2079,10 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
     };
-    let read_call = |operand: &str| -> CallReading {
+    let read_call = |operand: &str, test_body: &str, oracle_text: &str| -> CallReading {
+        let operand = let_bound_method_operand(operand, test_body, oracle_text);
         let read = || {
-            if count_name_tokens(operand, &owner.name) != 1 {
+            if count_name_tokens(operand.as_str(), &owner.name) != 1 {
                 return None;
             }
             let (current_fold, baseline_fold) = folds.as_ref()?;
@@ -2201,7 +2205,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             if let Some(relational) = relational_assertion(&oracle.text, &owner.name) {
                 for side in [&relational.left, &relational.right] {
                     if count_name_tokens(side, &owner.name) > 0 {
-                        note(read_call(side), false);
+                        note(read_call(side, test.body.as_str(), &oracle.text), false);
                     }
                 }
                 continue;
@@ -2243,7 +2247,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     if count_name_tokens(&operand.text, &owner.name) == 0 {
                         continue;
                     }
-                    let reading = read_call(&operand.text);
+                    let reading = read_call(&operand.text, test.body.as_str(), &oracle.text);
                     let reading = if asserts_inequality {
                         reading
                     } else {
@@ -2260,7 +2264,8 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             if let Some((condition, negated)) = boolean_assertion_call(&oracle.text)
                 && count_name_tokens(&condition, &owner.name) > 0
                 && let Some(call) = note(
-                    read_call(&condition).pinned_to(Some(Value::Bool(!negated))),
+                    read_call(&condition, test.body.as_str(), &oracle.text)
+                        .pinned_to(Some(Value::Bool(!negated))),
                     true,
                 )
             {
@@ -2636,6 +2641,14 @@ fn resolve_operands(
 /// Ok(0))` passes on both versions when the owner folds to the same value
 /// there, so reading it can only withhold credit; the credit-granting callers
 /// of [`assertion_operands`] keep their equality-only reading.
+/// Smoke-only `unwrap()`/`expect()` fragments are indexed as oracles
+/// (RIPR-SPEC-0227) but are not assertions the invisibility fold reads.
+fn oracle_participates_in_invisibility(oracle_text: &str) -> bool {
+    equality_assertion_shape(oracle_text).is_some()
+        || boolean_assertion_call(oracle_text).is_some()
+        || crate::analysis::classify::literal_matches_assertion_operands(oracle_text).is_some()
+}
+
 fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand> {
     let operands = assertion_operands(oracle_text, test_body);
     if !operands.is_empty() {
