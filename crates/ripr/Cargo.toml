@@ -10,6 +10,7 @@
 # before `[package]`.
 test = [
   { name = "actix_async_test_attribute", path = "tests/actix_async_test_attribute.rs", test = false },
+  { name = "added_field_read_owner", path = "tests/added_field_read_owner.rs", test = false },
   { name = "agent_command_journey", path = "tests/agent_command_journey.rs", test = false },
   { name = "agent_compact_navigation", path = "tests/agent_compact_navigation.rs", test = false },
   { name = "agent_packet_json_schema", path = "tests/agent_packet_json_schema.rs", test = false },
@@ -572,6 +573,7 @@ test = [
   { name = "typed_public_error_check_vertical", path = "tests/typed_public_error_check_vertical.rs", test = false },
   { name = "typescript_added_alternative", path = "tests/typescript_added_alternative.rs", test = false },
   { name = "typescript_added_fallback", path = "tests/typescript_added_fallback.rs", test = false },
+  { name = "typescript_added_guard", path = "tests/typescript_added_guard.rs", test = false },
   { name = "typescript_added_term_early_exit", path = "tests/typescript_added_term_early_exit.rs", test = false },
   { name = "typescript_alias_scan_nesting_budget", path = "tests/typescript_alias_scan_nesting_budget.rs", test = false },
   { name = "typescript_argument_boundary", path = "tests/typescript_argument_boundary.rs", test = false },

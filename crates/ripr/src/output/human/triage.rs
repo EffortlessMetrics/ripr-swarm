@@ -2813,7 +2813,10 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
         )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
-        (scope_reason, "add or strengthen a test by hand")
+        (
+            scope_reason,
+            crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
+        )
     } else if let Some(reason_and_step) = uncredited_assertion_reason_and_step(&finding.evidence) {
         reason_and_step
     } else if finding.activation.missing_discriminators.is_empty() {
@@ -2825,20 +2828,23 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             // #13790: several comparisons in one predicate: name that reason
             // here; the per-boundary rows ride the `agent repair` refusal.
             // Routing stays closed.
-            (predicate.reason(), "add or strengthen a test by hand")
+            (
+                predicate.reason(),
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
+            )
         } else if let Some(operand) = unresolved_boundary_operand(&finding.missing) {
             (
                 format!(
                     "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
                 ),
-                "add or strengthen a test by hand",
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
             )
         } else if has_unresolved_strong_calls(&finding.missing) {
             // #10990: a strong call with unresolved inputs keeps the boundary
             // finding weak and withholds the card; say so in plain words.
             (
                 "static evidence cannot place every strong related test input, so the boundary equality cannot become a repair target".to_string(),
-                "add or strengthen a test by hand",
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
             )
         } else {
             // #19532: the new sentence is for a finding whose digest line
@@ -2851,13 +2857,13 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             };
             (
                 python_no_card_generic_reason(named).to_string(),
-                "add or strengthen a test by hand",
+                crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
             )
         }
     } else {
         (
             "its test placement or related-test evidence is incomplete".to_string(),
-            "add or strengthen a test by hand",
+            crate::output::gap_vocabulary::ADD_TEST_BY_HAND,
         )
     }
 }
@@ -2890,6 +2896,8 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         );
     }
     let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);
+    let manual_step =
+        crate::output::gap_vocabulary::python_manual_step(&finding.missing, manual_step);
     format!(
         "  Safe next action: this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
     )

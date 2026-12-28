@@ -426,6 +426,12 @@ pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
 /// producer and the advice stay in step.
 pub(crate) const PYTHON_HELPER_ONLY_REACH_MARKER: &str = "reach it only through helper calls";
 
+/// The words of the Python missing line for a strong assertion ripr could
+/// neither confirm nor rule out (#22151). Readers match this shared phrase, so
+/// no other line of the finding says the assertion misses the change.
+pub(crate) const PYTHON_UNCONFIRMED_ORACLE_MARKER: &str =
+    "ripr cannot tell whether it would notice this change";
+
 /// Whether `finding` is a `weakly_exposed` finding the producer marked with
 /// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
 /// pass that changes the class drops the demotion with it.
