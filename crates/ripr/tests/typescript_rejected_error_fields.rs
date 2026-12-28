@@ -913,12 +913,51 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         under("user && !user.ok", guard, bare),
         under("user.ok === false", guard, bare),
         under("user instanceof Error", guard, bare),
-        under("!user.ok", plain, bare),
+        under("\"name\" in user", guard, bare),
+        under(
+            "!user) {\n    return 0;\n  } else if (!user.ok",
+            guard,
+            bare,
+        ),
+        under("!user) {\n    return 0;\n  } else if (true", guard, bare),
     ];
     let needed = [
         under("user == null || !user.ok", guard, bare),
         under("!user?.ok", guard, bare),
         under("!user", plain, bare),
+        under("user) {\n    return 0;\n  } else if (true", guard, bare),
+        // The value the test read is gone at the throw.
+        Edit {
+            source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+}
+export async function load(user: any): Promise<number> {
+  if (user === null || user.ok === false) {
+    user = null;
+    throw @@;
+  }
+  return 1;
+}
+"#,
+            old: plain,
+            new: bare,
+        },
+        Edit {
+            source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+}
+let session: any = { expired: true, id: 1 };
+export async function load(user: any): Promise<number> {
+  if (session.expired) {
+    session = user;
+    throw @@;
+  }
+  return 1;
+}
+"#,
+            old: plain,
+            new: r#"new HttpError("expired " + session.id)"#,
+        },
     ];
     let test = file(
         r#"it("c", async () => {

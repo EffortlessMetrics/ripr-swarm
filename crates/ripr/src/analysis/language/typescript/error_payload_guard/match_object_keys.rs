@@ -15,7 +15,7 @@
 mod argument_reads;
 
 use super::*;
-use argument_reads::{Condition, Reads};
+use argument_reads::{Condition, Proof, Reads};
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
     MethodDefinitionKind, NewExpression, TryStatement,
@@ -265,12 +265,12 @@ struct ArgumentEdit {
 
 /// `None` unless both sides construct the same class with the same number
 /// of arguments, and no changed argument can throw an error of its own.
-/// `proven` is what the code around the throw says about the values it reads.
+/// `around` is what the tests around the throw say about the values it reads.
 fn argument_edit(
     old: &Expression<'_>,
     new: &Expression<'_>,
     text: &str,
-    mut proven: Vec<Condition>,
+    around: Vec<Condition>,
 ) -> Option<ArgumentEdit> {
     let (old, new) = (constructed(old)?, constructed(new)?);
     let (Expression::Identifier(old_class), Expression::Identifier(new_class)) =
@@ -282,9 +282,11 @@ fn argument_edit(
         return None;
     }
     // What the old arguments always read is there for each new one.
+    let mut beside = Vec::new();
     for argument in &old.arguments {
-        proven.extend(Reads::of(argument.as_expression()?, text).proven());
+        beside.extend(Reads::of(argument.as_expression()?, text).values_read());
     }
+    let proof = Proof { beside, around };
     let written = |span: oxc_span::Span| text.get(span.start as usize..span.end as usize);
     let mut positions = Vec::new();
     for (position, (old, new)) in old.arguments.iter().zip(&new.arguments).enumerate() {
@@ -294,7 +296,7 @@ fn argument_edit(
             continue;
         }
         let (before, after) = (Reads::of(old, text), Reads::of(new, text));
-        if !after.throws_only_as(&before, &proven) {
+        if !after.throws_only_as(&before, &proof) {
             return None;
         }
         positions.push(position);

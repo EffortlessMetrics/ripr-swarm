@@ -1281,8 +1281,10 @@ way leave the read as safe as it was. So does a value that is there anyway:
 another argument of the old call always reads it, or the test of an `if` around
 the throw does or asks for it. ripr does not follow statements before the throw
 (`if (!user) return`), so a guard they made needless still counts. A member the
-old argument did not read is safe with `?.`, of `this`, and of a value known to
-be neither `null` nor `undefined` (amended 2026-12-28, #22004).
+old argument did not read is safe only with `?.`, of `this`, and of a value
+that the arguments themselves show to be neither `null` nor `undefined`: a test
+around the throw is no proof for it, because the value can change in between
+(amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual

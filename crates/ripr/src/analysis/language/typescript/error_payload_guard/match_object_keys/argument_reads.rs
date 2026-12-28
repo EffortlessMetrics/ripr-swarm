@@ -94,6 +94,22 @@ impl Condition {
     }
 }
 
+/// What the code around an edited argument says about the values it reads.
+pub(super) struct Proof {
+    /// From the other arguments of the old call.
+    pub(super) beside: Vec<Condition>,
+    /// From the tests of the `if` statements around the throw.
+    pub(super) around: Vec<Condition>,
+}
+
+fn about(conditions: &[Condition], value: &str) -> Known {
+    conditions
+        .iter()
+        .fold(Known::default(), |known, condition| {
+            known.or(condition.about(value))
+        })
+}
+
 /// A member an argument reads.
 struct MemberRead<'t> {
     text: &'t str,
@@ -142,7 +158,7 @@ impl<'t> Reads<'t> {
 
     /// The values that are there once this expression has been read without an
     /// error.
-    pub(super) fn proven(self) -> impl Iterator<Item = Condition> {
+    pub(super) fn values_read(self) -> impl Iterator<Item = Condition> {
         self.members
             .into_iter()
             .filter(|read| read.always && !read.safe)
@@ -151,23 +167,13 @@ impl<'t> Reads<'t> {
 
     /// Whether this argument calls nothing, and no member it reads is one of a
     /// value that may be missing where the `old` argument did not throw.
-    /// `proven` is what the code around the argument says.
-    pub(super) fn throws_only_as(&self, old: &Self, proven: &[Condition]) -> bool {
-        !self.calls && self.members.iter().all(|read| old.shows_safe(read, proven))
+    pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
+        !self.calls && self.members.iter().all(|read| old.shows_safe(read, proof))
     }
 
-    fn shows_safe(&self, read: &MemberRead<'_>, proven: &[Condition]) -> bool {
-        let known = proven
-            .iter()
-            .fold(read.known, |known, fact| known.or(fact.about(&read.object)));
+    fn shows_safe(&self, read: &MemberRead<'_>, proof: &Proof) -> bool {
+        let known = read.known.or(about(&proof.beside, &read.object));
         if read.safe || known == Known::PRESENT {
-            return true;
-        }
-        // `user ? user.name : team.name` to `team ? team.name : user.name`:
-        // the old argument already needed one of the two.
-        if self.members.iter().any(|other| {
-            read.missing.contains(&other.object) && other.missing.contains(&read.object)
-        }) {
             return true;
         }
         let mut same_object = self
@@ -176,8 +182,20 @@ impl<'t> Reads<'t> {
             .filter(|known| !known.safe && known.object == read.object)
             .peekable();
         if !self.members.iter().any(|known| known.text == read.text) {
-            // A read the old argument did not have.
+            // A read the old argument did not have. The tests around the
+            // throw do not vouch for it: `user.session` can be cleared
+            // between `if (user.session.expired)` and the throw.
             return same_object.any(|known| known.always);
+        }
+        let known = known.or(about(&proof.around, &read.object));
+        // `user ? user.name : team.name` to `team ? team.name : user.name`:
+        // the old argument already needed one of the two.
+        if known == Known::PRESENT
+            || self.members.iter().any(|other| {
+                read.missing.contains(&other.object) && other.missing.contains(&read.object)
+            })
+        {
+            return true;
         }
         if read.deferred || same_object.peek().is_none() {
             return true;
@@ -302,6 +320,7 @@ impl<'t> Reads<'t> {
             BinaryOperator::Instanceof if holds => {
                 return self.defined(&pair.left, Known::PRESENT);
             }
+            BinaryOperator::In if holds => return self.value(&pair.right, Known::PRESENT),
             // `undefined > 1` is false, but `null >= 0` is true.
             BinaryOperator::GreaterThan
             | BinaryOperator::GreaterEqualThan
@@ -405,7 +424,7 @@ impl<'a> Visit<'a> for TestsAround<'_> {
         };
         let test = Reads::of(&branch.test, self.text);
         self.known.push(test.condition(&branch.test, truthy));
-        self.known.extend(test.proven());
+        self.known.extend(test.values_read());
         walk::walk_if_statement(self, branch);
     }
 }
@@ -471,9 +490,7 @@ impl<'a> Visit<'a> for Reads<'_> {
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         let object = self.value_text(member.object());
-        let known = self.guards.iter().fold(Known::default(), |known, guard| {
-            known.or(guard.about(&object))
-        });
+        let known = about(&self.guards, &object);
         let mut missing = Vec::new();
         self.guards
             .iter()
