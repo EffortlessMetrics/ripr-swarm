@@ -1401,3 +1401,32 @@ fn no_start_when_code_beside_the_raise_changed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Another production file may change its comments, but no code: a line that
+/// looks like a comment inside a text is code.
+#[test]
+fn a_change_in_another_file_starts_only_when_its_code_stays() -> Result<(), String> {
+    let table = "TABLE = \"\"\"\none\n\"\"\"\n";
+    for (label, head, starts) in [
+        ("a comment", format!("# Rows.\n{table}"), true),
+        (
+            "a text line that looks like a comment",
+            table.replace("one", "#fff\none"),
+            false,
+        ),
+        ("another text", table.replace("one", "two"), false),
+    ] {
+        let (_guard, root) = repository(&Case {
+            extra: &[("shop/table.py", table)],
+            ..Case::default()
+        })?;
+        write(&root, "shop/table.py", &head)?;
+        fixture_git_ok(&root, &["commit", "-q", "-a", "--amend", "-m", "edit"])?;
+        let (finding, _) = check(&root)?;
+        let action = &finding["python_repair_card"]["repair_action"];
+        if (action == "add_new_test") != starts {
+            return Err(format!("{label}: the repair is {action}"));
+        }
+    }
+    Ok(())
+}

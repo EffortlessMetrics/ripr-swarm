@@ -741,7 +741,8 @@ finding only when all of these hold:
 - the check fails on the code before the edit. In production Python the
   edit changes only raises of this function that leave it, with such a local,
   and adds module imports: without those, the old and the new file are the same
-  Python code, token by token. So an input that reaches it now reached
+  Python code, token by token. Another changed production file is so without
+  any exception. So an input that reaches it now reached
   the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
   stands in no other place in the workspace's Python files, also not spelled

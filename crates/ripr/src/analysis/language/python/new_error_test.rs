@@ -648,11 +648,10 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
         changed.path != *file
             && changed.path.extension().is_some_and(|kind| kind == "py")
             && !is_test_source(&changed.path)
-            && changed
-                .added_lines
-                .iter()
-                .chain(&changed.removed_lines)
-                .any(|line| !is_blank_or_comment(&line.text))
+            && !raise
+                .sources
+                .get(&changed.path)
+                .is_some_and(|source| same_code(changed, source))
     });
     let mut own = raise.changed.iter().filter(|changed| changed.path == *file);
     let (false, Some(own), None) = (another_file, own.next(), own.next()) else {
@@ -678,9 +677,17 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
         && old_raise.is_some_and(|line| line.trim() == old_text.trim())
 }
 
-fn is_blank_or_comment(line: &str) -> bool {
-    let line = line.trim_start();
-    line.is_empty() || line.starts_with('#')
+/// Whether the edit changed only comments, blank lines and line ends.
+fn same_code(changed: &ChangedFile, source: &str) -> bool {
+    let added = changed.added_lines.iter().map(|line| line.line).collect();
+    let before = source_before(changed, &added, source);
+    let source: String = source.lines().flat_map(|line| [line, "\n"]).collect();
+    let code = |source: &str| -> Option<Vec<Tok>> {
+        lex(source, Mode::Module)
+            .map(|token| token.ok().map(|(token, _)| token))
+            .collect()
+    };
+    code(&source).is_some_and(|now| code(&before) == Some(now))
 }
 
 /// The file before the edit: each removed line at its old place, and the lines
