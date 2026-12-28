@@ -46,7 +46,10 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
                 Some(close) => rest = &trimmed[close..],
                 None => return false,
             }
-        } else if wrapped && matches!(trimmed.as_bytes().first(), Some(b']' | b'}')) {
+        } else if wrapped
+            && matches!(trimmed.as_bytes().first(), Some(b']' | b'}'))
+            && destructuring_lhs_allows_bracket_peel(before, trimmed.as_bytes()[0])
+        {
             rest = &trimmed[1..];
         } else {
             break;
@@ -109,6 +112,21 @@ fn is_postfix_update_on_wrapped_name(rest: &str) -> bool {
             .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
 }
 
+/// Closing `]` / `}` after wrapper peeling applies only to destructuring
+/// assignment targets (`[(d)] = …`), not index or call operands (`arr[f(d)] = …`).
+fn destructuring_lhs_allows_bracket_peel(before: &str, close: u8) -> bool {
+    let open = match close {
+        b']' => "[(",
+        b'}' => "{(",
+        _ => return false,
+    };
+    let trimmed = before.trim_end();
+    trimmed.ends_with(open)
+        && trimmed
+            .strip_suffix(open)
+            .is_some_and(|prefix| prefix.trim_end().is_empty())
+}
+
 fn paren_groups_identifier_only(head: &str) -> bool {
     let head = head.trim_end();
     if !head.ends_with('(') {
@@ -157,5 +175,7 @@ mod tests {
         assert!(!wrapped_identifier_write("arr[", "] = 9;"));
         assert!(!wrapped_identifier_write("obj[", "] = 9;"));
         assert!(!wrapped_identifier_write("map[", "] = x;"));
+        assert!(!wrapped_identifier_write("arr[compute(", "d)] = 1;"));
+        assert!(!wrapped_identifier_write("obj[(", "d)] = 1;"));
     }
 }
