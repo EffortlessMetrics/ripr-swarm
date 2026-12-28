@@ -200,10 +200,9 @@ fn one_edit<'s>(
     if old.len().max(new.len()) > MAX_EDIT {
         return None;
     }
-    // Two edits with unchanged code between them look like one long one.
-    let kept = new
-        .iter()
-        .any(|line| !line.trim().is_empty() && old.contains(line));
+    // Two edits with an unchanged line between them, even a blank one, look
+    // like one long one.
+    let kept = new.iter().any(|line| old.contains(line));
     (!kept && above + 1 >= owner.start_line && above + new.len() <= owner.end_line)
         .then(|| (old.to_vec(), new.to_vec()))
 }
@@ -562,7 +561,8 @@ impl Run<'_, '_> {
                 self.is_kind(&value, kind, names, &Locals { bound: Vec::new() })
                     .map(Value::Bool)?
             }
-            ("print", _) => {
+            // `end` and `sep` take text or `None` only.
+            ("print", _) if call.keywords.is_empty() => {
                 self.arguments(call, names)?;
                 Value::None
             }

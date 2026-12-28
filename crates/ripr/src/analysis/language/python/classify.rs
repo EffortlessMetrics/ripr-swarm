@@ -4772,14 +4772,14 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
-    // #22250: a test does pass the input; what no row has is the check.
-    if asks_for_check && let Some(fact) = missing_discriminators.first() {
+    // #22250: this row's test lacks the input, but another test passes it. The
+    // finding asks for a check, which is no boundary an input can reach.
+    if asks_for_check {
         for row in related
             .iter_mut()
             .filter(|row| row.miss == Some(crate::domain::RelatedTestMiss::MissingInput))
         {
-            row.miss = Some(crate::domain::RelatedTestMiss::MissingExactAssertion);
-            row.miss_support = Some(crate::domain::RelatedTestMissSupport::from_fact(fact));
+            row.miss_support = None;
         }
     }
     // The rows just said which strong assertion ripr could not judge. The

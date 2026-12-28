@@ -321,6 +321,7 @@ fn what_the_run_would_misread_keeps_the_credit() -> Result<(), String> {
             "def len(value):\n    return 0 if value == \"few\" else 4\n\n\n",
             format!("{weak}\nassert len(fee(5))"),
         ),
+        ("", format!("{weak}\nprint(\"fee\", end=fee(5))")),
         (
             "bool = {\"many\": 1}.get\n\n\ndef told(value):\n    return bool(value)\n\n\n",
             format!("{weak}\nassert told(fee(5))"),
@@ -357,6 +358,19 @@ fn two_edits_are_not_read_as_one() -> Result<(), String> {
         &tests_of("", FAR, "assert isinstance(fee(5), str) is True"),
     )?;
     assert_eq!(found.class, ExposureClass::Exposed);
+    // Together the edits answer 1 as before; each one alone does not.
+    let old = "def fee(size):\n    base = size + 1\n\n\n    return base - size\n";
+    let new = "def fee(size):\n    base = size + 2\n\n\n    return base - 2 * size\n";
+    let found = finding_on(
+        "base = size + 2",
+        (old, new),
+        "from src.m import fee\n\n\ndef test_one():\n    assert fee(1) == 1\n",
+    )?;
+    assert!(
+        !format!("{:?}", found.missing).contains("every related test passes"),
+        "{:?}",
+        found.missing
+    );
     Ok(())
 }
 
@@ -390,13 +404,14 @@ fn the_message_asks_for_the_missing_check() -> Result<(), String> {
         .map(|missing| missing.value.as_str())
         .collect::<Vec<_>>();
     assert_eq!(missing, ["fee(5) == 'many'"]);
-    // The first test passes other inputs, but the input is not what is missing.
+    // Only the first test lacks the input, and the check is no input to add.
     let misses = found
         .related_tests
         .iter()
         .filter(|row| row.miss == Some(crate::domain::RelatedTestMiss::MissingInput))
-        .count();
-    assert_eq!(misses, 0);
+        .map(|row| (row.name.as_str(), row.miss_support.is_none()))
+        .collect::<Vec<_>>();
+    assert_eq!(misses, [("test_far", true)]);
     let text = format!("{:?}", found.missing);
     assert!(
         text.contains("every related test passes with the old code and with the new code")
