@@ -744,6 +744,17 @@ pub(crate) fn render_human_triage(
                             "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
                         ));
                     }
+                    // #22023: a readable exact check exists, but the owner
+                    // computes the compared value. Another test ripr could not
+                    // read must not stand in for it.
+                    Some(finding)
+                        if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
+                    {
+                        let blocker = super::sections::name_finding_language(finding, blocker);
+                        out.push_str(&format!(
+                            "  Safe next action: {blocker}; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
+                    }
                     // An unresolved expected value (a named TypeScript limitation)
                     // is worded for the person who must act on it: which test line
                     // and matcher, why ripr cannot tell, and what to do. The raw
@@ -2770,6 +2781,16 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
         return None;
     }
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
+}
+
+fn typescript_local_boundary_blocker_for(finding: &Finding) -> Option<String> {
+    if !matches!(
+        finding.language,
+        Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
+    ) {
+        return None;
+    }
+    crate::output::typescript_packet_projection::typescript_local_boundary_blocker(finding)
 }
 
 /// #20451: the classifier's own next step for a finding it stopped on, with
