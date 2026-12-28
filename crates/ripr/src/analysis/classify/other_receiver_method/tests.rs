@@ -182,6 +182,113 @@ fn scaling_tests(count: usize) -> String {
 }
 
 #[test]
+fn constructor_call_receiver_withdraws_credit_from_owner() {
+    let library = meta_flag_library();
+    let library = format!(
+        "{library}impl Meta {{ pub fn new(kind: u32) -> Self {{ Meta {{ kind }} }} }}\n\
+         impl Flag {{ pub fn new(kind: u32) -> Self {{ Flag {{ kind }} }} }}\n"
+    );
+    let test = "#[test]\nfn ctor() { assert_eq!(Flag::new(1).discount(100), 100); }\n";
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/ctor.rs", test)]);
+    let owner = owner_named(&index, "Meta");
+    let test = test_named(&index, "ctor");
+    let assertion = sole_assertion(test);
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        assertion_reads_other_receiver_method(
+            &index,
+            test,
+            owner,
+            assertion,
+            &assertion.text,
+            &|_| false,
+            &syntax,
+        ),
+        "Flag::new(1).discount must withdraw credit from Meta::discount"
+    );
+}
+
+#[test]
+fn same_line_assertions_do_not_share_bind_other_memo() {
+    let library = scaling_library(4, true);
+    let test = "#[test]\nfn both() { assert_eq!(p::S2.run(1), 1); assert_eq!(p::S0.run(1), 1); }\n";
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/both.rs", test)]);
+    let owners: Vec<_> = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == "run"
+                && matches!(
+                    &function.item.container,
+                    FunctionContainer::Inherent { self_ty } if self_ty == "S0"
+                )
+        })
+        .collect();
+    assert_eq!(owners.len(), 1);
+    let owner = owners[0];
+    let test = test_named(&index, "both");
+    assert_eq!(
+        test.assertions.len(),
+        2,
+        "expected two assertions on one line"
+    );
+    let syntax = OwnerPinSyntax::default();
+    for assertion in &test.assertions {
+        let _ = assertion_reads_other_receiver_method(
+            &index,
+            test,
+            owner,
+            assertion,
+            &assertion.text,
+            &|_| false,
+            &syntax,
+        );
+    }
+    assert_eq!(
+        syntax.other_receiver_bind_other.borrow().len(),
+        2,
+        "each assertion on the line needs its own bind-other memo entry"
+    );
+}
+
+#[test]
+fn enum_variant_path_is_not_typed_as_colliding_struct_name() {
+    let library = "pub enum Mode { Flag }\npub struct Flag;\n\
+impl Mode { pub fn discount(&self, price: u32) -> u32 { price } }\n\
+impl Flag { pub fn discount(&self, price: u32) -> u32 { price + 1 } }\n";
+    let test = "#[test]\nfn variant() { assert_eq!(p::Mode::Flag.discount(1), 1); }\n";
+    let index = fixture_index(&[("src/lib.rs", library), ("tests/variant.rs", test)]);
+    let owners: Vec<_> = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == "discount"
+                && matches!(
+                    &function.item.container,
+                    FunctionContainer::Inherent { self_ty } if self_ty == "Mode"
+                )
+        })
+        .collect();
+    assert_eq!(owners.len(), 1);
+    let owner = owners[0];
+    let test = test_named(&index, "variant");
+    let assertion = sole_assertion(test);
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !assertion_reads_other_receiver_method(
+            &index,
+            test,
+            owner,
+            assertion,
+            &assertion.text,
+            &|_| false,
+            &syntax,
+        ),
+        "Mode::Flag.discount must not withdraw credit as if it were struct Flag"
+    );
+}
+
+#[test]
 fn bind_other_withdraws_for_qualified_other_type_call() {
     const COUNT: usize = 8;
     let library = scaling_library(COUNT, true);

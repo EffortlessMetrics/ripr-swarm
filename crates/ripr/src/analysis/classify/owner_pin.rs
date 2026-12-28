@@ -710,7 +710,7 @@ pub(in crate::analysis) struct OwnerPinSyntax {
         SyncMemo<BTreeMap<InherentResolveKey, bool>>,
     /// #20766: other-type inherent method candidates keyed by self type name.
     pub(in crate::analysis) inherent_candidates_by_type:
-        SyncMemo<BTreeMap<(String, String), std::collections::BTreeMap<String, String>>>,
+        SyncMemo<BTreeMap<(String, String), std::collections::BTreeMap<String, usize>>>,
     /// #15277: the Deref wrapper reading's workspace verdict, computed once
     /// per run (see `deref_receiver`).
     deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
@@ -752,8 +752,8 @@ type BareCallKey = (PathBuf, usize, String, PathBuf, usize);
 /// record type name, field name.
 type FieldIntegerKey = (PathBuf, String, String, String);
 type TestReceiverNamedKey = (PathBuf, usize, String, PathBuf, usize, String);
-type OtherReceiverBindKey = (String, PathBuf, usize, usize);
-type InherentResolveKey = (String, PathBuf, usize, usize);
+type OtherReceiverBindKey = (String, PathBuf, usize, usize, String);
+type InherentResolveKey = (String, PathBuf, usize, usize, String);
 
 /// #6974: run-scoped answers for [`OwnerReturnPin::path_reaches_owner`].
 #[derive(Clone, Debug, Default)]
@@ -23111,7 +23111,9 @@ fn qualified_unit_struct_path(path: &str, index: &RustIndex) -> Option<String> {
         .split("::")
         .filter(|segment| !segment.is_empty())
         .collect();
-    if segments.len() < 2 {
+    // Only `crate::Unit` or `p::Unit` unit-struct values; longer paths such as
+    // `chan::Mode::Flag` name enum variants and must not collapse to `Flag`.
+    if segments.len() != 2 {
         return None;
     }
     let type_name = segments.last()?.trim();

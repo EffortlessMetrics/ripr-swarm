@@ -142,6 +142,7 @@ fn assertion_calls_bind_other_type(
         test.file.clone(),
         test.start_line,
         assertion.line,
+        assertion.text.clone(),
     );
     if let Some(known) = syntax.other_receiver_bind_other.borrow().get(&bind_key) {
         return *known;
@@ -174,7 +175,8 @@ fn assertion_calls_bind_other_type_uncached(
     let masked = mask_comments_and_strings(&assertion.text);
     let name = owner.name.as_str();
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-    let mut receivers = Vec::new();
+    let mut calls = 0usize;
+    let mut single_receiver = None::<String>;
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
             || masked[at + name.len()..]
@@ -191,27 +193,18 @@ fn assertion_calls_bind_other_type_uncached(
         if !masked[at + name.len()..].trim_start().starts_with('(') {
             return false;
         }
-        let Some(receiver) = receiver_expression(&masked, dot) else {
-            return false;
-        };
-        receivers.push(receiver);
+        calls += 1;
+        if calls == 1 {
+            single_receiver = receiver_expression(&masked, dot);
+        } else {
+            single_receiver = None;
+        }
     }
-    if receivers.is_empty() {
+    if calls == 0 {
         return false;
     }
     let functions = index.functions();
-    let candidates: Vec<_> = index
-        .call_identity_memos
-        .function_positions_named(index, &owner.name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .filter(|candidate| {
-            candidate.id != owner.id
-                && candidate.item.has_self_param
-                && matches!(candidate.item.container, FunctionContainer::Inherent { .. })
-        })
-        .collect();
-    let by_type = inherent_candidates_by_type(syntax, owner, &candidates);
+    let positions_by_type = inherent_other_type_positions_by_type(syntax, owner, index);
     let candidate_admits = |candidate: &FunctionSummary| {
         impl_self_type(candidate).is_some_and(|candidate_type| {
             candidate_type != owner_type
@@ -224,57 +217,58 @@ fn assertion_calls_bind_other_type_uncached(
         })
     };
     let owner_scope = super::owner_pin::OwnerScope::new(&owner.name, owner.start_line, &owner.file);
-    if receivers.len() == 1
-        && let Some(type_name) = super::owner_pin::test_receiver_named_type(
-            test,
-            &receivers[0],
-            owner_scope,
-            index,
-            syntax,
-        )
+    if calls == 1
+        && let Some(receiver) = single_receiver.as_deref()
+        && let Some(type_name) =
+            super::owner_pin::test_receiver_named_type(test, receiver, owner_scope, index, syntax)
     {
         if type_name == owner_type {
             return false;
         }
-        if let Some(candidate) = by_type.get(&type_name) {
+        if let Some(&position) = positions_by_type.get(&type_name)
+            && let Some(candidate) = functions.get(position)
+        {
             return candidate_admits(candidate);
         }
     }
-    candidates
-        .iter()
-        .any(|candidate| candidate_admits(candidate))
+    positions_by_type
+        .values()
+        .any(|&position| functions.get(position).is_some_and(candidate_admits))
 }
 
-fn inherent_candidates_by_type<'a>(
+fn inherent_other_type_positions_by_type(
     syntax: &OwnerPinSyntax,
     owner: &FunctionSummary,
-    candidates: &'a [&FunctionSummary],
-) -> std::collections::BTreeMap<String, &'a FunctionSummary> {
+    index: &RustIndex,
+) -> std::collections::BTreeMap<String, usize> {
     let key = (owner.id.0.to_string(), owner.name.clone());
     if let Some(known) = syntax.inherent_candidates_by_type.borrow().get(&key) {
-        return known
-            .iter()
-            .filter_map(|(type_name, candidate_id)| {
-                candidates
-                    .iter()
-                    .find(|candidate| candidate.id.0 == *candidate_id)
-                    .map(|candidate| (type_name.clone(), *candidate))
-            })
-            .collect();
+        return known.clone();
     }
-    let mut stored = std::collections::BTreeMap::new();
-    let mut lookup = std::collections::BTreeMap::new();
-    for candidate in candidates {
+    let functions = index.functions();
+    let mut map = std::collections::BTreeMap::new();
+    for &position in index
+        .call_identity_memos
+        .function_positions_named(index, &owner.name)
+    {
+        let Some(candidate) = functions.get(position) else {
+            continue;
+        };
+        if candidate.id == owner.id
+            || !candidate.item.has_self_param
+            || !matches!(candidate.item.container, FunctionContainer::Inherent { .. })
+        {
+            continue;
+        }
         if let Some(type_name) = impl_self_type(candidate) {
-            stored.insert(type_name.clone(), candidate.id.0.to_string());
-            lookup.entry(type_name).or_insert(*candidate);
+            map.entry(type_name).or_insert(position);
         }
     }
     syntax
         .inherent_candidates_by_type
         .borrow_mut()
-        .insert(key, stored);
-    lookup
+        .insert(key, map.clone());
+    map
 }
 
 fn assertion_inherent_owner_calls_resolve_memo(
@@ -289,6 +283,7 @@ fn assertion_inherent_owner_calls_resolve_memo(
         test.file.clone(),
         test.start_line,
         assertion.line,
+        assertion.text.clone(),
     );
     if let Some(known) = syntax.inherent_owner_calls_resolve.borrow().get(&key) {
         return *known;
@@ -315,17 +310,7 @@ fn other_type_method<'a>(
     syntax: &OwnerPinSyntax,
 ) -> Option<&'a FunctionSummary> {
     let functions = index.functions();
-    let candidates: Vec<_> = index
-        .call_identity_memos
-        .function_positions_named(index, &owner.name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .filter(|function| {
-            function.id != owner.id
-                && function.item.has_self_param
-                && matches!(function.item.container, FunctionContainer::Inherent { .. })
-        })
-        .collect();
+    let positions_by_type = inherent_other_type_positions_by_type(syntax, owner, index);
     let owner_scope = super::owner_pin::OwnerScope::new(&owner.name, owner.start_line, &owner.file);
     if let Some(resolved) =
         super::owner_pin::test_receiver_named_type(test, receiver, owner_scope, index, syntax)
@@ -333,28 +318,29 @@ fn other_type_method<'a>(
         if resolved == owner_type {
             return None;
         }
-        return candidates.into_iter().find(|candidate| {
-            impl_self_type(candidate).as_deref() == Some(resolved.as_str())
-                && sole_method_of_type(index, candidate, &resolved)
-        });
+        return positions_by_type
+            .get(&resolved)
+            .and_then(|&position| functions.get(position))
+            .and_then(|candidate| {
+                sole_method_of_type(index, candidate, &resolved).then_some(candidate)
+            });
     }
-    candidates.into_iter().find(|candidate| {
-        let Some(candidate_type) = impl_self_type(candidate) else {
-            return false;
-        };
+    positions_by_type.values().find_map(|&position| {
+        let candidate = functions.get(position)?;
+        let candidate_type = impl_self_type(candidate)?;
         if candidate_type == owner_type {
-            return false;
+            return None;
         }
-        // The receiver reader resolves the name as the candidate's scope
-        // sees it and refuses a foreign, renamed, aliased or ambiguous type.
         let scope = super::owner_pin::OwnerScope::new(
             &candidate.name,
             candidate.start_line,
             &candidate.file,
         );
         super::owner_pin::test_receiver_named_type(test, receiver, scope, index, syntax)
-            .is_some_and(|named| named == candidate_type)
-            && sole_method_of_type(index, candidate, &candidate_type)
+            .filter(|named| named == &candidate_type)
+            .and_then(|_| {
+                sole_method_of_type(index, candidate, &candidate_type).then_some(candidate)
+            })
     })
 }
 
