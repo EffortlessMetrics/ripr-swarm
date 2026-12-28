@@ -66,6 +66,8 @@ mod python_nested_project_verify_cwd;
 mod python_owner_substituted;
 #[path = "python_parse_nesting.rs"]
 mod python_parse_nesting;
+#[path = "python_patch_of_another_function.rs"]
+mod python_patch_of_another_function;
 #[path = "python_patched_class_receivers.rs"]
 mod python_patched_class_receivers;
 #[path = "python_plain_case_base.rs"]

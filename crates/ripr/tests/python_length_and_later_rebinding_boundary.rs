@@ -304,6 +304,258 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
     Ok(())
 }
 
+/// `if xs is None: xs = []` leaves the length of a list the call passes alone,
+/// and gives `None` a known one (#22304).
+#[test]
+fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), String> {
+    let is_none = &["if xs is None:", "    xs = []"][..];
+    for (name, setup) in [
+        ("is None", is_none),
+        (
+            "a plain default",
+            &["if xs is None:", "    xs = [1, 2]"][..],
+        ),
+        ("a call", &["if xs is None:", "    xs = list()"][..]),
+        ("falsy", &["if not xs:", "    xs = []"][..]),
+        ("or", &["xs = xs or []"][..]),
+    ] {
+        let on_the_bound = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(
+            class(&on_the_bound),
+            "exposed",
+            "{name}: {}",
+            missing(&on_the_bound)
+        );
+        let off_it = edited(setup, OLD, NEW, &asserts(&[("[1]", "small"), (SIX, "big")]))?;
+        assert_eq!(class(&off_it), "weakly_exposed", "{name}");
+        assert!(
+            missing(&off_it).contains("len(xs) == 5"),
+            "{name}: {}",
+            missing(&off_it)
+        );
+    }
+    // `None` has the length of the value filled in: 0 splits `> 0` and `>= 0`.
+    let filled = |argument: &str| {
+        edited(
+            is_none,
+            "if len(xs) > 0:",
+            "if len(xs) >= 0:",
+            &(asserts(&[(argument, "big")]) + UNREAD),
+        )
+    };
+    assert_eq!(class(&filled("None")?), "exposed");
+    for above in [
+        &["\"\"\"Pick. `xs` may be None.\"\"\""][..],
+        &["count = 0", "# Fill in xs."][..],
+    ] {
+        let documented = edited(
+            &[above, is_none].concat(),
+            "if len(xs) > 0:",
+            "if len(xs) >= 0:",
+            &(asserts(&[("None", "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&documented), "exposed", "{}", missing(&documented));
+    }
+    assert_eq!(class(&filled("[1]")?), "weakly_exposed");
+    // `None` raises in a statement above that reads it, and gets no further.
+    let none_raises =
+        "def test_none():\n    with pytest.raises(TypeError):\n        pick(None)\n\n\n";
+    for above in [
+        "ys = list(xs)",
+        "if len(xs) > 9:\n        return \"huge\"",
+        "ys = [x for x in xs]",
+        "size = len(xs)",
+        "first = xs[0]",
+    ] {
+        let source = format!(
+            "def pick(xs):\n    {above}\n    if xs is None:\n        xs = []\n    if len(xs) >= 1:\n        return \"big\"\n    return \"small\"\n"
+        );
+        let found = finding(
+            &source,
+            "",
+            "    if len(xs) >= 1:",
+            &(asserts(&[("[1]", "big")]) + none_raises),
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{above}");
+        // The length of a list the call passes is still read.
+        let found = finding(
+            &source,
+            "    if len(xs) > 1:",
+            "    if len(xs) >= 1:",
+            &(asserts(&[("[1]", "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), "exposed", "{above}: {}", missing(&found));
+    }
+    // An exception cannot come from the statement that fills the value in.
+    let raises = "def test_raises():\n    with pytest.raises(ValueError):\n        pick([1, 2, 3, 4, 5])\n\n\ndef test_five():\n    with check():\n        assert pick([1, 2, 3, 4, 5]) == \"big\"\n\n\n";
+    let found = edited(is_none, OLD, NEW, &(raises.to_string() + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(), String> {
+    let fill = "    if xs is None:\n        xs = []\n";
+    // `None` raises in `xs[0]`, above the condition, on both versions.
+    let line = "    if len(xs) >= 2:";
+    let source = format!(
+        "def pick(xs):\n{fill}    first = xs[0]\n{line}\n        return \"big\"\n    raise ValueError(first)\n"
+    );
+    let tests = asserts(&[("[1, 2]", "big")])
+        + "def test_none():\n    with pytest.raises(IndexError):\n        pick(None)\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("len(xs) == 1"),
+        "{}",
+        missing(&found)
+    );
+    // A step that does not read the filled-in value raises for a list as well.
+    let source = format!(
+        "def pick(xs):\n{fill}    base = int(\"1\")\n    if len(xs) >= 1:\n        return \"big\"\n    raise ValueError(base)\n"
+    );
+    let tests = asserts(&[("[1]", "big"), ("[1, 1]", "big")])
+        + "def test_none():\n    with pytest.raises(ValueError):\n        pick(None)\n\n\n";
+    let found = finding(&source, "", "    if len(xs) >= 1:", &tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+
+    // An added arm that returns the value the fill gave the old return.
+    let text = "    if xs is None:\n        xs = \"\"\n";
+    for (fill, arm, last, tests, expected) in [
+        (
+            text,
+            "return ''",
+            "xs",
+            &["pick('') == ''"][..],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return ''",
+            "xs",
+            &["pick(None) == ''"],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return 'b'",
+            "xs + 'b'",
+            &["pick('') == 'b'"],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return 'none'",
+            "xs",
+            &["pick('') == 'none'"],
+            "exposed",
+        ),
+        (
+            fill,
+            "return []",
+            "xs",
+            &["pick(None) == []"][..],
+            "weakly_exposed",
+        ),
+        (fill, "return ()", "xs", &["pick(None) == ()"], "exposed"),
+        (
+            "    xs = xs or []\n",
+            "return []",
+            "xs",
+            &["pick([]) == []"],
+            "weakly_exposed",
+        ),
+        (
+            "    xs = xs or ()\n",
+            "return []",
+            "xs",
+            &["pick([]) == []"],
+            "exposed",
+        ),
+        (
+            "    xs = xs or []\n",
+            "return 'none'",
+            "xs",
+            &["pick([]) == 'none'"],
+            "exposed",
+        ),
+        (
+            fill,
+            "return -1",
+            "sum(xs)",
+            &["pick(None) == -1", "pick([1]) == 1"],
+            "exposed",
+        ),
+    ] {
+        let source =
+            format!("def pick(xs):\n{fill}    if len(xs) < 1:\n        {arm}\n    return {last}\n");
+        let line = fill.lines().count() + 2;
+        let diff = format!(
+            "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{},0 +{line},2 @@\n+    if len(xs) < 1:\n+        {arm}\n",
+            line - 1
+        );
+        let tests: String = tests
+            .iter()
+            .enumerate()
+            .map(|(at, test)| format!("def test_{at}():\n    assert {test}\n\n\n"))
+            .collect();
+        let found = findings_of(&source, &diff, &tests)?
+            .into_iter()
+            .find(|found| {
+                found["probe"]["expression"]
+                    .as_str()
+                    .is_some_and(|text| text.trim() == "if len(xs) < 1:")
+            })
+            .ok_or_else(|| "the condition must have a finding".to_string())?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{source}{tests}{}",
+            missing(&found)
+        );
+        assert!(
+            !missing(&found).contains("len(xs) == 0"),
+            "{}",
+            missing(&found)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), String> {
+    for (name, setup) in [
+        ("not None", &["if xs is not None:", "    xs = []"][..]),
+        (
+            "an empty list is replaced",
+            &["if not xs:", "    xs = [1]"][..],
+        ),
+        ("or with an item", &["xs = xs or [1]"][..]),
+        ("and", &["xs = xs and []"][..]),
+        ("another test", &["if ready is None:", "    xs = []"][..]),
+        (
+            "a second statement",
+            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
+        ),
+        (
+            "an else that cuts",
+            &["if xs is None:", "    xs = []", "else:", "    xs = xs[1:]"][..],
+        ),
+        (
+            "a later cut",
+            &["if xs is None:", "    xs = []", "xs = xs[1:]"][..],
+        ),
+        (
+            "an unread value",
+            &["if xs is None:", "    xs = defaults()"][..],
+        ),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
 /// Without an unread row beside them, these inputs are readable list displays
 /// the reader cannot place against the condition's own computation (#20275).
 #[test]
@@ -683,7 +935,7 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     // No test can assert a result on a side that raises, however it raises.
     for out in ["return abort()", "return xs[10]", "assert False"] {
         let source = format!(
-            "def pick(xs):\n    print(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
+            "def pick(xs):\n    check(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
         );
         let six = raising("with pytest.raises(Exception):\n    CALL");
         let found = finding(&source, "", line, &(five.clone() + &six))?;
@@ -858,6 +1110,73 @@ fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
     assert_eq!(class(&found), "weakly_exposed");
     assert!(
         missing(&found).contains("`len(xs) == 4`"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}
+
+/// The length at the bound raises, so only a test that expects an exception
+/// can pass it. A line above that only reports does not hide it (#22262).
+#[test]
+fn a_reporting_line_above_does_not_hide_an_expected_exception() -> Result<(), String> {
+    let line = "    if len(xs) > 5:";
+    let tests = asserts(&[(SIX, "big")])
+        + "def test_five():\n    with pytest.raises(ValueError, match=\"short\"):\n        pick([1, 2, 3, 4, 5])\n\n\n";
+    let read = |module: &str, step: &str| {
+        finding(
+            &format!(
+                "{module}def pick(xs):\n    {step}\n{line}\n        return \"big\"\n    return abort()\n"
+            ),
+            "",
+            line,
+            &tests,
+        )
+    };
+    let logger = "import logging\n\naudit = logging.getLogger(__name__)\n\n\n";
+    for step in [
+        "print(\"pick\")",
+        "print(\"pick\", len(xs))",
+        "print(f\"pick {len(xs)}\")",
+        "audit.debug(\"pick %s\", LEVEL)",
+        "logging.info(\"pick\")",
+        "size = len(xs)",
+    ] {
+        let found = read(logger, step)?;
+        assert_eq!(class(&found), "exposed", "{step}: {}", missing(&found));
+    }
+    // The exception may come from one of these.
+    for (module, step) in [
+        ("", "print(int(LEVEL))"),
+        ("", "print(\"pick\", file=OUT)"),
+        ("", "print(f\"{LEVEL:d}\")"),
+        (logger, "audit.push(\"pick\")"),
+        ("", "logger.debug(\"pick\")"),
+        ("logger = SizeAudit()\n\n\n", "logger.debug(\"pick\")"),
+        ("from audits import logging\n\n\n", "logging.info(\"pick\")"),
+        (
+            "import logging\n\nlogging.info = check\n\n\n",
+            "logging.info(\"pick\")",
+        ),
+        ("", "size = len(OTHER)"),
+        ("", "level = int(LEVEL)"),
+        ("print = check\n\n\n", "print(\"pick\")"),
+        (logger, "audit = check()\n    audit.debug(\"pick\")"),
+    ] {
+        let found = read(module, step)?;
+        assert_eq!(class(&found), "weakly_exposed", "{module}{step}");
+    }
+
+    // Below the condition the name may hold a value with no length.
+    let line = "    if len(xs) <= 5:";
+    let source = format!(
+        "def pick(xs, other=None):\n    mode = int(\"1\")\n{line}\n        return \"big\"\n    xs = other\n    print(len(xs))\n    return mode\n"
+    );
+    let tests = asserts(&[(FIVE, "big")])
+        + "def test_six():\n    with pytest.raises(TypeError):\n        pick([1, 2, 3, 4, 5, 6])\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert!(
+        !missing(&found).contains("len(xs) == 6"),
         "{}",
         missing(&found)
     );
@@ -1945,6 +2264,187 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         )?;
         assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
     }
+    Ok(())
+}
+
+/// `int`, `float` and a lookup quote the text they are given, so the side with
+/// no `raise` can raise the checked message too (#22326).
+#[test]
+fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
+    let pick = |rest: &str| {
+        format!(
+            "TEXT = \"too big\"\nLIMIT = 10\n\n\ndef pick(value, items=\"1\", scale=2):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"value too big\")\n{rest}"
+        )
+    };
+    for (rest, call, expected) in [
+        (
+            "    return int(items)\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        ("    return int(TEXT)\n", "9", "weakly_exposed"),
+        (
+            "    message = \"too big\"\n    return int(message)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    message = \"too big\"\n    return float(message)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    value = \"too big\"\n    return int(value)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        ("    return int(value)\n", "9", "exposed"),
+        ("    return float(value * scale + 1)\n", "9", "exposed"),
+        ("    return int(len(items) / 2)\n", "9, \"ab\"", "exposed"),
+        ("    return items[value - 9]\n", "9, \"ab\"", "exposed"),
+        ("    return items[1:]\n", "9, \"ab\"", "exposed"),
+        (
+            "    match value:\n        case _ if int(items):\n            return 1\n    return 0\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            "    match value:\n        case _ if (value := items):\n            return int(value)\n    return 0\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        // Only the first line of a call is shown.
+        (
+            "    return int(items)\n",
+            "\n            9, \"too \" + \"big\",\n        ",
+            "weakly_exposed",
+        ),
+        // The comprehension binds its own `TEXT`.
+        (
+            "    zero = sum(0 for TEXT in ())\n    return int(TEXT)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    def inner():\n        TEXT = 1\n    return int(TEXT)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        // Items that are no text can quote none.
+        (
+            "    return sum(float(item) for item in items)\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    return sum(float(item) for item in items)\n",
+            "9, [\"too big\"]",
+            "weakly_exposed",
+        ),
+        // A key of the answer is no item of the list.
+        (
+            "    return {\"total\": sum(float(item) for item in items)}\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    return {\"total\": sum(float(item) for item in items)}\n",
+            "9, [\"too big\"]",
+            "weakly_exposed",
+        ),
+        (
+            "    total = 0\n    for item in items:\n        total += float(item)\n    return {\"total\": total}\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    items += [\"too big\"]\n    return sum(float(item) for item in items)\n",
+            "9, [1, 2]",
+            "weakly_exposed",
+        ),
+        ("    return {\"size\": int(items)}\n", "9, True", "exposed"),
+        (
+            "    match [\"too big\"]:\n        case items:\n            pass\n    return [float(item) for item in items]\n",
+            "9, [1, 2]",
+            "weakly_exposed",
+        ),
+        // A nested scope binds a name of its own.
+        (
+            "    def inner():\n        items = \"too big\"\n    return int(items)\n",
+            "9, 1",
+            "exposed",
+        ),
+        (
+            "    class Inner:\n        items = \"too big\"\n        size = int(items)\n    return 1\n",
+            "9, 1",
+            "weakly_exposed",
+        ),
+        (
+            "    size: int\n    size = max(value, 0)\n    return {\"size\": int(size)}\n",
+            "9",
+            "exposed",
+        ),
+        // Prose about the parameter binds nothing.
+        (
+            "    # value: the count, value = 5 or more\n    return int(value)\n",
+            "9",
+            "exposed",
+        ),
+        ("    out: list[int] = []\n    return out\n", "9", "exposed"),
+        (
+            "    total = value * 2\n    total += LIMIT\n    return int(total)\n",
+            "9",
+            "exposed",
+        ),
+        (
+            "    total = value\n    total = items\n    twice = total\n    return int(twice)\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            "    return [int(value) for value in [\"too big\"]]\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    match [\"too big\"]:\n        case [value]:\n            return int(value)\n",
+            "9",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = format!(
+            "def test_pick():\n    with pytest.raises(ValueError, match=\"too big\"):\n        pick({call})\n    assert pick(None) == 0\n\n"
+        );
+        let found = finding(
+            &pick(rest),
+            "    if value < 5:",
+            "    if value >= 5:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
+    }
+    // A lookup quotes a missing key.
+    for (rest, key, expected) in [
+        ("return table[key]", "\"too big\"", "weakly_exposed"),
+        ("table[key] += 1", "\"too big\"", "weakly_exposed"),
+        ("return table[key]", "4", "exposed"),
+        ("table[key] = 1", "\"too big\"", "exposed"),
+        ("out: dict[str, int] = {}", "\"too big\"", "exposed"),
+    ] {
+        let source = format!(
+            "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise KeyError(\"too big\")\n    {rest}\n"
+        );
+        let tests = format!(
+            "def test_pick():\n    with pytest.raises(KeyError, match=\"too big\"):\n        pick(9, {{}}, {key})\n    assert pick(None, {{}}, \"\") == 0\n\n"
+        );
+        let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+        assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
+    }
+    // A message that names a class expects no error of that class.
+    let source = "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"KeyError\")\n    return table[key]\n";
+    let tests = "def test_pick():\n    with pytest.raises(ValueError, match=\"KeyError\"):\n        pick(9, {}, \"KeyError\")\n    assert pick(None, {}, \"\") == 0\n\n";
+    let found = finding(source, "    if value < 5:", "    if value >= 5:", tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }
 

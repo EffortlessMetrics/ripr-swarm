@@ -2113,17 +2113,45 @@ values defined in RIPR-SPEC-0026:
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site). A related test whose every mock
-  site is a single-line literal dotted target sharing no segment with the
-  owner's file's identifiers, callees, imports, re-exporting modules or
-  module stem is not this limit for that owner (#9098), when the owner is an
+  site is a single-line literal dotted target that replaces nothing the owner
+  runs is not this limit for that owner (#9098, #21999). The owner must be an
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
-  function, of a value builtin or of a method the builtin values have
-  (`text.strip()`, #20401), and it reads no other attribute and no imported name.
-  The values it works on are literals too: the test calls the owner by name
+  function, of a value builtin or of a method of the built-in values
+  (`strip`, `join`, `append`; not `format` or `encode`), and it reads no other
+  attribute and no imported name. The names those functions read, `except`
+  types included, are then
+  everything a patch could change under the owner, so no segment of a target
+  may be one of them. `setattr(demo, "greet", ...)` is not this limit for a
+  `demo.apnumber` that never reads `greet`; a patch of `apnumber`, of a
+  function or constant it reads, or of a builtin it calls (`demo.str`) is.
+  All of this holds for the file before the edit too, because a patch of
+  `suffix` hides `return suffix()` -> `return "th"`; an earlier version that
+  cannot be rebuilt keeps the limit.
+  The last segment may also not be a dunder (`__code__`), nor a name the test
+  finds the owner through (a segment of its module, of the call's receiver or
+  of the import behind it), and the call may not go through a local or a
+  fixture.
+  The values the owner works on are literals too: the test calls the owner by name
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can
   bring another file's code along, as in `map(fs, [x])` or `t[x]`.
+  The test's own check may read the patched name, as in
+  `assert words(10) == demo.greet()`, so the owner's answer must stand beside
+  literals only: each expression that holds it is made of the answer, literals,
+  value builtins and their methods, pytest's `approx` and the value checks of
+  `unittest.TestCase`. A local may carry it. The test spells the owner one way:
+  beside `demo.words(10)`, a call of `other.words(0)` is another function. From the first patch until the
+  answer is last read, the test may only set up more patches, mocks, locals and
+  functions from values that run no code, or stand in a patch's `with`,
+  `pytest.raises`, `self.assertRaises` or `self.subTest()`: any other code may
+  skip the test on the patched name. `new_callable`, `**options`, an assertion
+  message that runs code and a dotted name that may be a property count as such
+  code, and so does patching an attribute of a local, which reads it. An error
+  frame closes last, so nothing else may follow the answer inside it. What runs
+  before the first patch is free. Not read: the import a second patch's string
+  target causes, a builtin the test file redefines, and what kind of object an
+  imported name or a test parameter holds.
   The substitution then cannot stand in for the owner. An owner that leaves
   its file keeps this limit, because code there may reach the patched name.
   Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
@@ -2557,7 +2585,23 @@ side of the changed `if`, at the top of the function's body, always ends in a
 other side holds no `raise` or `assert`. When the check reads the message, the
 other side may call only builtins such as `int` and `len` (`max` and `min` only
 of two or more arguments, since they have a message for one empty argument),
-with no keyword argument and no string literal. Otherwise the other side must
+with no keyword argument and no string literal, and may pass `int` and `float`
+only numbers, since their error quotes the text they are given. The same holds
+for the key of a lookup (`table[key]`, `table[key] += 1`, `del table[key]`) when
+the test names `KeyError`, `LookupError`, `Exception` or `BaseException` outside
+its strings. A
+number is a written one, a comparison or `not`, the result of `abs`, `bool`,
+`float`, `int`, `len`, `round` or `sum`, `max` or `min` of numbers, arithmetic,
+`and`, `or` or a conditional expression over numbers, or a name that holds one:
+a parameter the call or its default gives a number, `True` or `False`, a module
+constant that is one, a local, or the variable of a loop or a comprehension over
+`range` or over a parameter given a list of numbers that is otherwise only
+measured, when no statement outside the raising side binds the name to anything
+else. A name a nested `def` or `class` binds is another one unless it is read
+there. Any value will do when no text can arrive:
+outside the raising side the function writes no string, has no `try`, and reads
+no attribute, no parameter given text and no name whose value is not known
+(#22326). Otherwise the other side must
 hold nothing but `return`, `pass`, assignments to names and `if`, over names,
 literals, comparisons and their sums, differences and products, and the test
 must name the raised class and none of `TypeError`, `NameError`,
@@ -2584,9 +2628,22 @@ string literal. A parametrize row's list counts only when the test body names
 its argname once. A call in a test that holds a `with` or `try`
 block or a `raises` check is read only when nothing above the condition can
 raise: a docstring, a readable length condition, a constant or an empty
-display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
+display bound to a name, `n = len(p)`, a plain, `str`, `list` or `tuple` copy,
+or a line that only reports (#22262): a `print`, `logging.info` or a call on a
+name the module binds once to `logging.getLogger(...)`, with constants, names,
+`len(p)` and f-strings of these. An argument whose own string conversion raises
+is not told apart. Below the condition `len(p)` there may raise. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
-truth test, so nothing the owner does can change the length first. The name in a string or a
+truth test, so nothing the owner does can change the length first. One statement
+of the owner body may fill in a missing value (#22304): `if p is None: p = []`,
+with a list or tuple of constants, a string, `list()` or `tuple()`, or, when
+the value is empty, `if not p: p = []` or `p = p or []`. A list the call passes
+keeps its length there, and the statement cannot raise. `None` gets the length
+of the value filled in, unless a statement above names the parameter, where
+`None` may raise. A `None` that raises is no call that stays out when a step
+between the statement and the condition reads the value and may raise
+(`p[0]`). A call that gets the value filled in tells nothing where an inserted
+strict arm returns that same value and the old code returned the parameter. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
 `async def` owner is not read. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its
@@ -2609,7 +2666,7 @@ that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. When a step above the condition may raise, such
 a test does not count if the code below the condition and outside its body plainly
 cannot raise (it only returns, assigns or names literals and names, or tests a
-length). A call there whose length is not read counts
+length, or only reports). A call there whose length is not read, other than `None`, counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering

@@ -271,9 +271,9 @@ evaluates the test's assertion on each result.
     all the same. The answer is no beside a submodule or symlink change, a
     Rust file shown as binary and a section the parser did not read;
   - each such call reaches that reader rather than another item of its name,
-    under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
-    re-export spelled `pub use m::f` or a call through a module path
-    (`m::f(2)`), so such a test stays unread;
+    under the RIPR-SPEC-0197 free-call rule. A glob re-export
+    or a call through a module path (`m::f(2)`) counts only under that
+    spec's "Followed names" conditions, and a test they refuse stays unread;
   - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
     `expect`, `inline` and `must_use`, no module around them and no file carries
     a `cfg`, and no `const _` item of the file names the constant;
