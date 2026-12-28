@@ -221,6 +221,16 @@ const MACRO_ELSEWHERE: Owner = Owner {
 
 /// The class of the return-value finding on the changed tail line.
 fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, String> {
+    return_value_class_beside(name, owner, body, &[])
+}
+
+/// The same, with further unchanged files (path under the crate, text).
+fn return_value_class_beside(
+    name: &str,
+    owner: &Owner,
+    body: &str,
+    beside: &[(&str, &str)],
+) -> Result<String, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("single_exit_unwrap_pin")
         .join(name);
@@ -240,6 +250,9 @@ fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, S
         "{top}{signature}\n{new_tail}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn bump_is_pinned() {{\n{body}\n    }}\n}}\n"
     );
     std::fs::write(root.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
+    for (path, text) in beside {
+        std::fs::write(root.join(path), text).map_err(|e| e.to_string())?;
+    }
     let first = top.lines().count() + 1;
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{first},3 +{first},3 @@\n {signature}\n-{old_tail}\n+{new_tail}\n }}\n"
@@ -474,6 +487,28 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
             "{name}: a macro call in the owner's module is not read"
         );
     }
+    // An unchanged file over the nesting budget is not parsed, so what
+    // macros it defines is not known: `thread_local!` beside the owner is
+    // then not taken for the standard one.
+    let deep = format!(
+        "macro_rules! quiet {{\n    () => {{}};\n}}\npub fn deep() -> u32 {{\n    {}1{}\n}}\n",
+        "(".repeat(400),
+        ")".repeat(400)
+    );
+    let beside_deep = Owner {
+        top: "mod deep;\nthread_local! {\n    static LAST: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };\n}\n",
+        ..THREAD_LOCAL_OPTION
+    };
+    assert_ne!(
+        return_value_class_beside(
+            "thread_local_beside_unparsed_file",
+            &beside_deep,
+            "        assert_eq!(bump(2).unwrap(), 4);",
+            &[("src/deep.rs", &deep)],
+        )?,
+        "exposed",
+        "a file the parser declines may define a macro of any name"
+    );
     // A macro call inside a function body, in a nested module or in an
     // `impl`, and `thread_local!` naming the type, leave the standard type
     // in place.

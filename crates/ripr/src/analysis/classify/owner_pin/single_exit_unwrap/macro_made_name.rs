@@ -30,6 +30,7 @@
 
 use super::super::super::super::rust_index::RustIndex;
 use super::super::super::call_identity::MacroDefinitions;
+use crate::analysis::syntax::rust_nesting_refusal;
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, ast};
 use std::path::Path;
@@ -111,6 +112,11 @@ fn may_bind(
 ) -> bool {
     if !source.contains('!') && !source.contains(std_type) {
         return false;
+    }
+    // A source over the nesting budget is not parsed (the parser and the
+    // tree drop recurse per level); what its macro calls are is not known.
+    if rust_nesting_refusal(source).is_some() {
+        return true;
     }
     let mut editions = EDITIONS.to_vec();
     editions.dedup();
@@ -297,6 +303,12 @@ fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
             let brings_macros = source.contains("macro_use") && source.contains("extern");
             let includes = source.contains("include");
             if !source.contains("macro_rules") && !brings_macros && !includes {
+                continue;
+            }
+            // A file over the nesting budget is not parsed: it may define
+            // or bring in a macro of any name.
+            if rust_nesting_refusal(source).is_some() {
+                found.defines_macros = true;
                 continue;
             }
             for edition in EDITIONS {
