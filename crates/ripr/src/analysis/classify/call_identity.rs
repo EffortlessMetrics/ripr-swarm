@@ -142,6 +142,9 @@ pub(super) struct MacroDefinitions {
     pub(super) defined: BTreeSet<String>,
     /// Some macro may define macros `defined` does not list.
     pub(super) defines_macros: bool,
+    /// Some file holds `#[macro_use] extern crate`, other than of the
+    /// standard crates.
+    pub(super) macro_use_crate: bool,
 }
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per

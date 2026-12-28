@@ -114,6 +114,15 @@ fn may_bind(
     }
     let mut editions = EDITIONS.to_vec();
     editions.dedup();
+    // An edition that cannot read the owner's own header (`fn gen` under
+    // 2024) is not the file's edition, unless none reads it.
+    let places_owner = |edition: Edition| {
+        let parsed = ast::SourceFile::parse(source, edition);
+        owner_node(&parsed.syntax_node(), source, owner_start_line, name).is_some()
+    };
+    if editions.iter().any(|edition| places_owner(*edition)) {
+        editions.retain(|edition| places_owner(*edition));
+    }
     editions.into_iter().any(|edition| {
         let parsed = ast::SourceFile::parse(source, edition);
         let root = parsed.syntax_node();
@@ -174,7 +183,7 @@ fn may_bind(
                             && around.as_ref().is_none_or(|around| around.contains(&scope))
                     })
             })
-            .any(|call| standard_roots_rebound || !writes_no_type(&call, &imports, index))
+            .any(|call| !writes_no_type(&call, &imports, standard_roots_rebound, index))
     })
 }
 
@@ -264,9 +273,15 @@ fn owner_node(root: &SyntaxNode, source: &str, line: usize, name: &str) -> Optio
 }
 
 /// Whether `call` is a standard macro that writes no type: a listed name,
-/// bare or under `std` / `core`, that no workspace `macro_rules!` and no
-/// import of the file can have put another macro under.
-fn writes_no_type(call: &ast::MacroCall, imports: &[Import], index: &RustIndex) -> bool {
+/// bare or under `std` / `core`, that no workspace `macro_rules!`, no
+/// `#[macro_use] extern crate` and no import of the file can have put
+/// another macro under.
+fn writes_no_type(
+    call: &ast::MacroCall,
+    imports: &[Import],
+    standard_roots_rebound: bool,
+    index: &RustIndex,
+) -> bool {
     let Some(path) = call.path() else {
         return false;
     };
@@ -290,8 +305,11 @@ fn writes_no_type(call: &ast::MacroCall, imports: &[Import], index: &RustIndex) 
     (EXPRESSION_MACROS.contains(&name.as_str()) || name == "thread_local")
         && qualifier
             .as_deref()
-            .is_none_or(|text| matches!(text, "std" | "::std" | "core" | "::core"))
+            .is_none_or(|text| {
+                matches!(text, "std" | "::std" | "core" | "::core") && !standard_roots_rebound
+            })
         && !workspace.defines_macros
+        && !workspace.macro_use_crate
         && !workspace.defined.contains(&name)
         // An import of the name counts unless it names the standard one. A
         // glob that could bring a macro in already refuses the file
@@ -308,12 +326,25 @@ fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
         let mut found = MacroDefinitions::default();
         for facts in index.files().values() {
             let source = &facts.source;
-            if !source.contains("macro_rules") {
+            let brings_macros = source.contains("macro_use") && source.contains("extern");
+            if !source.contains("macro_rules") && !brings_macros {
                 continue;
             }
             for edition in EDITIONS {
                 let parsed = ast::SourceFile::parse(source, edition);
                 let root = parsed.syntax_node();
+                // `#[macro_use] extern crate dep;` puts every macro `dep`
+                // exports, under whatever name, in scope of the whole crate.
+                found.macro_use_crate |= brings_macros
+                    && root
+                        .descendants()
+                        .filter_map(ast::ExternCrate::cast)
+                        .any(|item| {
+                            item.syntax().text().to_string().contains("macro_use")
+                                && !item.name_ref().is_some_and(|name| {
+                                    matches!(raw(name.text()), "std" | "core" | "alloc")
+                                })
+                        });
                 let mut listed = 0usize;
                 for rule in root.descendants().filter_map(ast::MacroRules::cast) {
                     listed += 1;

@@ -2344,7 +2344,8 @@ type, because a one-exit tail need not spell a constructor
    item or statement position that is not a standard macro known to write no
    type (`thread_local!`, `compile_error!` and the like, bare or under `std`
    / `core`, while no workspace `macro_rules!` takes that name or defines
-   macros, and no import of the file binds that name, `std` or `core`)
+   macros, no `#[macro_use] extern crate` brings a dependency's macros in,
+   and no import of the file binds that name, `std` or `core`)
    (#21901). The file's imports are read again on the syntax tree, so a
    spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
    refuses as well.
