@@ -10,8 +10,10 @@
 //! macro call, `extern` block, or attribute or derive macro that is not known.
 //! Everything else is unknown.
 
+use crate::analysis::diff::OldSources;
 use crate::analysis::facts::cfg_predicates::cfg_attr_cannot_gate_item;
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
+use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::ast::{HasAttrs, HasGenericParams, HasName, HasVisibility};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -71,6 +73,10 @@ struct Glob {
 }
 
 impl Module {
+    pub(in crate::analysis::classify) fn key(&self) -> ModuleKey {
+        (self.root.clone(), self.segments.clone())
+    }
+
     fn holds(&self, other: &Module) -> bool {
         self.root == other.root && other.segments.starts_with(&self.segments)
     }
@@ -161,9 +167,30 @@ impl Lookup {
 
 /// The builds of the tests seen so far, by crate root.
 #[derive(Default)]
-pub(in crate::analysis::classify) struct Builds<'a>(BTreeMap<PathBuf, Rc<Names<'a>>>);
+pub(in crate::analysis::classify) struct Builds<'a> {
+    by_root: BTreeMap<PathBuf, Rc<Names<'a>>>,
+    /// The changed files as they were, for names before the diff.
+    old_sources: Option<&'a OldSources>,
+}
 
 impl<'a> Builds<'a> {
+    /// The builds of the code before the diff, with the tests as they are now.
+    pub(in crate::analysis::classify) fn before(old_sources: &'a OldSources) -> Self {
+        Self {
+            by_root: BTreeMap::new(),
+            old_sources: Some(old_sources),
+        }
+    }
+
+    /// The build with the crate root of `names`.
+    pub(in crate::analysis::classify) fn like(
+        &mut self,
+        index: &'a RustIndex,
+        names: &Names,
+    ) -> Rc<Names<'a>> {
+        self.of_root(index, &names.test_root, names.is_test_target)
+    }
+
     /// The build that runs the tests of `test_file`; `None` when its crate is
     /// not established.
     pub(in crate::analysis::classify) fn of_test(
@@ -191,9 +218,12 @@ impl<'a> Builds<'a> {
         root: &Path,
         is_test_target: bool,
     ) -> Rc<Names<'a>> {
-        let names = self.0.entry(root.to_path_buf()).or_insert_with(|| {
+        let old_sources = self.old_sources;
+        let names = self.by_root.entry(root.to_path_buf()).or_insert_with(|| {
             Rc::new(Names {
                 index,
+                old_sources,
+                lost_a_file: Cell::new(false),
                 test_root: root.to_path_buf(),
                 is_test_target,
                 lookups: Cell::new(0),
@@ -208,11 +238,14 @@ impl<'a> Builds<'a> {
 }
 
 /// A crate root and the names from it down.
-type ModuleKey = (PathBuf, Vec<String>);
+pub(in crate::analysis::classify) type ModuleKey = (PathBuf, Vec<String>);
 
 /// Reads names for one build of tests.
 pub(in crate::analysis::classify) struct Names<'a> {
     index: &'a RustIndex,
+    old_sources: Option<&'a OldSources>,
+    /// Whether the file of a declared module was not found or not read.
+    lost_a_file: Cell<bool>,
     /// The root of the tests' crate, the only one built with `cfg(test)`.
     test_root: PathBuf,
     /// Whether that crate is a test target of its own, not a library.
@@ -238,7 +271,7 @@ impl Names<'_> {
     }
 
     /// The one function of `file` named `name` whose name is on `lines`.
-    pub(super) fn function_at(
+    pub(in crate::analysis::classify) fn function_at(
         &self,
         file: &Path,
         name: &str,
@@ -246,21 +279,23 @@ impl Names<'_> {
     ) -> Option<ast::Fn> {
         let mut read = self.functions.borrow_mut();
         if !read.contains_key(file) {
-            let tree = self.index.source_syntax.get(self.index, file)?;
+            let items = self.items_of(file)?;
+            let source = items.text().to_string();
+            // The functions come in the order of the text, so each line is
+            // counted from the one before.
+            let (mut line, mut counted) = (1, 0);
             let mut functions = FunctionsByName::new();
-            for function in tree
-                .tree()?
-                .syntax()
-                .descendants()
-                .filter_map(ast::Fn::cast)
-            {
+            for function in items.descendants().filter_map(ast::Fn::cast) {
                 let Some(name) = function.name() else {
                     continue;
                 };
+                let at = usize::from(name.syntax().text_range().start());
+                line += source.get(counted..at)?.matches('\n').count();
+                counted = at;
                 functions
                     .entry(name.text().to_string())
                     .or_default()
-                    .push((tree.line(name.syntax().text_range().start()), function));
+                    .push((line, function));
             }
             read.insert(file.to_path_buf(), functions);
         }
@@ -282,7 +317,7 @@ impl Names<'_> {
             return false;
         };
         let main = self.test_root.with_file_name("main.rs");
-        self.index.files().get(&main).is_some()
+        self.has_file(&main)
             && self.items_of(&main).is_none_or(|items| {
                 items
                     .descendants()
@@ -388,7 +423,39 @@ impl Names<'_> {
         })
     }
 
+    fn has_file(&self, file: &Path) -> bool {
+        match self.old_sources.and_then(|old| old.get(file)) {
+            Some(source) => source.is_some(),
+            None => self.index.files().get(file).is_some(),
+        }
+    }
+
+    /// The module that was where `module` is; for a module that is new, the
+    /// innermost one around it.
+    pub(in crate::analysis::classify) fn module_like(&self, module: &Module) -> Option<Rc<Module>> {
+        let mut found = self.root_module(&module.root)?;
+        for name in &module.segments {
+            match self.child(&found, name) {
+                Some(child) => found = child,
+                None => break,
+            }
+        }
+        Some(found)
+    }
+
+    /// Whether some name may be missing because a file was not read.
+    pub(in crate::analysis::classify) fn lost_a_file(&self) -> bool {
+        self.lost_a_file.get()
+    }
+
     fn items_of(&self, file: &Path) -> Option<SyntaxNode> {
+        if let Some(source) = self.old_sources.and_then(|old| old.get(file)) {
+            let parse = parse_clean_source_file(source.as_ref()?);
+            if parse.is_none() {
+                self.lost_a_file.set(true);
+            }
+            return Some(parse?.tree().syntax().clone());
+        }
         if find_file_facts(self.index, file)?.used_lexical_fallback {
             return None;
         }
@@ -416,10 +483,9 @@ impl Names<'_> {
             Some(list) => (parent.file.clone(), list.syntax().clone()),
             None => {
                 let files = [directory.with_extension("rs"), directory.join("mod.rs")];
-                let mut present = files
-                    .into_iter()
-                    .filter(|file| self.index.files().get(file).is_some());
+                let mut present = files.into_iter().filter(|file| self.has_file(file));
                 let (Some(file), None) = (present.next(), present.next()) else {
+                    self.lost_a_file.set(true);
                     return None;
                 };
                 let items = self.items_of(&file)?;

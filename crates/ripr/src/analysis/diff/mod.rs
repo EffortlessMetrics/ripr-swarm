@@ -9,12 +9,11 @@ mod model;
 pub(crate) mod moved_declarations;
 mod parse;
 mod path;
-mod rebound_names;
 mod separator;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
-    BaseOwner, ModuleDeclarations, OmittedGateSources, function_gates_hold_by_default,
+    BaseOwner, ModuleDeclarations, OldSources, OmittedGateSources, function_gates_hold_by_default,
     function_gates_provably, may_declare_module, owner_has_same_path_twin, owner_may_be_swapped,
     verified_base_owner,
 };

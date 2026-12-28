@@ -17,14 +17,14 @@
 //! the owner's file, as are gates outside a `mod` declaration (#14952) and
 //! the function's own inner attributes (#15003).
 
-use super::rebound_names::ReboundNames;
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::consumed_source::ConsumedRustSources;
+use crate::analysis::rust_index::is_test_file;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken,
     ast::{self, HasName, HasVisibility},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 /// Stack of the workers that read declaring files in parallel; the same
@@ -870,9 +870,13 @@ pub(crate) struct ModuleDeclarations {
     changed_binds_sysroot: bool,
     /// A declaring source or a changed Rust file could not be read.
     unreadable: bool,
-    /// Names the diff makes mean another item.
-    rebound: ReboundNames,
+    /// The changed files before the diff.
+    old_sources: OldSources,
 }
+
+/// The text of each changed file before the diff, without test files. `None`
+/// for a file that the diff adds, or whose old text is not known.
+pub(crate) type OldSources = BTreeMap<PathBuf, Option<String>>;
 
 impl ModuleDeclarations {
     /// A reading under which every owner's chain counts as changed.
@@ -883,10 +887,9 @@ impl ModuleDeclarations {
         }
     }
 
-    /// Whether this diff may have changed which item `test_source` names where
-    /// it names the type `type_name` (#5334).
-    pub(crate) fn may_have_renamed(&self, type_name: &str, test_source: &str) -> bool {
-        self.unreadable || self.rebound.may_reach(type_name, test_source)
+    /// The changed files as they were (#5334); `None` when one could not be read.
+    pub(crate) fn old_sources(&self) -> Option<&OldSources> {
+        (!self.unreadable).then_some(&self.old_sources)
     }
 
     /// A cheap lexical superset of the files in which [`OutsideGates`] can
@@ -1071,8 +1074,8 @@ impl ModuleDeclarations {
             binds_sysroot,
             changed_binds_sysroot,
             unreadable,
-            // Only a changed file has a side to compare with.
-            rebound: _,
+            // Only a changed file has an old side.
+            old_sources: _,
         } = part;
         self.gated.extend(gated);
         self.gated_names.extend(gated_names);
@@ -1174,17 +1177,24 @@ impl ModuleDeclarations {
             };
             let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
             reading.note_touched(&changed.path, new_source, &added);
+            let old_source = super::reconstruct_old_source(new_source, changed);
+            // The tests of a diff run against its old code as they are now.
+            if !is_test_file(&changed.path) {
+                reading.old_sources.insert(
+                    changed.path.clone(),
+                    old_source.clone().filter(|source| !source.is_empty()),
+                );
+            }
             if changed.removed_lines.is_empty() {
                 continue;
             }
-            let Some(old_source) = super::reconstruct_old_source(new_source, changed) else {
+            let Some(old_source) = old_source else {
                 reading.unreadable = true;
                 continue;
             };
             let removed: BTreeSet<usize> =
                 changed.removed_lines.iter().map(|line| line.line).collect();
             reading.note_touched(&changed.path, &old_source, &removed);
-            reading.rebound.note(&changed.path, &old_source, new_source);
         }
         // With a user macro named `concat` anywhere, a bare `concat!` in an
         // `include!` may expand to any path, so such an `include!` reaches

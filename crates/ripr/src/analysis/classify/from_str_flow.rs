@@ -17,7 +17,7 @@ use super::arm_value_flow::{
     may_have_bound_the_call, old_file_rebinds_std_names, std_names_are_rebound,
 };
 use super::display_text_flow::names::{
-    Builds, Declared, Module, Names, Namespace, Target, plain, segments, type_path,
+    Builds, Declared, Module, ModuleKey, Names, Namespace, Target, plain, segments, type_path,
 };
 use super::display_text_flow::raised::{asking_module, implementing_type};
 use super::display_text_flow::{
@@ -27,7 +27,7 @@ use super::gap_admission::is_ignored;
 use super::owner_pin::{OwnerPinSyntax, whole_word_offsets};
 use super::reveal::assertion_comparison_operands;
 use crate::analysis::diff::{
-    BaseOwner, ChangedFile, ChangedLine, ModuleDeclarations, verified_base_owner,
+    BaseOwner, ChangedFile, ChangedLine, ModuleDeclarations, OldSources, verified_base_owner,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
@@ -136,6 +136,13 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
     let may_reach = new.literal_that_a_test_spells(&arm, &keys);
     // The checks after this one read the whole workspace.
     let mut builds = Builds::default();
+    let old_sources = modules.old_sources()?;
+    let mut before = Before {
+        builds: Builds::before(old_sources),
+        file: &owner.file,
+        lines: base.old_first_line..=base.old_first_line + base.old_text.matches('\n').count(),
+        same: BTreeMap::new(),
+    };
     let rivals = OnceCell::new();
     let mut admitted = None;
     let mut noticed: Vec<Input> = Vec::new();
@@ -159,7 +166,7 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
         let Some(pins) = syntax.pins_of_from_str(key, || {
             read_pins(test, &new, |pin| {
                 let mut expects =
-                    pin.expects(test, &item, &owner.file, index, &mut builds, &rivals)?;
+                    pin.expects(test, &item, index, &mut builds, &mut before, &rivals)?;
                 expects
                     .variants
                     .retain(|name| !was_another_item(name, changed));
@@ -168,12 +175,6 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
         }) else {
             continue;
         };
-        // The old name of the type may have meant another one.
-        if find_file_facts(index, &test.file)
-            .is_none_or(|facts| modules.may_have_renamed(&type_name, &facts.source))
-        {
-            continue;
-        }
         let mut noticing = None;
         let mut inputs = Vec::new();
         for pin in pins.iter() {
@@ -204,7 +205,7 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
             !syntax.std_names_rebound(|| std_names_are_rebound(index))
                 && !old_file_rebinds_std_names(changed, index)
                 && !patterns_may_name_constants(&base, changed, index)
-                && !a_trait_may_answer(&[&new, &olds[0], &olds[1]], changed, index)
+                && !a_trait_may_answer(&[&new, &olds[0], &olds[1]], old_sources, index)
         }) {
             return None;
         }
@@ -666,6 +667,52 @@ impl Body {
             .collect()
     }
 
+    /// The methods called on what may be a `String`, or that a trait gives to
+    /// `&str`. The stable methods of `str` itself win on a `&str`.
+    fn open_calls(&self) -> Vec<String> {
+        self.function
+            .syntax()
+            .descendants()
+            .filter_map(ast::MethodCallExpr::cast)
+            .filter_map(|call| {
+                let name = plain(call.name_ref()?.text());
+                let of_a_trait = matches!(
+                    name.as_str(),
+                    "as_str" | "as_ref" | "to_string" | "to_owned" | "clone"
+                );
+                (of_a_trait || !self.is_str(&call.receiver()?)).then_some(name)
+            })
+            .collect()
+    }
+
+    /// Whether `expr` is the parameter, trimmed or not. The parameter's name may
+    /// be bound again, so it must be the function's only one.
+    fn is_str(&self, expr: &ast::Expr) -> bool {
+        match expr {
+            ast::Expr::PathExpr(_) => {
+                bare_name(expr).is_some_and(|name| name == self.parameter)
+                    && self
+                        .function
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::IdentPat::cast)
+                        .filter_map(|pattern| pattern.name())
+                        .filter(|name| plain(name.text()) == self.parameter)
+                        .count()
+                        == 1
+            }
+            ast::Expr::MethodCallExpr(call) => {
+                call.name_ref().is_some_and(|name| {
+                    matches!(
+                        name.text().to_string().as_str(),
+                        "trim" | "trim_start" | "trim_end"
+                    )
+                }) && call.receiver().is_some_and(|text| self.is_str(&text))
+            }
+            _ => false,
+        }
+    }
+
     /// What the function returns for `input`.
     fn run(&self, input: &str) -> Option<Run> {
         let mut reader = Reader {
@@ -1041,54 +1088,34 @@ fn text_method(text: &str, name: &str, arguments: &[Value]) -> Option<Value> {
 }
 
 /// Whether a trait of the workspace may have a method that one of `bodies`
-/// calls, or had one before this diff: implemented for `String`, it answers in
-/// the place of the standard method. Which types a trait is implemented for is
-/// not asked, because an alias, a parameter or a macro can name them.
-fn a_trait_may_answer(bodies: &[&Body], changed: &ChangedFile, index: &RustIndex) -> bool {
-    let called: BTreeSet<String> = bodies
-        .iter()
-        .flat_map(|body| {
-            body.function
-                .syntax()
-                .descendants()
-                .filter_map(ast::MethodCallExpr::cast)
-                .filter_map(|call| Some(plain(call.name_ref()?.text())))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let mut declared: BTreeMap<String, usize> = BTreeMap::new();
-    for function in index.functions() {
-        let name = plain(&function.name);
-        if !called.contains(&name) {
-            continue;
-        }
-        if matches!(function.item.container, FunctionContainer::Trait { .. }) {
-            return true;
-        }
-        *declared.entry(name).or_default() += 1;
-    }
+/// calls, now or before this diff: implemented for `String`, it answers in the
+/// place of the standard method. Which types a trait is implemented for is not
+/// asked, because an alias, a parameter or a macro can name them.
+fn a_trait_may_answer(bodies: &[&Body], old: &OldSources, index: &RustIndex) -> bool {
+    let called: BTreeSet<String> = bodies.iter().flat_map(|body| body.open_calls()).collect();
     let functions_named = |text: &str, name: &str| {
-        whole_word_offsets(text, name)
-            .into_iter()
-            .filter(|at| {
-                let before = text[..*at].trim_end().trim_end_matches("r#").trim_end();
-                before.ends_with("fn")
-            })
-            .count()
+        whole_word_offsets(text, name).into_iter().any(|at| {
+            let before = text[..at].trim_end().trim_end_matches("r#").trim_end();
+            before.ends_with("fn")
+        })
     };
-    called.iter().any(|name| {
-        changed
-            .removed_lines
-            .iter()
-            .any(|line| functions_named(&line.text, name) > 0)
-            // One that the index does not list may come from a macro.
-            || index
-                .files()
-                .values()
-                .map(|facts| functions_named(&facts.source, name))
-                .sum::<usize>()
-                > declared.get(name).copied().unwrap_or(0)
-    })
+    let declares = |source: &str| {
+        let may = |text: &str| called.iter().any(|name| functions_named(text, name));
+        // The parse is for a file that spells such a function anywhere.
+        may(source)
+            && parse_clean_source_file(source).is_none_or(|parse| {
+                parse.tree().syntax().descendants().any(|node| {
+                    (ast::Trait::can_cast(node.kind())
+                        || ast::MacroCall::can_cast(node.kind())
+                        || ast::MacroRules::can_cast(node.kind())
+                        || ast::MacroDef::can_cast(node.kind()))
+                        && may(&node.text().to_string())
+                })
+            })
+    };
+    !called.is_empty()
+        && (index.files().values().any(|facts| declares(&facts.source))
+            || old.values().flatten().any(|source| declares(source)))
 }
 
 /// Whether the workspace may have a `from_str` that is not the standard trait's:
@@ -1231,6 +1258,47 @@ fn read_pins(
     Some(pins)
 }
 
+const STANDARD: &[&str] = &["str", "FromStr"];
+
+/// Names in the code before the diff.
+struct Before<'a> {
+    builds: Builds<'a>,
+    /// The file of the changed `from_str`, and its lines there before.
+    file: &'a std::path::Path,
+    lines: std::ops::RangeInclusive<usize>,
+    /// What each path of a test named, by the test's module.
+    same: BTreeMap<(ModuleKey, Vec<String>), bool>,
+}
+
+impl<'a> Before<'a> {
+    /// Whether `path` in the test module `here` was the type of the changed
+    /// `from_str` before the diff too, or nothing: the test then did not build.
+    fn named_the_same(
+        &mut self,
+        path: &[String],
+        here: &Module,
+        names: &Names,
+        index: &'a RustIndex,
+    ) -> bool {
+        let key = (here.key(), path.to_vec());
+        if let Some(same) = self.same.get(&key) {
+            return *same;
+        }
+        let old = self.builds.like(index, names);
+        old.restart();
+        let read = || {
+            let function = old.function_at(self.file, "from_str", self.lines.clone())?;
+            let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
+            let target = implementing_type(&item, self.file, STANDARD, &old)?;
+            let named = old.type_named(&old.module_like(here)?, path);
+            Some(named.map_or(!old.lost_a_file(), |named| named == target))
+        };
+        let same = read().unwrap_or(false);
+        self.same.insert(key, same);
+        same
+    }
+}
+
 /// `assert_eq!(<parsed>, <expected>)`.
 struct Pin {
     input: String,
@@ -1342,17 +1410,19 @@ impl Pin {
         &self,
         test: &TestSummary,
         item: &ast::Impl,
-        file: &std::path::Path,
         index: &'a RustIndex,
         builds: &mut Builds<'a>,
+        before: &mut Before<'a>,
         rivals: &OnceCell<bool>,
     ) -> Option<Expects> {
         let names = builds.of_test(index, &test.file)?;
         names.restart();
-        let target = implementing_type(item, file, &["str", "FromStr"], &names)?;
+        let target = implementing_type(item, before.file, STANDARD, &names)?;
         let (Parsed::Parse(path) | Parsed::Call(path)) = &self.parsed;
         let here = asking_module(test, path.first()?, &names)?;
-        if names.type_named(&here, path)? != target {
+        if names.type_named(&here, path)? != target
+            || !before.named_the_same(path, &here, &names, index)
+        {
             return None;
         }
         // `T::from_str` may be a function of the type itself or of another trait.

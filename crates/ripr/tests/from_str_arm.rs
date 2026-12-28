@@ -122,6 +122,8 @@ fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
     Ok(findings
         .into_iter()
         .map(|finding| (format!("{:?}", finding.probe.family), finding.class))
+        // An import or an alias that changes beside the arm.
+        .filter(|(family, _)| family != "StaticUnknown")
         .collect())
 }
 
@@ -163,6 +165,24 @@ fn a_pinned_parse_notices_the_changed_arm() -> Result<(), String> {
             Row {
                 name: "a text spelled with an escape",
                 body: r#"assert_eq!("\x62yte".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "an alias of the same type spelled in another way",
+                below: &[
+                    "-pub type Size = self::Unit;",
+                    "+pub type Size = crate::Unit;",
+                ],
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a method of the type, and a trait whose method str has itself",
+                arms: &[" \"kb\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s.trim().to_lowercase().as_str()",
+                extra: "impl Unit { pub fn as_str(&self) -> &str { \"\" } }\npub trait Trim { fn trim(&self) -> u8; }\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
                 ..ROW
             },
             Row {
@@ -378,6 +398,39 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
                 extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
                 imports: "use demo::Size;",
                 body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a module name on the way that meant another module",
+                below: &[
+                    "-use v1 as current;",
+                    "+use crate as current;",
+                    " pub use current::Unit as Size;",
+                ],
+                extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "an import that wins over a glob",
+                below: &[
+                    " pub mod names {",
+                    "     pub use crate::v1::*;",
+                    "+    pub use crate::Unit;",
+                    " }",
+                ],
+                extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
+                imports: "use demo::names::Unit;",
+                body: r#"assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a trait that gives the parameter a method",
+                arms: &[" \"kk\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s.as_str()",
+                extra: "trait Double { fn as_str(&self) -> &str; }\nimpl Double for str { fn as_str(&self) -> &str { \"kk\" } }\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
                 ..ROW
             },
             Row {
