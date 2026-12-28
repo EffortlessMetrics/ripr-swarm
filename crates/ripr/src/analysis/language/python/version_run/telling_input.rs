@@ -18,6 +18,13 @@ const MAX_STARTS: usize = 8;
 const MAX_RUNS: usize = 600;
 /// Calls that may give no answer: a loop that never ends costs a whole run.
 const MAX_UNREAD: usize = 60;
+/// Steps of all runs together, shared by the lines of an edit: each of them is
+/// its own search.
+const MAX_STEPS: usize = 1_000_000;
+/// Literals taken from the changed lines, and values tried in place of a list's
+/// first item.
+const MAX_LITERALS: usize = 40;
+const MAX_ITEMS: usize = 200;
 /// Lists inside lists that are varied.
 const MAX_DEPTH: usize = 3;
 /// The longest input or value a message shows.
@@ -62,6 +69,7 @@ pub(super) fn telling_input(
     let literals = literals(changed_lines);
     let mut runs = 0;
     let mut unread = 0;
+    let mut steps = MAX_STEPS / changed_lines.len().max(1);
     for (positional, keywords) in given.iter().take(MAX_STARTS) {
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
@@ -81,16 +89,21 @@ pub(super) fn telling_input(
                     None => *positional.get_mut(at)? = value.clone(),
                     Some(at) => keywords.get_mut(at)?.1 = value.clone(),
                 }
-                let answer = |module| {
+                let mut answer = |module| {
                     let mut run = Run::new(module);
                     let value = run.call(&owner.name, positional.clone(), keywords.clone());
+                    steps = steps.saturating_sub(run.steps);
                     match (value, run.raised) {
                         (Some(value), _) => Some(Answer::Value(value)),
                         (None, Some(raised)) => Some(Answer::Raised(raised.name)),
                         (None, None) => None,
                     }
                 };
-                let (Some(before), Some(after)) = (answer(old), answer(new)) else {
+                let answers = (answer(old), answer(new));
+                if steps == 0 {
+                    return None;
+                }
+                let (Some(before), Some(after)) = answers else {
                     unread += 1;
                     if unread > MAX_UNREAD {
                         return None;
@@ -166,6 +179,9 @@ fn literals(lines: &[&str]) -> Vec<Value> {
             && found.iter().all(|known| known.equals(&value) != Some(true))
         {
             found.push(value);
+            if found.len() == MAX_LITERALS {
+                break;
+            }
         }
     }
     found
@@ -297,7 +313,8 @@ const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
 fn lists(items: &[Value], literals: &[Value], depth: usize) -> Vec<Vec<Value>> {
     let mut lists = vec![Vec::new()];
     if let Some(first) = items.first() {
-        let others = nearby(first, literals, depth);
+        let mut others = nearby(first, literals, depth);
+        others.truncate(MAX_ITEMS);
         lists.push([items, std::slice::from_ref(first)].concat());
         lists.extend(others.iter().map(|other| vec![other.clone()]));
         lists.extend(

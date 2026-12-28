@@ -13,6 +13,7 @@
 //! concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
 
+use super::module_callees::own_scope_expressions;
 use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -323,6 +324,14 @@ impl<'m, 'a> Run<'m, 'a> {
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
         }
+        // A `yield` anywhere makes every call return a generator.
+        let mut generator = false;
+        own_scope_expressions(&function.body, &mut |expression| {
+            generator |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
+        });
+        if generator {
+            return None;
+        }
         let mut names = Names::new();
         let mut positional = positional.into_iter();
         let mut keywords = keywords;
@@ -485,6 +494,9 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::Dict(dict) => {
                 let mut entries: Vec<(Value, Value)> = Vec::new();
                 for (key, value) in dict.keys.iter().zip(&dict.values) {
+                    // Each key is compared with all before it.
+                    self.steps += entries.len() / 8;
+                    self.step()?;
                     let key = self.value(key.as_ref()?, names)?;
                     if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_))
                         || entry(&entries, &key)?.is_some()

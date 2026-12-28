@@ -421,6 +421,17 @@ fn a_wrapped_line_is_read_to_its_end() -> Result<(), String> {
     Ok(())
 }
 
+/// A `yield` on a path the call never takes still changes what it returns.
+#[test]
+fn a_function_made_a_generator_is_not_run() -> Result<(), String> {
+    let old = "def fee(size):\n    total = size * 2\n    return total\n";
+    let new = "def fee(size):\n    if size > 100:\n        yield 0\n    total = max(size, 1) * 2\n    return total\n";
+    let tests = "from src.m import fee\n\n\ndef test_five():\n    assert fee(5) == 10\n";
+    let found = finding_on("total = max", (old, new), tests)?;
+    assert_eq!(found.class, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn the_message_asks_for_the_missing_check() -> Result<(), String> {
     let found = finding(
