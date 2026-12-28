@@ -7339,6 +7339,3 @@ parentheses, only a call that is a whole operand of the assertion, or a local
 bound to it, with a literal `flag` settles it: `own(100, true) as u8` and
 `own(100, on)` read `propagation_unknown`. A chain of three operands, `&`, and
 a call or a compound group as the other operand are not read.
-Readers that give credit keep the plain form.
-
-The tests are `crates/ripr/tests/entered_exit_credit.rs`.

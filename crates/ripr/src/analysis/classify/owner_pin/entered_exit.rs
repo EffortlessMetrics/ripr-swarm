@@ -137,16 +137,14 @@ impl EnteredExit {
         .then_some(change)
     }
 
-    /// Whether `sole_change`, the old text of the owner's one changed line, is
-    /// the old line this reader ran.
+    /// Whether `sole_change` is the old line this reader ran.
     fn is_the_sole_change(&self, sole_change: Option<&str>) -> bool {
         sole_change.is_some_and(|old| old.trim() == self.old_line.trim())
     }
 
-    /// Settles the old version against the diff: `sole_change`, the old text of
-    /// the owner's one changed line, is the old line this reader ran, and the
-    /// names it uses had their standard meaning before the diff too. `changed`
-    /// is `None` when the diff has parts ripr does not read.
+    /// Whether this reader ran the old text of the owner's one changed line, with
+    /// names that had their standard meaning before the diff too. `changed` is
+    /// `None` when the diff has parts ripr does not read.
     pub(super) fn holds_before(
         &mut self,
         sole_change: Option<&str>,
