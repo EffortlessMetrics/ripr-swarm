@@ -132,6 +132,11 @@ fn the_old_body_decides_whether_the_bound_is_enough() -> Result<()> {
         (old_assignment, new_assignment, 3, "n == 4"),
     ] {
         check(old, new, line, BOUND, "weakly_exposed", other)?;
+        let inline = new.replace(":\n        ", ": ");
+        check(old, &inline, line, BOUND, "weakly_exposed", other)?;
+        let input = if other == "n == 6" { 6 } else { 4 };
+        let both = format!("{BOUND}\nassert pick({input}) == 'c'");
+        check(old, &inline, line, &both, "exposed", "")?;
         // Only the base changes. These two arms are entirely new.
         check(&old.replace("'a'", "'c'"), new, line, BOUND, "exposed", "")?;
     }
@@ -260,6 +265,7 @@ fn a_diagnostic_is_not_the_other_assertion() -> Result<()> {
         "assert pick(5) == 'a', pick(6)",
         "assert pick(5) == 'a', (\n    pick(6)\n)",
         "assert pick(5) == 'a'; pick(6)",
+        "assert pick(5) == 'a'; assert pick(6)",
         "assert pick(5) == 'a'; unused = pick(6)",
         "assert pick(5) == 'a'; print(pick(6))",
         "assert (pick(5), pick(6))[0] == 'a'",

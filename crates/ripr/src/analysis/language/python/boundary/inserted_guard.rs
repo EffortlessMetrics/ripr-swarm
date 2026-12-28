@@ -18,7 +18,7 @@
 //! old code returned. RIPR-SPEC-0028 states the rule and its limits.
 
 mod flow;
-pub(super) mod wrapped;
+mod wrapped;
 
 use super::super::guard_activation::name_rebound_in_owner;
 use super::guarded_rebinding::owner_function;

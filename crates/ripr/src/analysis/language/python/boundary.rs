@@ -335,8 +335,14 @@ pub(super) fn python_boundary_evidence(
     let inserted_guard = inserted_guard.filter(|line| {
         owner_source.is_some_and(|source| !inserted_guard::hides_a_binding(source, owner, *line))
     });
+    // An inline suite can share the header line. The recognized guard
+    // contains only a name and a numeric operand, so its first colon
+    // terminates the condition even if the body contains further colons.
+    let header = wrapped_guard
+        .and_then(|_| line_text.find(':'))
+        .map_or(line_text, |end| &line_text[..=end]);
     let mut evidence = boundary_evidence_from_test_calls(
-        (line_text, wrapped_guard),
+        (header, wrapped_guard),
         old_line_text,
         owner,
         owner_source,
@@ -482,17 +488,11 @@ fn boundary_evidence_from_test_calls(
         });
 
     let constants = unrebound_constants(owner, related_candidates);
-    let wrapper_returns =
-        wrapped_guard.map(|_| discarded_call::ReturnShape::of(owner, owner_source));
     let StrongOwnerCallRows {
         mut rows,
         mut gaps,
         unread_inputs,
-    } = if let Some(returns) = wrapper_returns {
-        inserted_guard::wrapped::call_rows(owner, &constants, related_candidates, focus, returns)
-    } else {
-        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
-    };
+    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     // A constructor dunder is reached by building its class (#17850).
     let constructor_dunder = rows.is_empty()
         && owner.owner_kind == Some(super::OwnerKind::Method)
@@ -954,8 +954,7 @@ fn boundary_evidence_from_test_calls(
                         .any(|parameter| parameter.name == filter.iterable)
             })
     };
-    let returns =
-        wrapper_returns.unwrap_or_else(|| discarded_call::ReturnShape::of(owner, owner_source));
+    let returns = discarded_call::ReturnShape::of(owner, owner_source);
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
             // A discarded call is not strong evidence, so its unresolved

@@ -237,11 +237,7 @@ pub(super) fn says_the_same_for_every_result(
 
 /// Whether `call` is the builtin `print` in a test that shows no way to read
 /// what was printed, of a result that every branch of the owner gives.
-pub(in super::super) fn only_prints(
-    call: &ExprCall,
-    test: &PythonTest,
-    returns: ReturnShape,
-) -> bool {
+pub(super) fn only_prints(call: &ExprCall, test: &PythonTest, returns: ReturnShape) -> bool {
     returns.never_raises
         && matches!(call.func.as_ref(), Expr::Name(callee) if callee.id.as_str() == "print")
         && call.keywords.is_empty()

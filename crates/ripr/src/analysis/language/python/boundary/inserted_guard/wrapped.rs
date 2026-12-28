@@ -2,18 +2,16 @@
 //! condition lets the old body run. Keep the equality witness and require
 //! an observed call on the side where that body is now skipped too.
 
-use super::super::discarded_call::{ReturnShape, weak_read::only_prints};
-use super::super::{PythonAssertionFocus, StrongOwnerCallRows, strong_owner_call_rows_detail};
+use super::super::discarded_call::strong_assertion_reads;
 use super::{
     Arm, BoundaryActivation, CallRow, Calls, ChangedFile, Entering, Expr, Mod,
-    PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest, SourceText, Stmt,
-    Strict, ValueContext, ValueFact, Verdict, ast, compare, end_of, nearest, parameters,
-    parse_module_shared, resolve_gate_operand, span, start_of, static_operand,
-    visit_exprs_in_statements, visit_statements,
+    PythonModuleConstant, PythonOwner, PythonRelatedCandidate, SourceText, Strict, ValueContext,
+    ValueFact, Verdict, ast, compare, end_of, nearest, parameters, parse_module_shared,
+    resolve_gate_operand, span, start_of, static_operand, visit_exprs_in_statements,
 };
-use crate::analysis::language::python::admission::mentions_word;
-use crate::analysis::language::python::oracles::compared_operands;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
+use crate::domain::OracleStrength;
+use rustpython_parser::text_size::TextRange;
 use std::collections::BTreeSet;
 
 /// An added header alone says nothing about the old behavior. Require the
@@ -31,7 +29,12 @@ pub(super) fn old_body(
     };
     // Only direct comparisons belong here. In particular, len(...) has
     // its own evidence rule.
-    let plain = |expr: &Expr| matches!(expr, Expr::Name(_) | Expr::Constant(_) | Expr::UnaryOp(_));
+    let plain = |expr: &Expr| {
+        matches!(expr, Expr::Name(_))
+            || (matches!(expr, Expr::Constant(_) | Expr::UnaryOp(_))
+                && static_operand(&source[span(expr)], &[])
+                    .is_some_and(|value| value.parse::<f64>().is_ok()))
+    };
     if !matches!(test.ops.as_slice(), [ast::CmpOp::LtE | ast::CmpOp::GtE])
         || !plain(&test.left)
         || !test.comparators.first().is_some_and(plain)
@@ -43,9 +46,6 @@ pub(super) fn old_body(
         return false;
     };
     let first_line = source.line_for_offset(start_of(first));
-    if first_line <= line {
-        return false;
-    }
     let mut start = line;
     while start > 1 && added.contains(&(start - 1)) {
         start -= 1;
@@ -81,125 +81,75 @@ pub(super) fn old_body(
             .filter(|line| !line.is_empty()))
 }
 
-/// A strong assertion can share a line with other calls. Filter their byte
-/// ranges locally, before the ordinary reader groups owner calls by line.
-/// The test facts used by other predicates remain unchanged.
-fn test_inputs(
-    owner: &PythonOwner,
-    test: &PythonTest,
-    returns: ReturnShape,
-) -> Option<Box<PythonTest>> {
+/// A line can include both a strong assertion and an unrelated call. Use
+/// the call's position and the operands retained by the oracle, which omit
+/// both pytest and unittest diagnostics. For a call bound to a local, use
+/// the ordinary test-side check for a strong read of that particular call.
+fn observed(row: &CallRow, owner: &PythonOwner, related: &[PythonRelatedCandidate<'_>]) -> bool {
+    let Some(at) = row.call_start else {
+        return true;
+    };
+    let Some(test) = related.iter().map(|candidate| candidate.test).find(|test| {
+        test.file == row.file
+            && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+    }) else {
+        return false;
+    };
+    let contains =
+        |range: TextRange| (usize::from(range.start())..usize::from(range.end())).contains(&at);
+    let Some(assertion) = test
+        .assertions
+        .iter()
+        .find(|a| a.source_range.is_some_and(contains))
+    else {
+        return strong_assertion_reads(row, owner, related);
+    };
+    if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+        || (!assertion.observed_operands.is_empty()
+            && !assertion
+                .observed_operands
+                .iter()
+                .any(|(_, range)| contains(*range)))
+    {
+        return false;
+    }
+    // Comparing (f(5), f(6))[0] reads only the first element. Comparing
+    // the whole tuple or list can still observe both.
+    if !assertion.text.contains('[') {
+        return true;
+    }
     let body = &test.body_text;
-    if !body.contains([',', ';']) {
-        return None;
-    }
-    let module = parse_module_shared(&test.file, body).ok()?;
+    let Ok(module) = parse_module_shared(&test.file, body) else {
+        return false;
+    };
     let Mod::Module(module) = module.as_ref() else {
-        return None;
+        return false;
     };
-    let inline = |stmt: &Stmt| {
-        body[..start_of(stmt)]
-            .trim_end_matches([' ', '\t'])
-            .ends_with(';')
-            || body[end_of(stmt)..]
-                .trim_start_matches([' ', '\t'])
-                .starts_with(';')
-    };
-    let direct = |call: &ast::ExprCall| matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == owner.name);
-    let mut filtered = None;
-    let mut ignore = |expr: &Expr| {
-        let input = filtered.get_or_insert_with(|| Box::new(test.clone()));
-        input.dead_ranges.push((start_of(expr), end_of(expr)));
-    };
-    visit_statements(&module.body, &mut |stmt| match stmt {
-        Stmt::Assert(check) => {
-            if let Some(msg) = &check.msg {
-                ignore(msg);
-            }
+    let mut read = true;
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Subscript(sub) = expr else { return };
+        if !span(sub.value.as_ref()).contains(&at) {
+            return;
         }
-        Stmt::Expr(expression) => {
-            let Expr::Call(call) = expression.value.as_ref() else {
-                return;
-            };
-            if let Some((first, second)) = compared_operands(call) {
-                // unittest evaluates the message but does not compare it.
-                for arg in call
-                    .args
-                    .iter()
-                    .chain(call.keywords.iter().map(|kw| &kw.value))
-                {
-                    if !std::ptr::eq(arg, first) && !std::ptr::eq(arg, second) {
-                        ignore(arg);
-                    }
-                }
-            } else if inline(stmt) && (direct(call) || only_prints(call, test, returns)) {
-                ignore(&expression.value);
-            }
-        }
-        Stmt::Assign(assign) if inline(stmt) => {
-            let unused = |target: &Expr| match target {
-                Expr::Name(name) => !mentions_word(&body[end_of(stmt)..], name.id.as_str()),
-                _ => false,
-            };
-            if matches!(assign.value.as_ref(), Expr::Call(call) if direct(call))
-                && assign.targets.iter().all(unused)
-            {
-                ignore(&assign.value);
-            }
-        }
-        _ => {}
+        let items = match sub.value.as_ref() {
+            Expr::Tuple(tuple) => &tuple.elts,
+            Expr::List(list) => &list.elts,
+            _ => return,
+        };
+        let index = body[span(sub.slice.as_ref())]
+            .parse::<isize>()
+            .ok()
+            .and_then(|i| {
+                usize::try_from(i)
+                    .ok()
+                    .or_else(|| items.len().checked_add_signed(i))
+            });
+        read &= !items.iter().any(|item| matches!(item, Expr::Starred(_)))
+            && index
+                .and_then(|i| items.get(i))
+                .is_some_and(|item| span(item).contains(&at));
     });
-    // Comparing a single element of a literal pair reads only that element.
-    // Keep a comparison of the whole pair intact.
-    if body.contains('[') {
-        visit_exprs_in_statements(&module.body, &mut |expr| {
-            let Expr::Subscript(sub) = expr else { return };
-            let items = match sub.value.as_ref() {
-                Expr::Tuple(tuple) => &tuple.elts,
-                Expr::List(list) => &list.elts,
-                _ => return,
-            };
-            if items.iter().any(|item| matches!(item, Expr::Starred(_))) {
-                return;
-            }
-            let Ok(index) = body[span(sub.slice.as_ref())].parse::<isize>() else {
-                return;
-            };
-            let selected = usize::try_from(index)
-                .ok()
-                .or_else(|| items.len().checked_add_signed(index));
-            if let Some(selected) = selected.and_then(|index| items.get(index)) {
-                for item in items {
-                    if !std::ptr::eq(item, selected) {
-                        ignore(item);
-                    }
-                }
-            }
-        });
-    }
-    filtered
-}
-
-pub(in crate::analysis::language::python::boundary) fn call_rows(
-    owner: &PythonOwner,
-    constants: &[PythonModuleConstant],
-    related: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
-    returns: ReturnShape,
-) -> StrongOwnerCallRows {
-    let tests: Vec<_> = related
-        .iter()
-        .map(|c| test_inputs(owner, c.test, returns))
-        .collect();
-    let candidates: Vec<_> = related
-        .iter()
-        .zip(&tests)
-        .map(|(c, input)| PythonRelatedCandidate {
-            test: input.as_deref().unwrap_or(c.test),
-            ..*c
-        })
-        .collect();
-    strong_owner_call_rows_detail(owner, constants, &candidates, focus, false)
+    read
 }
 
 /// Negating the one inclusive comparison gives the strict side. Reuse the
@@ -286,6 +236,9 @@ impl<'a> Wrapper<'a> {
         let mut witnesses = Vec::new();
         let operator = if self.outside.up { ">" } else { "<" };
         for row in calls.rows {
+            if !observed(row, owner, calls.related) {
+                continue;
+            }
             let Some(value) = resolve_gate_operand(variable, row, calls.constants) else {
                 unread = true;
                 continue;
