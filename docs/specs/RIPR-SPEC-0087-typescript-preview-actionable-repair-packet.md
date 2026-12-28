@@ -366,10 +366,12 @@ a structural, partial or type check (`toEqual`, `toMatchObject`, `toHaveProperty
 `toHaveLength`, `toContain`, `toBeInstanceOf`, `deepEqual`, `t.like`,
 `to.deep.equal`), and where the changed line returns or builds a non-primitive
 value—`return {`/`return [` (including a field line of a multi-line literal),
-`return new …`, `Array.of`/`Object.assign`, or a returned local that is not
-clearly a primitive—and the suggestion compares the owner's call or a test
-local, it is the library's structural equality, because `toBe` fails for every
-array or object literal. A structural matcher given a plain primitive literal
+`return new …`, or `Array.`/`Object.` factory calls—and the suggestion compares
+the owner's call or a test local, it is the library's structural equality,
+because `toBe` fails for every array or object literal. Beside
+`toBeInstanceOf` (or chai `instanceof`), the same structural form applies even
+when the changed line is only `return local` or another ambiguous expression,
+because `instanceof` never passes for a primitive. A structural matcher given a plain primitive literal
 (`toEqual(3)`) keeps `toBe`, except in Chai, whose `equal` rejects `NaN`.
 Clearly primitive one-line returns (`return n + 2`, `return "ok"`) keep `toBe`.
 A string or number beside a partial check (`toContain`) gets the structural

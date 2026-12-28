@@ -251,6 +251,12 @@ fn structural_equality(
             .copied()
             .find(|name| check.text.contains(&format!(".{name}(")))
     };
+    let type_checks: &[&str] = match style {
+        AssertionStyle::Matcher => &["toBeInstanceOf"],
+        // `expect(x).to.be.instanceof(Foo)` and older `.instanceof(` spellings.
+        AssertionStyle::Chai => &["instanceof"],
+        AssertionStyle::NodeAssert | AssertionStyle::NodeTestContext | AssertionStyle::Ava => &[],
+    };
     // The structural checks the library has, which the suggestion keeps; the
     // partial ones; and the one that stands in for those.
     let (whole, partial, usual): (&[&'static str], &[&'static str], _) = match style {
@@ -283,8 +289,11 @@ fn structural_equality(
         ),
     };
     let equality = named(whole).or_else(|| {
-        (check.reads_a_structure || named(partial).is_some() || check.text.contains(".deep."))
-            .then_some(usual)
+        (check.reads_a_structure
+            || named(partial).is_some()
+            || named(type_checks).is_some()
+            || check.text.contains(".deep."))
+        .then_some(usual)
     })?;
     Some(match style {
         AssertionStyle::Matcher => format!("expect({value}).{equality}({argument})"),
@@ -312,14 +321,10 @@ pub(super) fn changed_return_reads_structure(expression: &str, family: &ProbeFam
     multiline_return_continuation_line(trimmed)
 }
 
-/// The expression of a one-line `return <expression>;`.
+/// The expression of a one-line `return <expression>` (semicolon optional).
 fn one_line_return_expression(line_text: &str) -> Option<&str> {
-    let expression = line_text
-        .trim()
-        .strip_prefix("return ")?
-        .trim_end()
-        .strip_suffix(';')?
-        .trim();
+    let expression = line_text.trim().strip_prefix("return ")?.trim_end();
+    let expression = expression.strip_suffix(';').unwrap_or(expression).trim();
     (!expression.is_empty()).then_some(expression)
 }
 
@@ -358,13 +363,10 @@ fn return_expression_builds_structure(expr: &str) -> bool {
     if is_string_literal(expr) || is_number_literal(expr) {
         return false;
     }
-    if is_plain_identifier(expr) {
-        return true;
-    }
     if is_simple_numeric_expression(expr) {
         return false;
     }
-    true
+    false
 }
 
 /// A `key: value` line inside a multi-line returned object literal.
