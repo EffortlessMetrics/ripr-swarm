@@ -760,3 +760,24 @@ fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), Str
     }
     Ok(())
 }
+
+/// The old file wrapped the method, so its tests ran the write unseen.
+#[test]
+fn a_wrapper_the_edit_removes_keeps_the_credit() -> Result<(), String> {
+    let (class, end) = STATIC_METHOD;
+    let (head, tail) = METHOD_BODY.split_once("      drawer").ok_or("no write")?;
+    let (_, tail) = tail.split_once('\n').ok_or("no line end")?;
+    let wrapper =
+        "const code = def.code\ndef.code = () => { const s = code(); s.toggle(); return s }\n";
+    let rest = format!("{tail}{end}");
+    let from = format!("      drawer.value = true\n{rest}{wrapper}");
+    let to = format!("      drawer.value = false\n{rest}");
+    let source = format!("import {{ ref }} from 'vue'\n{class}{head}{from}");
+    let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\ntest('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(2) })\ntest('u', () => { expect(def.code().drawer.value).toBe(true) })\n";
+    let found = findings(&source, &from, &to, test, &[])?;
+    let text = format!("{found:?}");
+    if found.is_empty() || text.contains("only writes") {
+        return Err(text);
+    }
+    Ok(())
+}

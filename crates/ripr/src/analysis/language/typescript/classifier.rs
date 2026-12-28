@@ -16512,11 +16512,17 @@ fn ts_unread_returned_member(
         return None;
     }
     let source = read(&owner.file)?;
-    // `def.code = wrapped` in the class's file puts another function there.
-    if owner.owner_kind == OwnerKind::ClassMethod
-        && super::returned_member_effect::hands_on(&source, owner.class_name.as_deref()?)
-    {
-        return None;
+    // `def.code = wrapped` in the class's file, on either side of the edit, puts
+    // another function there.
+    if owner.owner_kind == OwnerKind::ClassMethod {
+        let class = owner.class_name.as_deref()?;
+        let old = context.ref_write?.old_source.as_deref()?;
+        if [source.as_str(), old]
+            .iter()
+            .any(|source| super::returned_member_effect::hands_on(source, class))
+        {
+            return None;
+        }
     }
     let witnesses: Vec<_> = context
         .candidates
