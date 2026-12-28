@@ -310,6 +310,17 @@ impl PythonBoundaryEvidence {
     }
 }
 
+/// What the diff added around a changed condition.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AddedCode {
+    /// The 1-based line of the changed header when the diff inserts its whole
+    /// arm (`inserted_guard.rs`).
+    pub(super) arm: Option<usize>,
+    /// The diff adds the arm or the whole function, so the condition stands in
+    /// front of no old code (#21998).
+    pub(super) all_new: bool,
+}
+
 /// Boundary evidence for a changed Predicate line that contains a relational
 /// comparison (`<`, `<=`, `>`, `>=`), a same-operator equality (`==` ->
 /// `==`) or a changed same-operator inequality (`!=` -> `!=`). Returns None
@@ -317,8 +328,6 @@ impl PythonBoundaryEvidence {
 /// `if x != 5:`, or `if x is None:`), leaving the caller's
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
-/// `inserted_guard` is the 1-based line of the changed header when the diff
-/// inserts its whole arm (`inserted_guard.rs`).
 pub(super) fn python_boundary_evidence(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -326,8 +335,9 @@ pub(super) fn python_boundary_evidence(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    inserted_guard: Option<usize>,
+    added: AddedCode,
 ) -> Option<PythonBoundaryEvidence> {
+    let inserted_guard = added.arm;
     // The header of an inserted arm can stand where a comment was removed.
     let old_line_text = old_line_text.filter(|_| inserted_guard.is_none());
     let inserted_guard = inserted_guard.filter(|line| {
@@ -340,7 +350,10 @@ pub(super) fn python_boundary_evidence(
         owner_source,
         related_candidates,
         focus,
-        inserted_guard,
+        AddedCode {
+            arm: inserted_guard,
+            ..added
+        },
     )?;
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
@@ -398,8 +411,9 @@ fn boundary_evidence_from_test_calls(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    inserted_guard: Option<usize>,
+    added: AddedCode,
 ) -> Option<PythonBoundaryEvidence> {
+    let inserted_guard = added.arm;
     let condition = predicate_condition(line_text);
     if let Some(source) = owner_source
         && let Some(read) = length_boundary::evidence(
@@ -409,7 +423,7 @@ fn boundary_evidence_from_test_calls(
             source,
             related_candidates,
             focus,
-            inserted_guard,
+            added,
         )
     {
         return Some(read);
@@ -2672,6 +2686,23 @@ fn strong_candidates<'c, 'a>(
         .collect()
 }
 
+/// Whether the owner is called on a receiver, and how many leading parameters
+/// that receiver fills. None for an owner no test calls by name.
+fn call_form(owner: &PythonOwner) -> Option<(bool, usize)> {
+    match owner.owner_kind {
+        Some(OwnerKind::Method) => Some((true, 1)),
+        Some(OwnerKind::ClassMethod) => {
+            let is_static = owner
+                .decorators
+                .iter()
+                .any(|decorator| decorator.ends_with("staticmethod"));
+            Some((true, usize::from(!is_static)))
+        }
+        Some(OwnerKind::Function) => Some((false, 0)),
+        _ => None,
+    }
+}
+
 fn strong_owner_call_rows_detail(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2679,25 +2710,12 @@ fn strong_owner_call_rows_detail(
     focus: &PythonAssertionFocus,
     expand_loops: bool,
 ) -> StrongOwnerCallRows {
-    let (method_call, skip) = match owner.owner_kind {
-        Some(OwnerKind::Method) => (true, 1),
-        Some(OwnerKind::ClassMethod) => (
-            true,
-            usize::from(
-                !owner
-                    .decorators
-                    .iter()
-                    .any(|decorator| decorator.ends_with("staticmethod")),
-            ),
-        ),
-        Some(OwnerKind::Function) => (false, 0),
-        _ => {
-            return StrongOwnerCallRows {
-                rows: Vec::new(),
-                gaps: true,
-                unread_inputs: false,
-            };
-        }
+    let Some((method_call, skip)) = call_form(owner) else {
+        return StrongOwnerCallRows {
+            rows: Vec::new(),
+            gaps: true,
+            unread_inputs: false,
+        };
     };
     let mut rows = Vec::new();
     let mut gaps = false;
@@ -2733,6 +2751,21 @@ pub(super) fn owner_call_rows_for_candidate(
     }
     let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0, false);
     (!gaps && !rows.is_empty()).then_some(rows)
+}
+
+/// The names a related test calls the owner by.
+fn candidate_call_names(
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+    method_call: bool,
+) -> Vec<String> {
+    match candidate.forwarder {
+        // A pure forwarder returns `owner(<its own parameters>)`, so its
+        // arguments bind the owner's parameters in order (#19203).
+        Some(forwarder) if !method_call => forwarder.call_names(candidate.test),
+        Some(_) => Vec::new(),
+        None => owner_call_names(owner, candidate.test, method_call),
+    }
 }
 
 /// The owner calls of the related tests whose assertion is weaker than strong,
@@ -2816,13 +2849,7 @@ fn candidate_call_rows(
         .rsplit_once('.')
         .map(|(class, _)| class)
         .filter(|class| !class.is_empty() && *class != "<module>");
-    let names = match candidate.forwarder {
-        // A pure forwarder returns `owner(<its own parameters>)`, so its
-        // arguments bind the owner's parameters in order (#19203).
-        Some(forwarder) if !method_call => forwarder.call_names(candidate.test),
-        Some(_) => Vec::new(),
-        None => owner_call_names(owner, candidate.test, method_call),
-    };
+    let names = candidate_call_names(owner, candidate, method_call);
     for name in names {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
