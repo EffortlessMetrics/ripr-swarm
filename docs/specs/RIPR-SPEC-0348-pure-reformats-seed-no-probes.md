@@ -212,7 +212,7 @@ itself counts as a use.
     JSX text or regular expression.
   - No function or class is assigned to it later, it does not hold a class,
     it is not a name compiled JSX refers to (`React`, `h`), and the file does
-    not call `eval` or write an identifier with an escape (`N\u0045W`).
+    not call `eval` or write a variable's name with an escape (`N\u0045W`).
 - In both, a renamed function is only ever called. Passed as a value it
   carries its own `__name__` or `.name`.
 

@@ -147,6 +147,10 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
             "const OLD = 1;\nexport const x = [OLD, /OLD/];\n",
         ),
         (
+            "an escaped export",
+            "const OLD = 1;\nexport const x = OLD;\nexport { O\\u004CD };\n",
+        ),
+        (
             "an escaped use of the new name",
             "const OLD = parseInt;\nexport const x = OLD('3');\nexport const y = N\\u0045W('3.5');\n",
         ),

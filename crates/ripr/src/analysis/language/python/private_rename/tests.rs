@@ -118,6 +118,7 @@ from __future__ import annotations
 _old = 1
 def use(v: int = _old) -> int:
     return v + _old
+PAIR = ('_', 'old')
 ";
     assert_eq!(
         renamed(before, "_old", "_new", &[]),
@@ -239,6 +240,18 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         (
             "strings that join into the name",
             "_old = 1\n__all__ = ['_' 'old']\nx = _old\n",
+        ),
+        (
+            "strings that join over a comment in a lambda default",
+            "_old = 1\nf = lambda a=(\n    '_'  # half\n    'old'\n): a\nx = _old\n",
+        ),
+        (
+            "strings that join in a pattern",
+            "_old = 1\nmatch _old:\n    case '_' 'old':\n        pass\n",
+        ),
+        (
+            "an identifier Python normalizes inside an f-string",
+            "_old = 1\nx = _old\ny = f'{_\u{fb01}x}'\n",
         ),
         (
             "a postponed parameter annotation",

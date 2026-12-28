@@ -233,20 +233,15 @@ fn a_postponed_annotation_spells(body: &[Stmt], name: &str) -> bool {
 }
 
 /// How often an f-string's `{..}` reads `name`, or `None` when an f-string
-/// prints the spelling or passes a renamed function along as a value, or when
-/// adjacent strings join into the spelling (`'_' 'old'`).
+/// prints the spelling, passes a renamed function along as a value or reads
+/// a non-ASCII identifier.
 fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usize> {
     let mut printed = false;
     let mut reads = BTreeSet::new();
     let mut callees = BTreeSet::new();
     visit_exprs_in_statements(body, &mut |outer| {
-        let joined = match outer {
-            Expr::JoinedStr(joined) => joined,
-            Expr::Constant(constant) => {
-                printed |= matches!(&constant.value, Constant::Str(text) if spells(text, name));
-                return;
-            }
-            _ => return,
+        let Expr::JoinedStr(joined) = outer else {
+            return;
         };
         for value in &joined.values {
             walk_expr(value, &mut |expr| match expr {
@@ -255,6 +250,7 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
                     printed |=
                         matches!(&constant.value, Constant::Str(text) if text.contains(name));
                 }
+                Expr::Name(read) if !read.id.as_str().is_ascii() => printed = true,
                 Expr::Name(read) if read.id.as_str() == name => {
                     reads.insert(read.range.start());
                 }
@@ -294,7 +290,18 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
     // a name that follows `(`, `,`, `*` or `lambda` there is a parameter.
     let mut def_header = None;
     let mut lambda_headers = Vec::new();
+    // Adjacent plain strings are one string: `'_' 'old'`.
+    let mut adjacent = String::new();
     for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::String { value, kind, .. } if !kind.is_any_fstring() => {
+                adjacent.push_str(value);
+                if spells(&adjacent, name) {
+                    return false;
+                }
+            }
+            _ => adjacent.clear(),
+        }
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
@@ -325,7 +332,6 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 }
                 spelled_in_f_strings += times_spelled(value, name);
             }
-            Tok::String { value, .. } if spells(value, name) => return false,
             Tok::Name { name: found } => {
                 let previous = at.checked_sub(1).map(|before| &tokens[before]);
                 let next = tokens.get(at + 1);

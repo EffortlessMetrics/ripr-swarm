@@ -21,7 +21,8 @@
 //! - neither name is one a compiled JSX element refers to (`React`, `h`),
 //!   and the file itself uses the name: one it does not may be the project's
 //!   own `jsxFactory`;
-//! - the file does not call `eval`.
+//! - the file does not call `eval`, and writes no variable's name with an
+//!   escape (`N\u0045W`).
 //!
 //! Not covered: a test that reads the private name by its text from another
 //! file (`rewire`), and a stack trace that prints a function's name.
@@ -243,6 +244,11 @@ impl<'a> Visit<'a> for Uses<'_> {
     }
     fn visit_export_specifier(&mut self, it: &ExportSpecifier<'a>) {
         self.text(it.span.start, it.span.end);
+        // `export { O\u004CD }` exports `OLD`.
+        self.observed |= self
+            .source
+            .get(it.span.start as usize..it.span.end as usize)
+            .is_none_or(|text| text.contains('\\'));
     }
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         self.text(it.span.start, it.span.end);
