@@ -478,6 +478,29 @@ pub(crate) fn native_path_from_git_token(raw: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(raw.trim().trim_matches('"')))
 }
 
+/// Relative workspace paths named on both sides of a `diff --git` header.
+pub(crate) fn relative_paths_in_diff_git_header(raw: &str) -> Option<(PathBuf, PathBuf)> {
+    let marker = raw.trim_end_matches('\r').strip_prefix("diff --git ")?;
+    let (old_token, new_token) = diff_git_header_tokens(marker)?;
+    let old = parse_diff_path_token(old_token)
+        .and_then(|path| confine_to_relative_path(&path.without_side_prefix("a/")))?;
+    let new = parse_diff_path_token(new_token)
+        .and_then(|path| confine_to_relative_path(&path.without_side_prefix("b/")))?;
+    Some((old, new))
+}
+
+fn diff_git_header_tokens(marker: &str) -> Option<(&str, &str)> {
+    if marker.starts_with('"') {
+        let end = quoted_token_end(marker)?;
+        let old = &marker[..end];
+        let new = marker[end..].trim_start().strip_prefix(' ')?;
+        Some((old, new))
+    } else {
+        let boundary = marker.find(" b/")?;
+        Some((&marker[..boundary], &marker[boundary + 1..]))
+    }
+}
+
 fn parse_diff_path_token(raw: &str) -> Option<DecodedPath> {
     let raw = raw.trim_end_matches('\r');
     if let Some(quoted) = raw.strip_prefix('"') {

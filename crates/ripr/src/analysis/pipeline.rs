@@ -1833,18 +1833,23 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the parser set aside is not in `changed_files`, so the adapter cannot
     // tell that file was edited; a credit that reads an unseen file as
     // unchanged must refuse. Any limitation or non-text section also clears it.
-    // #22414: a deleted document or non-`.rs` binary does not hide Rust
-    // source; a deleted or binary `.rs` file may have held what the before-diff
-    // readings need.
     let every_text_edit_is_seen = limitations.is_empty()
         && submodule_file_count == 0
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
         && own_artifact_files.is_empty()
-        && !diff::rust_source_hidden_by_deleted_or_binary(&deleted_paths, &binary_paths, diff_text);
+        && !diff::has_a_rust_binary_patch(diff_text);
     let diff_coverage = DiffCoverage {
-        whole: every_text_edit_is_seen,
+        // #22414: a deleted document or non-`.rs` binary does not hide Rust
+        // source; a deleted or binary `.rs` file may have held what the
+        // before-diff readings need.
+        whole: every_text_edit_is_seen
+            && !diff::rust_source_hidden_by_deleted_or_binary(
+                &deleted_paths,
+                &binary_paths,
+                diff_text,
+            ),
         // #21350: a deleted file is on no path in the new sources, and an
         // image holds no name.
         every_source_edit: every_text_edit_is_seen
