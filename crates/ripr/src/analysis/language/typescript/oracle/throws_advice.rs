@@ -195,6 +195,26 @@ impl ErrorHandlers<'_> {
         self.source.line_for_offset(span.start as usize) <= self.line
             && self.line <= self.source.line_for_offset(span.end as usize)
     }
+
+    fn receives_change(&self, expr: &Expression<'_>) -> bool {
+        if self.covers(expr.span()) {
+            return true;
+        }
+        // A rejection can pass through a chain such as p.then(ok).catch(f).
+        // Follow the receivers only, never a callback argument.
+        let mut receiver = expr.get_inner_expression();
+        while let Expression::CallExpression(step) = receiver
+            && let Some(member) = step.callee.get_inner_expression().as_member_expression()
+            && matches!(
+                member.static_property_name(),
+                Some("then" | "catch" | "finally")
+            )
+        {
+            receiver = member.object().get_inner_expression();
+        }
+        matches!(receiver, Expression::Identifier(id)
+            if self.local_receivers.iter().any(|name| name == id.name.as_str()))
+    }
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'_> {
@@ -221,10 +241,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'_> {
                 _ => false,
             }
         {
-            let receiver = member.object().get_inner_expression();
-            self.replaced |= self.covers(receiver.span())
-                || matches!(receiver, Expression::Identifier(id)
-                    if self.local_receivers.iter().any(|name| name == id.name.as_str()));
+            self.replaced |= self.receives_change(member.object());
         }
         oxc_ast_visit::walk::walk_call_expression(self, call);
     }

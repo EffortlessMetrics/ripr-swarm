@@ -256,6 +256,11 @@ fn a_rejection_handler_observes_its_receiver_not_its_own_callback() -> Result<()
             true,
         ),
         (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  return await p.then(v => v).catch((e: Error) => e.message)",
+            true,
+        ),
+        (
             "return Promise.resolve().then(() => {",
             "}).then(value => value)",
             false,
