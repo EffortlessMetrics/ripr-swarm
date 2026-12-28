@@ -917,7 +917,7 @@ struct or import called `Some` or `Ok`, or, for a sum or product, gives a
 constant a name with a lowercase letter or a leading underscore. Known limits: a
 type whose own `PartialEq` leaves the changed field out still reads `exposed`, as
 does a test that names a local like the owner, and code that ripr does not index,
-such as a Git-ignored test file, is not seen.
+such as a Git-ignored or `// @generated` test file, is not seen.
 Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
@@ -945,7 +945,8 @@ owner still confirms, because it names the boundary. The owner's parameter and
 local names keep the rule above. The rule needs an owner that may return
 without the changed line: another exit, a branch or a short-circuit operator
 around or below the line, or a macro ripr does not know. Every call of any
-other owner runs the change, so an input name confirms there. When all the
+other owner runs the change, so an input name confirms there unless the
+untouched-part rule above applies. When all the
 other exits give `None` or `Err` (`?`, `return None`), an assertion that
 unwraps the result, or expects `Some(..)` or `Ok(..)` of it, shows that the
 line ran, and an input name confirms too. Limit: when another exit returns a
