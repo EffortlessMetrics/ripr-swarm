@@ -436,8 +436,11 @@ fn helpers_that_multiply_stop_at_the_line_limit() -> Result<(), String> {
     else {
         return Err("the file parses".to_string());
     };
-    // The calls past the limit stay, so nothing is written in.
-    assert_eq!(inline_test_helpers(&source, &module.body), None);
+    let written = inline_test_helpers(&source, &module.body).ok_or("the first call is read")?;
+    assert!(
+        written.ends_with(&format!("    two(){}\n", "; two()".repeat(19))),
+        "{written}"
+    );
     Ok(())
 }
 

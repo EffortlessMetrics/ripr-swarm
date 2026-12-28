@@ -1189,27 +1189,15 @@ fn a_setup_skip_controls_an_inherited_test_from_the_collecting_module() -> Resul
 fn an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace() {
     let mixin = "import unittest\nfrom src.cache import f\n\n\ndef same(size, want):\n    assert f(size) == want\n\n\nclass Checks:\n    def check(self, size, want):\n        self.assertEqual(f(size), want)\n\n    def test_total(self):\n        self.check(0, 5)\n        same(1, 6)\n\n\nclass TestHere(Checks, unittest.TestCase):\n    pass\n";
     let facts = extract_source_facts(Path::new("tests/__init__.py"), mixin);
-    let bodies = |tests: &[PythonTest]| -> Vec<(String, bool, bool)> {
-        tests
-            .iter()
-            .map(|test| {
-                let reads = |text: &str| test.body_text.contains(text);
-                (
-                    test.qualified_name.clone(),
-                    reads("self.assertEqual(f(0), 5)"),
-                    reads("assert f(1) == 6"),
-                )
-            })
-            .collect()
+    let one = |tests: &[PythonTest], name: &str, method_read: bool| {
+        assert_eq!(tests.len(), 1);
+        let (test, text) = (&tests[0], &tests[0].body_text);
+        assert_eq!(test.qualified_name, name);
+        assert_eq!(text.contains("self.assertEqual(f(0), 5)"), method_read);
+        assert!(text.contains("assert f(1) == 6"), "{text}");
     };
-    assert_eq!(
-        bodies(&facts.exported_mixin_tests),
-        [("Checks.test_total".to_string(), false, true)]
-    );
-    assert_eq!(
-        bodies(&facts.tests),
-        [("TestHere.test_total".to_string(), true, true)]
-    );
+    one(&facts.exported_mixin_tests, "Checks.test_total", false);
+    one(&facts.tests, "TestHere.test_total", true);
 }
 
 /// The inherited test keeps `self.check(...)` where its file, read for its own
@@ -1234,11 +1222,11 @@ fn a_local_below_a_kept_helper_call_is_read_for_the_inherited_test() -> Result<(
             "pkg/core.py",
             2,
         )?;
+        let class = finding.class;
         assert_eq!(
-            finding.class == ExposureClass::Exposed,
+            class == ExposureClass::Exposed,
             exposed,
-            "{want}: {:?}",
-            finding.class
+            "{want}: {class:?}"
         );
     }
     Ok(())

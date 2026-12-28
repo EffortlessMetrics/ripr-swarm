@@ -787,8 +787,10 @@ fn extract_source_facts_with(
                 &read,
             )
             .map(std::sync::Arc::new);
+            let others = super::admission::module_helpers_but(&inlined_module.body, &read);
             for test in &mut rewritten.tests {
                 test.constant_rebinding.names_outside_read_helpers = names.clone();
+                test.constant_rebinding.helper_reach_inlined |= !others;
             }
         }
         rewritten.assigned_attributes = snapshot.assigned_attributes;

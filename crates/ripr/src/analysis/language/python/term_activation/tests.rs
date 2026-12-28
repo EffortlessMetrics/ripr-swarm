@@ -115,21 +115,14 @@ fn added_fee_class(files: &[(&str, &str)]) -> Result<crate::domain::ExposureClas
 fn a_call_joined_to_a_strong_assertion_is_not_observed_by_it() -> Result<(), String> {
     use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
 
-    for (body, class) in [
-        ("order(100); assert order(6000) == 6000", WeaklyExposed),
-        (
-            "assert order(6000) == 6000; assert order(100) == 800",
-            Exposed,
-        ),
-        (
-            "out = order(100); assert out == 800; assert order(6000) == 6000",
-            Exposed,
-        ),
-        (
-            "out: int = order(7000); assert out == 7000; assert order(6000) == 6000",
-            WeaklyExposed,
-        ),
+    // Each stands before `assert order(6000) == 6000`; only 100 has a fee.
+    for (first, class) in [
+        ("order(100)", WeaklyExposed),
+        ("assert order(100) == 800", Exposed),
+        ("out = order(100); assert out == 800", Exposed),
+        ("out: int = order(7000); assert out == 7000", WeaklyExposed),
     ] {
+        let body = format!("{first}; assert order(6000) == 6000");
         for body in [body.to_string(), body.replace("; ", "\n    ")] {
             let read = added_fee_class(&[("tests/test_shop.py", &body)])?;
             assert_eq!(read, class, "{body}");
@@ -140,13 +133,9 @@ fn a_call_joined_to_a_strong_assertion_is_not_observed_by_it() -> Result<(), Str
 
 #[test]
 fn a_call_is_looked_up_in_its_own_file() -> Result<(), String> {
-    let read = added_fee_class(&[
-        (
-            "tests/test_a.py",
-            "order(1000000000); assert order(6000) == 6000",
-        ),
-        ("tests/test_b.py", "assert order(100) == 800"),
-    ])?;
+    let first = "order(1000000000); assert order(6000) == 6000";
+    let second = ("tests/test_b.py", "assert order(100) == 800");
+    let read = added_fee_class(&[("tests/test_a.py", first), second])?;
     assert_eq!(read, crate::domain::ExposureClass::Exposed);
     Ok(())
 }

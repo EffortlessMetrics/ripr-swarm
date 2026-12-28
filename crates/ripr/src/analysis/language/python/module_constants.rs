@@ -873,7 +873,8 @@ pub(super) struct PythonTestRebinding {
     pub(super) setup_reach: bool,
     /// The helper half of `implicit_reach` is set for helper calls alone that
     /// this test now holds as statements: as rewritten, it names no definition
-    /// of its own file (`helper_inline`, #22204).
+    /// of its own file, or that file defines no other helper (`helper_inline`,
+    /// #22204).
     #[serde(default)]
     pub(super) helper_reach_inlined: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
