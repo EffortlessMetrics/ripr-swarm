@@ -347,7 +347,7 @@ fn node_check_observes_the_boundary_through_the_callback_or_the_return()
 fn callback_must_write_the_checked_local_once_before_the_assertion() -> Result<(), Box<dyn Error>> {
     // A .js file inside an ES module package cannot register this require-based test.
     let esm = node_check(PICK, CAPTURE, r#"{"type":"module"}"#, false)?;
-    assert_ne!(esm["classification"], "exposed");
+    assert_unconfirmed_callback(&esm);
     let invoke = "pick({ code (c) { got = c } }, 599)";
     let check = "assert.strictEqual(got, 599)";
     for test in [
@@ -588,6 +588,20 @@ fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn assert_unconfirmed_callback(row: &Value) {
+    assert_eq!(row["classification"], "static_unknown");
+    assert_eq!(row["ripr"]["observe"]["state"], "unknown");
+    assert_eq!(row["ripr"]["discriminate"]["state"], "unknown");
+    assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+    assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
+    assert_eq!(row["missing_discriminators"], serde_json::json!([]));
+    assert!(
+        row["recommended_next_step"]
+            .as_str()
+            .is_some_and(|s| s.contains("CommonJS"))
+    );
+}
+
 #[test]
 fn callback_format_must_be_known_inside_the_analysis_root() -> Result<(), Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
@@ -610,24 +624,14 @@ fn callback_format_must_be_known_inside_the_analysis_root() -> Result<(), Box<dy
             format!(r#"{{"type":"{kind}"}}"#),
         )?;
         let row = node_predicate(&root, PICK)?;
-        assert_eq!(row["classification"], "static_unknown");
-        assert_eq!(row["ripr"]["observe"]["state"], "unknown");
-        assert_eq!(row["ripr"]["discriminate"]["state"], "unknown");
-        assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
-        assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
-        assert_eq!(row["missing_discriminators"], serde_json::json!([]));
-        assert!(
-            row["recommended_next_step"]
-                .as_str()
-                .is_some_and(|s| s.contains("CommonJS"))
-        );
+        assert_unconfirmed_callback(&row);
     }
     // Knowing just one of the two file formats is insufficient.
     for dir in ["lib", "test"] {
         let path = root.join(dir).join("package.json");
         fs::write(&path, "{}")?;
         let row = node_predicate(&root, PICK)?;
-        assert_eq!(row["classification"], "static_unknown");
+        assert_unconfirmed_callback(&row);
         if dir == "lib" {
             assert!(row["typescript_preview_card"]["verify"]["command"].is_null());
         }
@@ -664,10 +668,8 @@ fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(),
     let run = || check(root, path, PICK, &after);
     let owner = core.join("package.json");
     let runner = integration.join("package.json");
-    fs::write(
-        &runner,
-        r#"{"scripts":{"test":"node --test test/s.test.js"}}"#,
-    )?;
+    let command = r#"{"scripts":{"test":"node --test test/s.test.js"}}"#;
+    fs::write(&runner, command)?;
     for package in [
         r#"{"scripts":{"test":"node --test"}}"#,
         r#"{"scripts":{"test":17}}"#,
@@ -686,8 +688,11 @@ fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(),
         assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
     }
     fs::write(&owner, r#"{"type":"module"}"#)?;
-    assert_ne!(run()?[0]["classification"], "exposed");
+    assert_unconfirmed_callback(&run()?[0]);
     fs::write(&owner, r#"{"scripts":{"test":"node --test"}}"#)?;
+    fs::write(&runner, r#"{"type":"module"}"#)?;
+    assert_unconfirmed_callback(&run()?[0]);
+    fs::write(&runner, command)?;
     let shared = root.join("package.json");
     fs::write(
         &shared,

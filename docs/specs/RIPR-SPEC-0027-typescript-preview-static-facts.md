@@ -740,12 +740,15 @@ still applies if a parent directory is a checkout.
 The nearest package manifest sets the format of each `.js` file. Node can
 inherit a format from outside the analysis root. If even one `.js` file
 lacks a manifest in the snapshot along its path, the preview withholds
-credit and the repair packet. A `.cjs` file declares its own format. Each
-manifest up to the analysis root must be a readable JSON object with
-unique string `name` and `type` fields when present. The check also
-excludes reserved bindings, possible numeric escapes and hashbangs.
-Any of these can prevent startup, for example when a byte order mark
-precedes the hashbang. Each declared `scripts.test` on the test's path
+credit and the repair packet. The same applies when a `.js` file uses
+CommonJS under a `"type":"module"` manifest. Node stops at `require` or
+`module.exports` before the assertion runs. A `.cjs` file declares its
+own format. Each manifest up to the analysis root must be a readable
+JSON object with unique string `name` and `type` fields when present.
+The check also excludes reserved bindings, possible numeric escapes and
+hashbangs. A byte order mark before the hashbang can prevent startup.
+
+Each declared `scripts.test` on the test's path
 must select that file from its own package directory. A shared ancestor's
 script counts. A script in a sibling source package has no bearing on
 which integration test runs. When a registered Node test has no package
@@ -761,9 +764,9 @@ bare Node verification command. A directory argument or a quoted
 reference in another file cannot establish selection. A preload
 can replace the assertion before any tests run and also precludes credit.
 
-When a capture matches but the file format or test selection is uncertain,
-the preview reports `static_unknown` and withholds the repair packet. It
-directs the reader to verify CommonJS loading and test selection. Even
+When a capture matches but CommonJS loading or test selection cannot
+be confirmed, the preview reports `static_unknown` and withholds the
+repair packet. It directs the reader to check how the test runs. Even
 then, the card and assertion reference identify that check. A neighboring
 check of another input cannot supply the verification target. The
 unconfirmed test earns no observer credit.

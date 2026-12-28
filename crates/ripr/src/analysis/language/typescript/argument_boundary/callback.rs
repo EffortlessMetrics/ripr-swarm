@@ -86,9 +86,9 @@ enum FileRole {
     Test,
 }
 
-/// A `.cjs` file declares its own format. For `.js`, Node can inherit
-/// the format from outside the analyzed snapshot. In that case keep
-/// the assertion as a verification target without granting credit.
+/// A `.cjs` file declares its own format. A `.js` file can inherit its
+/// format from outside the snapshot. For a missing or incompatible
+/// format, keep the assertion as a verification target without credit.
 fn commonjs_selection(root: &Path, file: &Path, role: FileRole) -> Option<bool> {
     let mut format_known = file.extension()? == "cjs";
     let mut selected = None;
@@ -118,10 +118,13 @@ fn commonjs_selection(root: &Path, file: &Path, role: FileRole) -> Option<bool> 
             };
             // Only the nearest manifest sets the format of a .js file.
             if !format_known {
-                if !matches!(module.kind.as_str(), "" | "commonjs") {
-                    return None;
+                match module.kind.as_str() {
+                    "" | "commonjs" => format_known = true,
+                    // Node fails at require or module.exports before the
+                    // assertion runs. Adding the same check cannot help.
+                    "module" => return Some(false),
+                    _ => return None,
                 }
-                format_known = true;
             }
         }
     }
