@@ -292,41 +292,21 @@ fn a_message_held_in_a_local_closes_with_the_new_test() -> Result<(), String> {
     )
 }
 
-/// The local may hold another text when the raise runs.
+/// A condition reads the local too, so the edit sends another input to the
+/// raise: one that met Python's own error before.
 #[test]
-fn no_start_when_the_local_may_not_hold_the_message() -> Result<(), String> {
-    for (label, before) in [
-        (
-            "set only for some inputs",
-            "msg = str(h)\n        if h > 3:\n            msg = \"width is below zero\"",
-        ),
-        (
-            "set only for some inputs, on one line",
-            "msg = str(h)\n        if h > 3: msg = \"width is below zero\"",
-        ),
-        (
-            "set again",
-            "msg = \"width is below zero\"\n        msg = msg.upper()",
-        ),
-        (
-            "set again on the same line",
-            "msg = \"width is below zero\"; msg = str(h)",
-        ),
-        (
-            "changed in between",
-            "msg = \"width is below zero\"\n        msg += str(h)",
-        ),
-        (
-            "another local holds the text",
-            "msg = str(h)\n        other = \"width is below zero\"",
-        ),
-    ] {
-        let with = |class: &str| guarded(&format!("{before}\n        raise {class}(msg)"));
+fn no_start_when_a_condition_reads_the_changed_local() -> Result<(), String> {
+    for raised in ["(msg)", "(\"width is below zero\", msg)"] {
+        let with = |mode: &str, class: &str| {
+            format!(
+                "def area(w, h):\n    msg = \"{mode}\"\n    if h == \"bad\" and msg == \"strict\":\n        msg = \"width is below zero\"\n        raise {class}{raised}\n    return w * h\n"
+            )
+        };
         refuses(
-            label,
+            raised,
             &Case {
-                base: with("ValueError"),
-                head: with("TypeError"),
+                base: with("loose", "ValueError"),
+                head: with("strict", "TypeError"),
                 ..Case::default()
             },
         )?;

@@ -730,15 +730,16 @@ finding only when all of these hold:
 - the missing check is `raises <type> matching "<text>"`, where the text is
   plain, at least four characters long and part of a text literal that the
   raise hands its exception, directly or through a local that the statement
-  just before it sets, and the class shows it to a caller (a builtin that
-  keeps its message, or a project class whose body is empty);
+  on the line just before it sets in the same block, and the class shows it to
+  a caller (a builtin that keeps its message, or a project class whose body is
+  empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
   function of a module that takes an argument, and the statement is not in a
   `with`, a `try` body or a `finally`. A method refuses: a library may call it
   where no Python file names the call, as `csv.writer(value)` calls
   `value.write`;
 - the check fails on the code before the edit. In production Python the
-  edit changes only an existing `raise`, a text it reads from a local and an
+  edit changes only an existing `raise`, such a local's text and an
   added import, so an input that reaches
   it now reached the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message

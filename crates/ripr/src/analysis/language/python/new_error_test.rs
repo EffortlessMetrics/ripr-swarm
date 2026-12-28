@@ -241,8 +241,8 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
 /// check names the first quoted text on the line, which may also stand in a
 /// comment, in a `%` format or in a lookup of the text. The raise holds the
 /// text itself, or names a local that the line before it sets.
-fn message_line(raise: &ChangedRaise<'_>, source: &str, message: &str) -> Option<usize> {
-    let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
+fn message_line(file: &Path, source: &str, raise_line: usize, message: &str) -> Option<usize> {
+    let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
         return None;
     };
     let text = SourceText::new(source);
@@ -250,7 +250,7 @@ fn message_line(raise: &ChangedRaise<'_>, source: &str, message: &str) -> Option
     let mut set_before: Option<(String, Expr)> = None;
     visit_statements(&module.body, &mut |stmt| {
         if let Stmt::Raise(node) = stmt
-            && line_for_range_start(&text, node.range) == raise.line
+            && line_for_range_start(&text, node.range) == raise_line
             && let Some(Expr::Call(call)) = node.exc.as_deref()
         {
             let shown = call.args.iter().find_map(|argument| match argument {
@@ -265,7 +265,7 @@ fn message_line(raise: &ChangedRaise<'_>, source: &str, message: &str) -> Option
         }
         set_before = match stmt {
             Stmt::Assign(assign) => match assign.targets.as_slice() {
-                [Expr::Name(name)] if runs_just_before(assign, raise, source, &text) => {
+                [Expr::Name(name)] if runs_just_before(assign, raise_line, source, &text) => {
                     Some((name.id.to_string(), assign.value.as_ref().clone()))
                 }
                 _ => None,
@@ -281,24 +281,26 @@ fn message_line(raise: &ChangedRaise<'_>, source: &str, message: &str) -> Option
 /// assignment may not run.
 fn runs_just_before(
     assign: &ast::StmtAssign,
-    raise: &ChangedRaise<'_>,
+    raise_line: usize,
     source: &str,
     text: &SourceText<'_>,
 ) -> bool {
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let first = line_for_range_start(text, assign.range);
-    line_for_range_end(text, assign.range) + 1 == raise.line
-        && raise.text.trim_start().starts_with("raise ")
-        && source
-            .lines()
-            .nth(first.saturating_sub(1))
-            .is_some_and(|line| {
-                let start = line.trim_start();
-                indent(line) == indent(raise.text)
-                    && matches!(&assign.targets[..], [Expr::Name(name)]
-                        if start.strip_prefix(name.id.as_str())
-                            .is_some_and(|rest| rest.trim_start().starts_with('=')))
-            })
+    let split = |line: usize| {
+        let line = source.lines().nth(line.saturating_sub(1))?;
+        Some(line.split_at(line.len() - line.trim_start().len()))
+    };
+    let (Some((indent, first)), Some((raise_indent, raised))) = (
+        split(line_for_range_start(text, assign.range)),
+        split(raise_line),
+    ) else {
+        return false;
+    };
+    line_for_range_end(text, assign.range) + 1 == raise_line
+        && raised.starts_with("raise ")
+        && indent == raise_indent
+        && matches!(assign.targets.as_slice(), [Expr::Name(name)]
+            if first.strip_prefix(name.id.as_str())
+                .is_some_and(|rest| rest.trim_start().starts_with('=')))
 }
 
 fn gives_text(expr: &Expr, message: &str) -> bool {
@@ -586,7 +588,7 @@ fn fails_before_the_edit(
         .values()
         .map(|source| occurrences(source, message))
         .sum();
-    let Some(line) = message_line(raise, source, message) else {
+    let Some(line) = message_line(&raise.owner.file, source, raise.line, message) else {
         return false;
     };
     let here = (raise.owner.file.as_path(), line);
@@ -677,9 +679,10 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
     })
 }
 
-/// The lines of each `raise`, and of each text bound to a name the changed
-/// one reads. The line after each counts too: a line removed from the end of
-/// the statement stands there. A string elsewhere may be part of a condition.
+/// The lines of each `raise`, and of each text that the statement just before
+/// one binds to a name the changed one reads. The line after each counts too: a
+/// line removed from the end of the statement stands there. A string elsewhere,
+/// also in a local of the same name, may be part of a condition.
 fn message_lines(
     raise: &ChangedRaise<'_>,
     source: &str,
@@ -690,6 +693,12 @@ fn message_lines(
     };
     let text = SourceText::new(source);
     let mut lines = Vec::new();
+    let mut raises = BTreeSet::new();
+    visit_statements(&module.body, &mut |stmt| {
+        if let Stmt::Raise(node) = stmt {
+            raises.insert(line_for_range_start(&text, node.range));
+        }
+    });
     visit_statements(&module.body, &mut |stmt| {
         let message = match stmt {
             Stmt::Raise(_) => true,
@@ -699,7 +708,10 @@ fn message_lines(
                     Expr::JoinedStr(_) => true,
                     _ => false,
                 };
+                let raised_next = line_for_range_end(&text, assign.range) + 1;
                 is_text
+                    && raises.contains(&raised_next)
+                    && runs_just_before(assign, raised_next, source, &text)
                     && matches!(assign.targets.as_slice(), [Expr::Name(name)]
                         if mentions_identifier(raise.text, &name.id)
                             || mentions_identifier(old_text, &name.id))
@@ -792,4 +804,50 @@ fn occurrences(text: &str, message: &str) -> usize {
         .enumerate()
         .filter(|(at, (ch, _))| (*first == '.' || ch == first) && shows_at(*at))
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `raise TypeError(msg)` shows a local only when the statement on the line
+    /// before it, in the same block, sets that local to the text.
+    #[test]
+    fn a_local_gives_the_message_only_from_the_statement_before() {
+        let read = |body: &str| {
+            let source = format!("def area(w, h, msg):\n{body}    return w\n");
+            let raise_line = source
+                .lines()
+                .position(|line| line.contains("raise "))
+                .map_or(0, |line| line + 1);
+            message_line(Path::new("core.py"), &source, raise_line, "too low")
+        };
+        assert_eq!(read("    raise TypeError(\"too low\")\n"), Some(2));
+        assert_eq!(
+            read("    msg = \"too low\"\n    raise TypeError(msg)\n"),
+            Some(2)
+        );
+        assert_eq!(
+            read(
+                "    msg = (\n        \"w is \"\n        \"too low\"\n    )\n    raise TypeError(msg)\n"
+            ),
+            Some(3)
+        );
+        for body in [
+            // The assignment may not run, or something runs after it.
+            "    if h:\n        msg = \"too low\"\n    raise TypeError(msg)\n",
+            "    if h: msg = \"too low\"\n    raise TypeError(msg)\n",
+            "    if h:\n        msg = \"too low\"\n    else:\n        raise TypeError(msg)\n",
+            "    msg = \"too low\"\n    msg += h\n    raise TypeError(msg)\n",
+            "    msg = \"too low\"\n    msg = h\n    raise TypeError(msg)\n",
+            "    msg = \"too low\"; msg = h\n    raise TypeError(msg)\n",
+            "    msg = \"too low\"\n    if h: raise TypeError(msg)\n",
+            // Another name, or a value that is not the text.
+            "    other = \"too low\"\n    raise TypeError(msg)\n",
+            "    msg = \"too low\".upper()\n    raise TypeError(msg)\n",
+            "    raise TypeError(msg)  # too low\n",
+        ] {
+            assert_eq!(read(body), None, "{body}");
+        }
+    }
 }
