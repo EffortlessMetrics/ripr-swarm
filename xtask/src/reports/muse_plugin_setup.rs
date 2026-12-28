@@ -2689,7 +2689,9 @@ mod tests {
     /// invocation. Space-free arguments arrive unquoted (conditional
     /// quoting only wraps tokens that need it), so the `%1`-style
     /// comparisons below see plain values on every host. `--muse-not-found`
-    /// is exercised by passing a path that does not exist instead.
+    /// is exercised by passing a path that does not exist instead. On Unix the
+    /// script is published through a staged rename so peer test threads cannot
+    /// fork while the executable path is still open for writing (`ETXTBSY`).
     fn write_stub_muse(root: &Path) -> Result<PathBuf, String> {
         let stub = if cfg!(windows) {
             root.join("stub-muse.cmd")
@@ -2727,18 +2729,45 @@ echo '{"error": "unsupported stub invocation"}'
 exit 2
 "#
         };
-        fs::write(&stub, body).map_err(|err| format!("write stub muse: {err}"))?;
+        if cfg!(windows) {
+            fs::write(&stub, body).map_err(|err| format!("write stub muse: {err}"))?;
+        } else {
+            publish_spawnable_shell_stub(&stub, body.as_bytes())?;
+        }
+        Ok(stub)
+    }
+
+    /// Publish a shell script at `destination` without leaving a writable
+    /// descriptor on the published inode.
+    ///
+    /// `execve` fails with `ETXTBSY` while any process holds the target open
+    /// for writing; a peer test forking between `fs::write` and its own `exec`
+    /// is exactly that (#21608, same class as `publish_spawnable_stub` in
+    /// `reports/release.rs`).
+    fn publish_spawnable_shell_stub(destination: &Path, body: &[u8]) -> Result<(), String> {
+        let staged = destination.with_extension("staged");
+        let _ = fs::remove_file(&staged);
+        fs::write(&staged, body).map_err(|err| format!("stage shell stub failed: {err}"))?;
+        let staged_file = fs::File::open(&staged)
+            .map_err(|err| format!("open staged shell stub failed: {err}"))?;
+        staged_file
+            .sync_all()
+            .map_err(|err| format!("sync staged shell stub failed: {err}"))?;
+        drop(staged_file);
+        let _ = fs::remove_file(destination);
+        fs::rename(&staged, destination)
+            .map_err(|err| format!("publish shell stub failed: {err}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&stub)
-                .map_err(|err| format!("stat stub muse: {err}"))?
+            let mut permissions = fs::metadata(destination)
+                .map_err(|err| format!("stat shell stub failed: {err}"))?
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&stub, permissions)
-                .map_err(|err| format!("chmod stub muse: {err}"))?;
+            fs::set_permissions(destination, permissions)
+                .map_err(|err| format!("chmod shell stub failed: {err}"))?;
         }
-        Ok(stub)
+        Ok(())
     }
 
     fn base_options(
@@ -3206,6 +3235,12 @@ echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-2
 exec sleep 60
 "#;
 
+    /// Pre-MCP refusal peer for the broken-pipe probe (no script file on Unix).
+    #[cfg(unix)]
+    const PREDATES_PEER: &str = r#"echo 'ripr: unknown command "mcp". Run `ripr --help`.'
+exit 2
+"#;
+
     /// Regression for the reader/drain race: the peer's final reply must be
     /// retained in the probe evidence and reach the classification, even when
     /// the child exits before the reader forwards the line. Losing it would
@@ -3296,37 +3331,16 @@ exec sleep 60
         Ok(())
     }
 
-    /// A released pre-MCP ripr shape: it prints the `unknown command "mcp"`
-    /// refusal and exits without ever reading stdin, so the probe's request
-    /// write can land on a broken pipe.
+    /// Windows batch peer for the pre-MCP refusal probe; Unix uses
+    /// `PREDATES_PEER` inline via `inline_probe_peer` (#21608).
+    #[cfg(windows)]
     fn write_predates_stub(root: &Path) -> Result<PathBuf, String> {
-        let stub = if cfg!(windows) {
-            root.join("stub-ripr-predates.cmd")
-        } else {
-            root.join("stub-ripr-predates.sh")
-        };
-        let body: &str = if cfg!(windows) {
-            r#"@echo off
+        let stub = root.join("stub-ripr-predates.cmd");
+        let body = r#"@echo off
 echo ripr: unknown command "mcp". Run `ripr --help`.
 exit /b 2
-"#
-        } else {
-            r#"#!/bin/sh
-echo 'ripr: unknown command "mcp". Run `ripr --help`.'
-exit 2
-"#
-        };
+"#;
         fs::write(&stub, body).map_err(|err| format!("write predates stub: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&stub)
-                .map_err(|err| format!("stat predates stub: {err}"))?
-                .permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&stub, permissions)
-                .map_err(|err| format!("chmod predates stub: {err}"))?;
-        }
         Ok(stub)
     }
 
@@ -3337,10 +3351,13 @@ exit 2
     /// `terminated: "stdin write failed"` the moment the write errored.
     #[test]
     fn pre_mcp_refusal_bytes_survive_a_broken_pipe_write() -> Result<(), String> {
+        #[cfg(unix)]
+        let outcome = probe_ripr_mcp(inline_probe_peer(PREDATES_PEER))?;
+        #[cfg(windows)]
         let root = temp_root("probe-predates")?;
-        let stub = write_predates_stub(&root)?;
+        #[cfg(windows)]
         let outcome = probe_ripr_mcp(muse_command(
-            &stub,
+            &write_predates_stub(&root)?,
             &["mcp".to_string(), "--stdio".to_string()],
         ))?;
         let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
@@ -3362,7 +3379,36 @@ exit 2
              not from the write failure (terminated: {:?})",
             outcome.terminated
         );
+        #[cfg(windows)]
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Under `cargo test`, sibling threads share one process; a script written
+    /// and exec'd at once can hit `ETXTBSY` when another thread forks in the
+    /// write window (#21608). Exercise the remaining stub publishers together
+    /// with the inline probe peers for thousands of iterations in one process.
+    #[cfg(unix)]
+    #[test]
+    fn muse_setup_stub_publishers_survive_concurrent_forks() -> Result<(), String> {
+        const ITERATIONS: usize = 4_000;
+        for iteration in 0..ITERATIONS {
+            let _ = probe_ripr_mcp(inline_probe_peer(FAST_PROBE_PEER))?;
+            let _ = probe_ripr_mcp(inline_probe_peer(PREDATES_PEER))?;
+            let root = temp_root(&format!("stub-stress-{iteration}"))?;
+            let muse = write_stub_muse(&root)?;
+            let output = muse_command(&muse, &["--version".to_string()])
+                .output()
+                .map_err(|err| format!("spawn published muse stub failed: {err}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "published muse stub failed on iteration {iteration}: status {:?}, stderr {:?}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
         Ok(())
     }
 }
