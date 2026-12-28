@@ -1234,7 +1234,10 @@ An arm may take several new texts (`"kilo" | "k"`, or two comparisons in a
 guard). Its value needs one noticing test. The arm itself, a `match_arm` or
 `predicate` finding, needs one for every string literal of its pattern and guard
 that changes what the function returns, so an untested alternative stays visible.
-A literal that `eq_ignore_ascii_case` takes is met in any case. An alternative that
+A literal that `eq_ignore_ascii_case` takes is met in any case, and is asked for
+when its lower, upper or capitalized form changes. A guard's literal is met by the
+text that the test parses or that the `match` selects on, not by one that the guard
+itself trims. An alternative that
 is no literal, such as `s == ALT`, is not asked for, nor is every combination of an
 `&&`.
 

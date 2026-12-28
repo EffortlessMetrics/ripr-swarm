@@ -222,17 +222,20 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
     // Every text that the arm newly takes needs a test of its own.
     if asks_selection
         && keys.iter().any(|key| {
-            let changes = || {
-                let now = new.run(&key.text)?.value;
+            let changes = |text: &str| {
+                let now = new.run(text)?.value;
                 Some(
                     olds.iter()
-                        .map(|old| Some(old.run(&key.text)?.value.differs(&now) != Some(false)))
+                        .map(|old| Some(old.run(text)?.value.differs(&now) != Some(false)))
                         .collect::<Option<Vec<_>>>()?
                         .into_iter()
                         .any(|changes| changes),
                 )
             };
-            changes() != Some(false) && !noticed.iter().any(|input| key.is_met_by(input))
+            key.spellings()
+                .iter()
+                .any(|text| changes(text) != Some(false))
+                && !noticed.iter().any(|input| key.is_met_by(input))
         })
     {
         return None;
@@ -305,6 +308,22 @@ struct Key {
 }
 
 impl Key {
+    /// The text, and other cases of it when the comparison ignores case: an
+    /// earlier arm may take one spelling only.
+    fn spellings(&self) -> Vec<String> {
+        let mut spellings = vec![self.text.clone()];
+        if self.ignores_case {
+            let (lower, upper) = (
+                self.text.to_ascii_lowercase(),
+                self.text.to_ascii_uppercase(),
+            );
+            // `Byte`, for a text that starts with a letter.
+            let capital = upper.chars().take(1).chain(lower.chars().skip(1)).collect();
+            spellings.extend([lower, upper, capital]);
+        }
+        spellings
+    }
+
     fn is_met_by(&self, input: &Input) -> bool {
         std::iter::once(&input.text)
             .chain(&input.selected)
@@ -480,8 +499,9 @@ impl Body {
         });
         move |body| {
             all.as_ref().is_none_or(|all| {
+                // An escape spells a letter in another way.
                 let body = body.to_ascii_lowercase();
-                all.iter().any(|key| body.contains(key))
+                body.contains('\\') || all.iter().any(|key| body.contains(key))
             })
         }
     }
@@ -921,6 +941,10 @@ impl Reader<'_> {
             (Some(BinaryOp::LogicOp(LogicOp::Or)), Value::Bool(true)) => Ok(Value::Bool(true)),
             (Some(BinaryOp::LogicOp(LogicOp::And)), Value::Bool(false)) => Ok(Value::Bool(false)),
             (Some(BinaryOp::Assignment { .. }), _) | (None, _) => Err(Stop::Unknown),
+            // Whether the right side runs is not known.
+            (Some(BinaryOp::LogicOp(_)), left) if !matches!(left, Value::Bool(_)) => {
+                unread(&binary.rhs().ok_or(Stop::Unknown)?)
+            }
             (Some(op), _) => {
                 let right = self.child(binary.rhs())?;
                 Ok(match (op, left, right) {

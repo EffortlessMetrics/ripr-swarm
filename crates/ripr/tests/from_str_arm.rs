@@ -161,6 +161,11 @@ fn a_pinned_parse_notices_the_changed_arm() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "a text spelled with an escape",
+                body: r#"assert_eq!("\x62yte".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
                 name: "the whole result",
                 body: r#"assert_eq!("byte".parse::<Unit>(), Ok(Unit::Byte));"#,
                 ..ROW
@@ -253,19 +258,32 @@ fn every_new_text_of_an_arm_needs_a_test() -> Result<(), String> {
     {
         return Err(format!("a new arm with two returns: {inner:?}"));
     }
-    let one = classes(&Row {
-        name: "one of two texts",
-        body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
-        ..LITERALS
-    })?;
-    if one
-        .iter()
-        .all(|(family, class)| (*class == ExposureClass::Exposed) == (family == "ReturnValue"))
-    {
-        Ok(())
-    } else {
-        Err(format!("one of two texts: {one:?}"))
+    for row in [
+        Row {
+            name: "one of two texts",
+            body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+            ..LITERALS
+        },
+        Row {
+            name: "a text that is new in other cases only",
+            scrutinee: "s",
+            arms: &[
+                " \"byte\" => Ok(Self::Byte),",
+                "+_ if s.eq_ignore_ascii_case(\"byte\") || s == \"b\" => Ok(Self::Byte),",
+            ],
+            body: r#"assert_eq!("b".parse::<Unit>().unwrap(), Unit::Byte);"#,
+            ..ROW
+        },
+    ] {
+        let one = classes(&row)?;
+        if one
+            .iter()
+            .any(|(family, class)| (*class == ExposureClass::Exposed) != (family == "ReturnValue"))
+        {
+            return Err(format!("{}: {one:?}", row.name));
+        }
     }
+    Ok(())
 }
 
 #[test]
@@ -408,6 +426,17 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
             Row {
                 name: "an assertion that may not run",
                 body: r#"if std::env::var("CI").is_ok() { assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte); }"#,
+                ..ROW
+            },
+            Row {
+                name: "an old return that may not run",
+                before: &[
+                    "-if s.len() > 0 || return Err(String::new()) {}",
+                    "-if s == \"k\" { return Ok(Self::Kilo); }",
+                ],
+                arms: &["+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
                 ..ROW
             },
             Row {
