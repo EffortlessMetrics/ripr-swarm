@@ -83,6 +83,33 @@ fn non_utf8_typescript_path_is_never_admitted_as_handwritten() {
 }
 
 #[test]
+fn yarn_committed_package_manager_paths_match_nested_releases_and_plugins() {
+    for path in [
+        ".yarn/releases/yarn-4.18.1.cjs",
+        "packages/create-app/templates/default-app/.yarn/releases/yarn-4.13.0.cjs",
+        ".yarn/plugins/@yarnpkg/plugin-typescript.cjs",
+        "packages/foo/.yarn/plugins/some-plugin.cjs",
+    ] {
+        assert!(
+            super::is_yarn_committed_package_manager_path(Path::new(path)),
+            "{path} is a committed package-manager bundle path"
+        );
+    }
+    for path in [
+        "src/yarn/releases/foo.ts",
+        "not.yarn/releases/foo.cjs",
+        ".yarn/cache/foo.zip",
+        ".yarnrc.yml",
+        "src/index.ts",
+    ] {
+        assert!(
+            !super::is_yarn_committed_package_manager_path(Path::new(path)),
+            "{path} is ordinary source"
+        );
+    }
+}
+
+#[test]
 fn excluded_dirs_match_components_not_substrings() {
     for path in [
         "node_modules/left-pad/index.js",

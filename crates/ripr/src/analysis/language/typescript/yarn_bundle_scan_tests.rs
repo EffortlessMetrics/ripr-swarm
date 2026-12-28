@@ -1,0 +1,200 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+
+use super::super::bounded_read::{ts_file_read_limit, ts_workspace_read_budget};
+use super::super::parse::parse_job_sink;
+use super::super::tests::{ts_analysis_options, ts_unique_tempdir, ts_write_file};
+use super::super::{ChangedFile, LanguageDiffResult, TypeScriptAdapter};
+use super::{YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX, last_yarn_bundle_content_skipped_for_test};
+use crate::analysis::diff::ChangedLine;
+use std::path::PathBuf;
+
+const RELEASE_BUNDLE: &str = ".yarn/releases/yarn-4.0.0.cjs";
+const NESTED_PLUGIN: &str = "packages/template/.yarn/plugins/plugin.cjs";
+const PRODUCTION: &str = "src/value.ts";
+const PRODUCTION_TEST: &str = "tests/value.test.ts";
+
+fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
+    ChangedFile {
+        path: PathBuf::from(path),
+        added_lines: lines
+            .iter()
+            .map(|(line, text)| ChangedLine {
+                line: *line,
+                text: (*text).to_string(),
+                new_side_line: *line,
+            })
+            .collect(),
+        removed_lines: Vec::new(),
+    }
+}
+
+fn large_bundle_source(label: &str) -> String {
+    let mut source = format!("/* {label} */\n");
+    for index in 0..4_000 {
+        source.push_str(&format!("export const filler_{index} = {index};\n"));
+    }
+    source
+}
+
+fn write_fixture(
+    root: &std::path::Path,
+    production_body: &str,
+    test_source: &str,
+) -> Result<(), String> {
+    ts_write_file(&root.join(PRODUCTION), production_body)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), test_source)?;
+    ts_write_file(&root.join(RELEASE_BUNDLE), &large_bundle_source("release"))?;
+    ts_write_file(&root.join(NESTED_PLUGIN), &large_bundle_source("plugin"))?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-skip-fixture\",\"private\":true}\n",
+    )?;
+    Ok(())
+}
+
+const DEFAULT_PRODUCTION: &str =
+    "export function value(input: number): number {\n  return input + 1;\n}\n";
+
+const DEFAULT_TEST: &str = "import { value } from \"../src/value\";\n\ntest(\"adds one\", () => {\n  expect(value(1)).toBe(2);\n});\n";
+
+fn run_diff_in_root(
+    root: &std::path::Path,
+    changed: &[ChangedFile],
+) -> Result<(LanguageDiffResult, u64), String> {
+    let options = ts_analysis_options(root.to_path_buf());
+    let (outcome, jobs) = parse_job_sink::count(|| {
+        TypeScriptAdapter::analyze_diff_with_read_limits(
+            &options,
+            changed,
+            ts_file_read_limit(),
+            ts_workspace_read_budget(),
+        )
+    });
+    outcome.map(|language| (language, jobs))
+}
+
+fn run_diff(label: &str, changed: &[ChangedFile]) -> Result<(LanguageDiffResult, u64), String> {
+    let root = ts_unique_tempdir(label)?;
+    write_fixture(&root, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    let outcome = run_diff_in_root(&root, changed);
+    let _ = std::fs::remove_dir_all(&root);
+    outcome
+}
+
+fn limitation_discloses_skip(limitations: &[crate::analysis_outcome::AnalysisLimitation]) -> bool {
+    limitations.iter().any(|limitation| {
+        limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with(YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX))
+    })
+}
+
+#[test]
+fn unchanged_yarn_bundles_skip_content_scan_with_disclosure() -> Result<(), String> {
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    let (result, jobs_with_skip) = run_diff("yarn-skip-unchanged", &[production_change.clone()])?;
+    if last_yarn_bundle_content_skipped_for_test() != 2 {
+        return Err(format!(
+            "expected two bundle skips, got {}",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    if !limitation_discloses_skip(&result.limitations) {
+        return Err(format!(
+            "expected yarn bundle skip limitation, got {:?}",
+            result.limitations
+        ));
+    }
+    if result.changed_files != 1 || result.findings.is_empty() {
+        return Err(format!(
+            "ordinary source must still be analyzed, got {} files and {} findings",
+            result.changed_files,
+            result.findings.len()
+        ));
+    }
+    let (_, jobs_with_scan) = run_diff(
+        "yarn-skip-unchanged-scan-bundles",
+        &[
+            production_change,
+            changed_with_lines(RELEASE_BUNDLE, &[(3, "export const touched = 0;")]),
+            changed_with_lines(NESTED_PLUGIN, &[(3, "export const touched = 0;")]),
+        ],
+    )?;
+    if jobs_with_skip >= jobs_with_scan {
+        return Err(format!(
+            "expected fewer parse jobs with unchanged bundles skipped ({jobs_with_skip}) than when both bundles change ({jobs_with_scan})"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_yarn_release_still_scanned() -> Result<(), String> {
+    let release_change = changed_with_lines(RELEASE_BUNDLE, &[(3, "export const touched = 0;")]);
+    let (result, jobs_changed_release) =
+        run_diff("yarn-skip-changed-release", &[release_change.clone()])?;
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "expected one bundle skipped (nested plugin only), got {}",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    if !limitation_discloses_skip(&result.limitations) {
+        return Err("expected disclosure for the remaining skipped bundle".to_string());
+    }
+    let (_, jobs_both_changed) = run_diff(
+        "yarn-skip-changed-both",
+        &[
+            release_change,
+            changed_with_lines(NESTED_PLUGIN, &[(3, "export const touched = 0;")]),
+        ],
+    )?;
+    if jobs_changed_release >= jobs_both_changed {
+        return Err(format!(
+            "expected fewer jobs when only release is scanned ({jobs_changed_release}) than when the plugin is scanned too ({jobs_both_changed})"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_importing_yarn_bundle_still_scanned() -> Result<(), String> {
+    let import_test = format!(
+        "import \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"still runs\", () => {{\n  expect(value(0)).toBe(1);\n}});\n"
+    );
+    let root = ts_unique_tempdir("yarn-skip-imported")?;
+    write_fixture(&root, DEFAULT_PRODUCTION, &import_test)?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    let (result, jobs_with_import) = run_diff_in_root(&root, &[production_change.clone()])?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "expected only the release bundle skipped, got {}",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    if !limitation_discloses_skip(&result.limitations) {
+        return Err("expected disclosure for the skipped release bundle".to_string());
+    }
+    let (_, jobs_without_import) = run_diff("yarn-skip-no-import", &[production_change])?;
+    if jobs_with_import <= jobs_without_import {
+        return Err(format!(
+            "importing the plugin bundle should add parse work ({jobs_with_import} vs {jobs_without_import})"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn limitation_helper_counts_skipped_files() -> Result<(), String> {
+    let limitation = super::yarn_bundle_content_skipped_limitation(2)?
+        .ok_or_else(|| "expected a limitation for a positive skip count".to_string())?;
+    if limitation.affected_items != Some(2) {
+        return Err(format!(
+            "expected affected_items = 2, got {:?}",
+            limitation.affected_items
+        ));
+    }
+    Ok(())
+}

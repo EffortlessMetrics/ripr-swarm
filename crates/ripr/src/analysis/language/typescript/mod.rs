@@ -398,6 +398,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod yarn_bundle_scan;
 
 mod vitest_reexport;
 
@@ -947,12 +948,14 @@ impl TypeScriptAdapter {
         // (bounded_read.rs, mirroring the edit_cage contract). Files over
         // either bound become named limitations; plain IO failures feed the
         // read-failure disclosure lane (#4099) as skipped files.
-        let workspace_read = read_workspace_sources_capped(
-            &options.root,
-            &workspace_files,
-            file_read_limit,
-            workspace_read_budget,
-        );
+        let (workspace_read, yarn_bundle_scan_plan) =
+            yarn_bundle_scan::read_workspace_sources_with_yarn_bundle_skips(
+                &options.root,
+                &workspace_files,
+                &changed_paths,
+                file_read_limit,
+                workspace_read_budget,
+            );
         let source_cache = workspace_read.sources;
         let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
@@ -2841,6 +2844,11 @@ impl TypeScriptAdapter {
                     "Workspace discovery stopped at its limit of {source_cap} TypeScript/JavaScript source files ({TS_MAX_WORKSPACE_FILES_ENV}) or {entry_backstop} directory entries in total before covering the workspace; discovered files are a partial set, so a finding that reports no related test may reflect tests that were never read."
                 ))?,
             );
+        }
+        if let Some(limitation) = yarn_bundle_scan::yarn_bundle_content_skipped_limitation(
+            yarn_bundle_scan_plan.skipped_count,
+        )? {
+            limitations.push(limitation);
         }
         if workspace_scan.skipped_links > 0 {
             // Symlinks/junctions are not followed during discovery (#4104-D);

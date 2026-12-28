@@ -52,6 +52,12 @@ pub const TYPESCRIPT_EXCLUDED_DIRS: &[&str] = &[
 const TYPESCRIPT_REFERENCE_OUTPUT_DIR_PAIRS: &[(&str, &str)] =
     &[("baselines", "reference"), ("baselines", "local")];
 
+/// Consecutive directory components that name Yarn Berry committed package-manager
+/// bundles (#21585). Only `.yarn/releases` and `.yarn/plugins` match; a bare
+/// `.yarn` directory or `.yarn/cache` does not.
+const YARN_COMMITTED_PACKAGE_MANAGER_DIR_PAIRS: &[(&str, &str)] =
+    &[(".yarn", "releases"), (".yarn", "plugins")];
+
 /// Whether `path` contains a consecutive `parent/child` directory pair.
 ///
 /// A component that cannot be read as UTF-8 is skipped (fail-open), matching
@@ -208,6 +214,15 @@ pub fn is_typescript_non_product_path(path: &Path) -> bool {
 /// Path-shaped TypeScript compiler reference-output trees.
 fn is_typescript_reference_output_path(path: &Path) -> bool {
     TYPESCRIPT_REFERENCE_OUTPUT_DIR_PAIRS
+        .iter()
+        .any(|(parent, child)| path_has_consecutive_dir_pair(path, parent, child))
+}
+
+/// Whether `path` sits under Yarn's committed package-manager bundle trees
+/// (`.yarn/releases/` or `.yarn/plugins/`, including when nested under a
+/// template directory).
+pub fn is_yarn_committed_package_manager_path(path: &Path) -> bool {
+    YARN_COMMITTED_PACKAGE_MANAGER_DIR_PAIRS
         .iter()
         .any(|(parent, child)| path_has_consecutive_dir_pair(path, parent, child))
 }
