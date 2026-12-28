@@ -29,6 +29,9 @@ pub(crate) mod inline_test_region;
 /// Pure-insertion content cage for external Rust test-surface files (#8710).
 pub(crate) mod external_test_file_region;
 
+/// Many paths' copies from one set of Git reads (#22092).
+mod all_path_copies;
+
 #[cfg(test)]
 mod binding_omission_tests;
 
@@ -1013,6 +1016,7 @@ pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bo
 }
 
 /// The HEAD, worktree and index copies of one path, as object ids.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct PathCopies {
     committed: Option<String>,
     worktree: Option<String>,
@@ -1068,20 +1072,7 @@ fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<
     // `ls-tree` succeeds with empty output for a path HEAD does not carry,
     // so that case stays distinct from a git failure.
     let listing = git_text(root, &["--literal-pathspecs", "ls-tree", head, "--", path]).ok()?;
-    let committed = if listing.is_empty() {
-        None
-    } else {
-        let mut fields = listing.split_ascii_whitespace();
-        let (Some(mode), Some("blob"), Some(committed)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
-            return None;
-        };
-        if mode == "120000" {
-            return None;
-        }
-        Some(committed.to_string())
-    };
+    let committed = committed_copy(&listing)?;
     let worktree = match fs::symlink_metadata(root.join(path)) {
         // Deleted from the worktree.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -1104,35 +1095,57 @@ fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<
         ],
     )
     .map_err(|_unreadable| ());
-    let index = stage
-        .clone()
-        .map(|entry| entry.split_ascii_whitespace().nth(2).map(str::to_string));
-    let index_mode = stage
-        .as_ref()
-        .ok()
-        .and_then(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
-    let skip_worktree = stage
-        .as_ref()
-        .is_ok_and(|entry| matches!(entry.split_ascii_whitespace().next(), Some("S" | "s")));
-    let committed_mode = (!listing.is_empty())
-        .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
-        .flatten();
-    let entry = if read_entry {
-        entry_facts(root, path, committed_mode, index_mode, skip_worktree)
-    } else {
-        Ok(EntryFacts {
+    let mut copies = copies_from_rows(committed, worktree, stage);
+    if read_entry {
+        copies.read_entry(root, path);
+    }
+    Some(copies)
+}
+
+/// HEAD's mode and blob from one `ls-tree` row: `Some(None)` for no row (HEAD
+/// does not carry the path), `None` for an entry that is not a regular-file
+/// blob.
+fn committed_copy(row: &str) -> Option<Option<(String, String)>> {
+    if row.is_empty() {
+        return Some(None);
+    }
+    let mut fields = row.split_ascii_whitespace();
+    let (Some(mode), Some("blob"), Some(blob)) = (fields.next(), fields.next(), fields.next())
+    else {
+        return None;
+    };
+    (mode != "120000").then(|| Some((mode.to_string(), blob.to_string())))
+}
+
+/// One path's copies from HEAD's mode and blob, the worktree's blob and the
+/// path's first `ls-files --stage -v` row (empty when the index does not carry
+/// it). The entry holds only the modes and the skip-worktree tag.
+fn copies_from_rows(
+    committed: Option<(String, String)>,
+    worktree: Option<String>,
+    stage: Result<String, ()>,
+) -> PathCopies {
+    let field = |at: usize| {
+        stage
+            .as_ref()
+            .ok()
+            .and_then(|row| row.split_ascii_whitespace().nth(at))
+    };
+    let index_mode = field(1).map(str::to_string);
+    let index_blob = field(2).map(str::to_string);
+    let skip_worktree = matches!(field(0), Some("S" | "s"));
+    let (committed_mode, committed) = committed.unzip();
+    PathCopies {
+        committed,
+        worktree,
+        index: stage.map(|_| index_blob),
+        entry: Ok(EntryFacts {
             committed_mode,
             index_mode,
             skip_worktree,
             ..EntryFacts::default()
-        })
-    };
-    Some(PathCopies {
-        committed,
-        worktree,
-        index,
-        entry,
-    })
+        }),
+    }
 }
 
 /// Read [`EntryFacts`] for `path` from `git status --porcelain=v2` (which
@@ -1146,7 +1159,37 @@ fn entry_facts(
     index_mode: Option<String>,
     skip_worktree: bool,
 ) -> Result<EntryFacts, ()> {
-    let filemode = git_text(
+    let filemode = core_filemode(root)?;
+    let status = git_bytes(
+        root,
+        &[
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            // A `status.showStash` header would read as the path's record.
+            "--no-show-stash",
+            "--untracked-files=all",
+            "--ignored=no",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = String::from_utf8(status).map_err(|_unreadable| ())?;
+    entry_facts_from_status(
+        &filemode,
+        status.split('\0').find(|record| !record.is_empty()),
+        committed_mode,
+        index_mode,
+        skip_worktree,
+    )
+}
+
+/// `core.filemode` as Git reads it for `root`: `true` or `false`.
+fn core_filemode(root: &Path) -> Result<String, ()> {
+    git_text(
         root,
         &[
             "config",
@@ -1157,27 +1200,22 @@ fn entry_facts(
             "core.filemode",
         ],
     )
-    .map_err(|_unreadable| ())?;
-    let status = git_bytes(
-        root,
-        &[
-            "--no-optional-locks",
-            "--literal-pathspecs",
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=all",
-            "--ignored=no",
-            "--",
-            path,
-        ],
-    )
-    .map_err(|_unreadable| ())?;
-    let status = String::from_utf8(status).map_err(|_unreadable| ())?;
+    .map_err(|_unreadable| ())
+}
+
+/// [`EntryFacts`] from the path's `git status --porcelain=v2` record, `None`
+/// when status printed none for it.
+fn entry_facts_from_status(
+    filemode: &str,
+    record: Option<&str>,
+    committed_mode: Option<String>,
+    index_mode: Option<String>,
+    skip_worktree: bool,
+) -> Result<EntryFacts, ()> {
     let mut intent_to_add = false;
     let mut status_worktree_mode = None;
-    let status_silent = status.split('\0').all(str::is_empty);
-    if let Some(record) = status.split('\0').find(|record| !record.is_empty()) {
+    let status_silent = record.is_none();
+    if let Some(record) = record {
         let fields: Vec<&str> = record.splitn(9, ' ').collect();
         match fields.first().copied() {
             Some("1" | "2") => {
@@ -1349,8 +1387,8 @@ pub(crate) fn safe_paths_differing_from_head(root: &Path, paths: &[String]) -> O
         return None;
     }
     let mut differing = Vec::new();
-    for path in paths {
-        let copies = path_copies(&root, &head, path, true)?;
+    for (path, copies) in paths.iter().zip(all_path_copies::read(&root, &head, paths)) {
+        let copies = copies?;
         if copies.commit_hazard().is_some() {
             return None;
         }
@@ -1405,14 +1443,16 @@ pub(crate) fn path_commit_hazards(
             return paths.iter().map(|path| (path.clone(), hazard)).collect();
         }
     }
+    let copies = match head.as_ref() {
+        Some((root, head)) => all_path_copies::read(root, head, paths),
+        None => paths.iter().map(|_| None).collect(),
+    };
     paths
         .iter()
-        .filter_map(|path| {
-            let hazard = match head.as_ref() {
-                Some((root, head)) => match path_copies(root, head, path, true) {
-                    Some(copies) => copies.commit_hazard()?,
-                    None => PathCommitHazard::Unverified,
-                },
+        .zip(copies)
+        .filter_map(|(path, copies)| {
+            let hazard = match copies {
+                Some(copies) => copies.commit_hazard()?,
                 None => PathCommitHazard::Unverified,
             };
             Some((path.clone(), hazard))

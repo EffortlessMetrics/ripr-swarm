@@ -6737,6 +6737,9 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
+    assert!(non_rust_programming_retention_reason("tools/ci/packed-nextest.py").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/run-packed-partitions.sh").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/other-partitions.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
@@ -8872,7 +8875,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             return Err("qualification steps must not continue on error".to_owned());
         }
         if candidate
-            .matches("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+            .matches("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
             .count()
             != 6
             || candidate
@@ -8979,7 +8982,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "publication",
             workflow.replacen(
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
                 "actions/upload-release-asset@deadbeef",
                 1,
             ),

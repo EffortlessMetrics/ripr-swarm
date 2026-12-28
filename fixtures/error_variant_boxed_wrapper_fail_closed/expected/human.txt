@@ -6,33 +6,6 @@ Summary: 4 changed behaviors checked on 2 candidate lines: 0 appear noticed by t
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:29
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Changed behavior: try_checksum_summary(payload).map_err(Into::into)
-  Analyzer limit: Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
-  Related test: tests/errors.rs:4 checksum_summary_pins_wrong_sibling_variant (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically
-    establish that this boxed wrapper conversion carries the callee's error variant, so an existing
-    exact downcast witness is not statically creditable. Verify via real mutation testing or deeper
-    conversion modeling
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach checksum_summary: checksum_summary_pins_wrong_sibling_variant
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/diff.patch --mode fast probe:src_lib.rs:error_path:51fc5156
-  ripr context --root <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/diff.patch --mode fast --at probe:src_lib.rs:error_path:51fc5156
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/input --at src/lib.rs:29 --kind error_path
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,9 +19,35 @@ Write a test for it:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:29
+  Static exposure: weak (severity: warning, confidence 0.92)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: try_checksum_summary(payload).map_err(Into::into)
+  Analyzer limit: Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
+  Related test: tests/errors.rs:4 checksum_summary_pins_wrong_sibling_variant (ripr could not confirm that this assertion observes the changed behavior)
+  Next step: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically
+    establish which error variant this error conversion carries, so an existing exact downcast
+    witness is not statically creditable. Verify via real mutation testing or deeper conversion
+    modeling
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach checksum_summary: checksum_summary_pins_wrong_sibling_variant
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/diff.patch --mode fast probe:src_lib.rs:error_path:51fc5156
+  ripr context --root <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/diff.patch --mode fast --at probe:src_lib.rs:error_path:51fc5156
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/error_variant_boxed_wrapper_fail_closed/input --at src/lib.rs:29 --kind error_path
+
 Hidden:
   3 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:29 (weak); kind: return_value; reason: The changed line converts a callee's error through a boxed wrapper (`map_err(Into::into)`), so whether the wrapper faithfully carries the callee's error variant is not statically…
+    - ./src/lib.rs:29 (weak); kind: return_value; reason: The changed line converts a callee's error into another error (for example `map_err(Into::into)` or a `map_err` closure), so which error variant the converted error carries is not…
     - ./src/lib.rs:43 (weak); kind: error_path; reason: same as above
     - ./src/lib.rs:43 (weak); kind: return_value; reason: same as above
   Hidden classes:

@@ -155,6 +155,10 @@ pub(crate) struct CallIdentityMemos {
     /// #21429: what [`test_file_answer`] read from a test file, per (file,
     /// question).
     test_file_answers: crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), bool>>,
+    /// #22116: per owner id, the positions in `index.tests()` of the first tests
+    /// that may run the owner on a value a function returned to them.
+    pub(super) returned_value_tests:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -3238,6 +3242,12 @@ pub(super) struct CrateMates<'a> {
 }
 
 impl CrateMates<'_> {
+    /// Text equal for two values over one index only when they hold the same
+    /// files: the crate roots that decide [`Self::contains`].
+    pub(super) fn memo_key(&self) -> String {
+        format!("{:?}", self.own)
+    }
+
     pub(super) fn contains(&self, path: &Path) -> bool {
         self.roots_by_file.get(path).is_none_or(|roots| {
             roots
