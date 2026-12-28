@@ -126,8 +126,14 @@ impl Value {
                     return Some(false);
                 }
                 let mut same = true;
-                for (key, value) in left {
-                    same &= match entry(right, key)? {
+                for ((key, value), beside) in left.iter().zip(right) {
+                    // Most dicts keep their order, and no key is held twice.
+                    let held = if key.equals(&beside.0) == Some(true) {
+                        Some(&beside.1)
+                    } else {
+                        entry(right, key)?
+                    };
+                    same &= match held {
                         Some(held) => held.equals(value)?,
                         None => false,
                     };
@@ -206,6 +212,37 @@ fn yields(expression: &Expr) -> bool {
             found
         }
         _ => false,
+    }
+}
+
+/// A key of a dict literal. Two keys Python takes for one (`1`, `1.0`, `True`)
+/// are equal here too, so a long table needs no comparison of every pair.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    None,
+    Text(String),
+    Whole(i128),
+    /// The bits of a number with a fraction, or beyond `i128`.
+    Float(u64),
+}
+
+impl Key {
+    /// `None` for a list, a tuple or a dict.
+    fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::None => Some(Self::None),
+            Value::Bool(value) => Some(Self::Whole(i128::from(*value))),
+            Value::Int(value) => Some(Self::Whole(*value)),
+            Value::Float(value)
+                if value.fract() == 0.0
+                    && (i128::MIN as f64..-(i128::MIN as f64)).contains(value) =>
+            {
+                Some(Self::Whole(*value as i128))
+            }
+            Value::Float(value) => Some(Self::Float(value.to_bits())),
+            Value::Str(text) => Some(Self::Text(text.clone())),
+            Value::List(_) | Value::Tuple(_) | Value::Dict(_) => None,
+        }
     }
 }
 
@@ -302,8 +339,6 @@ type Names = BTreeMap<String, Value>;
 struct Run<'m, 'a> {
     module: &'m Module<'a>,
     steps: usize,
-    /// Keys of dict literals compared with those before them.
-    compared: usize,
     calls: usize,
     nesting: usize,
     copied: usize,
@@ -321,7 +356,6 @@ impl<'m, 'a> Run<'m, 'a> {
         Self {
             module,
             steps: 0,
-            compared: 0,
             calls: 0,
             nesting: 0,
             copied: 0,
@@ -517,13 +551,10 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::Tuple(tuple) => self.values(&tuple.elts, names).map(Value::Tuple),
             Expr::Dict(dict) => {
                 let mut entries: Vec<(Value, Value)> = Vec::new();
+                let mut seen = BTreeSet::new();
                 for (key, value) in dict.keys.iter().zip(&dict.values) {
-                    // Each key is compared with all before it.
-                    self.compared += entries.len();
                     let key = self.value(key.as_ref()?, names)?;
-                    if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_))
-                        || entry(&entries, &key)?.is_some()
-                    {
+                    if !seen.insert(Key::of(&key)?) {
                         return None;
                     }
                     let value = self.value(value, names)?;

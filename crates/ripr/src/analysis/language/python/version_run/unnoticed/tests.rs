@@ -441,15 +441,17 @@ fn a_function_made_a_generator_is_not_run() -> Result<(), String> {
 /// The entry an edit adds to a long table is an input to try.
 #[test]
 fn a_long_line_is_searched_to_its_end() -> Result<(), String> {
-    let table = (0..60)
-        .map(|at| format!("\"k{at}\": {}", at + 100))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let old = format!("def fee(code):\n    return {{{table}}}.get(code, 0)\n");
-    let new = old.replace("}", ", \"last\": 7}");
-    let tests = "from src.m import fee\n\n\ndef test_other():\n    assert fee(\"US\") == 0\n";
-    let found = finding_on("return {", (&old, &new), tests)?;
-    assert_eq!(found.class, ExposureClass::WeaklyExposed);
+    for value in ["7", "(7, 1, 2, 3, 4, 5, 6, 8)"] {
+        let table = (0..95)
+            .map(|at| format!("\"k{at}\": {}", value.replace('7', &(at + 100).to_string())))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let old = format!("def fee(code):\n    return {{{table}}}.get(code, 0)\n");
+        let new = old.replace("}", &format!(", \"last\": {value}}}"));
+        let tests = "from src.m import fee\n\n\ndef test_other():\n    assert fee(\"US\") == 0\n";
+        let found = finding_on("return {", (&old, &new), tests)?;
+        assert_eq!(found.class, ExposureClass::WeaklyExposed, "{value}");
+    }
     Ok(())
 }
 

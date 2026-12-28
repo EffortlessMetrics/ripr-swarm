@@ -18,11 +18,9 @@ const MAX_STARTS: usize = 8;
 const MAX_RUNS: usize = 600;
 /// Calls that may give no answer: a loop that never ends costs a whole run.
 const MAX_UNREAD: usize = 60;
-/// Steps of all runs together, shared by the lines of an edit: each of them is
-/// its own search.
-const MAX_STEPS: usize = 1_000_000;
-/// Dict keys compared that cost as much as one step.
-const KEYS_A_STEP: usize = 8;
+/// Steps of all runs together for an edit of several lines, which share them:
+/// each line is its own search. A line edited alone has no such limit.
+const MAX_STEPS: usize = 2_000_000;
 /// Literals taken from the changed lines, more than `MAX_RUNS` can try.
 const MAX_LITERALS: usize = 400;
 /// Lists inside lists that are varied.
@@ -69,7 +67,11 @@ pub(super) fn telling_input(
     let literals = literals(changed_lines);
     let mut runs = 0;
     let mut unread = 0;
-    let mut steps = MAX_STEPS / changed_lines.len().max(1);
+    // The old line and the new one.
+    let mut steps = match changed_lines.len() {
+        0..=2 => usize::MAX,
+        lines => MAX_STEPS / lines,
+    };
     for (positional, keywords) in given.iter().take(MAX_STARTS) {
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
@@ -92,7 +94,7 @@ pub(super) fn telling_input(
                 let mut answer = |module| {
                     let mut run = Run::new(module);
                     let value = run.call(&owner.name, positional.clone(), keywords.clone());
-                    steps = steps.saturating_sub(run.steps + run.compared / KEYS_A_STEP);
+                    steps = steps.saturating_sub(run.steps);
                     match (value, run.raised) {
                         (Some(value), _) => Some(Answer::Value(value)),
                         (None, Some(raised)) => Some(Answer::Raised(raised.name)),
