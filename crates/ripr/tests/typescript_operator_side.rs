@@ -71,7 +71,7 @@ fn check(old: &str, new: &str, call: &str, answer: i64) -> Result<Value, String>
         root,
         "tests/f.test.ts",
         &format!(
-            "import {{ expect, it }} from 'vitest';\nimport {{ f }} from '../src/f';\n\nit('answers', () => {{\n  expect({call}).toBe({answer});\n}});\n"
+            "import {{ expect, it }} from 'vitest';\nimport {{ f, f as judged }} from '../src/f';\nimport * as module from '../src/f';\n\nit('answers', () => {{\n  expect({call}).toBe({answer});\n}});\n"
         ),
     )?;
     write_file(
@@ -201,6 +201,15 @@ fn a_call_with_several_arguments_is_judged_as_written() -> Result<(), String> {
             Value::from("expect(f(11, true)).toBe(expected)"),
         ),
         ("f(3, false)", Value::Null),
+        // The same function under another name, and in a namespace.
+        (
+            "judged(3, true)",
+            Value::from("expect(judged(11, true)).toBe(expected)"),
+        ),
+        (
+            "module.f(3, true)",
+            Value::from("expect(module.f(11, true)).toBe(expected)"),
+        ),
     ] {
         let finding = check(&source("==="), &source(">="), call, 2)?;
         assert_eq!(finding["classification"], "weakly_exposed", "{call}");

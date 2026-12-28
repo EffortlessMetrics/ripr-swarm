@@ -5675,7 +5675,11 @@ pub(crate) struct TsBoundaryRowContext<'a> {
 fn differs_beside_tested_calls(
     subject: &str,
     input: i64,
-    owner: &TypeScriptOwner,
+    OwnerImportScope {
+        owner,
+        alias_map,
+        workspace_root,
+    }: OwnerImportScope<'_>,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     differs: TsCallDiffers<'_>,
 ) -> Option<bool> {
@@ -5686,9 +5690,32 @@ fn differs_beside_tested_calls(
         candidates
             .iter()
             .filter(|candidate| candidate.relation.uses_oracle())
-            .flat_map(|candidate| &candidate.test.assertions)
-            .filter_map(|assertion| assertion.observed_expression.as_deref())
-            .flat_map(|observed| owner_call_arguments(observed, &owner.name, &[]))
+            .flat_map(|candidate| {
+                let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+                let receivers = unshadowed_owner_namespace_receivers(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                );
+                candidate
+                    .test
+                    .assertions
+                    .iter()
+                    .filter_map(|assertion| assertion.observed_expression.as_deref())
+                    .flat_map(|observed| {
+                        names.iter().flat_map(|name| {
+                            // A namespace holds the owner under its own name.
+                            let receivers = receivers.as_slice();
+                            let receivers = match *name == owner.name {
+                                true => receivers,
+                                false => &[],
+                            };
+                            owner_call_arguments(observed, name, receivers)
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
             .collect()
     };
     for call in &mut calls {
@@ -13086,7 +13113,11 @@ fn classify_resolved_owner_once(
                     differs_beside_tested_calls(
                         subject,
                         input,
-                        owner,
+                        OwnerImportScope {
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        },
                         related_candidates,
                         &call_differs,
                     )

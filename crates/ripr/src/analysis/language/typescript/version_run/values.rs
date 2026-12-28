@@ -182,7 +182,8 @@ impl<'a> Value<'a> {
     }
 
     /// Whether every equality matcher tells the two values apart. `toEqual` sees
-    /// neither the order of the members nor one that holds `undefined`.
+    /// neither the order of the members nor one that holds `undefined`, and Chai's
+    /// `equal` takes `0` and `-0` for the same.
     pub(super) fn always_differs(&self, other: &Self) -> bool {
         match (self, other) {
             (Value::Arr(a), Value::Arr(b)) => {
@@ -201,6 +202,9 @@ impl<'a> Value<'a> {
                     })
                 };
                 differs(a, b) || differs(b, a)
+            }
+            (Value::Num(a), Value::Num(b)) if a.partial_cmp(b).is_some_and(Ordering::is_eq) => {
+                false
             }
             _ => !self.same(other),
         }
