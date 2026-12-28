@@ -585,6 +585,25 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
     Ok(())
 }
 
+/// #20478: a one-line guard earns credit by stricter rules than the braced one,
+/// so a repair it starts could stay open for good.
+#[test]
+fn no_start_for_a_guard_on_the_line_of_its_throw() -> Result<(), String> {
+    let one_line = |statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    refuses(
+        "a one-line guard",
+        &Case {
+            base: one_line(OLD),
+            head: one_line(NEW),
+            ..Case::default()
+        },
+    )
+}
+
 /// The named class would pass on both versions, or the tests check it already.
 #[test]
 fn no_start_when_the_class_does_not_tell_the_versions_apart() -> Result<(), String> {
