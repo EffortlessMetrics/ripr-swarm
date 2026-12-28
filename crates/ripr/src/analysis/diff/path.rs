@@ -493,7 +493,7 @@ fn diff_git_header_tokens(marker: &str) -> Option<(&str, &str)> {
     if marker.starts_with('"') {
         let end = quoted_token_end(marker)?;
         let old = &marker[..end];
-        let new = marker[end..].trim_start().strip_prefix(' ')?;
+        let new = marker[end..].strip_prefix(' ')?.trim_start();
         Some((old, new))
     } else {
         let boundary = marker.find(" b/")?;
