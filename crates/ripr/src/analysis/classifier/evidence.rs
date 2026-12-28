@@ -44,9 +44,11 @@ use std::sync::Arc;
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
+mod reach_only_chain;
 mod side_flip;
 mod tuple_match;
 mod wrapper_operand;
+pub(in crate::analysis) use reach_only_chain::{BorrowedCredit, borrowed_credit};
 pub(in crate::analysis) use tuple_match::assertion_namespace_verified;
 
 pub(super) const PROPAGATION_BOUNDARY_UNVERIFIED: &str =
@@ -478,22 +480,25 @@ impl ClassifiedProbeEvidence {
             // chain caller that is such a trait method leaves reach
             // undecided rather than ruled out.
             Some(owner) if reach.state == StageState::No && context.related_tests.is_empty() => {
-                let chain = context.helper_chain.as_ref();
-                let caller = match chain {
-                    Some(chain) if !chain.hops.is_empty() => {
+                // #20999: the chain may stop before any hop because it could
+                // not bind the call (a local receiver, two callers), or climb
+                // through an ordinary caller beside the trait method. Neither
+                // means that no trait method calls the owner.
+                let caller = context
+                    .helper_chain
+                    .as_ref()
+                    .and_then(|chain| {
                         crate::analysis::classify::chain_language_dispatch_caller(
                             chain,
                             context.index,
                         )
-                    }
-                    // #20999: the chain stopped before any hop because it
-                    // could not bind the call (a local receiver, two
-                    // callers), not because nothing calls the owner.
-                    _ => crate::analysis::classify::unchained_language_dispatch_caller(
-                        owner,
-                        context.index,
-                    ),
-                };
+                    })
+                    .or_else(|| {
+                        crate::analysis::classify::unchained_language_dispatch_caller(
+                            owner,
+                            context.index,
+                        )
+                    });
                 match caller {
                     Some(caller) => StageEvidence::new(
                         StageState::Weak,
@@ -1370,6 +1375,7 @@ impl ClassifiedProbeEvidence {
             }
             _ => false,
         };
+        let infect_before_chain = infect.clone();
         let infect = match (context.owner_fn, context.helper_chain.as_ref()) {
             (Some(_), Some(_)) if chain_budget_exhausted => StageEvidence::new(
                 StageState::Unknown,
@@ -1474,6 +1480,7 @@ impl ClassifiedProbeEvidence {
         );
         // The free-call chain's identity is one answer per probe.
         let free_chain_identity = std::cell::OnceCell::new();
+        let propagate_before_chain = propagate.clone();
         let propagate = match (context.owner_fn, context.helper_chain.as_ref()) {
             // An already-unknown stage keeps its own reason.
             (Some(owner), Some(chain))
@@ -1544,6 +1551,11 @@ impl ClassifiedProbeEvidence {
             }
             _ => propagate,
         };
+        let kept_gap = reach_only_chain::KeptGap::new(
+            context,
+            (&infect_before_chain, &propagate_before_chain),
+            (&infect, &propagate),
+        );
         // #16041: the related tests reach the owner only through a generic
         // entry's trait dispatch, whose hops are not shown to hand the
         // owner's result to the value they assert (fail closed).
@@ -3773,9 +3785,14 @@ impl ClassifiedProbeEvidence {
                     context.index,
                 )
             });
+        let (infect, propagate) = match kept_gap {
+            Some(kept) => kept.restore(infect, propagate),
+            None => (infect, propagate),
+        };
         let infect = unreached(infect, "activate");
         let observe = unreached(observe, "observe");
         let discriminate = unreached(discriminate, "discriminate");
+        let propagate = reach_only_chain::withhold_credit_by_name(context, propagate);
         let (observe, discriminate) = if assigned_field_unread {
             (
                 StageEvidence::new(
