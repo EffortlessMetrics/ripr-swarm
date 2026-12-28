@@ -131,7 +131,11 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         focus,
         inserted_guard,
     )?;
-    if evidence.activation != BoundaryActivation::Observed {
+    // A call that sees the edit away from the boundary leaves the boundary
+    // input a valid one to ask for.
+    if evidence.activation != BoundaryActivation::Observed
+        || evidence.observed_calls.only_off_boundary
+    {
         return None;
     }
     // The witness must be the asserted call itself, not another owner call in
