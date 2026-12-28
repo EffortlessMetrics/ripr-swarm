@@ -1870,6 +1870,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
             Some(reason),
             false,
             false,
+            false,
         )
         .0
         {
@@ -1892,6 +1893,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
         orthogonal.1,
         true,
         false,
+        false,
     ) != (
         true,
         "python_unread_owner_result_field_with_bounded_repair_route",
@@ -1908,6 +1910,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
         orthogonal.1,
         false,
         true,
+        false,
     ) != (
         true,
         "python_len_only_append_effect_with_bounded_repair_route",
@@ -1946,6 +1949,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
                 reason,
                 unread,
                 false,
+                false,
             )
             .0
             {
@@ -1976,6 +1980,7 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
                 Some(reason),
                 unread,
                 true,
+                false,
             )
             .0
             {
@@ -1986,6 +1991,77 @@ fn python_agent_packet_alignment_pairs_fail_closed() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// #22006: a repair that adds a new test for a changed `raise` opens only the
+/// row whose related tests check no exception, and only for the test the
+/// producer named.
+#[test]
+fn python_new_error_test_opens_one_reason_for_the_named_test() {
+    let eligibility = |alignment, reason, line: bool, new_test| {
+        python_agent_packet_eligibility(
+            "repairable",
+            true,
+            true,
+            line,
+            "actionable",
+            alignment,
+            Some(reason),
+            false,
+            false,
+            new_test,
+        )
+    };
+    for alignment in [Some("orthogonal"), Some("unknown")] {
+        assert_eq!(
+            eligibility(alignment, "no_family_relevant_assertion", true, true),
+            (true, PYTHON_NEW_ERROR_TEST)
+        );
+        assert!(!eligibility(alignment, "no_family_relevant_assertion", true, false).0);
+        assert!(!eligibility(alignment, "no_family_relevant_assertion", false, true).0);
+        assert!(
+            !eligibility(
+                alignment,
+                "other_behavior_assertion_passed_over",
+                true,
+                true
+            )
+            .0
+        );
+        assert!(
+            !eligibility(
+                alignment,
+                "strong_oracle_observes_different_sink",
+                true,
+                true
+            )
+            .0
+        );
+    }
+
+    let adds = |action: &str, family: &str, evidence: &[&str]| {
+        python_card_adds_new_error_test(
+            &serde_json::json!({"probe": {"family": family}, "evidence": evidence}),
+            &serde_json::json!({
+                "repair_action": action,
+                "suggested_location": {"test_name": "test_area"}
+            }),
+        )
+    };
+    let named = "suggested_new_test_beside: test_area";
+    assert!(adds("add_new_test", "error_path", &[named]));
+    assert!(!adds("strengthen_existing_test", "error_path", &[named]));
+    assert!(!adds("add_new_test", "return_value", &[named]));
+    assert!(!adds("add_new_test", "error_path", &[]));
+    let other = "suggested_new_test_beside: test_other";
+    assert!(!adds("add_new_test", "error_path", &[other]));
+    assert!(!adds("add_new_test", "error_path", &[named, other]));
+    let nested_on_windows = "suggested_pytest_project_cwd: packages/shop";
+    assert!(!adds(
+        "add_new_test",
+        "error_path",
+        &[named, nested_on_windows]
+    ));
 }
 
 #[test]
@@ -2199,8 +2275,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 (_, Some("no_family_relevant_assertion"))
                 | (Some("unknown" | "direct"), Some("other_behavior_assertion_passed_over")) => {
                     *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
-                    if eligible {
-                        return Err(format!("no-family-relevant fixture eligible: {name}"));
+                    // #22006: only a new test beside the related one starts here.
+                    if eligible
+                        != python_card_adds_new_error_test(finding, &finding["python_repair_card"])
+                    {
+                        return Err(format!(
+                            "no-family-relevant fixture eligibility is {eligible}: {name}"
+                        ));
                     }
                 }
                 (Some("orthogonal"), Some("strong_oracle_observes_different_sink")) => {

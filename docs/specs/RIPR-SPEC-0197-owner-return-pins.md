@@ -1067,6 +1067,45 @@ wrong credits.
      An inline receiver `T::f(..).name(..)` is typed exactly as
      `let recv = T::f(..);` would be, so `Stack::new(1).depth()` pins
      `Stack::depth` under the same constructor-signature rules.
+     A bare call of a function that declares the type it returns types its
+     receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
+     `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");
+     v.is_prerelease()` read as `let v: Version = version("1.0.0");` does.
+     Only the type is read; the value the function builds stays unknown. The
+     bare name must reach one indexed function: a function of the test's file
+     by the same-file helper identity; the workspace's only free function of
+     that name by the bare-call rules of this spec; or a visible top-level
+     function of a sibling file module of the integration-test crate
+     (`mod util;`) that the test file's lone glob (`use util::*;`) or its one
+     import of the name (`use util::version;`) binds, with no binding of the
+     name in the test's body. The function is free, has a body, is not
+     `async`, and carries only attributes the compiler resolves to nothing
+     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
+     test. Its declared return type is one
+     plain name, not one of its type parameters, that leads from the
+     function's own module to the workspace's one declaration of a type of
+     that name, which no `cfg` may drop. A module reaches the declaration by
+     holding it; by its one import of the name, unaliased and without a
+     `cfg`, of a module that reaches it; or, with no import of the name, by a
+     glob import without a `cfg` of a module that reaches it, when the glob
+     can see it (a `pub` item, a `pub(crate)` item within the crate, or any
+     item through `use super::*`). At most three such steps are followed
+     (`use super::*;` over `pub use version::Version;` is two). A module
+     declared twice, or behind a `cfg` the function does not share, is not
+     followed, and a glob gives way to an item of its module that takes the
+     name, to an `include!`, and to a macro call when the call or a workspace
+     macro spells the name. Each module on an import path is one that its
+     parent declares or imports once, under that name and without a `cfg`; a
+     module that only a glob or a macro supplies, an alias, and in edition
+     2015 a bare path outside the crate root are not followed. The called
+     name is followed to its function in the same way, from the test's module
+     or its own top-level import; in the test's own crate `#[cfg(test)]` drops
+     nothing. An attribute that may be a macro on an import or a module, and
+     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
+     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     are not a workspace `String` or `Duration`. A `Result` or
+     `Option` return, a reference, a qualified or generic return type, and a
+     helper called by path (`util::version(..)`) keep the earlier reading.
      A name bound by any other pattern (a closure parameter, a `for` or
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
@@ -1116,7 +1155,13 @@ wrong credits.
      declaration of the name at an out-of-line parent module's root
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
-     holding a root-level owner, which is the production scope. A
+     holding a root-level owner, which is the production scope. The parent
+     root the owner's own `impl` takes its self type from is the
+     production scope too (#21297): the owner's file declares no item of the
+     name and binds it by one plain top-level `use` of `crate::T`,
+     `super::T` or a longer `super` path, or by a glob of that root with no
+     macro called at the file's top level, and that root declares `T` once,
+     as a written `struct`, `enum` or `union`. A
      qualified call `Type::name(..)` whose type the test's own file
      declares runs that type, so it keeps a name-only relation rather than
      `direct_owner_call` (#19619), in one closed form only. The test fn is a
@@ -1235,7 +1280,10 @@ wrong credits.
      (`mod tests { use super::*; }`) neither sits at the file's top level
      nor imports `T` by crate name. The file must spell exactly one
      `struct`, `enum` or `union T`, as a module-level item, and no
-     `trait`, `mod` or `type` alias of the name and no rename to it. The
+     `trait`, `mod` or `type` alias of the name and no rename to it; or it
+     declares none and its root takes `T` from the ancestor root that
+     declares it (#21297, the production scope above), and that root is then
+     the declaring module. The
      test's module is the declaring module with no `use` binding `T`, or a
      direct inline child of it that takes `T` through a `use super::*;`
      glob or one plain `use super::T;` and no other `use` binding `T`. An
