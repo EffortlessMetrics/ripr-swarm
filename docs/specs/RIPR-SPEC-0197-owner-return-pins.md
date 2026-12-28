@@ -2335,34 +2335,38 @@ type, because a one-exit tail need not spell a constructor
    A macro can give the name another meaning without spelling it where those
    scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
    struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
-   Where the name is spelled does not settle it (a wrapper, a rename, a
-   generated macro or an included file can carry it), so each module-level
-   macro call in the owner's file is judged by what its definitions can
-   write, and the reading refuses unless every such call is shown to write no
-   item of the name (#21901):
+   Which macro a call reaches is not followed (a wrapper, a rename, a macro
+   handed over by name or a generated macro defeat that). The reading asks
+   where the name's token can come from: an expansion is built from macro
+   definition text and call arguments, so the name lands in a declaration
+   only if one of those spells it where a declaration could pick it up. The
+   reading refuses when the owner's file has a module-level macro call,
+   other than a standard macro that writes no type (`thread_local!`,
+   `compile_error!` and the like, while nothing in the workspace may define
+   or rename a macro of that name), and (#21901):
 
-   - a call of workspace `macro_rules!` definitions (every definition of the
-     called name, or of a name a `use` renames to it) keeps the reading when
-     each definition holds no `use` or `extern crate`, declares nothing from a
-     metavariable (`struct $n`) while the call hands over the name or an item
-     keyword, and calls only standard macros that expand to an expression or
-     workspace macros that pass the same reading;
-   - a call of a macro the index does not hold keeps the reading unless it is
-     `include!`, is handed the name or an item keyword (`thread_local!` may
-     name the type), the workspace has a macro that defines macros, or the
-     macro may come from a workspace package the run did not index (its path
-     starts at a member crate or a rename of one, a `use` takes its name from
-     one, or it is called bare and unbound while a glob import of the file or
-     a `#[macro_use] extern crate` reaches one);
-   - arguments that hold another macro call refuse.
+   - the call is `include!`, under any name, of a file the index does not
+     hold, or of an indexed file that spells the name or has such a macro
+     call itself; or
+   - its arguments spell the name outside a plain type position, or anywhere
+     when the macro may be the workspace's and some workspace macro places a
+     metavariable where a declaration takes its name (`struct $n`); or
+   - some workspace macro text spells the name outside a plain type
+     position, or includes a file.
+
+   A plain type position is `Option<..>` or `Option::..` not after an item
+   keyword, `as`, a metavariable or the end of a repetition, or the name
+   after `::` (`fmt::Result`), in text with no `use` or `extern`, outside
+   the arguments of another macro that is not a standard expression macro.
 
    A macro call inside a function body or an `impl` keeps the reading. Not
-   read: a macro of a crate outside the workspace that declares the name
-   without being handed it, an attribute or derive macro, and a macro call in
-   a parent module's file reached by `use super::*;`. Accepted lost credit: a
-   local macro that declares a type from a metavariable and is handed
-   `Option<..>` only as a field type, and an `include!` of a file that
-   declares nothing of the name.
+   read: a macro whose definition the run did not index (another crate, a
+   workspace package outside the indexed set, a file written at build time)
+   that declares the name without being handed it; an attribute or derive
+   macro; and a macro call in another file whose items the owner's file
+   imports. Accepted lost credit: a workspace macro handed `Option<..>` as a
+   type where another workspace macro declares from a metavariable, and an
+   `include!` of a file outside the index that declares nothing of the name.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
