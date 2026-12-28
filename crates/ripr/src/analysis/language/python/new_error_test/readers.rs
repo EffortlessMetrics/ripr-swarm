@@ -1,5 +1,6 @@
 //! Whether every way a test can reach a function is one that shows no test
-//! checks what the function raises (#22006).
+//! checks what the function raises (#22006), and whether nothing uses a new
+//! function at all (#21206).
 //!
 //! The answer is "no check" only for code this module reads completely.
 //! Starting from the function, each definition that names it must do so in a
@@ -138,26 +139,57 @@ pub(in super::super) fn nothing_uses(
     sources: &HashMap<PathBuf, String>,
     unnamed: &UnnamedUses,
 ) -> bool {
-    sources
-        .iter()
-        .filter(|(_, source)| mentions_identifier(source, owner.name))
-        .all(|(file, source)| {
-            !is_test_source(file)
-                && Module::parse(file, source)
-                    .and_then(|module| module.leads_from(owner.name, owner, sources))
-                    .is_some_and(|leads| leads.is_empty())
-        })
+    // Tests outside `--root` could use the function, so it is the top of the
+    // repository.
+    root.join(".git").exists()
+        && !builds_a_name_like(owner.name, sources)
+        && sources
+            .iter()
+            .filter(|(_, source)| mentions_identifier(source, owner.name))
+            .all(|(file, source)| {
+                !is_test_source(file)
+                    && Module::parse(file, source)
+                        .and_then(|module| module.leads_from(owner.name, owner, sources))
+                        .is_some_and(|leads| leads.is_empty())
+            })
         && !exception_check_may_exist(owner, root, sources, unnamed)
         && unnamed.other_files(root).is_some_and(|texts| {
-            !texts
-                .iter()
-                .any(|text| mentions_identifier(text, owner.name))
+            // `python_functions` makes pytest collect functions of any name.
+            !texts.iter().any(|text| {
+                mentions_identifier(text, owner.name) || text.contains("python_functions")
+            })
         })
+}
+
+/// Whether some code holds the start of the name as a text of its own, as a
+/// table of commands does (`f"do_{command}"`, `name.startswith("cmd_")`).
+fn builds_a_name_like(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    let starts: Vec<&str> = name
+        .match_indices('_')
+        .filter_map(|(at, _)| name.get(..=at))
+        .filter(|start| start.len() > 1)
+        .collect();
+    sources.values().any(|source| {
+        starts.iter().any(|start| {
+            source.match_indices(start).any(|(at, _)| {
+                let before = source.get(..at).and_then(|text| text.chars().next_back());
+                let after = source
+                    .get(at + start.len()..)
+                    .and_then(|text| text.chars().next());
+                matches!(before, Some('"' | '\'' | '.' | ':'))
+                    && matches!(after, Some('"' | '\'' | '{' | '%' | '*'))
+            })
+        })
+    })
 }
 
 /// A name that a tool calls by convention, without a mention in the workspace.
 fn is_hook(name: &str) -> bool {
-    name.starts_with("pytest_") || matches!(name, "includeme" | "setup" | "load_ipython_extension")
+    name.starts_with("pytest_")
+        || matches!(
+            name,
+            "includeme" | "setup" | "plugin" | "load_ipython_extension"
+        )
 }
 
 /// What the workspace says about uses that no name shows. It is the same for
@@ -274,13 +306,22 @@ fn changes_how_tests_run(file: &Path, source: &str) -> bool {
         || source.contains("pytest_pyfunc_call")
         || mentions_identifier(source, "__dict__")
         || mentions_identifier(source, "__getattribute__")
+        || source.contains("sys.modules")
         || [
             "globals",
+            "locals",
             "vars",
             "dir",
             "eval",
             "exec",
             "getmembers",
+            "getmembers_static",
+            "_getframe",
+            "locate",
+            "run_path",
+            "run_module",
+            "import_string",
+            "load_object",
             "attrgetter",
             "methodcaller",
             "resolve_name",
@@ -396,7 +437,8 @@ const MAX_OTHER_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The files in which something other than Python code can name a function to
 /// call: settings (a console script), templates, notebooks, test tables and
-/// scripts. Prose counts only when it holds an example that a doctest can run.
+/// scripts. Prose counts only when it holds code, which a test can run. A
+/// report that ripr wrote does not count, wherever it was saved.
 fn other_texts(root: &Path) -> Option<Vec<String>> {
     let mut texts = Vec::new();
     let mut left = MAX_OTHER_BYTES;
@@ -429,7 +471,8 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
             left = left.checked_sub(entry.metadata().ok()?.len())?;
             let bytes = std::fs::read(&path).ok()?;
             let text = String::from_utf8_lossy(&bytes);
-            if !prose || text.contains(">>>") {
+            let code = [">>>", "```", "::"].iter().any(|mark| text.contains(mark));
+            if (!prose || code) && !text.contains("\"canonical_gap_id\"") {
                 texts.push(text.into_owned());
             }
         }
@@ -442,7 +485,14 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
 fn holds_no_source(parent: &Path, directory: &Path, name: &str) -> bool {
     matches!(
         name,
-        ".git" | ".ripr" | ".tox" | ".nox" | "node_modules" | "site-packages" | "__pycache__"
+        ".git"
+            | ".ripr"
+            | "htmlcov"
+            | ".tox"
+            | ".nox"
+            | "node_modules"
+            | "site-packages"
+            | "__pycache__"
     ) || name.ends_with("_cache")
         || name.ends_with(".egg-info")
         || name == "ripr" && parent.file_name().is_some_and(|parent| parent == "target")

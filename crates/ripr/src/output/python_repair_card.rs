@@ -571,7 +571,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     if let Some(beside) = python_new_test_beside(finding) {
         let call = match new_function {
             Some(_) => format!(
-                "call `{}` with arguments that reach the `return` on line {}",
+                "call `{}` with arguments that reach the `return` on line {} and give a result other than None",
                 gap.owner, finding.probe.location.line
             ),
             None => format!("call `{}` so that it raises", gap.owner),
@@ -632,10 +632,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &missing_discriminator,
         )
         .unwrap_or_else(|| match new_function {
-            Some(name) => format!(
-                "assert {name}(...) == <the result it should give>, with arguments that reach the `return` on line {}",
-                finding.probe.location.line
-            ),
+            Some(name) => format!("assert {name}(...) == <expected result>"),
             None => suggested_assertion(&repair_family, assertion_discriminator, &verify_command),
         }),
         suggested_test_file,

@@ -813,30 +813,37 @@ the placement lines of a new test (`suggested_new_test_beside`), and the
 `(unreferenced in workspace)` marker of RIPR-SPEC-0219. It does so only when
 all of these hold:
 
-- the changed line is the `return` of a value that ends the function and that a
-  call can get to. An exact check of a call that gets there is what the
-  classifier credits for that line, and a test that leaves earlier does not
-  close it. A function has at most one such line, so it gets at most one start;
+- the changed line is the `return` of a value that ends the function, and no
+  statement before it plainly stops every call (`sys.exit()`, `assert False`,
+  an `if` whose branches all leave). An exact check of a call that gets there
+  is what the classifier credits for that line. A function has at most one such
+  line, so it gets at most one start;
 - the change adds every line of the function, and removes no line anywhere that
   names it. A moved function may keep tests under its old place;
 - the function is a plain function of a production module: undecorated, not a
   generator or coroutine, bound once, with an argument a caller must give and
-  no `>>>` example of its own;
+  no code example of its own;
 - nothing uses it. Python code names it only in its own definition and where a
   module exports it (an import under the same name, `__all__`); no test file
-  names it at all, also not in a comment; no code finds functions by a computed
-  name or hands the module over, as for a changed `raise` above; and no other
-  file names it that a program or a test runner reads (settings, templates,
-  notebooks, tables, scripts, prose with a `>>>` example). ripr's own reports
-  do not count;
+  names it at all, also not in a comment; no code looks functions up with a
+  tool ripr knows (`globals()`, `locals()`, `getattr` with a computed name,
+  `getmembers`, `sys.modules` and the like), hands the module over, or holds
+  the start of the name as a text (`"cmd_"`); and no other file names it that a
+  program or a test runner reads (settings, templates, notebooks, tables,
+  scripts, prose that holds code). ripr's own reports do not count;
+- the analysis root is the top of the repository, so no test beside it is
+  missed;
 - a pytest function, the only one of its name in its file, calls another
   function of the module. That function's name is defined once in production,
   and the test file imports the module or a package around it.
 
 Files that are neither read nor small enough to search (16 MiB together) refuse
-the start. Limits: the workspace is the checkout, so a test in another
-repository is not seen; and a test that calls every export of a package through
-a tool that names neither the function nor the module is not seen either.
+the start. Limits: a test in another repository, and a lookup through a tool
+that is not in the list, are not seen. The check asks for a result other than
+None, because the classifier does not credit `is None` as exact. As for every
+Python finding, it cannot always tell which `return` a call takes: a test whose
+arguments it cannot read, or a guard it cannot evaluate, can close the line
+without reaching it.
 
 ### Family-relevant assertion selection (TypeScript)
 

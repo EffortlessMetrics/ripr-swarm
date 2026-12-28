@@ -378,6 +378,45 @@ fn no_start_when_something_may_already_call_it() -> Result<(), String> {
             "an example in the documentation",
             &[("docs/usage.rst", ">>> share(1, 4)\n'25%'\n")],
         ),
+        (
+            "a code block in the documentation",
+            &[(
+                "README.md",
+                "```python\nassert share(1, 4) == \"25%\"\n```\n",
+            )],
+        ),
+        (
+            "a directive in the documentation",
+            &[(
+                "docs/usage.rst",
+                ".. testcode::\n\n    print(share(1, 4))\n",
+            )],
+        ),
+        (
+            "a table of local names",
+            &[(
+                "shop/__init__.py",
+                "from shop.core import *\n\nTABLE = dict(locals())\n",
+            )],
+        ),
+        (
+            "a table of the loaded modules",
+            &[(
+                "tests/test_more.py",
+                "import sys\n\nimport shop.core\n\n\ndef test_all():\n    assert sys.modules[\"shop.core\"]\n",
+            )],
+        ),
+        (
+            "a lookup by its path",
+            &[(
+                "tests/test_more.py",
+                "from pydoc import locate\n\n\ndef test_all():\n    assert locate(\"shop.core.\" + \"sh\" + \"are\")(1, 4) == \"25%\"\n",
+            )],
+        ),
+        (
+            "pytest collects functions of other names",
+            &[("pytest.ini", "[pytest]\npython_functions = share*\n")],
+        ),
     ];
     for (label, change) in cases {
         refuses(
@@ -402,6 +441,10 @@ fn no_start_for_a_function_the_named_check_may_not_close() -> Result<(), String>
         ("its own example", "def share(part, whole):\n    \"\"\"Share.\n\n    >>> share(1, 4)\n    0.25\n    \"\"\"\n    return part / whole\n".to_string()),
         ("bound again", format!("{SHARE}\n\nshare = double\n")),
         ("a return no call gets to", "def share(part, whole):\n    if part:\n        return 1\n    else:\n        return 2\n    return whole\n".to_string()),
+        ("a call that never returns", "import sys\n\n\ndef share(part, whole):\n    sys.exit(part)\n    return whole\n".to_string()),
+        ("an assertion that always fails", "def share(part, whole):\n    assert False, part\n    return whole\n".to_string()),
+        ("a condition that always holds", "def share(part, whole):\n    if True:\n        return part\n    return whole\n".to_string()),
+        ("an example in a code block", "def share(part, whole):\n    \"\"\"Share.\n\n    ```python\n    assert share(1, 4) == 0.25\n    ```\n    \"\"\"\n    return part / whole\n".to_string()),
         ("no value", "def share(part, whole):\n    print(part, whole)\n    return None\n".to_string()),
         ("ends in a branch", "def share(part, whole):\n    if part:\n        return 1\n    else:\n        return 2\n".to_string()),
         ("nothing to pass", "def share():\n    return 42\n".to_string()),
@@ -468,6 +511,106 @@ fn no_start_without_a_test_to_put_it_beside() -> Result<(), String> {
                 ..Case::default()
             },
         )?;
+    }
+    Ok(())
+}
+
+/// Code that builds the name from its start (`cmd_` and a word) calls it
+/// without a mention.
+#[test]
+fn no_start_when_the_start_of_the_name_stands_alone() -> Result<(), String> {
+    let added = SHARE.replace("share", "cmd_share");
+    let lookup = "import shop.core\n\n\ndef test_all():\n    assert shop.core.run(f\"cmd_{'share'}\", 1, 4) == \"25%\"\n";
+    refuses(
+        "a name built from its start",
+        &Case {
+            added: &added,
+            change: &[("tests/test_more.py", lookup)],
+            ..Case::default()
+        },
+    )
+}
+
+/// The report that `ripr check --format json` printed may be saved anywhere.
+#[test]
+fn a_saved_report_is_no_use_of_the_function() -> Result<(), String> {
+    closes(
+        "a saved report",
+        &Case {
+            change: &[(
+                "check.json",
+                "{\"canonical_gap_id\": \"gap:py:shop/core.py:share\", \"owner\": \"share\"}\n",
+            )],
+            ..Case::default()
+        },
+        NEW_TEST,
+    )
+}
+
+/// Tests beside the analysis root are not read, so they may call the function.
+#[test]
+fn no_start_when_the_root_is_not_the_top_of_the_repository() -> Result<(), String> {
+    let stock = "def triple(n):\n    return n * 3\n";
+    let grown = format!("{stock}\n\ndef half(n):\n    return n / 2\n");
+    let (_guard, root) = repository(&Case {
+        added: "",
+        both: &[
+            ("sub/depot/__init__.py", ""),
+            ("sub/depot/stock.py", stock),
+            (
+                "sub/tests/test_stock.py",
+                "from depot.stock import triple\n\n\ndef test_triple():\n    assert triple(2) == 6\n",
+            ),
+        ],
+        change: &[("sub/depot/stock.py", &grown)],
+    })?;
+    for (analyzed, starts) in [(".", 1), ("sub", 0)] {
+        let output = ripr(
+            &root,
+            &[
+                "check", "--root", analyzed, "--base", "HEAD~1", "--format", "json",
+            ],
+        )?;
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("check JSON: {error}\n{}", combined(&output)))?;
+        let found = report["findings"].as_array().map_or(0, |findings| {
+            findings
+                .iter()
+                .filter(|finding| adds_a_test(finding))
+                .count()
+        });
+        if found != starts || !report.to_string().contains("half") {
+            return Err(format!("root {analyzed}: {found} starts:\n{report:#}"));
+        }
+    }
+    Ok(())
+}
+
+/// No surface says that a related test exists, or asks to change the one beside
+/// the new test.
+#[test]
+fn other_surfaces_ask_for_a_new_test() -> Result<(), String> {
+    let (_guard, root) = repository(&Case::default())?;
+    let github = combined(&ripr(
+        &root,
+        &[
+            "check", "--root", ".", "--base", "HEAD~1", "--format", "github",
+        ],
+    )?);
+    if !github.contains("add a new test beside `test_double`")
+        || github.contains("add or strengthen `test_double`")
+    {
+        return Err(format!("github:\n{github}"));
+    }
+    let chain = combined(&ripr(
+        &root,
+        &["first-pr", "--root", ".", "--base", "HEAD~1", "--run-chain"],
+    )?);
+    let packet = std::fs::read_to_string(root.join("target/ripr/reports/start-here.md"))
+        .map_err(|error| format!("start-here.md: {error}\n{chain}"))?;
+    let text = format!("{chain}\n{packet}");
+    if !text.contains("nothing in the workspace calls it") || text.contains("elated Python test") {
+        return Err(format!("first-pr:\n{text}"));
     }
     Ok(())
 }

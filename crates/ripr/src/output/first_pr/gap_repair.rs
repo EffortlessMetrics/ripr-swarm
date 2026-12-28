@@ -133,6 +133,8 @@ pub(super) fn top_gap_from_record(
         None
     }
     .unwrap_or_else(|| missing_discriminator_for_gap(&kind, suggested_assertion.as_deref()));
+    let first_python_test = agent_packet_reason(record).as_deref()
+        == Some(crate::output::gap_decision_ledger::PYTHON_NEW_FUNCTION_TEST);
     TopGapSelection {
         gap_id: gap_id.clone(),
         canonical_gap_id: string_path(record, &["canonical_gap_id"]),
@@ -141,7 +143,11 @@ pub(super) fn top_gap_from_record(
         kind: kind.clone(),
         source_artifact: options.gap_ledger.clone(),
         changed_behavior,
-        current_evidence_strength: current_evidence_strength_for_gap(&kind, language.as_deref()),
+        current_evidence_strength: if first_python_test {
+            "Static evidence found no Python test that calls the new function.".to_string()
+        } else {
+            current_evidence_strength_for_gap(&kind, language.as_deref())
+        },
         missing_discriminator,
         focused_proof_intent: new_python_test_intent(
             record,
@@ -157,7 +163,11 @@ pub(super) fn top_gap_from_record(
                 related_test.as_deref(),
             )
         }),
-        why: why_for_gap(&kind, language.as_deref()),
+        why: if first_python_test {
+            "The change adds this function, and nothing in the workspace calls it.".to_string()
+        } else {
+            why_for_gap(&kind, language.as_deref())
+        },
         repair_route: repair_route_kind,
         target_file,
         related_test,
@@ -362,6 +372,13 @@ fn missing_discriminator_for_gap(kind: &str, suggested_assertion: Option<&str>) 
     }
 }
 
+fn agent_packet_reason(record: &Value) -> Option<String> {
+    string_path(
+        record,
+        &["projection_eligibility", "agent_packet", "reason"],
+    )
+}
+
 /// The repair of a changed Python `raise` no test checks, or of a new function
 /// no test calls: a new test, with the one beside it left as it is (#22006,
 /// #21206).
@@ -371,10 +388,7 @@ fn new_python_test_intent(
     suggested_assertion: Option<&str>,
     related_test: Option<&str>,
 ) -> Option<String> {
-    let reason = string_path(
-        record,
-        &["projection_eligibility", "agent_packet", "reason"],
-    )?;
+    let reason = agent_packet_reason(record)?;
     use crate::output::gap_decision_ledger::{PYTHON_NEW_ERROR_TEST, PYTHON_NEW_FUNCTION_TEST};
     if ![PYTHON_NEW_ERROR_TEST, PYTHON_NEW_FUNCTION_TEST].contains(&reason.as_str()) {
         return None;

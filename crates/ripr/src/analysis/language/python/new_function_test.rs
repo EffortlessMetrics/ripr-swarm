@@ -15,8 +15,8 @@
 //!   there is what ripr credits for it. The function is one the change adds
 //!   as a whole, so the new test cannot pass on the old code.
 //! - *No test calls the function yet.* Nothing in the workspace names it but
-//!   its own definition and plain re-exports, and no code finds functions by a
-//!   name it computes ([`readers::nothing_uses`]).
+//!   its own definition and plain re-exports, and no code looks functions up in
+//!   a way ripr knows ([`readers::nothing_uses`]).
 //!
 //! Every shape that cannot be read keeps the finding without a repair.
 
@@ -77,8 +77,10 @@ pub(super) fn place(finding: &mut Finding, added: &AddedLine<'_>) {
     let reach = &mut finding.ripr.reach;
     reach.summary = format!("{} {UNREFERENCED_IN_WORKSPACE}", reach.summary);
     finding.missing = vec![format!(
-        "The change adds `{name}` and nothing in the workspace calls it. Add a test that calls it with arguments that reach the `return` on line {line} and asserts the exact result."
+        "The change adds `{name}` and nothing in the workspace calls it. Add a test that calls it with arguments that reach the `return` on line {line} and asserts the exact result (`==`, or `is` for True and False)."
     )];
+    finding.ripr.reveal.discriminate.summary =
+        format!("Python preview adapter found no strong discriminator; missing proof: `{check}`.");
     finding
         .activation
         .missing_discriminators
@@ -175,13 +177,40 @@ fn line_ends_the_function(owner: &PythonOwner, source: &str, line: usize) -> boo
         .lines()
         .skip(owner.start_line.saturating_sub(1))
         .take((owner.end_line + 1).saturating_sub(owner.start_line))
-        .any(|line| line.contains(">>>"));
+        .any(|line| [">>>", "```", "::"].iter().any(|mark| line.contains(mark)));
     returns_a_value
         && !examples
         && line_for_range_start(&text, last.range) == line
-        && !before.iter().any(always_leaves)
+        && !before
+            .iter()
+            .any(|stmt| always_leaves(stmt) || plainly_ends(stmt))
         && !deferred_body(&function.body)
         && !bound_again(&module.body, &owner.name)
+}
+
+/// Whether nothing runs after the statement: `sys.exit(..)`, `assert False` or
+/// `if True:` with a `return`.
+fn plainly_ends(stmt: &Stmt) -> bool {
+    let constant = |expr: &Expr| matches!(expr, Expr::Constant(_));
+    match stmt {
+        Stmt::Assert(node) => constant(&node.test),
+        Stmt::If(node) => constant(&node.test),
+        Stmt::Expr(node) => match node.value.as_ref() {
+            Expr::Call(call) => {
+                let called = match call.func.as_ref() {
+                    Expr::Name(name) => name.id.as_str(),
+                    Expr::Attribute(attribute) => attribute.attr.as_str(),
+                    _ => return false,
+                };
+                matches!(
+                    called,
+                    "exit" | "_exit" | "quit" | "abort" | "fail" | "error"
+                )
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// The test file with the most tests of the module's other functions, and the
