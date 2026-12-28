@@ -122,6 +122,23 @@ pub(in crate::analysis) fn adds_owner(
     }) && !counts.may_remove_function(&owner.name)
 }
 
+/// Whether the index holds another function a call of `owner` may have named
+/// before the diff (#22220): a free function of its name for a free owner,
+/// or a method of its name on a type of its type's name. A re-export, glob,
+/// macro or `include!` can put such a function where a new module now stands,
+/// and those routes are not enumerated here.
+pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index.functions().iter().any(|function| {
+        function.name == owner.name
+            && function.id != owner.id
+            && match (&owner.impl_context, &function.impl_context) {
+                (FunctionImplContext::Free, FunctionImplContext::Impl { .. }) => false,
+                (FunctionImplContext::Free, _) => true,
+                _ => may_share_the_type(function, owner),
+            }
+    })
+}
+
 /// Whether `function` is, or may be, a trait's method: a definition in an
 /// `impl Trait for Type`, or one whose place the parser does not establish,
 /// which a trait's default body is.

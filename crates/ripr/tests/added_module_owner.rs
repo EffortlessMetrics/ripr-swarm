@@ -171,6 +171,25 @@ fn check(rows: &[Row], want: ExposureClass) -> Result<(), String> {
 }
 
 const ITEM: &str = "item";
+/// An older module of the same name whose function gives the same value.
+const OLD_ITEM: &str = "pub mod item {
+    pub fn read() -> u64 {
+        7
+    }
+}
+";
+const OLD_GETTER: &str = "pub mod item {
+    pub struct Item {
+        pub size: u64,
+        pub cap: u64,
+    }
+    impl Item {
+        pub fn read(&self) -> u64 {
+            self.size
+        }
+    }
+}
+";
 const NEW_GETTER: &[(&str, &str, &str)] = &[(ITEM_FILE, "", GETTER)];
 const NEW_CONSTANT: &[(&str, &str, &str)] = &[(ITEM_FILE, "", CONSTANT)];
 
@@ -198,6 +217,16 @@ fn a_new_function_in_a_new_file_is_exposed_by_a_test_that_pins_it() -> Result<()
                 files: &[(ITEM_FILE, "", NAMED)],
                 module: ITEM,
                 test: "assert_eq!(read(3), 3);",
+            },
+            Row {
+                name: "another type has a method of that name",
+                root: (
+                    "pub struct Bag;\nimpl Bag {\n    pub fn read(&self) -> u64 {\n        2\n    }\n}\n",
+                    "pub struct Bag;\nimpl Bag {\n    pub fn read(&self) -> u64 {\n        2\n    }\n}\npub mod item;\n",
+                ),
+                files: NEW_GETTER,
+                module: ITEM,
+                test: GETTER_TEST,
             },
             Row {
                 name: "two new modules",
@@ -291,6 +320,40 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
                     (ITEM_FILE, "", CONSTANT),
                 ],
             ),
+            constant(
+                "any attribute",
+                ("", "#[allow(dead_code)]\npub mod item;\n"),
+                NEW_CONSTANT,
+            ),
+            constant(
+                "glob import replaced",
+                ("mod old;\npub use old::*;\n", "mod old;\npub mod item;\n"),
+                &[
+                    ("src/old.rs", OLD_ITEM, OLD_ITEM),
+                    (ITEM_FILE, "", CONSTANT),
+                ],
+            ),
+            constant(
+                "glob import shadowed",
+                (
+                    "mod old;\npub use old::*;\n",
+                    "mod old;\npub use old::*;\npub mod item;\n",
+                ),
+                &[
+                    ("src/old.rs", OLD_ITEM, OLD_ITEM),
+                    (ITEM_FILE, "", CONSTANT),
+                ],
+            ),
+            Row {
+                name: "getter replacing a glob import",
+                root: ("mod old;\npub use old::*;\n", "mod old;\npub mod item;\n"),
+                files: &[
+                    ("src/old.rs", OLD_GETTER, OLD_GETTER),
+                    (ITEM_FILE, "", GETTER),
+                ],
+                module: ITEM,
+                test: GETTER_TEST,
+            },
             Row {
                 name: "under a new gated inline module",
                 root: (

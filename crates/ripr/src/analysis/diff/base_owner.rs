@@ -881,8 +881,9 @@ pub(crate) struct ModuleDeclarations {
     /// the declaration or its attributes, on the header of an inline module
     /// enclosing it, or on an inner attribute of its file.
     changed: BTreeSet<String>,
-    /// The part of [`Self::changed`] that is more than an added plain
-    /// `mod name;`, the name of every module, inline or out-of-line, whose
+    /// Names that may have reached another module before the diff: the part of
+    /// [`Self::changed`] that is more than an added plain `mod name;`, the
+    /// name of every module, inline or out-of-line, whose
     /// declaration the diff removes, and every word of a `use` it removes
     /// (#22220).
     changed_beyond_addition: BTreeSet<String>,

@@ -638,7 +638,10 @@ fn classify_with_owner(
         // #22220: a new function in a new file comes with a new `mod` line.
         let added = changed_file
             .zip(candidate_index.changed_line_counts())
-            .is_some_and(|(changed, counts)| super::classify::adds_owner(owner, changed, counts));
+            .is_some_and(|(changed, counts)| {
+                super::classify::adds_owner(owner, changed, counts)
+                    && !super::classify::has_namesake(owner, index)
+            });
         let may_be_swapped = if added {
             crate::analysis::diff::added_owner_may_be_swapped
         } else {
