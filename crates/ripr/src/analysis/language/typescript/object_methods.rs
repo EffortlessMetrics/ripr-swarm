@@ -23,7 +23,7 @@ use super::owners::{
 };
 use super::paths::SourceText;
 use super::types::{TypeScriptOwner, TypeScriptTest};
-use crate::domain::{Finding, OwnerKind};
+use crate::domain::{ExposureClass, Finding, OwnerKind};
 
 /// The methods of every top-level `const` object literal of the file that
 /// nothing in the file can replace.
@@ -155,12 +155,13 @@ pub(crate) fn method_at<'o>(
     (inside && held.next().is_none()).then_some((at, method))
 }
 
-/// Whether the related tests of `finding` use the object for nothing but member
-/// reads and calls of the method, and call no other function of its name.
+/// Whether the related tests of `finding` use the object for nothing but calls
+/// of the method, and call no other function of its name.
 ///
 /// The classifier matches a call by the name of the method, so `code(3, 3)` or
 /// `other.code(3, 3)` beside `def.code(1, 3)` could lend it an input or an
-/// assertion, and `vi.spyOn(def, key)` or `def[key] = ..` could replace it.
+/// assertion. `vi.spyOn(def, key)`, `def[key] = ..` or `def.valueOf()` could
+/// replace it, and `def.log.length` observes something else than its result.
 pub(crate) fn only_calls_the_method(
     method: &TypeScriptOwner,
     finding: &Finding,
@@ -177,56 +178,67 @@ pub(crate) fn only_calls_the_method(
 fn body_only_calls(body: &str, method: &str) -> bool {
     let code = ts_mask_literals_and_comments(body);
     let mut receiver: Option<Vec<&str>> = None;
+    let mut calls = 0;
     for (start, end) in mentions(&code, method) {
         let Some(chain) = receiver_chain(&code[..start]) else {
             return false;
         };
-        let called = after_optional(&code[end..]).starts_with(['(', '<']);
-        if !called || receiver.as_ref().is_some_and(|first| *first != chain) {
+        let rest = code[end..].trim_start();
+        let rest = rest
+            .strip_prefix("?.")
+            .or_else(|| rest.strip_prefix('!'))
+            .unwrap_or(rest);
+        if !rest.trim_start().starts_with(['(', '<'])
+            || receiver.as_ref().is_some_and(|first| *first != chain)
+        {
             return false;
         }
         receiver = Some(chain);
+        calls += 1;
     }
     receiver.is_some_and(|chain| {
-        chain.iter().all(|name| {
-            mentions(&code, name).all(|(_, end)| {
-                let rest = code[end..].trim_start();
-                let rest = rest.strip_prefix(['?', '!']).unwrap_or(rest);
-                rest.starts_with('.') && !after_optional(rest).starts_with('[')
-            })
-        })
+        chain
+            .iter()
+            .all(|name| mentions(&code, name).count() == calls)
     })
 }
 
-/// `rest` behind the `?.` or `!` of an optional or asserted call.
-fn after_optional(rest: &str) -> &str {
-    let rest = rest.trim_start();
-    let rest = rest
-        .strip_prefix("?.")
-        .or_else(|| rest.strip_prefix('!'))
-        .unwrap_or(rest);
-    rest.trim_start()
-}
-
-/// The names of `a.b` in a text that ends with `a.b.`, last one first.
+/// The names of `a.b` in a text that ends with `a.b.`, last one first. `None`
+/// when the object is not named that way, as in `make().b.`.
 fn receiver_chain(before: &str) -> Option<Vec<&str>> {
     let mut names = Vec::new();
     let mut rest = before;
     while let Some(object) = rest.trim_end().strip_suffix('.') {
+        if !names.is_empty() && object.ends_with("..") {
+            break;
+        }
         let object = object.trim_end().trim_end_matches(['?', '!']).trim_end();
         let start = object
             .char_indices()
             .rev()
             .take_while(|(_, c)| in_name(*c))
             .last()
-            .map_or(object.len(), |(at, _)| at);
-        if start == object.len() {
-            break;
-        }
+            .map(|(at, _)| at)?;
         names.push(&object[start..]);
         rest = &object[..start];
     }
     (!names.is_empty()).then_some(names)
+}
+
+/// Whether the finding of the constant says more than the one of its method: a
+/// higher class, or a related test that the method lacks.
+pub(crate) fn constant_says_more(constant: &Finding, method: &Finding) -> bool {
+    let rank = |finding: &Finding| match finding.class {
+        ExposureClass::Exposed => 2,
+        ExposureClass::WeaklyExposed => 1,
+        _ => 0,
+    };
+    rank(constant) > rank(method)
+        || constant.related_tests.iter().any(|test| {
+            !method.related_tests.iter().any(|other| {
+                (&other.file, other.line, &other.name) == (&test.file, test.line, &test.name)
+            })
+        })
 }
 
 /// Where `name` stands as a whole name in `code`.

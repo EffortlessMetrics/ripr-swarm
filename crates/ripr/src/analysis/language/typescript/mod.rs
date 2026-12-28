@@ -2270,27 +2270,27 @@ impl TypeScriptAdapter {
                 let of_method = method
                     .and_then(&mut classify)
                     .filter(|finding| !finding.related_tests.is_empty());
-                let exposed = |finding: &Finding| finding.class == ExposureClass::Exposed;
                 // A test of the object's state, or one that reaches the method
                 // through another member, relates to the constant alone: the
                 // method never lowers what the constant earns.
-                let credited = of_method.as_ref().is_some_and(|finding| {
-                    exposed(finding)
-                        && method.is_some_and(|(_, method)| {
-                            object_methods::only_calls_the_method(method, finding, &all_tests)
-                        })
-                });
-                let resolved_finding = if credited {
-                    of_method
-                } else {
-                    let of_constant = line_owner.and_then(&mut classify);
-                    if of_constant.as_ref().is_some_and(exposed) {
-                        of_constant
-                    } else {
-                        of_method
-                            .filter(|finding| !exposed(finding))
-                            .or(of_constant)
+                let credited = |finding: &Finding| {
+                    method.is_some_and(|(_, method)| {
+                        object_methods::only_calls_the_method(method, finding, &all_tests)
+                    })
+                };
+                let resolved_finding = match of_method {
+                    Some(finding) if finding.class != ExposureClass::Exposed => {
+                        match line_owner.and_then(&mut classify) {
+                            Some(constant)
+                                if object_methods::constant_says_more(&constant, &finding) =>
+                            {
+                                Some(constant)
+                            }
+                            _ => Some(finding),
+                        }
                     }
+                    Some(finding) if credited(&finding) => Some(finding),
+                    _ => line_owner.and_then(&mut classify),
                 };
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;

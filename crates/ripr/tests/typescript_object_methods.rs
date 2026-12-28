@@ -286,6 +286,24 @@ fn a_method_never_lowers_what_its_object_earns() -> Result<(), String> {
 }
 
 #[test]
+fn a_test_through_another_member_stays_listed() -> Result<(), String> {
+    let module = "export const def = {
+  code(data: number, limit: number): boolean {
+    return data <= limit;
+  },
+  outer(data: number): boolean { return this.code(data, 3); },
+};";
+    let body = "expect(def.outer(3)).toBe(true); }); it('bare', () => { def.code(1, 3);";
+    let finding = finding_of(module, &test_file(NAMED, body))?;
+    let related = finding["related_tests"].as_array();
+    assert!(
+        related.is_some_and(|tests| tests.iter().any(|test| test["name"] == "reads")),
+        "{finding}"
+    );
+    Ok(())
+}
+
+#[test]
 fn another_function_of_the_same_name_lends_no_credit() -> Result<(), String> {
     let module = format!("export const def: any = {OBJECT};");
     for body in [
@@ -302,7 +320,12 @@ fn another_function_of_the_same_name_lends_no_credit() -> Result<(), String> {
     return `${d} of x`;§    return `${d} in x`;
   },
 };";
-    let body = "const x = { code: (d: number) => '1 of x' }; expect(x.code(1)).toBe('1 of x'); expect(def.code(1)).toContain('1');";
-    assert_ne!(edited_class(text, &test_file(NAMED, body))?, "exposed");
+    for body in [
+        "const x = { code: (d: number) => '1 of x' }; expect(x.code(1)).toBe('1 of x'); expect(def.code(1)).toContain('1');",
+        "const mk = () => ({ def: { code: (d: number) => '1 of x' } }); expect(mk().def.code(1)).toBe('1 of x'); expect(def.code(1)).toContain('1');",
+    ] {
+        let class = edited_class(text, &test_file(NAMED, body))?;
+        assert_ne!(class, "exposed", "{body}");
+    }
     Ok(())
 }
