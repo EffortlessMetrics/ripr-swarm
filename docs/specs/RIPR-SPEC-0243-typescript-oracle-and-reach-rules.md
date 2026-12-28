@@ -1856,7 +1856,7 @@ argument is the receiver and whose second is the member's name as a plain string
 (`s(users, 'save')`) or an object literal that gives the member a value other than a
 literal (`patch(users, { save: fake })`), unless it is one that only reads, such as
 `expect`, `get`, `hasOwn` or `toHaveBeenCalledWith`. These withhold only the tests
-that mention the receiver. A bracket write whose object has no name
+whose text has the receiver's name, in a comment or string as well. A bracket write whose object has no name
 (`vi.mocked(users)['save'] = fake`) counts for every receiver that the test mentions.
 A written member is not reached through another method of the class either.
 A function that replaces methods on an object it is handed in any other form is not
