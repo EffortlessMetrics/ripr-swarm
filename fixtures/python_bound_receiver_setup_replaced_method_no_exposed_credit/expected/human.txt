@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit/input
 config: <cwd>/fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit/input/ripr.toml
 
-Summary: 1 changed behavior checked: 1 partly noticed
+Summary: 2 changed behaviors checked: 2 partly noticed
 
 Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file, 2 changed lines
+  Counts: 1 changed file, 4 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -34,10 +34,10 @@ Start here:
   Gap ID (for scripts): gap:python:app/counter.py:Counter.bump:return_value:return_value:by+2
   Changed behavior: return by + 2
   Missing check (1 of 2): A strong Python oracle reaches `bump`, but ripr cannot tell whether it
-    would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:12);
+    would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:13);
     if it still passes, check that a test runs `bump`, and add an assertion that fails when the line
     is wrong
-  Related test: tests/test_counter.py:12 test_bump (ripr could not confirm that this assertion observes the changed behavior)
+  Related test: tests/test_counter.py:13 test_bump (ripr could not confirm that this assertion observes the changed behavior)
   Suggested test file: tests/test_counter.py
   Suggested test: test_bump
   Suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_counter.CounterTest.test_bump
@@ -53,6 +53,12 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit/diff.patch --mode fast --at probe:app_counter.py:python_preview:b1a2e2d0
   no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
 
-More: rerun with --format human-full (full evidence) or --format json (machine data)
+Hidden:
+  1 lower-priority finding(s) omitted from default human output (Python preview: 1).
+    - app/counter.py:6 (weak)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
+  Hidden classes:
+    weak = linked to a test, with only weak evidence of a check
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

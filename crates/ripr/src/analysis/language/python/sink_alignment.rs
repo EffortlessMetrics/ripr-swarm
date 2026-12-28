@@ -2553,6 +2553,10 @@ pub(super) fn sink_alignment_and_rows(
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))
                     && change_only_credit_ok(unit)
+                    // A stand-in can return the changed text too (#22176).
+                    && !unit.test.is_some_and(|test| {
+                        super::bound_receiver_guard::setup_replaces_method(test, owner)
+                    })
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)

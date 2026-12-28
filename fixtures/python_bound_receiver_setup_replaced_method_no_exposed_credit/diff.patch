@@ -2,8 +2,12 @@ diff --git a/app/counter.py b/app/counter.py
 index 1111111..2222222 100644
 --- a/app/counter.py
 +++ b/app/counter.py
-@@ -1,3 +1,3 @@
+@@ -1,6 +1,6 @@
  class Counter:
      def bump(self, by):
 -        return by + 1
 +        return by + 2
+ 
+     def state(self):
+-        return "limit reached"
++        return "limit exceeded"

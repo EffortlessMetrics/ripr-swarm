@@ -131,12 +131,12 @@ impl CodeFacts {
     }
 
     /// Whether a parameter, under any alias, is handed to a function that may
-    /// write it.
-    pub(super) fn hands_parameters_on(&self, modules: &Modules) -> bool {
+    /// write it. `shared` holds the aliases of the module.
+    pub(super) fn hands_parameters_on(&self, modules: &Modules, shared: &Self) -> bool {
         let mut pending: Vec<&String> = self
             .calls
             .iter()
-            .filter(|call| self.may_write(call, modules))
+            .filter(|call| self.may_write(call, modules, shared))
             .flat_map(|call| &call.handed)
             .collect();
         let mut seen: BTreeSet<&String> = BTreeSet::new();
@@ -153,8 +153,9 @@ impl CodeFacts {
 
     /// Whether `call` runs a function of another test file, which may replace
     /// what it is handed: one imported from a module that is named like test
-    /// support, under any alias, or one the code receives as a parameter.
-    pub(super) fn may_write(&self, call: &Call, modules: &Modules) -> bool {
+    /// support, under any alias of the code or of `shared`, the module, or one
+    /// the code receives as a parameter.
+    pub(super) fn may_write(&self, call: &Call, modules: &Modules, shared: &Self) -> bool {
         if call.handed.is_empty() {
             return false;
         }
@@ -162,9 +163,9 @@ impl CodeFacts {
         let is_bare = call.callee == root;
         std::iter::once(root)
             .chain(
-                self.aliases
-                    .get(root)
+                [&self.aliases, &shared.aliases]
                     .into_iter()
+                    .filter_map(|aliases| aliases.get(root))
                     .flatten()
                     .map(String::as_str),
             )

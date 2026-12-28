@@ -303,7 +303,7 @@ impl Outside<'_> {
         self.on_request = waiting.into_iter().flatten().collect();
         let hands_on = std::iter::once(&self.shared)
             .chain(self.on_request.iter().map(|fixture| &fixture.facts))
-            .any(|facts| facts.hands_parameters_on(&self.modules));
+            .any(|facts| facts.hands_parameters_on(&self.modules, &self.shared));
         let shared = Arc::new(self.answer(&[&self.shared], hands_on));
         let every_request = {
             let facts: Vec<&CodeFacts> = self
@@ -359,7 +359,7 @@ impl Outside<'_> {
             answer.replaced.merge(&facts.replaced);
             for call in &facts.calls {
                 if (hands_on && call.may_run_this_file(&self.modules, &self.defined))
-                    || facts.may_write(call, &self.modules)
+                    || facts.may_write(call, &self.modules, &self.shared)
                 {
                     answer.handed.extend(call.handed.iter().cloned());
                 }

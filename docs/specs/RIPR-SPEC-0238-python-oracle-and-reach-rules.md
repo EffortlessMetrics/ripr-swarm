@@ -1949,8 +1949,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `client.patch(url)` is no such call. A write under `__class__`, `__code__` or `__getattribute__`
    counts as a write of every method.
    Code of the test's own file outside its tests is read by the same rules, for
-   both credits and for the operator and built-in calls that run a dunder
-   method (#22176). Whether a given hook, helper or context manager runs before
+   both credits, for the operator and built-in calls that run a dunder
+   method, and for an assertion that repeats a word of the changed line, which
+   a stand-in can return too (#22176). Whether a given hook, helper or context manager runs before
    the test is not decided: a write anywhere outside the tests (module level,
    class bodies, hooks, helpers, autouse fixtures) counts for every test of the
    file. Three things do not count: a write in a method on its own first

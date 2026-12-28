@@ -119,6 +119,9 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         // A helper of the file kept as an attribute.
         in_class("    prepare = staticmethod(lambda each: install(each))\n\n    def setup_method(self):\n        self.prepare(Stats)\n"),
         format!("def hand(each):\n    install(each)\n\ndef setup_module():\n    class Kit:\n        if True:\n            go = staticmethod(hand)\n\n    Kit.go(Stats)\n\n{TEST}"),
+        // A helper of another file under a name the module gives it.
+        format!("install_stub = install\n\n@pytest.fixture\ndef patched():\n    install_stub(Stats)\n\n{}", TEST.replace("()", "(patched)")),
+        format!("install_stub = install\n\ndef hand(each):\n    install_stub(each)\n\n@pytest.fixture\ndef patched():\n    hand(Stats)\n\n{}", TEST.replace("()", "(patched)")),
         // Writes on an object that is not the method's own.
         format!("class Kit:\n    def put(self, other, name):\n        super(Stats, other).__setattr__(name, fake)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        vars(self.stats).update(self.fakes)\n"),
@@ -155,6 +158,9 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
             "    def setup_method(self):\n        self.kit = Stats(5)\n        for name in (\"a\", \"b\"):\n            setattr(self, name, 1)\n",
         ),
         "class TestStats(Case):\n    def setUp(self):\n        self.assertIsInstance(Stats(1), Stats)\n\n    def test_record(self):\n        stats = Stats(1)\n        assert stats.record(3) == 4\n".to_string(),
+        in_class(
+            "    def setup_method(self):\n        for name in (\"a\", \"b\"):\n            self.__setattr__(name, True)\n",
+        ),
         // A fixture this test does not name, and another test.
         format!(
             "@pytest.fixture\ndef swapped():\n    target = Stats\n    target.record = fake\n\n@pytest.mark.usefixtures(\"swapped\")\ndef test_other():\n    pass\n\n{TEST}"
@@ -165,5 +171,36 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
     ] {
         assert!(!replaced(&rest)?, "{rest}");
     }
+    Ok(())
+}
+
+/// A stand-in that returns the changed text repeats a word of the changed line.
+#[test]
+fn a_replacement_that_returns_the_changed_text_withholds() -> Result<(), String> {
+    const COUNTER: &str =
+        "class Counter:\n    def state(self):\n        return \"limit exceeded\"\n";
+    let owners = extract_owners(Path::new("src/counter.py"), COUNTER);
+    let class = |setup: &str| -> Result<ExposureClass, String> {
+        let source = format!(
+            "from src.counter import Counter\n\n{setup}\ndef test_state():\n    counter = Counter()\n    states = [counter.state() for _ in range(2)]\n    assert states == [\"limit exceeded\"] * 2\n"
+        );
+        let tests = extract_tests(Path::new("tests/test_counter.py"), &source);
+        classify_change_with_source(
+            Path::new("src/counter.py"),
+            3,
+            "        return \"limit exceeded\"",
+            Some("        return \"limit reached\""),
+            &owners,
+            &tests,
+            Some(COUNTER),
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| "the change should classify".to_string())
+    };
+    assert_eq!(class("")?, ExposureClass::Exposed);
+    let replaced = class(
+        "def setup_module():\n    target = Counter\n    target.state = lambda self: \"limit exceeded\"\n",
+    )?;
+    assert_eq!(replaced, ExposureClass::WeaklyExposed);
     Ok(())
 }

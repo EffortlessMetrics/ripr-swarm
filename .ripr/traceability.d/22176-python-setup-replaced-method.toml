@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::code_that_replaces_the_method_before_the_test_withholds",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::a_replacement_that_returns_the_changed_text_withholds",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::setup_that_leaves_the_method_alone_keeps_the_credit",
 ]
 code = [
