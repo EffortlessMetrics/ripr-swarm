@@ -316,6 +316,7 @@ mod bool_oracle;
 mod boundary;
 mod call_chain;
 mod call_failure;
+mod caller_reach;
 mod caller_rows;
 mod caplog_text;
 mod chosen_return_lists;
@@ -2714,6 +2715,10 @@ impl PythonAdapter {
         let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
+        related_memo.read_caller_reach(caller_reach::CallerReachIndex::new(
+            &workspace_read.sources,
+            &all_tests,
+        ));
         let mut changed_count: usize = 0;
         // #18053: changed test files, and whether any other routed Python
         // file changed (production, absent, or excluded/generated before this
