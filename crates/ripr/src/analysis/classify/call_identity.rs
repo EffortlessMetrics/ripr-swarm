@@ -147,6 +147,9 @@ pub(super) struct MacroDefinitions {
     pub(super) include_names: BTreeSet<String>,
     /// Some macro text may define macros `defined` does not list.
     pub(super) defines_macros: bool,
+    /// Some macro text places a metavariable where a declaration takes its
+    /// name (`struct $n`, `$kw $n`), or imports beside one.
+    pub(super) places_names: bool,
     /// Per standard name (`Option`, `Result`): some macro text spells it
     /// where an expansion could declare or import it.
     pub(super) suspect: [bool; 2],
