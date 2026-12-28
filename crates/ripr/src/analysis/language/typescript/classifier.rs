@@ -11854,6 +11854,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// content alignment can leave a moved or reshaped old throw unpaired,
     /// and another removed throw or call can carry a containing message.
     pub(crate) removed_throw_candidates: Vec<String>,
+    /// Every changed file of the run, so a rule can read its old text.
+    pub(crate) changes: std::sync::Arc<super::mock_payload_guard::Changes>,
     /// No removed line of the changed file bound the owner's name or a
     /// built-in error class to something else (#22006,
     /// [`super::throw_reach::removed_lines_keep_names`]).
@@ -11979,6 +11981,7 @@ pub(crate) fn owner_line_context<'a>(
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
+        changes: std::sync::Arc::default(),
         removed_lines_keep_names: false,
         cross_module_fan_in_limited: false,
         tested_callers,
@@ -12958,6 +12961,31 @@ fn classify_resolved_owner_once(
                 import_source_matches_owner(import, test_file, owner, alias_map, workspace_root)
             },
         );
+        if let (Some(module), Some(sources)) = (module_source.as_deref(), sources) {
+            let modules =
+                super::mock_payload_guard::Modules::new(root, sources, alias_map, &context.changes);
+            mock_facts.read_new_default(
+                line_text,
+                owner_body,
+                &super::mock_payload_guard::OwnerModule {
+                    name: &owner.name,
+                    file: &owner.file,
+                    module,
+                    modules: &modules,
+                },
+                related_candidates
+                    .iter()
+                    .filter(|candidate| candidate.relation.uses_oracle())
+                    .map(|candidate| candidate.test.file.as_path()),
+                |test_file| {
+                    crate::analysis::committed_source::read_source_bytes(root, test_file)
+                        .ok()
+                        .flatten()
+                        .and_then(super::decode_source_bytes)
+                        .map(super::bounded_read::normalize_crlf)
+                },
+            );
+        }
     }
     if reads_mock_payload {
         project_credited_mock_rows(&mut related, &mut row_evidence, &mock_facts);
@@ -13403,6 +13431,39 @@ fn classify_resolved_owner_once(
         .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
         .flatten()
         .filter(already_expected);
+    // Aligned edits of other owners in the file do not change what this one
+    // returns, so one replacement in the owner is enough.
+    let body_free_members = (strong_oracle_present
+        && (context.single_line_replacement || context.single_owner_replacement)
+        && !context.cross_module_fan_in_limited
+        && context.collection_member_scan.workspace_read_complete
+        && matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::ModuleFunction
+        )
+        && line
+            .checked_sub(owner.source_start_line())
+            .zip(owner.source_text.as_deref())
+            .zip(old_line_text)
+            .is_some_and(|((changed, source), old)| {
+                super::response_body_guard::only_the_response_body_changed(
+                    &owner.file,
+                    source,
+                    changed,
+                    line_text,
+                    old,
+                )
+            }))
+    .then(|| {
+        super::response_body_guard::only_body_free_members_read(
+            owner,
+            related_candidates,
+            sources?,
+            alias_map,
+            workspace_root?,
+        )
+    })
+    .flatten();
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -13483,7 +13544,10 @@ fn classify_resolved_owner_once(
     };
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
-    let unwitnessed_input_class = if strong_oracle_present {
+    let new_default_seen = related_candidates.iter().any(|candidate| {
+        candidate.relation.uses_oracle() && mock_facts.sees_new_default_in(candidate.test)
+    });
+    let unwitnessed_input_class = if strong_oracle_present && !new_default_seen {
         ts_unwitnessed_input_class_change(
             old_line_text,
             line_text,
@@ -14118,7 +14182,9 @@ fn classify_resolved_owner_once(
         mock_paths: &context.mock_paths,
         reexport_index,
         alias_map,
+        new_default_seen,
         workspace_root,
+        body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
@@ -15851,6 +15917,8 @@ struct TsLadderVerdict {
 
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
+    /// A related test records the literal default the change adds.
+    new_default_seen: bool,
     single_line_replacement: bool,
     /// #21009: an exact assertion can pass on one version only, so a tested
     /// input tells the versions apart.
@@ -15871,6 +15939,9 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+    /// #21917: the response members the related tests read, when only the
+    /// body of the returned `Response` changed and no test reads it.
+    body_free_members: Option<&'a str>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
 }
 
@@ -15927,6 +15998,11 @@ fn ts_apply_post_ladder_rules(
     context: &TsPostLadderContext<'_>,
 ) {
     if !matches!(verdict.class, ExposureClass::Exposed) {
+        return;
+    }
+    // RIPR-SPEC-0247 rule 7: the recorded call shows that the line ran with an
+    // input the change needs, which is what every rule below asks for.
+    if context.new_default_seen {
         return;
     }
     if let Some(subject) = context
@@ -16027,6 +16103,17 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![ts_unused_default_missing(&context.owner.name, &unused)];
+        return;
+    }
+    // RIPR-SPEC-0243 rule 24a (#21917): a changed response body and tests that
+    // compare only its status.
+    if let Some(members) = context.body_free_members {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{0}` only changes the body of the `Response` it returns, and the related tests compare only {members} of it, which the body does not feed. Compare the body too, for example with `await response.text()` or `await response.json()`.",
+            context.owner.name
+        )];
         return;
     }
     // RIPR-SPEC-0246 rule 6: a changed line in a `catch` arm no related test

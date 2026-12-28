@@ -311,6 +311,13 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
+    /// The file and text of a module path, when the run read it.
+    pub(super) fn module(&self, module: &str) -> Option<(&'a Path, &'a str)> {
+        let file = *self.files.get(module)?;
+        let source = *self.sources.get(&normalized_path(file))?;
+        Some((file.as_path(), source.as_str()))
+    }
+
     /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that
     /// maps the name to a file of its own can export values from it.
     fn is_marker_package(&self, importer: &Path, specifier: &str) -> bool {
