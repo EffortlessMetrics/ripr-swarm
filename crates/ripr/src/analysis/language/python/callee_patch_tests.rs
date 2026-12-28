@@ -6,6 +6,7 @@
 //! its limit.
 
 use super::classify::classify_change_with_source;
+use super::fixtures_tests::workspace;
 use super::owners_tests::{extract_owners, extract_tests};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
@@ -272,6 +273,122 @@ fn a_non_mock_test_is_credited_beside_a_mock_patched_sibling() -> Result<(), Str
         sibling_class(&[patched_owner, PLAIN_TEST])?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+const DEMO_NEW: &str = "def words(n):\n    return 'small' if n <= 10 else 'big'\n";
+const DEMO_OLD_LINE: &str = "    return 'small' if n < 10 else 'big'";
+const DEMO_NEW_LINE: &str = "    return 'small' if n <= 10 else 'big'";
+
+fn words_finding(files: &[(&str, &str)]) -> Result<Finding, String> {
+    let (owners, tests) = workspace(files);
+    classify_change_with_source(
+        Path::new("demo.py"),
+        2,
+        DEMO_NEW_LINE,
+        Some(DEMO_OLD_LINE),
+        &owners,
+        &tests,
+        Some(DEMO_NEW),
+    )
+    .ok_or_else(|| "expected finding for `words`".to_string())
+}
+
+/// Issue #22187 reproducer: a top-level `conftest.py` attribute store reaches
+/// tests in other folders for a full pytest run, so the substituting sibling
+/// must not be set aside when a plain exact test exists elsewhere.
+#[test]
+fn a_conftest_top_level_store_is_not_set_aside_across_folders() -> Result<(), String> {
+    let finding = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\ndemo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "must not credit the other-folder test alone: {finding:?}"
+    );
+    Ok(())
+}
+
+/// Negative controls (#22187): per-test `monkeypatch`, a hook store, a lone
+/// mocked folder, and a restored body patch keep the intended sibling readings.
+#[test]
+fn conftest_store_sibling_controls_keep_prior_credit_rules() -> Result<(), String> {
+    let only_b = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\ndemo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+    ])?;
+    assert_eq!(only_b.class, ExposureClass::StaticUnknown, "{only_b:?}");
+
+    let monkeypatch_autouse = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef stub(monkeypatch):\n    monkeypatch.setattr(demo, 'words', lambda n: 'small')\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_eq!(
+        monkeypatch_autouse.class,
+        ExposureClass::Exposed,
+        "{monkeypatch_autouse:?}"
+    );
+
+    let pytest_configure = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/b/conftest.py",
+            "import demo\n\n\ndef pytest_configure():\n    demo.words = lambda n: 'small'\n",
+        ),
+        (
+            "tests/b/test_y.py",
+            "import demo\n\n\ndef test_words_in_b():\n    assert demo.words(3) == 'small'\n",
+        ),
+        (
+            "tests/a/test_x.py",
+            "import demo\n\n\ndef test_words_in_a():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_ne!(
+        pytest_configure.class,
+        ExposureClass::Exposed,
+        "{pytest_configure:?}"
+    );
+
+    let restored = words_finding(&[
+        ("demo.py", DEMO_NEW),
+        (
+            "tests/test_words.py",
+            "import demo\n\n\ndef test_words(monkeypatch):\n    monkeypatch.setattr(demo, 'words', lambda n: 'small')\n    monkeypatch.undo()\n    assert demo.words(10) == 'small'\n\n\ndef test_words_plain():\n    assert demo.words(10) == 'small'\n",
+        ),
+    ])?;
+    assert_eq!(restored.class, ExposureClass::Exposed, "{restored:?}");
     Ok(())
 }
 
