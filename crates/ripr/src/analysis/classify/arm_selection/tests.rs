@@ -222,6 +222,87 @@ index 1111111..2222222 100644
 
 #[test]
 #[cfg(feature = "lang-rust")]
+fn pattern_only_extension_scans_arms_until_catch_all() -> Result<(), String> {
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub enum E {
+    Bad,
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum U {
+    A,
+}
+
+impl std::str::FromStr for U {
+    type Err = E;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            \"b\" | \"c\" => Err(E::Bad),
+            \"c\" | \"d\" => Err(E::Other),
+            _ => Err(E::Bad),
+        }
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,7 +13,7 @@ impl std::str::FromStr for U {
+     type Err = E;
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s {
+-            \"b\" => Err(E::Bad),
++            \"b\" | \"c\" => Err(E::Bad),
+             \"c\" | \"d\" => Err(E::Other),
+             _ => Err(E::Bad),
+         }
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let counterpart = changed.replaced_line_counterpart(16);
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner = find_owner_function(&index, &path, error_path.location.line)
+        .ok_or("missing from_str owner")?;
+    let selector_probe = error_path_selector_probe(error_path, owner, counterpart)
+        .ok_or("error_path_selector_probe returned None")?;
+    let selector = ArmSelector::establish(&selector_probe, owner)
+        .ok_or("ArmSelector::establish returned None")?;
+    assert!(
+        !selector.pattern_only_edit_shares_fallback_error(),
+        "an intervening arm returning E::Other sits before the shared _ => Err(E::Bad) fallback"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
 fn field_selector_limit_refuses_ambiguous_or_computed_subjects() {
     let valid = "fn reason(lease: &Lease) -> u64 {\n    match lease.elapsed {\n        Some(ms) => ms,\n        None => 600,\n    }\n}";
     let owner = self::owner(valid, "reason");

@@ -3156,13 +3156,9 @@ impl ClassifiedProbeEvidence {
             },
             arm_selector.as_ref(),
             matches!(context.probe.family, ProbeFamily::ErrorPath)
-                && context.owner_fn.is_some_and(|owner| {
-                    crate::analysis::classify::error_path_shares_fallback_error(
-                        context.probe,
-                        owner,
-                        context.owner_file_diff,
-                    )
-                }),
+                && arm_selector
+                    .as_ref()
+                    .is_some_and(ArmSelector::pattern_only_edit_shares_fallback_error),
             context.diff_touched,
             &|test| {
                 test.calls

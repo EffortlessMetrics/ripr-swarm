@@ -229,3 +229,102 @@ index 1111111..2222222 100644
     let _ = std::fs::remove_dir_all(&root);
     result
 }
+
+#[test]
+fn intervening_different_error_arm_restores_exposed() -> Result<(), String> {
+    const OWNER: &str = "#[derive(Debug, PartialEq)]
+pub enum E {
+    Bad,
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum U {
+    A,
+}
+
+impl std::str::FromStr for U {
+    type Err = E;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            \"b\" | \"c\" => Err(E::Bad),
+            \"c\" | \"d\" => Err(E::Other),
+            _ => Err(E::Bad),
+        }
+    }
+}
+";
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "ripr-error-path-match-alt-intervening-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let lib = format!(
+        "{OWNER}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn pins_c() {{
+        assert_eq!(\"c\".parse::<U>(), Err(E::Bad));
+    }}
+}}
+"
+    );
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -14,7 +14,7 @@ impl std::str::FromStr for U {
+     type Err = E;
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s {
+-            \"b\" => Err(E::Bad),
++            \"b\" | \"c\" => Err(E::Bad),
+             \"c\" | \"d\" => Err(E::Other),
+             _ => Err(E::Bad),
+         }
+     }
+ }
+";
+    let result = (|| -> Result<(), String> {
+        std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("src/lib.rs"), &lib).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("diff.patch"), diff).map_err(|error| error.to_string())?;
+        let output = check_workspace(CheckInput {
+            root: root.clone(),
+            base: None,
+            diff_file: Some(root.join("diff.patch")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let error_path = output
+            .findings
+            .iter()
+            .find(|finding| finding.probe.family == ProbeFamily::ErrorPath)
+            .ok_or("missing error_path finding")?;
+        assert!(
+            error_path
+                .evidence
+                .iter()
+                .any(|line| line.contains("exact error variant")),
+            "must keep exact-error credit when an intervening arm returns a different error"
+        );
+        assert_ne!(
+            error_path.class,
+            ExposureClass::NoStaticPath,
+            "routing c through the changed arm changes the result versus the intervening arm"
+        );
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}

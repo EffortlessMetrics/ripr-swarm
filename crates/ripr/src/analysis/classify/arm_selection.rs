@@ -1242,19 +1242,6 @@ pub(in crate::analysis) struct ObservedArmInputs {
 /// expression, or the probe has no paired old text.
 /// #22314: the selector probe for an `error_path` seam on a match arm,
 /// including a pattern-only edit that leaves the arm's `Err(..)` text alone.
-/// #22314: whether an `error_path` seam only extended a match pattern and
-/// still shares the fallback arm's error construction.
-pub(in crate::analysis) fn error_path_shares_fallback_error(
-    probe: &Probe,
-    owner: &FunctionSummary,
-    changed: Option<&crate::analysis::diff::ChangedFile>,
-) -> bool {
-    let removed = changed.and_then(|file| file.replaced_line_counterpart(probe.location.line));
-    error_path_selector_probe(probe, owner, removed)
-        .and_then(|selector_probe| ArmSelector::establish(&selector_probe, owner))
-        .is_some_and(|selector| selector.pattern_only_edit_shares_fallback_error())
-}
-
 pub(in crate::analysis) fn error_path_selector_probe(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -1311,7 +1298,7 @@ pub(in crate::analysis) fn pattern_only_error_path_arm_probe(
     }
     let old_line = removed_line
         .map(|line| line.text.as_str())
-        .or_else(|| probe.before.as_deref())
+        .or(probe.before.as_deref())
         .map(str::trim)
         .filter(|line| line.contains("=>"))?;
     let old_pattern = arm_pattern_text(old_line)?;
@@ -2454,13 +2441,19 @@ impl ArmSelector {
         let Some(changed_body) = self.changed_body.as_deref() else {
             return false;
         };
-        later_arms.iter().any(|arm| {
-            arm.alternatives.as_ref().is_some_and(|alternatives| {
-                alternatives
-                    .iter()
-                    .any(|head| *head == PatternHead::CatchAll)
-            }) && arm_bodies_share_error(changed_body, &arm.body)
-        })
+        for arm in later_arms {
+            if arm
+                .alternatives
+                .as_ref()
+                .is_some_and(|alternatives| alternatives.contains(&PatternHead::CatchAll))
+            {
+                return arm_bodies_share_error(changed_body, &arm.body);
+            }
+            if arm.alternatives.is_none() || !arm_bodies_share_error(changed_body, &arm.body) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether either compared operand of an `assert_eq!` is exactly a
