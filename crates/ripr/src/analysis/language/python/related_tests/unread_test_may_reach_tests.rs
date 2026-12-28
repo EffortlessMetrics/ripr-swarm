@@ -4,6 +4,7 @@
 
 use super::super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::source_facts::extract_source_facts;
 use super::super::reexports;
 use super::super::*;
 use std::collections::HashMap;
@@ -247,21 +248,22 @@ fn unread_may_reach_owner_pins_test_support_chain() -> Result<(), String> {
         .find(|row| row.name == "check")
         .ok_or("owner")?;
     let helper = "from m import check\n\n\ndef run():\n    f = check\n    return f(0, 5)\n";
-    let mut owners = extract_owners(Path::new("m.py"), CHECK);
-    owners.extend(extract_owners(Path::new("tests/helpers.py"), helper));
-    let tests = extract_tests(
-        Path::new("tests/test_other.py"),
-        "from helpers import run\n\n\ndef test_other():\n    assert run() is False\n",
-    );
     let sources = HashMap::from([
         (PathBuf::from("m.py"), CHECK.to_string()),
         (PathBuf::from("tests/helpers.py"), helper.to_string()),
     ]);
+    let mut owners = extract_owners(Path::new("m.py"), CHECK);
+    owners.extend(extract_source_facts(Path::new("tests/helpers.py"), helper).owners);
+    related_tests::apply_project_module_names(&mut owners, sources.keys(), |_| true);
+    let tests = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from helpers import run\n\n\ndef test_other():\n    assert run() is False\n",
+    );
     assert!(related_tests::unread_test_may_reach_owner(
         owner,
         &owners,
         &tests,
-        |name| matches!(name, "check" | "run"),
+        |name| matches!(name, "check" | "run" | "helpers" | "m"),
         |_| false,
         Some(&sources),
     ));
