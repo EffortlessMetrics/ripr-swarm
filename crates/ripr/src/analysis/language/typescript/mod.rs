@@ -612,7 +612,7 @@ fn changed_owner_line_context<'a>(
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {
-        context.caller_reach = caller_reach.reach(owner);
+        context.caller_reach = caller_reach.caller_reach_of(owner);
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
@@ -1687,7 +1687,7 @@ impl TypeScriptAdapter {
                 && alias_load_gap.is_none()
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
-        let caller_reach = caller_reach::CallerReachIndex::new(&module_graph, &all_tests);
+        let caller_reach = caller_reach::CallerReachIndex::for_tests(&module_graph, &all_tests);
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.

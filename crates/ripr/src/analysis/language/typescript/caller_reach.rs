@@ -268,7 +268,7 @@ pub(crate) struct CallerReachIndex<'a> {
 }
 
 impl<'a> CallerReachIndex<'a> {
-    pub(crate) fn new(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
+    pub(crate) fn for_tests(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
         let mut asserting: HashMap<String, Vec<String>> = HashMap::new();
         for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
             asserting
@@ -311,7 +311,7 @@ impl<'a> CallerReachIndex<'a> {
         })
     }
 
-    fn module(&self, file: &Path) -> Option<Rc<ModuleNames>> {
+    fn names_of(&self, file: &Path) -> Option<Rc<ModuleNames>> {
         let key = normalized_path(file);
         if let Some(known) = self.modules.borrow().get(&key) {
             return Some(Rc::clone(known));
@@ -341,7 +341,7 @@ impl<'a> CallerReachIndex<'a> {
             let members = declared.members.iter_mut().map(|(_, uses)| uses);
             for uses in members.chain([&mut declared.uses]) {
                 for test in std::mem::take(&mut uses.tests) {
-                    uses.add(test.uses);
+                    uses.merge_uses(test.uses);
                 }
             }
         }
@@ -422,7 +422,7 @@ impl<'a> CallerReachIndex<'a> {
         }
         let mut found = Importers::default();
         for file in self.importers().get(module).into_iter().flatten() {
-            let names = self.module(file)?;
+            let names = self.names_of(file)?;
             for link in names.from.get(module).into_iter().flatten() {
                 let name = match *link {
                     Link::Import(at) => names.imports.get(at)?.imported.clone(),
@@ -455,7 +455,7 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     /// The nearest test that uses something whose code leads to `owner`.
-    pub(crate) fn reach(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
+    pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
         // A method is used through an instance; which class a value has is
         // not read here.
         if owner.class_name.is_some() || self.asserting.is_empty() {
@@ -468,7 +468,7 @@ impl<'a> CallerReachIndex<'a> {
             member: None,
             owner: true,
             function: true,
-            thrown: self.module(&owner.file)?.throws(&owner.name),
+            thrown: self.names_of(&owner.file)?.throws(&owner.name),
         };
         // Each place with the one it was reached from.
         let mut seen: HashMap<Place, Option<Place>> = HashMap::from([(start.clone(), None)]);
@@ -578,7 +578,7 @@ impl<'a> CallerReachIndex<'a> {
         let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
         let mocked: Vec<Edge> = mocks.collect();
         let module = self.graph.files.get(&normalized_module_path(test_file));
-        let module = module.and_then(|file| self.module(file));
+        let module = module.and_then(|file| self.names_of(file));
         let mut spied: BTreeSet<&str> = BTreeSet::new();
         for uses in module.iter().flat_map(|module| module.all_uses()) {
             spied.extend(uses.spied.iter().map(String::as_str));
@@ -614,7 +614,7 @@ impl<'a> CallerReachIndex<'a> {
         let Some(file) = self.graph.files.get(&place.module) else {
             return Some(Vec::new());
         };
-        let module = self.module(file)?;
+        let module = self.names_of(file)?;
         let mut users: Vec<User> = module
             .exports
             .iter()
@@ -914,7 +914,7 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
         }
         let mut module = ModuleNames::default();
         for statement in &ret.program.body {
-            module.read(statement);
+            module.read_statement(statement);
         }
         Some(module)
     })
@@ -1043,7 +1043,7 @@ impl ModuleNames {
             .any(|uses| uses.names.get(local).is_some_and(|name| name.whole))
     }
 
-    fn read(&mut self, statement: &Statement<'_>) {
+    fn read_statement(&mut self, statement: &Statement<'_>) {
         match statement {
             Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
                 for specifier in import.specifiers.iter().flatten() {
@@ -1131,7 +1131,7 @@ impl ModuleNames {
                     return;
                 }
                 if let Statement::ExpressionStatement(statement) = statement {
-                    self.write(&statement.expression);
+                    self.read_member_write(&statement.expression);
                 }
                 self.loose.visit_statement(statement);
             }
@@ -1140,13 +1140,13 @@ impl ModuleNames {
 
     /// `util.width = f`, `Object.assign(S.prototype, { width: f })`: the
     /// member leads where `f` does.
-    fn write(&mut self, written: &Expression<'_>) {
+    fn read_member_write(&mut self, written: &Expression<'_>) {
         match written {
             Expression::AssignmentExpression(it) if it.operator.is_assign() => {
                 if let Some(target) = it.left.as_member_expression()
                     && let Some(member) = target.static_property_name()
                 {
-                    self.replace(target.object(), member, &it.right);
+                    self.replace_member(target.object(), member, &it.right);
                 }
             }
             Expression::CallExpression(call) => {
@@ -1160,7 +1160,7 @@ impl ModuleNames {
                         if let ObjectPropertyKind::ObjectProperty(property) = property
                             && let Some(member) = property.key.static_name()
                         {
-                            self.replace(target, &member, &property.value);
+                            self.replace_member(target, &member, &property.value);
                         }
                     }
                 }
@@ -1169,7 +1169,7 @@ impl ModuleNames {
         }
     }
 
-    fn replace(&mut self, target: &Expression<'_>, member: &str, value: &Expression<'_>) {
+    fn replace_member(&mut self, target: &Expression<'_>, member: &str, value: &Expression<'_>) {
         let Some((name, [] | ["prototype"])) = looked(target).as_ref().map(|(n, of)| (*n, &of[..]))
         else {
             return;
@@ -1218,7 +1218,7 @@ impl ModuleNames {
                                     .iter_mut()
                                     .rfind(|it| *it.name == *local.name)
                             {
-                                declared.uses.take(&key, root_of(init), true);
+                                declared.uses.use_member(&key, root_of(init), true);
                                 declared.functions.insert(String::new(), false);
                             }
                         }
@@ -1276,8 +1276,8 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
             match key {
                 // The last of two wins; a getter and a setter are one.
                 Some(key) if !accessor => drop(members.insert(key.to_string(), uses)),
-                Some(key) => members.entry(key.to_string()).or_default().add(uses),
-                None => rest.add(uses),
+                Some(key) => members.entry(key.to_string()).or_default().merge_uses(uses),
+                None => rest.merge_uses(uses),
             }
         }
         return Declared {
@@ -1359,7 +1359,7 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
     let parent = class.super_class.as_ref();
     let extends = match parent.map(Expression::get_inner_expression) {
         Some(Expression::Identifier(parent)) => {
-            rest.name(parent.name.as_str(), false, true);
+            rest.use_name(parent.name.as_str(), false, true);
             Some(parent.name.to_string())
         }
         Some(parent) => {
@@ -1398,9 +1398,9 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
                 if !accessor {
                     functions.insert(key.clone(), true);
                 }
-                members.entry(key).or_default().add(uses);
+                members.entry(key).or_default().merge_uses(uses);
             }
-            None => rest.add(uses),
+            None => rest.merge_uses(uses),
         }
     }
     Declared {
@@ -1429,7 +1429,7 @@ fn uses_of(read: impl FnOnce(&mut Uses)) -> Uses {
 }
 
 impl Uses {
-    fn add(&mut self, mut other: Self) {
+    fn merge_uses(&mut self, mut other: Self) {
         // The smaller into the larger: a long function has many blocks.
         if self.names.len() < other.names.len() {
             std::mem::swap(&mut self.names, &mut other.names);
@@ -1479,7 +1479,7 @@ impl Uses {
     }
 
     /// A use of `name` that is `whole` and `run` or not.
-    fn name(&mut self, name: &str, whole: bool, run: bool) {
+    fn use_name(&mut self, name: &str, whole: bool, run: bool) {
         let used = Use {
             whole,
             run,
@@ -1491,7 +1491,7 @@ impl Uses {
     }
 
     /// `member` of `object`.
-    fn take(&mut self, member: &str, (root, via, result): Root, run: bool) {
+    fn use_member(&mut self, member: &str, (root, via, result): Root, run: bool) {
         self.property(member, run);
         let given = std::mem::take(&mut self.given);
         self.takes
@@ -1516,7 +1516,7 @@ impl Uses {
 
     /// Gives the names bound in the scope at `at` a name of their own, so that
     /// `s` of one suite is not `s` of another.
-    fn close(&mut self, bound: &BTreeSet<String>, unknown: &BTreeSet<String>, at: u32) {
+    fn close_scope(&mut self, bound: &BTreeSet<String>, unknown: &BTreeSet<String>, at: u32) {
         let own = |name: &mut String| {
             if unknown.contains(name) {
                 *name = UNKNOWN.to_string();
@@ -1547,7 +1547,7 @@ impl Uses {
     }
 
     /// Reads a function or block at `at` with names of its own.
-    fn inside(&mut self, at: u32, read: impl FnOnce(&mut Self)) {
+    fn read_scope(&mut self, at: u32, read: impl FnOnce(&mut Self)) {
         let mut inner = Self {
             in_throw: self.in_throw,
             handed: self.handed,
@@ -1557,9 +1557,9 @@ impl Uses {
         let bound = std::mem::take(&mut inner.bound);
         if !bound.is_empty() {
             let unknown = std::mem::take(&mut inner.unknown);
-            inner.close(&bound, &unknown, at);
+            inner.close_scope(&bound, &unknown, at);
             for test in &mut inner.tests {
-                test.uses.close(&bound, &unknown, at);
+                test.uses.close_scope(&bound, &unknown, at);
             }
         }
         for name in bound {
@@ -1573,7 +1573,7 @@ impl Uses {
             }
         }
         inner.names.values_mut().for_each(|used| used.now = false);
-        self.add(inner);
+        self.merge_uses(inner);
     }
 
     /// Whether a name here has one of `words` in it.
@@ -1589,7 +1589,7 @@ impl Uses {
     fn test_body(&mut self, body: &Argument<'_>, handed: bool) {
         let mut uses = uses_of(|uses| uses.visit_argument(body));
         for inner in std::mem::take(&mut uses.tests) {
-            uses.add(inner.uses);
+            uses.merge_uses(inner.uses);
         }
         let errors = uses.says(&ERRORS);
         self.tests.push(TestUses {
@@ -1602,12 +1602,12 @@ impl Uses {
 
     /// Notes a function, or a value, that a check looks at.
     fn look(&mut self, (name, members): (&str, Vec<&str>), whole: bool) {
-        self.name(name, whole && members.is_empty(), false);
+        self.use_name(name, whole && members.is_empty(), false);
         if name == "this" {
             self.this.extend(members.first().map(ToString::to_string));
         }
         for member in members {
-            self.take(member, (name.to_string(), Vec::new(), false), false);
+            self.use_member(member, (name.to_string(), Vec::new(), false), false);
         }
     }
 
@@ -1651,7 +1651,7 @@ impl Uses {
             return false;
         };
         if let Some(root) = names.last() {
-            self.name(root, false, false);
+            self.use_name(root, false, false);
         }
         match first.as_expression().and_then(looked) {
             Some(target) => self.look(target, whole),
@@ -1999,7 +1999,7 @@ fn never_runs(names: &[&str], call: &CallExpression<'_>) -> bool {
 /// Types are no use of a value.
 impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        self.name(name.name.as_str(), true, true);
+        self.use_name(name.name.as_str(), true, true);
     }
 
     fn visit_arguments(&mut self, arguments: &oxc_allocator::Vec<'a, Argument<'a>>) {
@@ -2100,7 +2100,7 @@ impl<'a> Visit<'a> for Uses {
         if let (["keys" | "getOwnPropertyNames", "Object"], [Argument::Identifier(name)]) =
             (names.as_slice(), call.arguments.as_slice())
         {
-            self.name(name.name.as_str(), false, true);
+            self.use_name(name.name.as_str(), false, true);
             return;
         }
         if names.len() > 1 {
@@ -2141,19 +2141,19 @@ impl<'a> Visit<'a> for Uses {
             walk::walk_function(&mut from, function, flags);
             self.made.push((name.name.to_string(), from.0));
         }
-        self.inside(function.span.start, |uses| {
+        self.read_scope(function.span.start, |uses| {
             walk::walk_function(uses, function, flags);
         });
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.inside(arrow.span.start, |uses| {
+        self.read_scope(arrow.span.start, |uses| {
             walk::walk_arrow_function_expression(uses, arrow);
         });
     }
 
     fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
-        self.inside(block.span.start, |uses| {
+        self.read_scope(block.span.start, |uses| {
             walk::walk_block_statement(uses, block);
         });
     }
@@ -2167,7 +2167,7 @@ impl<'a> Visit<'a> for Uses {
     }
 
     fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
-        self.inside(each.span.start, |uses| {
+        self.read_scope(each.span.start, |uses| {
             uses.visit_for_statement_left(&each.left);
             uses.unknown = uses.bound.clone();
             uses.visit_expression(&each.right);
@@ -2213,7 +2213,7 @@ impl<'a> Visit<'a> for Uses {
             && between.iter().all(|name| LINKS.contains(name))
             && let Some(target) = first.as_expression().and_then(looked)
         {
-            self.name("expect", false, false);
+            self.use_name("expect", false, false);
             self.look(target, false);
             return;
         }
@@ -2225,7 +2225,7 @@ impl<'a> Visit<'a> for Uses {
             return;
         }
         if let Some(name) = property {
-            self.take(name, root_of(member.object()), true);
+            self.use_member(name, root_of(member.object()), true);
             if matches!(member.object(), Expression::Super(_)) {
                 self.property(&format!("super.{name}"), true);
             }
@@ -2236,12 +2236,12 @@ impl<'a> Visit<'a> for Uses {
         }
         match (member.object(), member) {
             (Expression::Identifier(object), MemberExpression::ComputedMemberExpression(at)) => {
-                self.name(object.name.as_str(), false, true);
+                self.use_name(object.name.as_str(), false, true);
                 self.visit_expression(&at.expression);
             }
             (Expression::Identifier(object), _) => {
                 let run = !matches!(property, Some("length" | "name"));
-                self.name(object.name.as_str(), false, run);
+                self.use_name(object.name.as_str(), false, run);
             }
             _ => walk::walk_member_expression(self, member),
         }
@@ -2250,7 +2250,7 @@ impl<'a> Visit<'a> for Uses {
     fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
         let root = member.get_identifier().map(|name| name.name.to_string());
         let root = (root.unwrap_or_default(), Vec::new(), false);
-        self.take(member.property.name.as_str(), root, true);
+        self.use_member(member.property.name.as_str(), root, true);
         walk::walk_jsx_member_expression(self, member);
     }
 
@@ -2258,7 +2258,7 @@ impl<'a> Visit<'a> for Uses {
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
         if let Some(name) = property.key.static_name() {
             let root = self.source.clone();
-            self.take(
+            self.use_member(
                 &name,
                 root.unwrap_or((UNKNOWN.to_string(), Vec::new(), false)),
                 true,
