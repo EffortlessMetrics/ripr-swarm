@@ -368,6 +368,7 @@ mod message_pin;
 mod module_entry;
 mod module_value;
 mod overload_stub;
+mod private_rename;
 mod range_activation;
 mod returned_function;
 mod test_local_literal;
@@ -2882,6 +2883,14 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
+            // #20251: a private name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                &options.root,
+                changed,
+                &counterparts,
+                &workspace_read,
+                old_source.as_deref(),
+            );
             let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
                 workspace_read
                     .sources
@@ -3061,6 +3070,7 @@ impl PythonAdapter {
                 let old_data_comma = was_data_comma(added.line);
                 if (covered[added_index] && !new_data_comma && !old_data_comma)
                     || is_added_import(added)
+                    || renamed_lines.contains(&added.line)
                 {
                     continue;
                 }
@@ -3159,6 +3169,28 @@ impl PythonAdapter {
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),
+                    in_added_function: owner_for_changed_line(
+                        &changed.path,
+                        added.line,
+                        &all_owners,
+                    )
+                    .is_some_and(|owner| {
+                        let is_def = |text: &str| {
+                            let text = text.trim_start();
+                            (text.starts_with("def ") || text.starts_with("async def "))
+                                && mentions_python_name(text, &owner.name)
+                        };
+                        changed
+                            .added_lines
+                            .iter()
+                            .filter(|other| (owner.start_line..=added.line).contains(&other.line))
+                            .any(|other| is_def(&other.text))
+                            // An old `def` of that name means it was there.
+                            && !changed
+                                .removed_lines
+                                .iter()
+                                .any(|removed| is_def(&removed.text))
+                    }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry

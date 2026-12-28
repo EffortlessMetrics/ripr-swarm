@@ -1087,6 +1087,14 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module.body,
         &mut snapshot.tests,
     );
+    if !snapshot.tests.is_empty() {
+        super::bound_receiver_guard::attach_setup_replacements(
+            source,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
+    }
     collect_source_facts_from_statements(
         file,
         source,

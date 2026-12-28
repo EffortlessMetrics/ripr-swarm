@@ -213,6 +213,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The changed line is the header of an `if` / `elif` arm the diff
     /// inserts whole (`boundary/inserted_guard.rs`, #21929).
     pub(super) inserted_guard: bool,
+    /// The diff adds the whole function around the changed line (#21998).
+    pub(super) in_added_function: bool,
     /// The complete unpaired literal case that contains this probe, on its own side.
     pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
@@ -241,6 +243,15 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The changed line is a deleted decorator of the function owner it is
     /// classified for (`deleted_lines::decorated_owner`, #18097).
     pub(super) removed_decorator: bool,
+}
+
+impl PythonNoBehaviorContext<'_> {
+    fn added_code(&self, line: usize) -> super::boundary::AddedCode {
+        super::boundary::AddedCode {
+            arm: self.inserted_guard.then_some(line),
+            all_new: self.inserted_guard || self.in_added_function,
+        }
+    }
 }
 
 /// An old declaration line (`def`, `async def`, `class` or a decorator) in
@@ -2072,7 +2083,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner_source,
                     candidates,
                     &focus,
-                    no_behavior.inserted_guard.then_some(line),
+                    no_behavior.added_code(line),
                 )
             };
             let evidence = read(&related_candidates);
@@ -3941,7 +3952,7 @@ fn classify_change_for_owner_inner<'a>(
             owner_source,
             &related_candidates,
             &focus,
-            no_behavior.inserted_guard.then_some(line),
+            no_behavior.added_code(line),
         )
     })
     .flatten();
