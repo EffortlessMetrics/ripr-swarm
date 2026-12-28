@@ -379,6 +379,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod private_rename;
 mod registration_tables;
 mod result_reach;
 mod rethrow_wrapper;
@@ -1574,6 +1575,12 @@ impl TypeScriptAdapter {
             &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
+        reexport_index.index_own_default_namespaces(
+            &all_tests,
+            &source_cache,
+            alias_map_ref,
+            &options.root,
+        );
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a
@@ -2052,6 +2059,14 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #20251: an unexported name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                changed,
+                &counterparts,
+                source_by_normalized
+                    .get(&changed_norm)
+                    .map(|source| source.as_str()),
+            );
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -2148,7 +2163,8 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) {
+                if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
+                {
                     continue;
                 }
                 // New-declaration guard: the opening line of a NEW function,
