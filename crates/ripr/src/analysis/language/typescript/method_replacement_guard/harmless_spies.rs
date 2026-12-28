@@ -174,7 +174,10 @@ struct Spies {
     given_a_value: BTreeSet<String>,
     /// Members named in a [`REPLACES`] call that is not a known spy.
     replaced_otherwise: BTreeSet<String>,
-    /// Such a call that does not write its member out: `sinon.stub(cart)`.
+    /// `resetAllMocks()`: Jest, and Vitest before 3, leave a spy that returns
+    /// nothing.
+    resets_all_mocks: bool,
+    /// A replacement that does not write its member out: `sinon.stub(cart)`.
     replaces_unnamed: bool,
     /// References that only read or restore a spy.
     record_reads: HashSet<Span>,
@@ -222,8 +225,11 @@ impl Spies {
             "get" => matches!(root(&call.callee).as_deref(), Some("Reflect")),
             // `Reflect.set` or lodash's `set`; a `Map` takes two arguments.
             "set" => call.arguments.len() > 2,
+            // node:test's tracker under another name: `const m = t.mock`.
+            "method" => call.arguments.len() > 1,
             _ => REPLACES.contains(&name),
         };
+        self.resets_all_mocks |= name == "resetAllMocks";
         if !known {
             return;
         }
@@ -254,6 +260,7 @@ impl Spies {
             .as_ref()
             .is_none_or(|root| self.read_by_key.contains(root));
         !read_by_key
+            && !self.resets_all_mocks
             && match self.settled.get(&spy.span.start) {
                 Some(Some(name)) => !self.used.contains(name),
                 Some(None) => true,

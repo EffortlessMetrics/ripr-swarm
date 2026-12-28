@@ -2519,7 +2519,8 @@ calls through or is on another object. So do, wherever they stand:
 
 - a call of `stub`, `spyOn`, `replaceProperty`, `replaceGetter`,
   `replaceSetter`, `defineProperty` or `defineProperties` on whatever object, of
-  `replace` or `set` with three arguments or more, or of `Reflect.get` with two,
+  `replace` or `set` with three arguments or more, of `method` with two or more
+  on anything but a `mock`, or of `Reflect.get` with two,
   when it names this member or does not write its member out, unless its first
   argument is a string;
 - a write by key (`cart[name] = fake`), unless the object is such another
@@ -2527,7 +2528,9 @@ calls through or is on another object. So do, wherever they stand:
   or a typed array and never assigns;
 - a mock value given to a name that is bound to `cart[name]` or by a function's
   parameters;
-- `spyOn` read as a value.
+- `spyOn` read as a value;
+- a spy that calls through on this class in a file that calls `resetAllMocks()`,
+  after which it returns nothing in Jest and in Vitest before version 3. The same option in a configuration file is not read.
 
 Not seen: a method that is read by key, or by `Reflect.get` with a receiver, and
 passed on in another way before it is faked (`const { [name]: one } = cart`,
