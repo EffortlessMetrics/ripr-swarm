@@ -218,12 +218,18 @@ fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), St
     );
 
     let probes_after_first = probe.io_probe_count();
+    let metadata_after_first = probe.metadata_probe_count();
     let again = module_value::compiled_package_shadow(&mut probe, &root, &roots, module.as_path());
     assert_eq!(again, shadowed);
     assert_eq!(
         probe.io_probe_count(),
         probes_after_first,
         "a warm probe cache must not touch the filesystem again"
+    );
+    assert_eq!(
+        probe.metadata_probe_count(),
+        metadata_after_first,
+        "a warm rerun must not repeat path.is_file/is_dir metadata probes"
     );
 
     let _ = std::fs::remove_dir_all(&root);

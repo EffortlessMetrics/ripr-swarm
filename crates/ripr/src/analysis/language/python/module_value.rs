@@ -1324,6 +1324,8 @@ pub(super) struct CompiledPackageShadowProbe {
     directory_listings: HashMap<PathBuf, DirectoryListing>,
     #[cfg(test)]
     io_probe_count: usize,
+    #[cfg(test)]
+    metadata_probe_count: usize,
 }
 
 #[derive(Debug)]
@@ -1355,6 +1357,28 @@ impl CompiledPackageShadowProbe {
         self.directory_listings.len()
     }
 
+    #[cfg(test)]
+    pub(super) fn metadata_probe_count(&self) -> usize {
+        self.metadata_probe_count
+    }
+
+    #[cfg(test)]
+    fn record_metadata_probe(&mut self) {
+        self.metadata_probe_count += 1;
+    }
+
+    fn path_is_file(&mut self, path: &Path) -> bool {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        path.is_file()
+    }
+
+    fn path_is_dir(&mut self, path: &Path) -> bool {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        path.is_dir()
+    }
+
     /// Whether the last path component is listed in its parent with exact
     /// spelling, when the parent's listing is already cached and readable.
     fn leaf_listed_exactly_cached(&mut self, path: &Path) -> Option<bool> {
@@ -1380,7 +1404,8 @@ impl CompiledPackageShadowProbe {
             return true;
         }
         let present = match self.leaf_listed_exactly_cached(path) {
-            Some(listed_exactly) => path.is_file() && listed_exactly,
+            Some(false) => false,
+            Some(true) => self.path_is_file(path),
             None => {
                 self.record_io_probe();
                 is_file_exactly(path)
@@ -1397,7 +1422,8 @@ impl CompiledPackageShadowProbe {
             return true;
         }
         let present = match self.leaf_listed_exactly_cached(path) {
-            Some(listed_exactly) => path.is_dir() && listed_exactly,
+            Some(false) => false,
+            Some(true) => self.path_is_dir(path),
             None => {
                 self.record_io_probe();
                 is_dir_exactly(path)
@@ -1413,7 +1439,7 @@ impl CompiledPackageShadowProbe {
         if matches!(self.plain_dir.get(path), Some(&true)) {
             return true;
         }
-        if !path.is_dir() {
+        if !self.path_is_dir(path) {
             return false;
         }
         self.plain_dir.insert(path.to_path_buf(), true);
