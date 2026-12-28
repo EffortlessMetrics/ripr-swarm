@@ -106,9 +106,9 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
         change,
         diff,
         path: &path,
-        new: Names::of(&new),
-        old: Names::of(&old),
-        owner: place.first()?,
+        // The function itself is known to differ.
+        new: Names::of(&new, Some(owner.syntax())),
+        old: Names::of(&old, Some(before.syntax())),
         others: OnceCell::new(),
     };
     let names = edit
@@ -299,8 +299,6 @@ struct Constants<'a> {
     path: &'a str,
     new: Names,
     old: Names,
-    /// The function itself, whose change is the one being read.
-    owner: &'a str,
     /// The diff's other Rust files after and before the change, read once.
     others: OnceCell<Vec<(String, String)>>,
 }
@@ -316,14 +314,8 @@ impl Constants<'_> {
             if Some(name.as_str()) == reported || !seen.insert(name.clone()) {
                 continue;
             }
-            // The function's own text is known to differ. Another file may
-            // hold a `const fn` of the same name.
-            let own = name == self.owner;
-            let here = match own {
-                true => &[],
-                false => self.new.declarations(&name),
-            };
-            if !own && here != self.old.declarations(&name)
+            let here = self.new.declarations(&name);
+            if here != self.old.declarations(&name)
                 || !self.new.imports(&name).eq(self.old.imports(&name))
             {
                 return false;
@@ -378,8 +370,8 @@ impl Constants<'_> {
             if !new.contains(&read_as) && !old.contains(&read_as) {
                 continue;
             }
-            let new = Names::of(&parse_clean_source_file(new)?.tree());
-            let old = Names::of(&parse_clean_source_file(old)?.tree());
+            let new = Names::of(&parse_clean_source_file(new)?.tree(), None);
+            let old = Names::of(&parse_clean_source_file(old)?.tree(), None);
             if new.declarations(name) != old.declarations(name)
                 || !new.aliases(name).eq(old.aliases(name))
             {
@@ -405,7 +397,8 @@ struct Names {
 }
 
 impl Names {
-    fn of(file: &SourceFile) -> Self {
+    /// The names of `file`, other than those declared by `except`.
+    fn of(file: &SourceFile, except: Option<&SyntaxNode>) -> Self {
         let mut declared = BTreeMap::<String, Vec<String>>::new();
         let mut imports = Vec::new();
         for node in file.syntax().descendants() {
@@ -417,7 +410,10 @@ impl Names {
                 || ast::Static::can_cast(node.kind())
                 || ast::Fn::cast(node.clone())
                     .is_some_and(|function| function.const_token().is_some());
-            if constant && let Some(name) = node.children().find_map(ast::Name::cast) {
+            if constant
+                && Some(&node) != except
+                && let Some(name) = node.children().find_map(ast::Name::cast)
+            {
                 declared
                     .entry(name.text().to_string())
                     .or_default()
