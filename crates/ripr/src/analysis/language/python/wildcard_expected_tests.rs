@@ -573,14 +573,25 @@ fn shape_from_source(
     source: &str,
     test: &str,
 ) -> Result<crate::domain::Finding, String> {
+    shape_in_run(old, line, source, test, false)
+}
+
+fn shape_in_run(
+    old: &str,
+    line: usize,
+    source: &str,
+    test: &str,
+    warning_may_fail: bool,
+) -> Result<crate::domain::Finding, String> {
     use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
     use super::owners_tests::extract_owners;
     let file = Path::new("src/lib.py");
     let new = source.lines().nth(line - 1).ok_or("missing return")?;
     let owners = extract_owners(file, source);
-    let tests = extract_tests(Path::new("tests/test_lib.py"), test);
+    let mut tests = extract_tests(Path::new("tests/test_lib.py"), test);
     assert!(owners.iter().any(|owner| owner.name == "f"));
     assert_eq!(tests.len(), 1);
+    tests[0].warning_may_fail = warning_may_fail;
     classify_change_with_context(
         file,
         line,
@@ -668,6 +679,19 @@ fn a_leading_docstring_preserves_a_deciding_wildcard_equality() -> Result<(), St
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Result<(), String> {
+    use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
+    let source = "def helper(x):\n    return x is 1\n\ndef f(n):\n    return [n, n]\n";
+    let test = "from src.lib import f\nfrom unittest.mock import ANY\n\ndef test_f():\n    assert f(2) == [ANY]\n";
+    let ordinary = shape_in_run("    return [n]", 5, source, test, false)?;
+    assert_eq!(ordinary.class, Exposed);
+    let strict = shape_in_run("    return [n]", 5, source, test, true)?;
+    assert_eq!(strict.class, WeaklyExposed);
+    assert!(strict.observed_sink.is_none());
     Ok(())
 }
 

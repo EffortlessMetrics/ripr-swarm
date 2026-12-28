@@ -290,6 +290,9 @@ impl Change {
             )
             || test.framework != PythonFramework::Pytest
             || test.name != test.qualified_name
+            // A warning in either module or a package initializer can abort
+            // collection before this assertion runs, even in an uncalled def.
+            || test.warning_may_fail
             || !test.decorators.is_empty()
             || !test.fixtures.is_empty()
             || test_activation::activation_control(test).is_some()

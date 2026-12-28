@@ -282,6 +282,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    identifiers. It declines relative imports, unrelated imports, bindings
    that can install hooks, executable module statements and decoded keys
    containing U+FFFD, which can hide a lone escaped surrogate.
+   If the pytest configuration may turn warnings into errors, the assertion
+   stays weak. A warning while importing either module or a containing
+   package can stop collection, even in a function the test never calls.
    Possible setup effects also withhold this credit. A directory on the
    test's import path may omit `__init__.py`. An initializer there must be
    known inert. A literal assignment to a class local alone leaves a
