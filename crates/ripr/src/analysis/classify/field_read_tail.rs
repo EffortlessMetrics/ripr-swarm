@@ -95,8 +95,8 @@ pub(in crate::analysis) fn added_field_read_tail(
     let counts = counts?;
     (adds_owner(owner, changed, counts)
         && !index.functions().iter().any(|function| {
-            (function.name == owner.name && belongs_to_a_trait(function))
-                || (function.name == "deref" && may_share_the_type(function, owner))
+            (bare_name(function) == bare_name(owner) && belongs_to_a_trait(function))
+                || (bare_name(function) == "deref" && may_share_the_type(function, owner))
         })
         && tests.iter().any(|test| {
             test.assertions
@@ -130,21 +130,12 @@ pub(in crate::analysis) fn adds_owner(
 /// is often named after the function it tests and supplies no call, so it does
 /// not count.
 pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    let name = |function: &FunctionSummary| -> String {
-        function
-            .name
-            .strip_prefix("r#")
-            .unwrap_or(&function.name)
-            .to_string()
-    };
-    let owner_name = name(owner);
     index.functions().iter().any(|function| {
         // `Deref` lets a call of the new method have reached its target's.
-        if function.name == "deref" && may_share_the_type(function, owner) {
+        if bare_name(function) == "deref" && may_share_the_type(function, owner) {
             return true;
         }
-        function.name.ends_with(&owner_name)
-            && name(function) == owner_name
+        bare_name(function) == bare_name(owner)
             && function.id != owner.id
             && match (&owner.impl_context, &function.impl_context) {
                 (FunctionImplContext::Free, FunctionImplContext::Impl { .. }) => false,
@@ -156,6 +147,11 @@ pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustInd
                 .iter()
                 .any(|test| test.file == function.file && test.start_line == function.start_line)
     })
+}
+
+/// The function's name without a raw identifier's `r#`.
+fn bare_name(function: &FunctionSummary) -> &str {
+    function.name.strip_prefix("r#").unwrap_or(&function.name)
 }
 
 /// Whether `function` is, or may be, a trait's method: a definition in an

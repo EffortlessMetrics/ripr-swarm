@@ -214,6 +214,20 @@ impl std::ops::Deref for Wrapper {
     }
 }
 ";
+const WRAPPER_RAW_DEREF: &str = "pub struct Inner;
+impl Inner {
+    pub fn read(&self) -> u64 {
+        7
+    }
+}
+pub struct Wrapper(pub Inner);
+impl std::ops::Deref for Wrapper {
+    type Target = Inner;
+    fn r#deref(&self) -> &Inner {
+        &self.0
+    }
+}
+";
 const WRAPPER_WITHOUT_DEREF: &str = "pub struct Inner;
 impl Inner {
     pub fn read(&self) -> u64 {
@@ -369,6 +383,18 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
                 ],
             ),
             constant(
+                "moved, with a comment before the old name",
+                ("pub mod old;\n", "pub mod old;\npub mod item;\n"),
+                &[
+                    (
+                        "src/old.rs",
+                        "pub fn two() {}\npub fn /* old */ read() -> u64 {\n    7\n}\n",
+                        "pub fn two() {}\n",
+                    ),
+                    (ITEM_FILE, "", CONSTANT),
+                ],
+            ),
+            constant(
                 "renamed import replaced",
                 (
                     "pub mod old;\npub use old as item;\n",
@@ -411,6 +437,16 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
                 root: ("pub mod wrap;\n", "pub mod wrap;\nmod item;\n"),
                 files: &[
                     ("src/wrap.rs", WRAPPER, WRAPPER),
+                    (ITEM_FILE, "", WRAPPER_CONSTANT),
+                ],
+                module: "wrap",
+                test: "assert_eq!(Wrapper(Inner).read(), 7);",
+            },
+            Row {
+                name: "method shadowing the one a raw deref reached",
+                root: ("pub mod wrap;\n", "pub mod wrap;\nmod item;\n"),
+                files: &[
+                    ("src/wrap.rs", WRAPPER_RAW_DEREF, WRAPPER_RAW_DEREF),
                     (ITEM_FILE, "", WRAPPER_CONSTANT),
                 ],
                 module: "wrap",
