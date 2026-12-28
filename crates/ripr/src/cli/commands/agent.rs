@@ -1447,10 +1447,19 @@ pub(super) fn render_agent_verify(
     let after_path = validate_agent_verify_snapshot_path(&options.root, &options.after, "--after")?;
     let before_json = read_agent_verify_snapshot(&before_path, "before")?;
     let after_json = read_agent_verify_snapshot(&after_path, "after")?;
-    let before_identity =
-        crate::agent::artifact::validate_verify_snapshot(&options.root, &before_json, "before")?;
-    let after_identity =
-        crate::agent::artifact::validate_verify_snapshot(&options.root, &after_json, "after")?;
+    let focus_gap_id = options.gap_id.as_deref();
+    let before_identity = crate::agent::artifact::validate_verify_snapshot(
+        &options.root,
+        &before_json,
+        "before",
+        focus_gap_id,
+    )?;
+    let after_identity = crate::agent::artifact::validate_verify_snapshot(
+        &options.root,
+        &after_json,
+        "after",
+        focus_gap_id,
+    )?;
     crate::agent::artifact::validate_comparable_pair(&before_identity, &after_identity)
         .map_err(classify_incomparable_pair_error)?;
     crate::agent::artifact::validate_pair_lineage(&options.root, &before_identity, &after_identity)

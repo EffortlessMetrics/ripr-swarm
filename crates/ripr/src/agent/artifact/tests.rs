@@ -608,6 +608,20 @@ fn check_findings_refuse_a_partial_scope_or_any_run_limitation() -> Result<(), S
 }
 
 #[test]
+fn check_findings_gaps_refuse_unrelated_duplicate_gap_ids_when_unbound() -> Result<(), String> {
+    let complete = serde_json::json!({ "analysis_complete": true });
+    let (outcome, findings) = findings_fixture(serde_json::json!({
+        "analysis_outcome": complete,
+        "findings": [ts_finding("1a2b3c4d", "exposed"), ts_finding("1a2b3c4d", "exposed")]
+    }))?;
+    let error = check_findings_gaps("after", outcome, &findings, None)
+        .err()
+        .ok_or("unbound duplicate gap id accepted")?;
+    assert!(error.contains("more than once"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn check_findings_gaps_allow_unrelated_duplicate_gap_ids() -> Result<(), String> {
     let complete = serde_json::json!({ "analysis_complete": true });
     let focus = "gap:typescript:typescript_preview:aa11bb22";

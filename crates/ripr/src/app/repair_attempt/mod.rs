@@ -1100,6 +1100,7 @@ pub(crate) fn validate_verify_binding_from(
         &root,
         &before_snapshot,
         crate::agent::artifact::RETAINED_BEFORE_SUBJECT,
+        None,
     )?;
     if verify_before_sha256 != validated.content_sha256 {
         return Err(format!(

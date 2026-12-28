@@ -1864,6 +1864,61 @@ fn missing_discriminators_well_formed_requires_a_renderable_string_array() {
 }
 
 #[test]
+fn targeted_test_outcome_refuses_duplicate_seam_ids_when_unbound() {
+    let seam = targeted_static_seam("same", "weakly_gripped");
+    let result = build_targeted_test_outcome_report(
+        &[seam.clone(), seam],
+        &[],
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        None,
+    );
+    assert!(matches!(result, Err(message) if message.contains("duplicate seam_id `same`")));
+}
+
+#[test]
+fn targeted_test_outcome_excludes_one_sided_non_focus_duplicate_from_movement() -> Result<(), String>
+{
+    let duplicate_id = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let before = [
+        targeted_static_seam("gap-under-repair", "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let after = [
+        targeted_static_seam("gap-under-repair", "strongly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+    ];
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    assert_eq!(report.moved.len(), 1);
+    assert_eq!(report.moved[0].seam_id, "gap-under-repair");
+    let mentions_duplicate = report
+        .moved
+        .iter()
+        .chain(report.unchanged.iter())
+        .chain(report.regressed.iter())
+        .any(|movement| movement.seam_id == duplicate_id)
+        || report
+            .new
+            .iter()
+            .chain(report.removed.iter())
+            .any(|seam| seam.seam_id == duplicate_id);
+    assert!(
+        !mentions_duplicate,
+        "ambiguous duplicate seam must not appear in movement ({duplicate_id})"
+    );
+    Ok(())
+}
+
+#[test]
 fn targeted_test_outcome_allows_unrelated_duplicate_seam_ids_under_focus() -> Result<(), String> {
     let focus = targeted_static_seam("gap-under-repair", "weakly_gripped");
     let duplicate = targeted_static_seam(

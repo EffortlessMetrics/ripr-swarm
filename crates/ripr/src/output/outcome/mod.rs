@@ -360,8 +360,9 @@ pub(crate) fn targeted_rerun_movement_from_json(
             related_tests_total: 0,
         })
         .collect::<Vec<_>>();
-    let before_by_id = targeted_outcome_seams_by_id(&before, "before", None)?;
-    let current_by_id = targeted_outcome_seams_by_id(&current, "current", None)?;
+    let empty_excluded = BTreeSet::new();
+    let before_by_id = targeted_outcome_seams_by_id(&before, "before", &empty_excluded)?;
+    let current_by_id = targeted_outcome_seams_by_id(&current, "current", &empty_excluded)?;
     if current_by_id.is_empty() {
         return Err("targeted rerun selected no current seams".to_string());
     }
@@ -888,8 +889,11 @@ fn build_targeted_test_outcome_report_from_snapshots(
     let before = keep(before);
     let after = keep(after);
     let (before, after) = (before.as_slice(), after.as_slice());
-    let before_by_id = targeted_outcome_seams_by_id(before, "before", focus_seam_id)?;
-    let after_by_id = targeted_outcome_seams_by_id(after, "after", focus_seam_id)?;
+    let excluded_duplicate_seam_ids =
+        targeted_outcome_duplicate_seams_excluded_from_movement(before, after, focus_seam_id)?;
+    let before_by_id =
+        targeted_outcome_seams_by_id(before, "before", &excluded_duplicate_seam_ids)?;
+    let after_by_id = targeted_outcome_seams_by_id(after, "after", &excluded_duplicate_seam_ids)?;
     let mut moved = Vec::new();
     let mut unchanged = Vec::new();
     let mut regressed = Vec::new();
@@ -974,23 +978,63 @@ fn outcome_owner_opt_outs_line(report: &TargetedTestOutcomeReport) -> Option<Str
     })
 }
 
+fn targeted_outcome_seam_ids_listed_more_than_once(seams: &[StaticSeamRecord]) -> BTreeSet<String> {
+    let mut counts = BTreeMap::new();
+    for seam in seams {
+        *counts.entry(seam.seam_id.as_str()).or_insert(0usize) += 1;
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count > 1)
+        .map(|(seam_id, _)| seam_id.to_string())
+        .collect()
+}
+
+/// Non-focus seam ids repeated on either snapshot are withheld from movement
+/// comparison so a dropped twin cannot be paired with a different finding.
+fn targeted_outcome_duplicate_seams_excluded_from_movement(
+    before: &[StaticSeamRecord],
+    after: &[StaticSeamRecord],
+    focus_seam_id: Option<&str>,
+) -> Result<BTreeSet<String>, String> {
+    let Some(focus) = focus_seam_id else {
+        return Ok(BTreeSet::new());
+    };
+    let before_dups = targeted_outcome_seam_ids_listed_more_than_once(before);
+    let after_dups = targeted_outcome_seam_ids_listed_more_than_once(after);
+    if before_dups.contains(focus) {
+        return Err(format!(
+            "before static snapshot JSON contains duplicate seam_id `{focus}`"
+        ));
+    }
+    if after_dups.contains(focus) {
+        return Err(format!(
+            "after static snapshot JSON contains duplicate seam_id `{focus}`"
+        ));
+    }
+    Ok(before_dups
+        .union(&after_dups)
+        .filter(|seam_id| *seam_id != focus)
+        .cloned()
+        .collect())
+}
+
 fn targeted_outcome_seams_by_id(
     seams: &[StaticSeamRecord],
     label: &str,
-    focus_seam_id: Option<&str>,
+    excluded: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, StaticSeamRecord>, String> {
     let mut out = BTreeMap::new();
     for seam in seams {
-        if out.contains_key(&seam.seam_id) {
-            if focus_seam_id == Some(seam.seam_id.as_str()) {
-                return Err(format!(
-                    "{label} static snapshot JSON contains duplicate seam_id `{}`",
-                    seam.seam_id
-                ));
-            }
+        if excluded.contains(&seam.seam_id) {
             continue;
         }
-        out.insert(seam.seam_id.clone(), seam.clone());
+        if out.insert(seam.seam_id.clone(), seam.clone()).is_some() {
+            return Err(format!(
+                "{label} static snapshot JSON contains duplicate seam_id `{}`",
+                seam.seam_id
+            ));
+        }
     }
     Ok(out)
 }

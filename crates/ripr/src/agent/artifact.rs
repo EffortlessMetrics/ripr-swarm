@@ -897,9 +897,10 @@ pub(crate) fn validate_verify_snapshot(
     root: &Path,
     raw: &str,
     label: &str,
+    focus_gap_id: Option<&str>,
 ) -> Result<ValidatedArtifact, String> {
     if declared_artifact_kind(raw).as_deref() == Some("check_findings") {
-        return validate_check_findings_artifact(root, raw, label, None)
+        return validate_check_findings_artifact(root, raw, label, focus_gap_id)
             .map(|checked| checked.artifact);
     }
     validate_repo_exposure_artifact(root, raw, label)
@@ -1240,6 +1241,20 @@ fn check_findings_run_is_whole(
 
 /// The completeness and shape rules a validated findings document must meet
 /// before its gaps can be compared.
+fn refuse_any_gap_id_listed_more_than_once(
+    label: &str,
+    gaps: &[CheckFindingsGap],
+) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(duplicate) = gaps.iter().find(|gap| !seen.insert(gap.gap_id.as_str())) {
+        return Err(format!(
+            "agent verify {label} artifact names gap `{}` more than once",
+            duplicate.gap_id
+        ));
+    }
+    Ok(())
+}
+
 fn refuse_focus_gap_listed_more_than_once(
     label: &str,
     gaps: &[CheckFindingsGap],
@@ -1311,8 +1326,11 @@ fn check_findings_gaps(
             stale_raised_type_pins,
         });
     }
-    if let Some(focus_gap_id) = focus_gap_id {
-        refuse_focus_gap_listed_more_than_once(label, &gaps, focus_gap_id)?;
+    match focus_gap_id {
+        None => refuse_any_gap_id_listed_more_than_once(label, &gaps)?,
+        Some(focus_gap_id) => {
+            refuse_focus_gap_listed_more_than_once(label, &gaps, focus_gap_id)?;
+        }
     }
     Ok(gaps)
 }
