@@ -2286,7 +2286,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     or `while` condition or to the test of an `a if test else b`
     that is a whole returned or assigned value. Whether the result of the branch
     survives to the assertion (`return min(x, 3)`) is not read, as for a lone
-    comparison (#22189). With no such call the line keeps the answer it had,
+    comparison (#22189), nor whether an earlier guard sends the call away (#22370). With no such call the line keeps the answer it had,
     and so does an `elif`, which an earlier branch may have decided, and any
     other edit of the condition (`or`, a moved number, two changed
     operators) (#21999).
