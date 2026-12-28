@@ -200,6 +200,27 @@ const INNER_CONSTANT: &str = "pub mod inner {
     }
 }
 ";
+const WRAPPER: &str = "pub struct Inner;
+impl Inner {
+    pub fn read(&self) -> u64 {
+        7
+    }
+}
+pub struct Wrapper(pub Inner);
+impl std::ops::Deref for Wrapper {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+";
+const WRAPPER_CONSTANT: &str = "use crate::wrap::Wrapper;
+impl Wrapper {
+    pub fn read(&self) -> u64 {
+        7
+    }
+}
+";
 const OLD_RAW_ITEM: &str = "pub mod item {
     pub fn r#read() -> u64 {
         7
@@ -376,6 +397,16 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
                 files: &[(ITEM_FILE, "", INNER_CONSTANT)],
                 module: "inner",
                 test: CONSTANT_TEST,
+            },
+            Row {
+                name: "method shadowing the one a deref reached",
+                root: ("pub mod wrap;\n", "pub mod wrap;\nmod item;\n"),
+                files: &[
+                    ("src/wrap.rs", WRAPPER, WRAPPER),
+                    (ITEM_FILE, "", WRAPPER_CONSTANT),
+                ],
+                module: "wrap",
+                test: "assert_eq!(Wrapper(Inner).read(), 7);",
             },
             constant(
                 "glob import replaced",

@@ -4606,10 +4606,10 @@ out-of-line `mod name;` that carries no attribute, when:
 - the diff adds every line of the owner, and no removed `fn` line had its name;
 - the index holds no other function a call of the owner may have named: another
   free function of its name, or for a method another of its name on a type of
-  the same name. A re-export, a glob, a macro or an `include!` may have put
-  such a function where the new module stands, and a test that pins the shared
-  value then passes on both versions. A test named after the function it tests
-  does not count.
+  the same name, or a `deref` of that type. A re-export, a glob, a macro or an
+  `include!` may have put such a function where the new module stands, and a
+  test that pins the shared value then passes on both versions. A test named
+  after the function it tests does not count.
 
 It still counts a declaration with any attribute (`cfg`, `path`, `allow`), one
 under an inline module header or a file attribute the diff touches, a new

@@ -123,11 +123,12 @@ pub(in crate::analysis) fn adds_owner(
 }
 
 /// Whether the index holds another function a call of `owner` may have named
-/// before the diff (#22220): a free function of its name for a free owner,
-/// or a method of its name on a type of its type's name. A re-export, glob,
-/// macro or `include!` can put such a function where a new module now stands,
-/// and those routes are not enumerated here. A test is often named after the
-/// function it tests and supplies no call, so it does not count.
+/// before the diff (#22220): a free function of its name for a free owner, or
+/// a method of its name on a type of its type's name, or a `deref` on that
+/// type. A re-export, glob, macro or `include!` can put such a function where
+/// a new module now stands, and those routes are not enumerated here. A test
+/// is often named after the function it tests and supplies no call, so it does
+/// not count.
 pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustIndex) -> bool {
     let name = |function: &FunctionSummary| -> String {
         function
@@ -138,6 +139,10 @@ pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustInd
     };
     let owner_name = name(owner);
     index.functions().iter().any(|function| {
+        // `Deref` lets a call of the new method have reached its target's.
+        if function.name == "deref" && may_share_the_type(function, owner) {
+            return true;
+        }
         function.name.ends_with(&owner_name)
             && name(function) == owner_name
             && function.id != owner.id
