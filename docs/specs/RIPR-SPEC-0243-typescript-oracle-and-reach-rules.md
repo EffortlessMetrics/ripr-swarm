@@ -713,14 +713,15 @@ unknown.
 
 **Rule 21c. A package whose tests run under an unmodelled runner is unknown, not unreached (#16962).**
 When the nearest `package.json` above the changed owner names a test runner
-ripr does not model (`qunit`, `zora`, `@playwright/experimental-ct-*`), as a
+ripr does not model (`qunit`, `zora`, `@playwright/experimental-ct-*`,
+`@japa/runner`), as a
 dependency or as a `scripts.test` command word, and neither it nor the
 workspace root manifest (or a `jest.config.*`/`vitest.config.*`/bun lockfile
 marker) names a recognised one, an empty relation set says only that the suite
 was not read. Recognised means Jest, Vitest, Bun, Mocha, Ava, `node --test`
 (read from dependencies or `scripts.test` words, independent of `@types/node`,
 which is typings) and every runner the admission module reads: its runner
-modules (`uvu`, `tape`, `@playwright/test`, `node:test`, ...), `tap` and
+modules (`uvu`, `ubqtest`, `tape`, `@playwright/test`, `node:test`, ...), `tap` and
 `@tapjs/*`, and the global `describe`/`it` registrations of Cypress and
 Jasmine. The downgrade consults admission's runner list rather than a second
 one. `uvu` is therefore not an unrecognised runner: its imported `test`
@@ -734,6 +735,12 @@ without an unmodelled one beside it, keeps `no_static_path`; a non-empty
 relation set is unaffected. The rule only lowers confidence: it never produces
 `exposed` or a repair packet. Reading unmodelled-runner test files is future
 work.
+
+A registration whose `test` / `it` is imported from such a package, or
+from any other bare module name ripr does not read as a runner, is disclosed
+as `test/it imported from a module ripr does not read as a test runner`, not
+as a nested call, and its recovery does not ask for another test shape
+(#21703).
 
 **An import path that re-exports Vitest is Vitest (#21309).** `vite-plus/test`
 is `export * from 'vitest'`, and `@effect/vitest` re-exports the same names and
@@ -1586,6 +1593,28 @@ for the credit and `respell_awaited` in
   without a call, as long as none of them, and no callback, names a collector.
   `only`, `skip`, hooks, a suite built in a loop and any other top-level
   statement leave the suites unread.
+- ubq (#21703): `test` and `describe` imported from `ubqtest` register tests.
+  Its assertions are read through a value import of its `assert`, under any
+  local name. `equal` (`Object.is`) and `deepEqual` are `exact_value` /
+  strong; `notEqual`, `match`, `matchOnly`, `contains`, `notContains`,
+  `containsMatch`, `close` and the `greaterThan` / `lessThan` forms are
+  `relational_check` / weak; the callable `assert(x)` is `smoke_only` / smoke;
+  `throws` and `rejects` are `broad_error` / weak, except that an anchored
+  regex or an object with a string `message` pins the error as rule 10 states.
+  ubq tests that regex against `error.message`, never `String(error)`. Any
+  other method, `assert.ok` (which always throws) and `assert.snapshot`
+  included, yields no assertion. A test with no assertion fails in ubq, so its
+  absence is never established. A `{ skip }` or `{ fails }` option written
+  in the call, a direct call of the context's `skip`, and an assertion inside
+  `passes(..)` give no credit; options held in a variable give no strong
+  credit. A `skip` that another function calls is not seen.
+  `spyOn(object, "name", impl)`, a later `spy.impl =` or `spy.next.push(..)`,
+  and `stub(object, "name", value)` replace the method, anywhere in the test
+  file; a replacement made in another file is not seen, as for other runners.
+  When the file mentions `spyOn` or `stub` in a form that names no member
+  (`spyOn as watch`, a computed key), any method or getter may be replaced.
+  When the related test a finding shows is a ubq test, no other runner's
+  verify command is offered for it.
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
   the `strict` export; `deepEqual` is strong unless the module is legacy
@@ -2517,8 +2546,44 @@ a `spyOn`, `stub`, `replace`, `mock`, `doMock`, `stubGlobal`,
 hooks included); or the test body assigns the member (`c.apply =`, `c['apply'] =`), names it in a
 `defineProperty` or a prototype `delete`, or calls `spyOn`, `stub`,
 `replace`, `replaceGetter`, `replaceSetter`, `method` or `replaceProperty`
-with the literal name as second argument. A call-through spy is withheld as
-well. The file's any-name marker alone does not withhold an ordinary method
+with the literal name as second argument. A spy that leaves the method running
+does not withhold it (#22372). That needs every spy on the name in the file to
+be one of these:
+
+- `vi.spyOn(target, "name")`, `jest.spyOn(..)` or a two-argument `mock.method(..)`
+  that is a statement of its own, or is bound to a name the file reads only for
+  its record (`expect(spy)`, `spy.mock.calls`) or to clear or restore it;
+- a spy on another object: a global such as `console`, a Node module, or a
+  `const` the file binds once to an object literal.
+
+The file must also read the member only to call it, to check it with `expect` or
+to read a member of it, since `vi.mocked(cart.apply)` may give the spy a value,
+and must not read the spied object by a key that is not written out
+(`cart[name]`) or give any member read that way a value
+(`proto[name].mockReturnValue(..)`). A spy whose member is not a plain
+string (`vi.spyOn(cart, name)`) may be on any name, so it withholds unless it
+calls through or is on another object. So do, wherever they stand:
+
+- a call of `stub`, `spyOn`, `replaceProperty`, `replaceGetter`,
+  `replaceSetter`, `defineProperty` or `defineProperties` on whatever object, of
+  `replace` or `set` with three arguments or more, of `method` with two or more
+  on anything but a `mock`, or of `Reflect.get` with two,
+  when it names this member or does not write its member out, unless its first
+  argument is a string;
+- a write by key (`cart[name] = fake`), unless the object is such another
+  object or a name the file declares with an object or array literal, `new Array`
+  or a typed array and never assigns;
+- a mock value given to a name that is bound to `cart[name]` or by a function's
+  parameters;
+- `spyOn` read as a value;
+- `resetAllMocks()`, after which a spy returns nothing in Jest and in Vitest
+  before version 3. The same option in a configuration file is not read.
+
+Not seen: a method that is read by key, or by `Reflect.get` with a receiver, and
+passed on in another way before it is faked (`const { [name]: one } = cart`,
+`for (const one of [proto[name]])`).
+
+The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
 directly because that marker hides the file's names, so a hook-level
 replacement in such a file is not seen. A receiver the body declares with
@@ -3869,6 +3934,26 @@ one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose changed `return` is its first
 statement (nothing after the opening brace, on the declaration line or
 between it and the return) and which never reassigns a parameter.
+The declaration, the return and the closing brace may share the changed line
+(`function ok(a, b) { return a + 1 <= b; }`) when the return is the whole body
+and only its expression changed. Such a line keeps the comparison the parse
+found, so an input off the boundary earns nothing (#22299).
+For a one-line edit of a comparison, an argument may tell the versions apart
+without spelling the boundary (`n * 2 > 50` called with 25, `n > 50` to `n > 40`
+called with 45), and the comparison may have no boundary the reader can name.
+When both versions of the function can be run on the arguments of an exact
+assertion (RIPR-SPEC-0027, #22276), and the changed one alone returns the expected
+value, that call is a boundary witness (#22299). It is none when a branch, loop or
+early exit in the test may skip the assertion, when the expected value is an array
+or object, or when the edit also changes the signature, an arm of a conditional
+or a second statement of the line, which the test could see instead (a changed
+text counts, also one of the same length). At most 200 different calls of a finding
+are run. An exact assertion that running shows to fail on both versions is no
+witness of a changed operator either: neither returns the expected value, or
+`.resolves` is given the plain value they return.
+A one-line function that cannot be run (an `async` or generator function,
+destructured parameters, a library call) reads `weakly_exposed`, as the same
+function over several lines does.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot

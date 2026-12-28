@@ -15673,6 +15673,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         "crates/ripr/src/analysis/diff/moved_declarations.rs",
     ];
 
+    /// #5334: the old code that a `from_str` test is checked against holds the
+    /// diff's test files as they are now, so the base reader leaves them out
+    /// of the old sources. The layout authority stays `is_test_file` and the
+    /// module decides no role of its own.
+    const BASE_READER: &str = "crates/ripr/src/analysis/diff/base_owner.rs";
+
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
     // Such a file is test code as a whole, exactly like the interior of the
@@ -15732,6 +15738,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         if scanned.contains("is_test_file(")
             && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
             && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
+            && file.as_str() != BASE_READER
         {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"

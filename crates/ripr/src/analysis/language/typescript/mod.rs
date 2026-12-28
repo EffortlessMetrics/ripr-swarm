@@ -94,6 +94,7 @@ mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
 mod callback_argument;
+mod caller_reach;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
@@ -262,6 +263,7 @@ mod omitted_default_flow;
 #[cfg(test)]
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
+mod one_line_guard_throw;
 mod prototype_write_guard;
 mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
@@ -569,6 +571,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
 }
@@ -587,6 +590,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
     } = reach_limits;
@@ -614,6 +618,10 @@ fn changed_owner_line_context<'a>(
             .map(|(load, module)| {
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
+    }
+    // #21293: read only for an owner that would say "no test found".
+    if context.related_candidates.is_empty() {
+        context.caller_reach = caller_reach.caller_reach_of(owner);
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
@@ -658,7 +666,11 @@ fn ref_write_facts<'a>(
         .map(|candidate| candidate.test.file.as_path())
         .collect();
     let owner_module = normalized_module_path(&owner.file);
-    let owner_name = owner.name.clone();
+    // A test loads a method with its class or object.
+    let (owner_name, is_method) = match owner.owner_kind {
+        OwnerKind::ClassMethod => (owner.class_name.clone()?, true),
+        _ => (owner.name.clone(), false),
+    };
     let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
         old_source: comment_whitespace_only::reconstruct_old_source(
@@ -673,6 +685,7 @@ fn ref_write_facts<'a>(
             *answer.get_or_init(|| {
                 offpath_mocks::module_loaded_by_other_tests(
                     (&owner_module, &owner_name),
+                    is_method,
                     all_tests,
                     &read_files,
                     module_graph,
@@ -983,6 +996,8 @@ impl TypeScriptAdapter {
         let mut vitest_lines = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
+        // Test files that import `test` from `ubqtest` (#21703).
+        let mut ubq_test_files = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut unparsed_tests: Vec<super::unparsed_test_files::UnparsedTestFile> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
@@ -1503,6 +1518,13 @@ impl TypeScriptAdapter {
                 if source.contains("node:test") {
                     files_naming_node_test.insert(relative.clone());
                 }
+                if tests.first().is_some_and(|test| {
+                    test.imports_in_file.iter().any(|import| {
+                        import.source == "ubqtest" && import.imported.as_deref() == Some("test")
+                    })
+                }) {
+                    ubq_test_files.insert(relative.clone());
+                }
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
                     node_test_lines.insert(relative.clone(), registrations);
@@ -1698,6 +1720,7 @@ impl TypeScriptAdapter {
                 && alias_load_gap.is_none()
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
+        let caller_reach = caller_reach::CallerReachIndex::for_tests(&module_graph, &all_tests);
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.
@@ -2281,6 +2304,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
                                 },
@@ -2438,12 +2462,19 @@ impl TypeScriptAdapter {
                     let names_node_test = best_test
                         .as_ref()
                         .is_none_or(|(file, _)| files_naming_node_test.contains(file));
-                    let test_package =
-                        test_package.map(|discovery| discovery.for_test_file(names_node_test));
-                    let verify_discovery = match route {
-                        VerifyRoute::ChangedPackage => {
-                            Some(pkg_discovery.clone().for_test_file(names_node_test))
+                    let is_ubq_test = best_test
+                        .as_ref()
+                        .is_some_and(|(file, _)| ubq_test_files.contains(file));
+                    let for_test_file = |discovery: PackageDiscovery| {
+                        if is_ubq_test {
+                            discovery.without_runner()
+                        } else {
+                            discovery.for_test_file(names_node_test)
                         }
+                    };
+                    let test_package = test_package.map(for_test_file);
+                    let verify_discovery = match route {
+                        VerifyRoute::ChangedPackage => Some(for_test_file(pkg_discovery.clone())),
                         VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
@@ -2647,6 +2678,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
                             },
@@ -3150,6 +3182,10 @@ pub(in crate::analysis::language::typescript) fn typescript_adapter_excludes_pat
 /// result, so the recovery names what the reader can inspect or rewrite.
 const TEST_EXTRACTION_PARTIAL_RECOVERY: &str = "Some test files (affected items) register tests in shapes the TypeScript extractor does not index; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result, or register them as top-level `test`/`it` calls with plain string titles (array-form `.each` is indexed)";
 
+/// The recovery when every unindexed test comes from a runner ripr does not
+/// read: writing the test in another shape would not help (#21703).
+const UNMODELLED_RUNNER_RECOVERY: &str = "Some test files (affected items) import `test`/`it` from a module ripr does not read as a test runner; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result";
+
 /// Samples named in a multi-file extraction-partial summary.
 const TEST_EXTRACTION_PARTIAL_SAMPLES: usize = 3;
 
@@ -3162,7 +3198,14 @@ fn test_extraction_partial_summary(
     let recovery = || {
         AnalysisRecovery::new(
             AnalysisRecoveryKind::InspectUnindexedTests,
-            TEST_EXTRACTION_PARTIAL_RECOVERY,
+            if gaps
+                .iter()
+                .all(|gap| gap.shape == tests_extract::UNMODELLED_RUNNER_IMPORT_SHAPE)
+            {
+                UNMODELLED_RUNNER_RECOVERY
+            } else {
+                TEST_EXTRACTION_PARTIAL_RECOVERY
+            },
         )
     };
     match gaps {

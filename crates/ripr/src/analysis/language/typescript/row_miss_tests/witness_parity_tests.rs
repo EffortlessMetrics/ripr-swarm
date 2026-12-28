@@ -111,6 +111,8 @@ fn check_case(
         reexport_index: Some(&index),
         witness_literals: None,
         operator_differs: None,
+        only_new_returns: None,
+        returns_expected: None,
         strictness: None,
         changed_line: owner.start_line + 1,
     };

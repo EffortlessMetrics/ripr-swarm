@@ -450,7 +450,7 @@ impl<'a> Arm<'a> {
     /// Whether the call gets to the header.
     fn reached(&self, owner: &PythonOwner, row: &CallRow, calls: &Calls<'_>) -> Option<bool> {
         let raising = expects_an_exception(row, calls.related);
-        if raising && self.may_raise_first() && !self.raise_is_pinned(row, calls.related) {
+        if raising && self.may_raise_first() && !self.raise_is_pinned(row, calls.related, false) {
             return None;
         }
         let mut read = Some(true);
@@ -476,8 +476,15 @@ impl<'a> Arm<'a> {
     }
 
     /// Whether the test expects the message the inserted body raises, and no
-    /// other code of the function spells it.
-    fn raise_is_pinned(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
+    /// other code of the function spells it. `match=` is a regex, so with
+    /// `plain` it has to be one literal free of regex syntax: `too.big` also
+    /// accepts `too big`.
+    fn raise_is_pinned(
+        &self,
+        row: &CallRow,
+        related: &[PythonRelatedCandidate<'_>],
+        plain: bool,
+    ) -> bool {
         let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
         let header = start_of(self.found.test.as_ref());
         let above = within(start_of(self.function), header);
@@ -493,8 +500,11 @@ impl<'a> Arm<'a> {
                     let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
                     rest[1..].split_once(quote)
                 })
-                .any(|(message, _)| {
+                .any(|(message, after)| {
+                    let whole = after.trim_start().starts_with([',', ')'])
+                        && !message.contains(|ch| r"\.^$*+?{}[]|()".contains(ch));
                     !message.is_empty()
+                        && (whole || !plain)
                         && body.contains(message)
                         && ![above, below].iter().any(|text| text.contains(message))
                 })
@@ -543,7 +553,7 @@ impl<'a> Arm<'a> {
     /// Whether the test that makes the call can see the body run. An added
     /// assertion shows only to a test that expects its message.
     fn shows(&self, shown: &Shown, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
-        shown.to(row, related) || (shown.asserts && self.raise_is_pinned(row, related))
+        shown.to(row, related) || (shown.asserts && self.raise_is_pinned(row, related, false))
     }
 
     /// What the caller can see of a run of the body.
@@ -1067,6 +1077,7 @@ pub(super) fn evidence(
     let shown = arm.shown();
 
     let mut observed = false;
+    let mut pinned_raises = BTreeSet::new();
     let mut unread = calls.gaps;
     // Asking for an input would not help a test that cannot see the body.
     let mut hidden = !shown.result && shown.attributes.is_empty();
@@ -1093,6 +1104,9 @@ pub(super) fn evidence(
         } else {
             observed = true;
             record_observed(row);
+            if arm.raise_is_pinned(row, calls.related, true) {
+                pinned_raises.insert((row.file.clone(), row.line));
+            }
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
                 line: row.line,
@@ -1113,6 +1127,7 @@ pub(super) fn evidence(
             activation: BoundaryActivation::Observed,
             discriminator: Some(condition.to_string()),
             observed_values,
+            pinned_raises,
             reason: format!(
                 "A strong related test call makes the added condition `{condition}` true"
             ),
@@ -1194,6 +1209,7 @@ pub(super) fn evidence(
         },
         discriminator: (!withheld).then_some(asked),
         observed_values,
+        pinned_raises,
         reason,
     })
 }
@@ -1203,11 +1219,13 @@ pub(super) struct Verdict {
     activation: BoundaryActivation,
     discriminator: Option<String>,
     observed_values: Vec<ValueFact>,
+    pinned_raises: BTreeSet<(std::path::PathBuf, usize)>,
     reason: String,
 }
 
 impl Verdict {
-    pub(super) fn with_calls(self, observed_calls: ObservedCalls) -> PythonBoundaryEvidence {
+    pub(super) fn with_calls(self, mut observed_calls: ObservedCalls) -> PythonBoundaryEvidence {
+        observed_calls.pinned_raises = self.pinned_raises;
         PythonBoundaryEvidence {
             activation: self.activation,
             observed_calls,

@@ -69,9 +69,11 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod after_guards;
+mod chained_comparison;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
+mod observer;
 mod one_sided_raise;
 
 pub(super) mod inserted_guard;
@@ -90,6 +92,8 @@ pub(super) struct PythonOwnerCallValues {
     /// The scalar key literals of each parameter bound to a dict display, as
     /// [`CallRow::dict_keys`] reads them.
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// As [`CallRow::start`].
+    pub(super) start: Option<usize>,
 }
 
 /// The owner calls the boundary rule reads, for another activation rule
@@ -138,6 +142,7 @@ impl From<CallRow> for PythonOwnerCallValues {
                 .collect(),
             elements: row.elements,
             dict_keys: row.dict_keys,
+            start: row.call_start,
         }
     }
 }
@@ -198,6 +203,9 @@ pub(super) enum BoundaryActivation {
 pub(super) struct ObservedCalls {
     located: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
     ambiguous: bool,
+    /// The calls under a `pytest.raises` whose message only the inserted arm
+    /// spells (`inserted_guard.rs`), by file and line.
+    pinned_raises: std::collections::BTreeSet<(std::path::PathBuf, usize)>,
     /// Lines whose recorded calls all see the edit away from the boundary
     /// (#20517).
     off_boundary: std::collections::BTreeSet<(std::path::PathBuf, usize)>,
@@ -253,17 +261,43 @@ impl PythonBoundaryEvidence {
         owner: &PythonOwner,
         test: &PythonTest,
         assertion: &super::PythonAssertion,
+        credited: bool,
     ) -> bool {
         use super::related_tests::{oracle_operand_names, owner_result_locals};
         use super::truthiness_swap::strip_trailing_comment;
 
+        let callees = owner_module_callees(test, owner);
+        let names = observer::owner_calls(test, owner);
         self.observed_calls.iter().any(|(file, line, statement)| {
-            if *file != test.file || *line < test.line || *line > assertion.line {
+            if *file != test.file || *line < test.line {
+                return false;
+            }
+            // An exception can come from any code its block runs, or from
+            // entering another context manager of the header, so the block
+            // has to make only the call under `raises` alone, and its message has to be the
+            // inserted arm's own (#22157).
+            if let Some(body) = assertion
+                .exception_body_end
+                .and_then(|end| assertion.gate_text.get(..end))
+                .and_then(|text| text.strip_prefix(assertion.text.as_str()))
+            {
+                return assertion.exception_with_items == Some(1)
+                    && *line == assertion.line + assertion.text.lines().count()
+                    && observer::only_calls(body, &names)
+                    && self
+                        .observed_calls
+                        .pinned_raises
+                        .contains(&(file.clone(), *line));
+            }
+            if *line > assertion.line {
                 return false;
             }
             // Call rows retain the first physical line. The assertion can
             // span lines and does not include a trailing comment.
             if *line == assertion.line {
+                if !credited && !observer::compares_result(&assertion.text, &names, None) {
+                    return false;
+                }
                 return assertion.text.trim() == statement
                     || assertion.text.lines().next().is_some_and(|first| {
                         strip_trailing_comment(first).trim()
@@ -272,15 +306,20 @@ impl PythonBoundaryEvidence {
             }
             // An earlier call can supply the compared value through a local
             // only if this very assignment bound it once (#4567).
-            let Some((target, _)) = statement.split_once('=') else {
+            let Some((target, value)) = statement.split_once('=') else {
                 return false;
             };
             let local = target.trim();
+            if !credited
+                && !observer::compares_result(&assertion.text, &names, Some((local, value)))
+            {
+                return false;
+            }
             super::static_limits::is_simple_python_identifier(local)
                 && oracle_operand_names(&assertion.text, local)
                 && owner_result_locals(
                     test,
-                    &owner_module_callees(test, owner),
+                    &callees,
                     owner.decorators.iter().any(|name| name == "async_def"),
                 )
                 .iter()
@@ -302,32 +341,48 @@ impl PythonBoundaryEvidence {
         if singleton && !self.observed_calls.has_locations() {
             return Vec::new();
         }
-        let mut observers = Vec::new();
-        for ((row, state), candidate) in rows.iter().zip(alignments).zip(candidates) {
-            if state.state
-                != super::sink_alignment::PythonRowSinkAlignmentState::ConfirmedChangedSink
-                || !candidate.relation.uses_oracle()
-            {
-                continue;
-            }
-            let test = candidate.test;
-            let matched = state.credited.as_ref().is_some_and(|credit| {
-                credit.test_file == row.file
-                    && credit.test_name == row.name
-                    && test.file == row.file
-                    && test.line == row.line
-                    && test.assertions.iter().any(|assertion| {
-                        assertion.text == credit.text
-                            && self.assertion_is_witnessed(owner, test, assertion)
-                    })
-            });
-            if matched {
-                if singleton {
-                    return Vec::new();
-                }
-                observers.push(row.headline_observer_evidence());
-            }
+        let named = |by_credit: bool| -> Vec<&crate::domain::RelatedTest> {
+            rows.iter()
+                .zip(alignments)
+                .zip(candidates)
+                .filter(|((row, state), candidate)| {
+                    let test = candidate.test;
+                    state.state
+                        == super::sink_alignment::PythonRowSinkAlignmentState::ConfirmedChangedSink
+                        && candidate.relation.uses_oracle()
+                        && test.file == row.file
+                        && test.line == row.line
+                        && state.credited.as_ref().is_some_and(|credit| {
+                            credit.test_file == row.file
+                                && credit.test_name == row.name
+                                && test.assertions.iter().any(|assertion| {
+                                    let credited = assertion.text == credit.text;
+                                    credited == by_credit
+                                        && (credited
+                                            || assertion.oracle_strength == OracleStrength::Strong)
+                                        && self.assertion_is_witnessed(
+                                            owner, test, assertion, credited,
+                                        )
+                                })
+                        })
+                })
+                .map(|((row, _), _)| row)
+                .collect()
+        };
+        // The credit names one of several equally strong assertions. Another
+        // one names its test only when no credited one is at the boundary
+        // (#22157).
+        let mut found = named(true);
+        if found.is_empty() {
+            found = named(false);
         }
+        if singleton && !found.is_empty() {
+            return Vec::new();
+        }
+        let mut observers: Vec<String> = found
+            .into_iter()
+            .map(|row| row.headline_observer_evidence())
+            .collect();
         if observers.is_empty() {
             observers.push("related_test_observer_missing: no credited assertion paired with the changed boundary".to_string());
         }
@@ -368,18 +423,33 @@ pub(super) fn python_boundary_evidence(
     let inserted_guard = inserted_guard.filter(|line| {
         owner_source.is_some_and(|source| !inserted_guard::hides_a_binding(source, owner, *line))
     });
-    let mut evidence = boundary_evidence_from_test_calls(
-        line_text,
-        old_line_text,
-        owner,
-        owner_source,
-        related_candidates,
-        focus,
-        AddedCode {
-            arm: inserted_guard,
-            ..added
-        },
-    )?;
+    let read = |moved_end| {
+        boundary_evidence_from_test_calls(
+            (line_text, old_line_text),
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+            AddedCode {
+                arm: inserted_guard,
+                ..added
+            },
+            moved_end,
+        )
+    };
+    let mut evidence = read(None)?;
+    // One end of a range check moved: a call shown to sit on that end is a
+    // witness. Any other answer keeps the reading above (#21999).
+    if evidence.activation == BoundaryActivation::UnplacedOperand
+        && let Some(moved_end) =
+            old_line_text.and_then(|old| chained_comparison::MovedEnd::read(old, line_text))
+        && owner_source
+            .is_some_and(|source| chained_comparison::holds_a_whole_test(line_text, source))
+        && let Some(placed) = read(Some(&moved_end))
+            .filter(|placed| placed.activation == BoundaryActivation::Observed)
+    {
+        evidence = placed;
+    }
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
     // file calling it back) can meet the boundary with an argument no test
@@ -430,13 +500,13 @@ fn passes_table_rows(
 }
 
 fn boundary_evidence_from_test_calls(
-    line_text: &str,
-    old_line_text: Option<&str>,
+    (line_text, old_line_text): (&str, Option<&str>),
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     added: AddedCode,
+    moved_end: Option<&chained_comparison::MovedEnd>,
 ) -> Option<PythonBoundaryEvidence> {
     let inserted_guard = added.arm;
     let condition = predicate_condition(line_text);
@@ -481,7 +551,7 @@ fn boundary_evidence_from_test_calls(
     let operands = match operators.as_slice() {
         [(start, len)] if equality_gate => comparison_operands(&condition, *start, *len),
         [(start, len)] => simple_comparison_operands(&condition, *start, *len),
-        _ => None,
+        _ => moved_end.map(chained_comparison::MovedEnd::operands),
     };
     // The comparison itself changed (`n == 11` -> `n == 10`, `tag[:4] !=
     // "musl"` -> `tag[:3] != "mus"`): a call is a witness only when the old
@@ -641,6 +711,8 @@ fn boundary_evidence_from_test_calls(
             }))
         .then_some(walk)
     });
+    // Parameters of a range check that only `int(..)` or `float(..)` rebinds.
+    let mut coerced: Vec<String> = Vec::new();
     // Calls another condition keeps from the changed one (#20517).
     let mut unreached: Vec<CallRow> = Vec::new();
     // Calls that see the edit away from the boundary (#20517).
@@ -663,6 +735,11 @@ fn boundary_evidence_from_test_calls(
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
+            .chain(
+                moved_end
+                    .iter()
+                    .flat_map(|moved_end| moved_end.operand_pairs()),
+            )
         {
             let small_bound = static_operand(other, &constants)
                 .and_then(|value| value.parse::<f64>().ok())
@@ -673,15 +750,24 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|parameter| parameter.name == operand)
                 && name_rebound_in_owner(source, owner, operand)
+                && !(moved_end.is_some()
+                    && chained_comparison::integer_kept_by_rebinding(source, owner, operand)
+                    && {
+                        coerced.push(operand.to_owned());
+                        true
+                    })
                 && walk.is_none()
                 && inserted_guard
                     .is_none_or(|line| inserted_guard::binds_above(source, owner, line, operand))
-                && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
+                && (moved_end.is_some()
+                    || !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound))
                 && (split_off_boundary
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
                         && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
-                if let Some(reach) = after_guards::split(
+                // A moved range end is read without the guards above it.
+                if moved_end.is_none()
+                    && let Some(reach) = after_guards::split(
                         (line_text, old_line_text),
                         (operand, other),
                         owner,
@@ -1005,7 +1091,14 @@ fn boundary_evidence_from_test_calls(
         });
     let reads_the_result = |row: &CallRow| {
         discarded_call::strong_assertion_reads(row, owner, related_candidates)
-            || one_sided_raise::is_checked(row, owner, owner_source, line_text, related_candidates)
+            || one_sided_raise::is_checked(
+                row,
+                owner,
+                &constants,
+                owner_source,
+                line_text,
+                related_candidates,
+            )
     };
     // A moved constant (`score >= 70` -> `score >= 71`) differs on the
     // inputs between the two constants, not where the operands are equal
@@ -1163,12 +1256,17 @@ fn boundary_evidence_from_test_calls(
         }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
-        let placed_new = left_candidates.iter().find_map(|left_value| {
-            right_candidates
-                .iter()
-                .find(|right_value| literals_equal(left_value, right_value) == Some(true))
-                .map(|right_value| (left_value, right_value))
-        });
+        let on_moved_end =
+            moved_end.is_none_or(|moved_end| moved_end.placed_by(row, &constants, &coerced));
+        let placed_new = left_candidates
+            .iter()
+            .filter(|_| on_moved_end)
+            .find_map(|left_value| {
+                right_candidates
+                    .iter()
+                    .find(|right_value| literals_equal(left_value, right_value) == Some(true))
+                    .map(|right_value| (left_value, right_value))
+            });
         let old_values = old_equality_operands
             .as_ref()
             .and_then(|(old_left, old_right)| {
