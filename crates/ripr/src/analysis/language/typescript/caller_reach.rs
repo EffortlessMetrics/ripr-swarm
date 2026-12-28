@@ -322,18 +322,12 @@ impl<'a> CallerReachIndex<'a> {
         let source = self.graph.sources.get(&key);
         let names = source.and_then(|source| module_names(file, source));
         let mut names = names.unwrap_or_default();
-        let imports = names.imports.iter().map(|import| &import.source);
-        let forwards = names.forwards.iter().map(|(_, _, source)| source);
-        let links: Vec<(&String, Link)> = imports
-            .enumerate()
-            .map(|(at, source)| (source, Link::Import(at)))
-            .chain(
-                forwards
-                    .enumerate()
-                    .map(|(at, source)| (source, Link::Forward(at))),
-            )
-            .chain(names.stars.iter().map(|source| (source, Link::Star)))
-            .collect();
+        let imports = names.imports.iter().enumerate();
+        let imports = imports.map(|(at, import)| (&import.source, Link::Import(at)));
+        let forwards = names.forwards.iter().enumerate();
+        let forwards = forwards.map(|(at, (_, _, source))| (source, Link::Forward(at)));
+        let stars = names.stars.iter().map(|source| (source, Link::Star));
+        let links: Vec<(&String, Link)> = imports.chain(forwards).chain(stars).collect();
         let mut from: HashMap<String, Vec<Link>> = HashMap::new();
         for (source, link) in links {
             if let Edge::Module(module) = self.graph.resolve(file, source) {
@@ -548,11 +542,10 @@ impl<'a> CallerReachIndex<'a> {
             return false;
         };
         // A component file has one default export and its own tests.
-        let is_script = file.extension().is_some_and(|extension| {
-            ["ts", "js", "mts", "mjs", "cts", "cjs"]
-                .iter()
-                .any(|script| extension == *script)
-        });
+        let extension = file.extension().and_then(|it| it.to_str());
+        let is_script = ["ts", "js", "mts", "mjs", "cts", "cjs"]
+            .map(Some)
+            .contains(&extension);
         let mut importers = self.importers().get(&place.module).into_iter().flatten();
         let is_entry = matches!(file_stem(file).as_str(), "index" | "main" | "mod")
             || importers.all(|importer| is_test_file(importer));
@@ -581,13 +574,9 @@ impl<'a> CallerReachIndex<'a> {
         seen: &HashMap<Place, Option<Place>>,
     ) -> bool {
         let key = normalized_path(test_file);
-        let mocked: Vec<Edge> = self
-            .asserting
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .map(|mock| self.graph.resolve(test_file, mock))
-            .collect();
+        let mocks = self.asserting.get(&key).into_iter().flatten();
+        let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
+        let mocked: Vec<Edge> = mocks.collect();
         let module = self.graph.files.get(&normalized_module_path(test_file));
         let module = module.and_then(|file| self.module(file));
         let mut spied: BTreeSet<&str> = BTreeSet::new();
@@ -1033,9 +1022,19 @@ impl ModuleNames {
 
     /// Whether `user` is a value here that a call of `local` gives.
     fn called_for(&self, user: &User, local: &str) -> bool {
-        let calls = |it: &&Declared| it.uses.names.get(local).is_some_and(|name| name.now);
-        matches!(user, User::Place(place) if !place.function
-            && self.declarations.iter().filter(calls).any(|it| it.name == place.name))
+        let User::Place(place) = user else {
+            return false;
+        };
+        let now = |uses: &Uses| uses.names.get(local).is_some_and(|name| name.now);
+        let mut named = self.declarations.iter().filter(|it| it.name == place.name);
+        !place.function
+            && named.any(|it| match &place.member {
+                Some(member) => it
+                    .members
+                    .iter()
+                    .any(|(key, uses)| key == member && now(uses)),
+                None => now(&it.uses),
+            })
     }
 
     /// Whether any code here uses `local` other than as `local.member`.

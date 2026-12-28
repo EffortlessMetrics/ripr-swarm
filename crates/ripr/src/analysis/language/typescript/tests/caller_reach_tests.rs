@@ -440,6 +440,7 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
         ("probe-function", PROBE, RENDERED, "Probe"),
         ("probe-nested", nested.as_str(), "render(<App />)", "App"),
         ("probe-vue", vue, "mount(Probe)", "Probe"),
+        ("probe-later", "const probe = { get: () => useWidth(1) };", "probe.get()", "probe.get"),
     ] {
         let files = [("src/hook.ts", HOOK), ("test/hook.test.tsx", &renders(hook, declarations, body))];
         let says = format!("`test/hook.test.tsx` uses `{says}`, whose code leads to it");
@@ -453,6 +454,9 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
     for (label, imports, declarations, body) in [
         ("probe-unused", hook, PROBE, "render(<p>2</p>)"),
         ("probe-own", hook, PROBE, own),
+        // What a call around the tests gives may say nothing about the change.
+        ("probe-value", hook, "let probe = useWidth(1);", "probe"),
+        ("probe-value-in", hook, "const probe = { a: { size: useWidth(1) } };", "probe.a.size"),
         ("probe-mocked", hook, mocked.as_str(), RENDERED),
         ("probe-parameter", hook, parameter, RENDERED),
         ("probe-other-export", import, other, RENDERED),
