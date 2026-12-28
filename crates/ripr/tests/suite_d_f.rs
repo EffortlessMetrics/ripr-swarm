@@ -158,6 +158,8 @@ mod free_call_return_pin;
 mod free_module_path_reach;
 #[path = "full_path_same_name_type.rs"]
 mod full_path_same_name_type;
+#[path = "function_local_rival_method_22216.rs"]
+mod function_local_rival_method_22216;
 #[path = "fuzz_inprocess.rs"]
 mod fuzz_inprocess;
 #[path = "fuzz_panic_freedom.rs"]

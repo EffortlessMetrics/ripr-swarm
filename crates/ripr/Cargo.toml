@@ -209,6 +209,7 @@ test = [
   { name = "framework_oracle_limit", path = "tests/framework_oracle_limit.rs", test = false },
   { name = "free_call_return_pin", path = "tests/free_call_return_pin.rs", test = false },
   { name = "free_module_path_reach", path = "tests/free_module_path_reach.rs", test = false },
+  { name = "function_local_rival_method_22216", path = "tests/function_local_rival_method_22216.rs", test = false },
   { name = "full_path_same_name_type", path = "tests/full_path_same_name_type.rs", test = false },
   { name = "fuzz_inprocess", path = "tests/fuzz_inprocess.rs", test = false },
   { name = "fuzz_panic_freedom", path = "tests/fuzz_panic_freedom.rs", test = false },

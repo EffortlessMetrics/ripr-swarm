@@ -6015,6 +6015,39 @@ fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
     (start < end).then(|| &text[start..end])
 }
 
+/// The path segments before `::method` in a UFCS-style call whose name starts
+/// at `method_at`. None for method-call syntax or malformed input.
+fn ufcs_type_path_segments(text: &str, method_at: usize) -> Option<Vec<&str>> {
+    if method_at < 2
+        || text.as_bytes().get(method_at - 2) != Some(&b':')
+        || text.as_bytes().get(method_at - 1) != Some(&b':')
+    {
+        return None;
+    }
+    let path_text = text[..method_at - 2].trim_end();
+    if path_text.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = path_text
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    (!segments.is_empty()).then_some(segments)
+}
+
+/// Whether a `Type::method` / `path::Type::method` spelling names the owner's
+/// inherent type by path, not by its final segment alone (#22216).
+fn ufcs_path_names_inherent_type(text: &str, method_at: usize, impl_type: &str) -> bool {
+    let Some(segments) = ufcs_type_path_segments(text, method_at) else {
+        return false;
+    };
+    match segments.as_slice() {
+        [ty] => ty == &impl_type,
+        [kw, ty] if matches!(*kw, "crate" | "self" | "super") => *ty == impl_type,
+        _ => false,
+    }
+}
+
 fn qualified_head_prefix(prefix: &str) -> bool {
     prefix.ends_with("::") || prefix.ends_with('#')
 }
@@ -7408,10 +7441,10 @@ fn call_site_resolves_to_type(
         ""
     };
     if at >= 2 && bytes[at - 2] == b':' && bytes[at - 1] == b':' {
-        let qualifier = ident_ending_at(text, at - 2);
-        if qualifier.is_some_and(|ty| ty == impl_type) {
+        if ufcs_path_names_inherent_type(text, at, impl_type) {
             return true;
         }
+        let qualifier = ident_ending_at(text, at - 2);
         // `<f64 as Render>::render(..)` names the impl outright;
         // `Render::render(&-0.0f64)` dispatches on its first
         // argument's type. A raw call line is unmasked, so a form
@@ -8322,6 +8355,32 @@ pub(in crate::analysis) fn method_call_site_resolves_to_impl_type_and_trait_in(
         &test.body,
         true,
     )
+}
+
+/// Whether an assertion line's alias-expanded owner-name call facts resolve
+/// the owner's inherent type (#22216 function-item paths).
+fn assertion_line_owner_calls_resolve_to_impl(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    method: &str,
+    impl_type: &str,
+    impl_trait: Option<&str>,
+) -> bool {
+    let masked_body = mask_comments_and_strings(&test.body);
+    test.calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == method)
+        .any(|call| {
+            text_resolves_method_to_type(
+                &call.text,
+                method,
+                impl_type,
+                impl_trait,
+                &masked_body,
+                &test.body,
+                false,
+            )
+        })
 }
 
 fn method_call_resolves_to_impl_in(
@@ -12644,7 +12703,10 @@ fn owner_call_relation_reason_gated(
     // module other than the owner's defines it, so the test never runs the
     // owner.
     if indexed_same_name_count > 1
-        && super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
+        && (super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
+            || super::call_identity::every_assertion_type_path_call_names_a_rival_impl(
+                index, owner, test,
+            ))
     {
         return RelationReason::WeakTokenSubstring;
     }
@@ -12658,6 +12720,35 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     if requires_inherent_receiver_identity(owner) {
+        let impl_trait = owner_dispatch_trait(owner);
+        let assertion_credits_owner = test.assertions.iter().any(|assertion| {
+            inherent_receiver_call_resolves_with(
+                test,
+                owner_name,
+                &impl_type,
+                Some(index),
+                Some(owner),
+                trust_unplaced_standard_root,
+                Some(assertion),
+            ) || assertion_line_owner_calls_resolve_to_impl(
+                test,
+                assertion,
+                owner_name,
+                &impl_type,
+                impl_trait.as_deref(),
+            )
+        });
+        if assertion_credits_owner {
+            return RelationReason::DirectOwnerCall;
+        }
+        let assertion_names_owner = test.assertions.iter().any(|assertion| {
+            test.calls
+                .iter()
+                .any(|call| call.line == assertion.line && call.name == owner_name)
+        });
+        if indexed_same_name_count > 1 && assertion_names_owner {
+            return RelationReason::WeakTokenSubstring;
+        }
         return if inherent_receiver_call_resolves_with(
             test,
             owner_name,

@@ -5888,6 +5888,163 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
         })
 }
 
+fn ufcs_call_sites_name_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+    text: &str,
+    name: &str,
+) -> bool {
+    let sites = call_sites(text, name, true);
+    !sites.is_empty()
+        && sites.into_iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    let Some((last, module)) = segments.split_last() else {
+                        return false;
+                    };
+                    last == self_type
+                        && !module.is_empty()
+                        && anchored_rest(index, owner, test, module).is_some_and(|rest| {
+                            rival_paths.iter().any(|path| path[..] == *rest)
+                                && !sibling_forward::sibling_method_forwards_to_owner(
+                                    index, owner, rest, self_type,
+                                )
+                        })
+                })
+        })
+}
+
+/// Assertion-local UFCS spellings that name a rival impl of the owner's type
+/// (#22216), including alias-expanded call facts on the assertion line.
+fn every_assertion_ufcs_path_calls_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(owner_path) = module_path_of(owner, true) else {
+        return false;
+    };
+    if package_remaps_owner_module_paths(index, owner) {
+        return false;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return false;
+    };
+    let rival_paths: Vec<Vec<String>> = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.name == owner.name
+                && other.id != owner.id
+                && matches!(&other.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type)
+                && package_key_in(index, &other.file) == owner_package
+                && matches!(layout.classify(index, &other.file),
+                    CrateClass::Crate(other_crate) if other_crate == owner_crate)
+        })
+        .filter_map(|other| module_path_of(other, true))
+        .filter(|path| *path != owner_path)
+        .collect();
+    if rival_paths.is_empty() {
+        return false;
+    }
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let mut pinned = false;
+    for assertion in &test.assertions {
+        let line_in_body = assertion
+            .line
+            .checked_sub(test.start_line)
+            .and_then(|offset| body_lines.get(offset));
+        let read_as = line_in_body.copied().unwrap_or(assertion.text.as_str());
+        let mut line_pins = ufcs_call_sites_name_a_rival_impl(
+            index,
+            owner,
+            test,
+            &rival_paths,
+            self_type,
+            read_as,
+            name,
+        );
+        for call in test
+            .calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+        {
+            let text = call.text.as_ref();
+            if call_sites(text, name, true).is_empty() {
+                continue;
+            }
+            if ufcs_call_sites_name_a_rival_impl(
+                index,
+                owner,
+                test,
+                &rival_paths,
+                self_type,
+                text,
+                name,
+            ) {
+                line_pins = true;
+            } else {
+                return false;
+            }
+        }
+        if line_pins {
+            pinned = true;
+        }
+    }
+    pinned
+}
+
+/// Like [`every_type_path_call_names_a_rival_impl`], but only assertion operands
+/// are read (#22216). A test may still call the owner for effect (`let _ =
+/// v.name();`) while the only assertion exercises a rival path through a
+/// function-item alias. Uses [`OwnerCallIdentity::resolve_call`] so a glob
+/// import in an integration test names the rival the same way the call site
+/// does.
+pub(in crate::analysis) fn every_assertion_type_path_call_names_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if every_assertion_ufcs_path_calls_a_rival_impl(index, owner, test) {
+        return true;
+    }
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let mut pinned = false;
+    for assertion in &test.assertions {
+        let line_in_body = assertion
+            .line
+            .checked_sub(test.start_line)
+            .and_then(|offset| body_lines.get(offset));
+        let read_as = line_in_body.copied().unwrap_or(assertion.text.as_str());
+        let sites = call_sites(read_as, name, true);
+        for (qualifier, is_method) in sites {
+            if is_method {
+                return false;
+            }
+            let segments = qualifier.as_deref().unwrap_or_default();
+            if identity.resolve_call(test, index, segments) != CallTarget::Other {
+                return false;
+            }
+            pinned = true;
+        }
+    }
+    pinned
+}
+
 fn production_call_context(caller: &FunctionSummary) -> TestSummary {
     TestSummary {
         name: caller.name.clone(),
