@@ -1202,6 +1202,7 @@ pub(crate) fn render_human_triage(
                             ));
                         }
                         out.push_str(&format!("  {command}\n"));
+                        super::push_powershell_variant(out, "  ", &command);
                     }
                 }
             }

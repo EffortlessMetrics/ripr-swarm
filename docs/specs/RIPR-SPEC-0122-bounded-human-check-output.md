@@ -671,7 +671,7 @@ kept when the hidden list is cut, which have no file role.
 The rule does not take a repair start away. When the selected line has no start
 and the gap it leads ahead of has one, `Start here` prints that start under "ripr
 can start a repair for another gap in this change (<file>:<line>)", beside the
-selected line's own refusal, the JSON keeps it on that finding's route while the
+selected line's own refusal if it has one, the JSON keeps it on that finding's route while the
 byte budget keeps the finding, and `ripr repair` without an id takes it. When the selected line has a start of its
 own (a function nothing calls), that start is the one offered and taken. `ripr pilot`, the agent brief and
 the pull request comments keep their own order (RIPR-SPEC-0237): they rank the
@@ -701,7 +701,7 @@ After the drill-in commands, a selected Rust finding that is not `exposed` and
 whose probe family is `predicate`, `return_value`, `error_path`, or
 `match_arm` gets one more block, `Write a test for it:` (or `If no existing
 test covers it, start one:` when the state is `static_limited`, when an
-unexplained missing path leads, or when no test's reach is confirmed, because the text above then says to look at the existing
+unexplained missing path in a function the workspace calls leads, or when no test's reach is confirmed, because the text above then says to look at the existing
 tests first, #21212; not when ripr found no tests at all), naming
 `ripr agent stub --root <root> --at <file>:<line> --kind <family>` (#5355,
 #5471), where `<family>` is the finding's probe family. That command
