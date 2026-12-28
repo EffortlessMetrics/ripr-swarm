@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ type graph struct {
 	p       *program
 	fns     map[string]*fn
 	byName  map[string][]*fn // methods by bare name
+	methods map[string][]*fn // methods by package path and receiver type
 	vars    map[string]*fn   // package-level variables, as nodes
 	extMeth map[string]bool  // method names external code can call
 	anyMeth bool             // methods can be called by a name made at run time
@@ -39,6 +41,7 @@ type graph struct {
 	// funcMeth maps a method name to the signatures of function types that have it.
 	funcMeth map[string]map[string]bool
 	reachC   map[string]map[string]bool
+	startC   map[string]map[string]bool // what starting the test program of a package runs
 	parts    map[string]map[string]bool // what the declaration of a type mentions
 	mainOf   map[string]string          // TestMain by package path without `_test`
 	linkC    map[string][]string
@@ -118,7 +121,7 @@ func buildGraph(p *program) *graph {
 			// The standard library also looks for these without a named interface.
 			"Unwrap": true, "Is": true, "As": true, "Timeout": true, "Temporary": true, "IsBoolFlag": true,
 			"IsZero": true, "FlushError": true, "EnableFullDuplex": true, "Equal": true, "Compose": true, "Decompose": true,
-		}, inits: map[string][]string{}, funcMeth: map[string]map[string]bool{}, reachC: map[string]map[string]bool{},
+		}, inits: map[string][]string{}, funcMeth: map[string]map[string]bool{}, reachC: map[string]map[string]bool{}, startC: map[string]map[string]bool{},
 		parts: map[string]map[string]bool{}, mainOf: map[string]string{}, linkC: map[string][]string{}}
 	seenPkg := map[*types.Package]bool{}
 	var scan func(*types.Package)
@@ -235,6 +238,14 @@ func buildGraph(p *program) *graph {
 						}
 					}
 				}
+			}
+		}
+	}
+	g.methods = map[string][]*fn{}
+	for id, n := range g.fns {
+		if n.decl.Recv != nil {
+			if i := strings.LastIndexByte(id, '.'); i > 0 {
+				g.methods[id[:i]] = append(g.methods[id[:i]], n)
 			}
 		}
 	}
@@ -488,15 +499,21 @@ func isFailMethod(f *types.Func) bool {
 func (g *graph) reach(start string) map[string]bool {
 	r := g.reachC[start]
 	if r == nil {
-		starts := []string{start}
+		r = map[string]bool{}
 		if n := g.fns[start]; isTest(n) {
-			// The whole test program starts up before the test runs.
-			starts = append(starts, g.mainOf[strings.TrimSuffix(n.u.path, "_test")])
-			for _, path := range g.linked(n.u.path) {
-				starts = append(starts, g.inits[path]...)
+			// The whole test program starts up before the test runs. That part
+			// is the same for every test of a package.
+			path := strings.TrimSuffix(n.u.path, "_test")
+			if g.startC[path] == nil {
+				starts := []string{g.mainOf[path]}
+				for _, p := range g.linked(path) {
+					starts = append(starts, g.inits[p]...)
+				}
+				g.startC[path] = g.reachAll(map[string]bool{}, starts)
 			}
+			r = maps.Clone(g.startC[path])
 		}
-		r = g.reachAll(starts)
+		r = g.reachAll(r, []string{start})
 		g.reachC[start] = r
 	}
 	return r
@@ -546,7 +563,7 @@ func (g *graph) reachedFromLeftOut(owner string) string {
 				starts = append(starts, g.inits[pkg]...)
 			}
 		}
-		for id := range g.reachAll(starts) {
+		for id := range g.reachAll(map[string]bool{}, starts) {
 			if g.unseen[id] == "" {
 				g.unseen[id] = f.reason
 			}
@@ -555,8 +572,8 @@ func (g *graph) reachedFromLeftOut(owner string) string {
 	return g.unseen[owner]
 }
 
-func (g *graph) reachAll(starts []string) map[string]bool {
-	seen := map[string]bool{}
+// reachAll adds to seen, which holds all that its members run, what starts run.
+func (g *graph) reachAll(seen map[string]bool, starts []string) map[string]bool {
 	dyn := map[string]bool{}
 	pkgs := map[string]bool{}
 	var work []string
@@ -579,16 +596,9 @@ func (g *graph) reachAll(starts []string) map[string]bool {
 			for r := range g.parts[id] {
 				push(r)
 			}
-			for name := range g.extMeth {
-				if m := g.fns[id[:i]+"::"+tn+"."+name]; m != nil {
+			for _, m := range g.methods[id[:i]+"::"+tn] {
+				if name := m.decl.Name; g.extMeth[name.Name] || g.anyMeth && name.IsExported() {
 					push(m.id)
-				}
-			}
-			if g.anyMeth {
-				for _, m := range g.fns {
-					if strings.HasPrefix(m.id, id[:i]+"::"+tn+".") && m.decl.Name.IsExported() {
-						push(m.id)
-					}
 				}
 			}
 			continue

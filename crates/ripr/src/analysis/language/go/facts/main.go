@@ -220,7 +220,13 @@ func run(req request) (*packet, error) {
 		if a.unparsed {
 			out.Limits = append(out.Limits, limitation{File: a.path, Kind: "go_previous_version_unparsed"})
 		}
-		sites = append(sites, changedSites(g, a, files)...)
+		found := changedSites(g, a, files)
+		for _, s := range found {
+			if a.stood(s) {
+				s.kind = siteOpaque
+			}
+		}
+		sites = append(sites, found...)
 	}
 	w := newWalker(g, root, deadline.Add(-time.Until(deadline)/10), totalSteps)
 	out.Changes = append(out.Changes, w.verdicts(w.usable(sites), tests)...)
@@ -336,6 +342,7 @@ type walker struct {
 	apart    map[string]bool  // functions that a started process may run
 	bodies   map[*fn]bool     // what bodySeen found
 	left     map[*fn][]string // package variables that a test leaves different
+	late     bool             // the time was up before it was known what each test runs
 }
 
 func newWalker(g *graph, root string, deadline time.Time, budget int) *walker {
@@ -714,6 +721,19 @@ func (w *walker) verdicts(sites []*site, tests []*fn) []change {
 	if len(sites) == 0 {
 		return nil
 	}
+	for _, t := range tests {
+		if w.late = w.late || time.Now().After(w.deadline); w.late {
+			break
+		}
+		w.g.reach(t.id) // kept, and the one long step that is not a walk
+	}
+	if w.late {
+		var out []change
+		for _, s := range sites {
+			out = append(out, w.verdict(s, nil, nil, nil))
+		}
+		return out
+	}
 	taken := w.takenFuncs()
 	owners := map[string]bool{}
 	for _, s := range sites {
@@ -884,6 +904,10 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			}
 		}
 		c.Wording = s.old != nil && wordingOnly(text(fs, x), text(token.NewFileSet(), s.old))
+	}
+	if w.late {
+		c.Verdict, c.Reason = "unknown", "budget"
+		return c
 	}
 	var unsure []string
 	reached, differs, observed := false, false, false

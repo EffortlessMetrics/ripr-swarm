@@ -1033,6 +1033,25 @@ func (a *account) onlyAdds(g *graph, files []*account, n part) bool {
 	})
 }
 
+// stood says whether code that was taken for new has no line the diff added. It
+// was there before, beside code that changed around it, so taking it away does
+// not give the old version.
+func (a *account) stood(s *site) bool {
+	if s.kind != siteNewCond && s.kind != siteNewStmt {
+		return false
+	}
+	end := s.end
+	if n, ok := s.node.(*ast.CaseClause); ok {
+		end = a.fs.Position(n.Colon).Line
+	}
+	for l := s.line; l <= end; l++ {
+		if a.added[l] {
+			return false
+		}
+	}
+	return true
+}
+
 // elsewhere says whether an unchanged declaration means something else in the
 // file it moved to: its package names, or when it is initialised.
 func (a *account) elsewhere(g *graph, from *account, key string, n part) bool {
@@ -1108,7 +1127,7 @@ func (a *account) imports(g *graph) {
 			if s.Name != nil {
 				i.name = s.Name.Name
 			} else if path != "C" {
-				if pkg, err := (mapImporter{g.p, nil}).Import(path); err == nil && pkg != nil {
+				if pkg, err := (mapImporter{g.p, nil, ""}).Import(path); err == nil && pkg != nil {
 					i.name = pkg.Name()
 				}
 			}
@@ -1510,7 +1529,7 @@ func keepImports(g *graph, file string, old *ast.File) {
 				if err != nil || path == "C" || path == "unsafe" {
 					continue
 				}
-				pkg, err := (mapImporter{g.p, nil}).Import(path)
+				pkg, err := (mapImporter{g.p, nil, ""}).Import(path)
 				if err != nil || pkg == nil {
 					continue
 				}

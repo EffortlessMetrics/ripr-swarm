@@ -835,3 +835,70 @@ fn a_constant_that_another_line_moves_is_named() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Of two equal lines the diff may name the first as new. The one that it says
+/// stood there before then gets no answer of its own.
+#[test]
+fn a_line_that_stood_there_before_gets_no_answer() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let module = Module::new()?;
+    module.write("go.mod", "module example.com/m\n\ngo 1.21\n")?;
+    module.write(
+        "m.go",
+        "package m\n\nfunc F(n int) int {\n\tn++\n\tn++\n\treturn n\n}\n",
+    )?;
+    module.write(
+        "m_test.go",
+        "package m\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif got := F(1); got != 3 {\n\t\tt.Fatal(got)\n\t}\n}\n",
+    )?;
+    for (line, class) in [
+        (5, ExposureClass::Exposed),
+        (4, ExposureClass::StaticUnknown),
+    ] {
+        let finding = only(module.check(&[ChangedFile {
+            path: PathBuf::from("m.go"),
+            added_lines: vec![ChangedLine {
+                line,
+                text: "\tn++".to_string(),
+                new_side_line: line,
+            }],
+            removed_lines: Vec::new(),
+        }])?)?;
+        assert_eq!(finding.class, class, "line {line}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// Tests outside the package may import a package that itself imports the one
+/// under test. `go test` then builds both against one version of it.
+#[test]
+fn a_test_and_a_package_it_imports_see_one_version() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let old = "package m\n\ntype T struct{ N int }\n\nfunc Free(total int) bool {\n\treturn total > 100\n}\n";
+    let new = old.replace("> 100", ">= 100");
+    let result = run_with(
+        old,
+        &new,
+        &[
+            (
+                "export_test.go",
+                "package m\n\nfunc Of(n int) T { return T{n} }\n",
+            ),
+            (
+                "b/b.go",
+                "package b\n\nimport \"example.com/m\"\n\nfunc Free(t m.T) bool { return m.Free(t.N) }\n",
+            ),
+            (
+                "m_test.go",
+                "package m_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m\"\n\t\"example.com/m/b\"\n)\n\nfunc TestFree(t *testing.T) {\n\tif !b.Free(m.Of(100)) {\n\t\tt.Fatal(\"100\")\n\t}\n}\n",
+            ),
+        ],
+    )?;
+    let finding = only(result.findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

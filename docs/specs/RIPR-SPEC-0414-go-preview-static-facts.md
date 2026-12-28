@@ -108,6 +108,8 @@ Rules for the slice:
   it. A constant of another type is a change even when its value is the
   same. New types and constants, `interface{}` written as `any`, regrouped
   declarations and a renamed parameter change nothing and are not reported.
+- Code that looks new because the code around it changed, but has no line that
+  the diff added, gets no answer of its own (`change_not_evaluated`).
 - When changes are put back one at a time and all together with different
   answers, they are undecided (`changes_act_together`). A check of a sum notices
   each of two numbers that balance, but not both.

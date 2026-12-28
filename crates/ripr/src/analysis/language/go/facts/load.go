@@ -356,7 +356,7 @@ func load(ctx context.Context, goBin, root string, changed map[string]bool) (*pr
 			continue
 		}
 		lp := p.list[path]
-		u := p.check(path, lp, lp.GoFiles, nil, mapImporter{p, nil}, false)
+		u := p.check(path, lp, lp.GoFiles, nil, mapImporter{p, nil, ""}, false)
 		p.units = append(p.units, u)
 	}
 	return p, nil
@@ -636,6 +636,7 @@ func sortedKeys[V any](m map[string]V) []string {
 type mapImporter struct {
 	p     *program
 	local map[string]*types.Package
+	under string // the package whose external tests import, with its test files
 }
 
 func (m mapImporter) Import(path string) (*types.Package, error) {
@@ -646,6 +647,18 @@ func (m mapImporter) Import(path string) (*types.Package, error) {
 		return pkg, nil
 	}
 	if lp := m.p.list[path]; lp != nil {
+		if m.under != "" && m.p.needs(path, m.under, map[string]bool{}) {
+			// As `go test` does, build what imports the package under test
+			// against the version that has its test files.
+			if m.p.checking[path] {
+				return nil, errors.New("import cycle not allowed")
+			}
+			m.p.checking[path] = true
+			defer delete(m.p.checking, path)
+			u := m.p.check(path, lp, lp.GoFiles, nil, m, true)
+			m.local[path] = u.pkg
+			return u.pkg, nil
+		}
 		if pkg := m.p.base[path]; pkg != nil {
 			return pkg, nil
 		}
@@ -654,7 +667,7 @@ func (m mapImporter) Import(path string) (*types.Package, error) {
 		}
 		m.p.checking[path] = true
 		defer delete(m.p.checking, path)
-		u := m.p.check(path, lp, lp.GoFiles, nil, mapImporter{m.p, nil}, true)
+		u := m.p.check(path, lp, lp.GoFiles, nil, mapImporter{m.p, nil, ""}, true)
 		m.p.base[path] = u.pkg
 		return u.pkg, nil
 	}
@@ -891,12 +904,12 @@ func matchesNothing(dir, patterns string) bool {
 
 func (p *program) checkWithTests(path string) {
 	lp := p.list[path]
-	u := p.check(path, lp, lp.GoFiles, lp.TestGoFiles, mapImporter{p, nil}, false)
+	u := p.check(path, lp, lp.GoFiles, lp.TestGoFiles, mapImporter{p, nil, ""}, false)
 	p.checkTests(lp, u)
 	p.aug[path] = u.pkg
 	p.units = append(p.units, u)
 	if len(lp.XTestGoFiles) > 0 {
-		x := p.check(path+"_test", lp, nil, lp.XTestGoFiles, mapImporter{p, map[string]*types.Package{path: u.pkg}}, false)
+		x := p.check(path+"_test", lp, nil, lp.XTestGoFiles, mapImporter{p, map[string]*types.Package{path: u.pkg}, path}, false)
 		p.checkTests(lp, x)
 		p.units = append(p.units, x)
 	}
