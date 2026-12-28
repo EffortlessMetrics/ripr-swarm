@@ -337,6 +337,10 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
         "it('a', () => { const o: any = { h: 3 }; const r = area(2, o.h); delete o?.h; expect(r).toBe(1); });",
         "it('a', () => { const o: any = { a: { h: 3 } }; const r = area(2, o.a.h); (o?.a).h = 4; expect(r).toBe(1); });",
         "it('a', () => { let x = 3; const f = () => { x = 4; }; const r = area(2, x); f(); expect(r).toBe(1); });",
+        // One binding in the test hides a name of the module.
+        "const x = 3;\nit('a', () => { const r = area(2, x); { const x = 4; expect(r).toBe(1); } });",
+        "const x = 3;\nit('a', () => { const r = area(2, x); [4].forEach((x) => { expect(r).toBe(1); }); });",
+        "it('a', () => { const r = area(2, 3); { const area = (w: number, h: number) => 7; expect(r).toBe(1); } });",
     ] {
         assert_eq!(area(test)?, None, "{test}");
     }
@@ -344,6 +348,7 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
         "it('a', () => { let x = 3; const r = area(2, x); const o: any = { y: x }; o.x = 9; expect(r).toBe(1); });",
         "it('a', () => { let x: number; x = 3; const r = area(2, x); expect(r).toBe(1); });",
         "it('a', () => { let x = 3; const r = area(2, x); expect(r).toBe(1); x = 4; });",
+        "const x = 3;\nit('a', () => { const r = area(2, x); expect(r).toBe(1); { const x = 4; } });",
     ] {
         assert_eq!(
             area(test)?,
@@ -351,6 +356,11 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
             "{test}"
         );
     }
+    // The call's own callback binds a name that it reads.
+    assert_eq!(
+        area("it('a', () => { const r = area(2, ((x: number) => x)(3)); expect(r).toBe(1); });")?,
+        Some("expect(area(10, ((x: number) => x)(3))).toBe(expected)".to_string())
+    );
     Ok(())
 }
 
@@ -413,6 +423,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it('a', () => { return expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
         "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
+        "import { expect as check } from 'vitest';\nit('a', () => { check.assertions(1); expect(area(2, 3)).toBe(1); });",
         "it('a', async (tt: any, done: any): Promise<void> => {\n  const h = 3\n  tt.plan(1)\n  tt.assert.strictEqual(area(2, h), 1)\n});",
         // The reader rewrites the helper's calls, so the check has no offset.
         "function check(v, want) { expect(v).toBe(want); }\nit('h', () => { check(1, 1); });\nit('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",

@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 /// are left out. Anything else, such as `area(2, 3) + 1`, is `None`. So is any
 /// local of a test that waits through a matcher (`expect(p).resolves`): the
 /// local is then a promise, which `toBe` never equals. So is a call that reads
-/// a name the test binds twice or writes to before the assertion.
+/// a name the test binds twice, or binds or writes to before the assertion.
 pub(super) fn observed_local_call(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -58,8 +58,10 @@ pub(super) fn observed_local_call(
             return None;
         };
         let (awaited, call) = whole_call(arrow.get_expression()?)?;
+        let mut read = ReadNames::default();
         let callee = match call.callee.get_inner_expression() {
             Expression::Identifier(id) if names.iter().any(|name| id.name.as_str() == name) => {
+                read.visit_identifier_reference(id);
                 id.span.source_text(source)
             }
             Expression::StaticMemberExpression(access)
@@ -67,6 +69,7 @@ pub(super) fn observed_local_call(
                     && access.property.name.as_str() == member
                     && matches!(access.object, Expression::Identifier(_)) =>
             {
+                read.visit_expression(&access.object);
                 access.span.source_text(source)
             }
             _ => return None,
@@ -78,7 +81,6 @@ pub(super) fn observed_local_call(
             .collect::<Option<Vec<_>>>()?
             .join(", ");
         let wait = if awaited { "await " } else { "" };
-        let mut read = ReadNames::default();
         read.visit_arguments(&call.arguments);
         Some((format!("{wait}{callee}({arguments})"), read.0))
     })
@@ -95,10 +97,12 @@ impl<'a> Visit<'a> for ReadNames {
     }
 }
 
-/// Whether the test binds one of `names` more than once, or writes to it or to
-/// a member of it between the call and the assertion, so that a call copied to
-/// the assertion may read another value there. A write in a function may run at
-/// any time. A change through a method (`o.push(2)`) or another name is not seen.
+/// Whether the test binds one of `names` more than once, or binds it or writes
+/// to it or to a member of it between the call and the assertion, so that a call
+/// copied to the assertion may read another value there. One binding in between
+/// may hide a name of the module (`{ const h = 4; expect(r).toBe(1); }`). A write
+/// in a function may run at any time. A change through a method (`o.push(2)`) or
+/// another name is not seen.
 fn any_may_change(
     test: &TypeScriptTest,
     names: HashSet<String>,
@@ -109,6 +113,8 @@ fn any_may_change(
         call_to_check: std::ops::Range<usize>,
         /// How many functions around the node do not hold the call.
         elsewhere: usize,
+        /// The call itself, whose own callbacks may bind a name: `area(2, (h) => h)`.
+        call: Option<Span>,
         seen: HashSet<String>,
         may_change: bool,
     }
@@ -144,8 +150,19 @@ fn any_may_change(
     impl<'a> Visit<'a> for Writes {
         fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
             if self.names.contains(id.name.as_str()) {
-                self.may_change |= !self.seen.insert(id.name.to_string());
+                let between = self.call_to_check.contains(&(id.span.start as usize))
+                    && !self
+                        .call
+                        .is_some_and(|call| call.contains_inclusive(id.span));
+                self.may_change |= between | !self.seen.insert(id.name.to_string());
             }
+        }
+
+        fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+            if declarator.id.span().start as usize == self.call_to_check.start {
+                self.call = declarator.init.as_ref().map(GetSpan::span);
+            }
+            walk::walk_variable_declarator(self, declarator);
         }
 
         fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -201,6 +218,7 @@ fn any_may_change(
             names,
             call_to_check,
             elsewhere: 0,
+            call: None,
             seen: HashSet::new(),
             may_change: false,
         };
@@ -587,7 +605,8 @@ impl<'a> Visit<'a> for Counts<'a> {
                 .extend(running.into_iter().map(|span| (span, id.name.as_str())));
         } else if let Expression::StaticMemberExpression(access) = callee {
             match access.property.name.as_str() {
-                "assertions" if last_name(&access.object) == Some("expect") => {
+                // `expect` may have another name: `import { expect as check }`.
+                "assertions" => {
                     let running = self.running();
                     self.expected.extend(running);
                 }
@@ -655,7 +674,7 @@ fn registers_a_test(callee: &Expression<'_>) -> bool {
     }
 }
 
-/// `expect` of `expect` and of `t.expect`.
+/// `beforeEach` of `beforeEach` and of `t.beforeEach`.
 fn last_name<'a>(expression: &Expression<'a>) -> Option<&'a str> {
     match expression.get_inner_expression() {
         Expression::Identifier(id) => Some(id.name.as_str()),
