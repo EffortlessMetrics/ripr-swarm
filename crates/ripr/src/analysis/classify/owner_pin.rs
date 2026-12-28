@@ -9614,6 +9614,8 @@ impl OwnerReturnPin {
             &self.name,
             self.forwarding_chain.as_ref(),
             assertion,
+            self.closed_owner.as_ref(),
+            None,
         )
     }
 
@@ -9622,20 +9624,15 @@ impl OwnerReturnPin {
             .into_iter()
             .any(|candidate| {
                 let call = self.closed_call_text(&candidate).trim_end_matches(".await");
-                let text_misses = super::owner_value::exact_err_pin_skips_changed_return(
+                super::owner_value::exact_err_pin_skips_changed_return(
                     &self.owner_body,
                     self.changed_line_in_body,
                     &self.changed_exit_expression,
                     &self.name,
                     call,
                     expected,
-                );
-                if text_misses {
-                    return true;
-                }
-                self.closed_owner.as_ref().is_some_and(|closed| {
-                    closed.err_pin_misses_changed_exit(&self.name, call, expected)
-                })
+                    self.closed_owner.as_ref(),
+                )
             })
     }
 
@@ -12841,8 +12838,7 @@ fn strip_module_path<'a>(call: &'a str, name: &str) -> &'a str {
 /// The rightmost `name(..)` in an assertion (#22209 built receivers).
 fn method_call_in_assertion(assertion: &str, name: &str) -> Option<String> {
     let masked = mask_comments_and_strings(assertion);
-    let needle = format!("{name}(");
-    let start = masked.rfind(&needle)?;
+    let start = super::owner_value::rightmost_bounded_name_call_start(&masked, name)?;
     let open = start + name.len();
     let close = matching_close(&masked, open, b'(', b')')?;
     Some(masked[start..=close].to_string())
@@ -12851,6 +12847,10 @@ fn method_call_in_assertion(assertion: &str, name: &str) -> Option<String> {
 /// Whether an exact `Err(..)` assertion must not credit the changed return
 /// because the test's input reaches another exit that already returns the same
 /// variant (#22209). Applies with or without an established owner pin.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "policy:22209-same-variant-withhold: one explicit input per seam"
+)]
 pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
     owner_body: &str,
     changed_line_in_body: usize,
@@ -12858,32 +12858,46 @@ pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
     name: &str,
     forwarding_chain: Option<&super::helper_transfer::HelperChain>,
     assertion: &OracleFact,
+    closed_change: Option<&super::owner_value::ClosedChange>,
+    before_line: Option<&str>,
 ) -> bool {
-    let Some(operands) = assertion_comparison_operands(&assertion.text) else {
+    let built_closed = before_line.and_then(|before| {
+        super::owner_value::ClosedChange::read(owner_body, name, changed_line_in_body, before)
+    });
+    let effective_closed = closed_change.or(built_closed.as_ref());
+    let Some([left, right]) = assertion_comparison_operands(&assertion.text) else {
         return false;
     };
-    let expected = operands[1].trim();
-    let call = operands[0].trim().to_string();
-    let call = method_call_in_assertion(&assertion.text, name).unwrap_or(call);
-    let mut texts = vec![call];
-    if let Some(chain) = forwarding_chain
-        && let Some(entry) = chain.hops.last()
-        && super::helper_transfer::chain_forwards_owner_result(name, chain)
-    {
-        let entry_name = entry.caller.name.as_str();
-        if let Some(arguments) = super::activation::call_arguments(&texts[0], entry_name) {
-            texts.push(format!("{name}({})", arguments.join(", ")));
+    let operand_pairs: Vec<(String, String)> = [(left, right), (right, left)]
+        .into_iter()
+        .filter(|(call_side, err_side)| {
+            err_side.trim().starts_with("Err(") && !call_side.trim().starts_with("Err(")
+        })
+        .map(|(call, expected)| (call.trim().to_string(), expected.trim().to_string()))
+        .collect();
+    operand_pairs.into_iter().any(|(mut call, expected)| {
+        call = method_call_in_assertion(&assertion.text, name).unwrap_or(call);
+        let mut texts = vec![call];
+        if let Some(chain) = forwarding_chain
+            && let Some(entry) = chain.hops.last()
+            && super::helper_transfer::chain_forwards_owner_result(name, chain)
+        {
+            let entry_name = entry.caller.name.as_str();
+            if let Some(arguments) = super::activation::call_arguments(&texts[0], entry_name) {
+                texts.push(format!("{name}({})", arguments.join(", ")));
+            }
         }
-    }
-    texts.iter().any(|candidate| {
-        super::owner_value::exact_err_pin_skips_changed_return(
-            owner_body,
-            changed_line_in_body,
-            changed_exit_expression,
-            name,
-            candidate,
-            expected,
-        )
+        texts.iter().any(|candidate| {
+            super::owner_value::exact_err_pin_skips_changed_return(
+                owner_body,
+                changed_line_in_body,
+                changed_exit_expression,
+                name,
+                candidate,
+                &expected,
+                effective_closed,
+            )
+        })
     })
 }
 

@@ -2201,6 +2201,8 @@ impl ClassifiedProbeEvidence {
                     &owner.name,
                     context.helper_chain.as_ref(),
                     assertion,
+                    None,
+                    context.probe.before.as_deref(),
                 )
             })
         };

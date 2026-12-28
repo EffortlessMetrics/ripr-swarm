@@ -1821,7 +1821,7 @@ fn outcome_differs(returned: Outcome, pinned: Outcome) -> bool {
 
 /// The owner before and after the diff's changed line.
 #[derive(Clone, Debug)]
-pub(super) struct ClosedChange {
+pub(in crate::analysis) struct ClosedChange {
     after: ClosedOwner,
     before: ClosedOwner,
     changed_line: Option<usize>,
@@ -2294,9 +2294,7 @@ impl ClosedChange {
         if !matches!(literal_outcome(expected), Some(Outcome::Err)) {
             return false;
         }
-        let (Some(changed_line), Some(definition)) =
-            (self.changed_line, self.definition.as_deref())
-        else {
+        let Some(definition) = self.definition.as_deref() else {
             return false;
         };
         let Some(arguments) =
@@ -2304,6 +2302,9 @@ impl ClosedChange {
         else {
             return false;
         };
+        if arguments.len() != self.after.parameters.len() {
+            return false;
+        }
         let (Some((test_exit, test_after)), Some((_, test_before))) = (
             self.after.run_with_exit(&arguments),
             self.before.run_with_exit(&arguments),
@@ -2313,13 +2314,32 @@ impl ClosedChange {
         if test_after != test_before || !matches!(test_after, Outcome::Err) {
             return false;
         }
-        let Some(changed_input) = literal_guard_input_for_line(definition, changed_line) else {
+        let Some(changed_args) = self.arguments_for_changed_line(definition) else {
             return false;
         };
-        let Some((changed_exit, _)) = self.after.run_with_exit(&[changed_input]) else {
+        let Some((changed_exit, _)) = self.after.run_with_exit(&changed_args) else {
             return false;
         };
         test_exit != changed_exit
+    }
+
+    fn arguments_for_changed_line(&self, definition: &str) -> Option<Vec<i128>> {
+        let changed_line = self.changed_line?;
+        let arity = self.after.parameters.len();
+        const PROBES: [i128; 6] = [1, 2, 3, 5, 98, -2];
+        if arity == 1 {
+            let target_exit = guard_opening_index_for_line(definition, changed_line)?;
+            for probe in PROBES {
+                if self.after.run_with_exit(&[probe]).map(|(index, _)| index) == Some(target_exit) {
+                    return Some(vec![probe]);
+                }
+            }
+        }
+        let param = (arity == 1)
+            .then(|| self.after.parameters.first().cloned())
+            .flatten();
+        literal_guard_input_for_line(definition, changed_line, param.as_deref())
+            .map(|input| vec![input])
     }
 
     /// #14387: whether an exact pin of `expected` on `call` provably tells the
@@ -3059,17 +3079,34 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
     (!text.is_empty()).then(|| text.to_string())
 }
 
+fn identifier_boundary_before(text: &str, start: usize) -> bool {
+    start == 0
+        || !matches!(
+            text.as_bytes().get(start.wrapping_sub(1)).copied(),
+            Some(byte) if byte.is_ascii_alphanumeric() || byte == b'_'
+        )
+}
+
+/// Start index of the rightmost `name(..)` with an identifier boundary (#22209).
+pub(super) fn rightmost_bounded_name_call_start(call: &str, name: &str) -> Option<usize> {
+    let needle = format!("{name}(");
+    let mut search_end = call.len();
+    while let Some(at) = call[..search_end].rfind(&needle) {
+        if identifier_boundary_before(call, at) {
+            return Some(at);
+        }
+        search_end = at;
+    }
+    None
+}
+
 /// Integer arguments of the rightmost `name(..)` in `call`, for example
 /// `P::default().check(98)` (#22209).
 pub(super) fn integer_call_arguments_at_name(call: &str, name: &str) -> Option<Vec<i128>> {
-    let needle = format!("{name}(");
-    let at = call.rfind(&needle)?;
+    let at = rightmost_bounded_name_call_start(call, name)?;
     call_arguments(&call[at..], name)
 }
 
-/// `name(17, 5)` (optionally with a trailing comma and line breaks) as
-/// integer arguments. Anything else, a method receiver, a path, a name or an
-/// expression argument included, is not read.
 /// Whether an exact `Err(..)` pin names a variant both versions already return
 /// from another exit at this call (#22209).
 pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
@@ -3079,25 +3116,40 @@ pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
     name: &str,
     call: &str,
     expected: &str,
+    closed: Option<&ClosedChange>,
 ) -> bool {
+    if let Some(change) = closed
+        && change.err_pin_misses_changed_exit(name, call, expected)
+    {
+        return true;
+    }
+    let parameter = ClosedOwner::read(owner_body, name)
+        .filter(|owner| owner.parameters.len() == 1)
+        .and_then(|owner| owner.parameters.first().cloned());
     let Some(variant) = err_variant_in_return(expected) else {
         return false;
     };
-    let Some(test_input) =
-        integer_call_arguments_at_name(call, name).and_then(|args| args.first().copied())
-    else {
+    let Some(arguments) = integer_call_arguments_at_name(call, name) else {
         return false;
     };
-    let Some(changed_input) =
-        guard_input_for_changed_exit(owner_body, changed_line_in_body, changed_exit_expression)
-    else {
+    if arguments.len() != 1 {
+        return false;
+    }
+    let test_input = arguments[0];
+    let Some(changed_input) = guard_input_for_changed_exit(
+        owner_body,
+        changed_line_in_body,
+        changed_exit_expression,
+        parameter.as_deref(),
+    ) else {
         return false;
     };
     if test_input == changed_input {
         return false;
     }
-    return_err_variant_for_input(owner_body, test_input).as_deref() == Some(variant.as_str())
-        && return_err_variant_for_input(owner_body, changed_input).as_deref()
+    return_err_variant_for_input(owner_body, test_input, parameter.as_deref()).as_deref()
+        == Some(variant.as_str())
+        && return_err_variant_for_input(owner_body, changed_input, parameter.as_deref()).as_deref()
             == Some(variant.as_str())
 }
 
@@ -3110,10 +3162,32 @@ fn err_variant_in_return(expected: &str) -> Option<String> {
     (!inner.is_empty()).then(|| inner.to_string())
 }
 
-fn return_err_variant_for_input(body: &str, input: i128) -> Option<String> {
+fn guard_opening_index_for_line(definition: &str, changed_line: usize) -> Option<usize> {
+    let mut last_guard = None;
+    let mut guard_count = 0usize;
+    for (index, line) in definition.lines().enumerate() {
+        let trimmed = line.trim();
+        let opens_guard = trimmed.starts_with("if ")
+            || trimmed.starts_with("} else if ")
+            || trimmed.starts_with("else if ");
+        if opens_guard {
+            if index <= changed_line {
+                last_guard = Some(guard_count);
+            }
+            guard_count += 1;
+        }
+    }
+    last_guard
+}
+
+fn return_err_variant_for_input(
+    body: &str,
+    input: i128,
+    parameter: Option<&str>,
+) -> Option<String> {
     let lines: Vec<_> = body.lines().collect();
     for (index, line) in lines.iter().enumerate() {
-        if eq_literal_guard_on_line(line) != Some(input) {
+        if eq_literal_guard_on_line(line, parameter) != Some(input) {
             continue;
         }
         for next in lines.iter().skip(index + 1).take(5) {
@@ -3141,22 +3215,23 @@ fn guard_input_for_changed_exit(
     owner_body: &str,
     changed_line_in_body: usize,
     changed_exit_expression: &str,
+    parameter: Option<&str>,
 ) -> Option<i128> {
     let needle = changed_exit_expression.trim().trim_end_matches(';');
     if needle.is_empty() {
-        return literal_guard_input_for_line(owner_body, changed_line_in_body);
+        return literal_guard_input_for_line(owner_body, changed_line_in_body, parameter);
     }
     let mut matches = Vec::new();
     for (index, line) in owner_body.lines().enumerate() {
         let trimmed = line.trim();
         if (trimmed == needle || trimmed.contains(needle))
-            && let Some(input) = literal_guard_input_for_line(owner_body, index)
+            && let Some(input) = literal_guard_input_for_line(owner_body, index, parameter)
         {
             matches.push((index, input));
         }
     }
     match matches.as_slice() {
-        [] => literal_guard_input_for_line(owner_body, changed_line_in_body),
+        [] => literal_guard_input_for_line(owner_body, changed_line_in_body, parameter),
         [(_, input)] => Some(*input),
         _ => matches
             .iter()
@@ -3171,20 +3246,36 @@ fn guard_input_for_changed_exit(
 }
 
 /// The `== N` literal on a guard line that encloses `changed_line`.
-fn literal_guard_input_for_line(definition: &str, changed_line: usize) -> Option<i128> {
+fn literal_guard_input_for_line(
+    definition: &str,
+    changed_line: usize,
+    parameter: Option<&str>,
+) -> Option<i128> {
     for index in (0..=changed_line).rev() {
         let line = definition.lines().nth(index)?;
-        if let Some(input) = eq_literal_guard_on_line(line) {
+        if let Some(input) = eq_literal_guard_on_line(line, parameter) {
             return Some(input);
         }
     }
     None
 }
 
-fn eq_literal_guard_on_line(line: &str) -> Option<i128> {
+fn eq_literal_guard_on_line(line: &str, parameter: Option<&str>) -> Option<i128> {
     let trimmed = line.trim();
-    let without_if = trimmed.strip_prefix("if").unwrap_or(trimmed).trim();
+    let without_if = trimmed
+        .strip_prefix("if")
+        .or_else(|| trimmed.strip_prefix("} else if"))
+        .or_else(|| trimmed.strip_prefix("else if"))
+        .unwrap_or(trimmed)
+        .trim();
     let eq = without_if.find("==")?;
+    if let Some(parameter) = parameter {
+        let left = without_if[..eq].trim();
+        let ident = left.split_whitespace().next()?;
+        if ident != parameter {
+            return None;
+        }
+    }
     let right = without_if[eq + 2..].trim().trim_end_matches('{').trim();
     right.parse().ok()
 }

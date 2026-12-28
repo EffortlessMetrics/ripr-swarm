@@ -566,6 +566,7 @@ fn built_receiver_changed_line_index_finds_the_guard() {
             "check",
             "P::default().check(98)",
             "Err(E::Bad)",
+            None,
         )
     }));
 }
@@ -584,6 +585,7 @@ fn forward_lib_skips_with_probe_expression_spelling() {
                 "check",
                 "check(98)",
                 "Err(E::Bad)",
+                None,
             ),
             "expr={expr:?}"
         );
@@ -600,7 +602,8 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "return Err(E::Bad);",
         "check",
         "P::default().check(98)",
-        "Err(E::Bad)"
+        "Err(E::Bad)",
+        None,
     ));
     assert!(!exact_err_pin_skips_changed_return(
         owner,
@@ -608,7 +611,25 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "return Err(E::Bad);",
         "check",
         "check(2)",
-        "Err(E::Bad)"
+        "Err(E::Bad)",
+        None,
+    ));
+}
+
+#[test]
+fn substring_owner_name_does_not_match_recheck() {
+    use super::exact_err_pin_skips_changed_return;
+    use super::integer_call_arguments_at_name;
+    let owner = "pub fn check(x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
+    assert_eq!(integer_call_arguments_at_name("recheck(98)", "check"), None);
+    assert!(!exact_err_pin_skips_changed_return(
+        owner,
+        1,
+        "return Err(E::Bad);",
+        "check",
+        "recheck(98)",
+        "Err(E::Bad)",
+        None,
     ));
 }
 

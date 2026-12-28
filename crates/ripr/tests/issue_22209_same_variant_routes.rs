@@ -189,6 +189,25 @@ fn direct_call_control_is_weakly_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn reversed_assert_eq_operand_order_is_weakly_exposed() -> Result<(), String> {
+    let repo = TempRepo::with_workspace(
+        forward_lib(),
+        &integration_test("assert_eq!(Err(E::Bad), run(98));"),
+        FORWARD_CHANGED_LINE,
+    )?;
+    let output = repo.check()?;
+    for family in [ProbeFamily::ErrorPath, ProbeFamily::ReturnValue] {
+        assert_weakly_exposed(
+            &output,
+            FORWARD_CHANGED_LINE,
+            family,
+            "reversed assert_eq Err, run(98)",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn forwarding_caller_is_weakly_exposed() -> Result<(), String> {
     let repo = TempRepo::with_workspace(
         forward_lib(),
