@@ -7,71 +7,171 @@
 //! tests name the program; it credits no test and changes no class
 //! (RIPR-SPEC-0166).
 
-use super::oracles::PropertyMacroMentionIndex;
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
 use crate::analysis::rust_index::{self, RustIndex};
-use crate::domain::{Finding, StaticLimitKind};
+use crate::domain::{Finding, RelationReason, StaticLimitKind};
+use ra_ap_syntax::ast::{self, HasAttrs};
+use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The first place in a package's integration tests that names its program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProgramRun {
-    pub(super) file: PathBuf,
-    pub(super) line: usize,
+    file: PathBuf,
+    line: usize,
 }
 
-/// Where the integration tests of `owner_file`'s own package name a program
-/// Cargo built for them, when `owner_file` is in that package's `src/`.
-///
-/// Both files must have one known manifest in common. A test of another
-/// package, or one whose package is not known, gives nothing.
-pub(super) fn program_run_by_package_tests(
-    index: &RustIndex,
-    owner_file: &Path,
-    packages: &PropertyMacroMentionIndex<'_>,
-) -> Option<ProgramRun> {
-    if !is_library_or_program_source(owner_file) {
-        return None;
-    }
-    index
+/// The first place per package, keyed by package identity. Built once for an
+/// index, so a finding costs a lookup and not a scan of every test file.
+pub(super) type ProgramRuns = BTreeMap<String, ProgramRun>;
+
+/// Finds, for each package with a known manifest, where a file of its own
+/// `tests/` directory names a program Cargo built for that package. `package`
+/// gives the identity of an indexed file's package, `<manifest>:<digest>`.
+pub(super) fn program_runs<'a>(
+    index: &'a RustIndex,
+    root: Option<&Path>,
+    package: impl Fn(&Path) -> Option<&'a str>,
+) -> ProgramRuns {
+    let mut runs = ProgramRuns::new();
+    let mut programs: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut files: Vec<_> = index
         .files()
         .iter()
-        .filter(|(file, _)| {
-            rust_index::is_test_file(file) && packages.same_known_package(owner_file, file)
+        .filter(|(file, facts)| {
+            rust_index::is_test_file(file)
+                && (facts.source.contains("CARGO_BIN_EXE_") || facts.source.contains("cargo_bin"))
         })
-        .filter_map(|(file, facts)| {
-            Some(ProgramRun {
-                file: file.clone(),
-                line: program_name_line(&facts.source)?,
+        .collect();
+    files.sort_by_key(|(file, _)| *file);
+    for (file, facts) in files {
+        let Some((identity, directory)) =
+            package(file).and_then(|identity| Some((identity, package_directory(identity)?)))
+        else {
+            continue;
+        };
+        if runs.contains_key(identity) || !is_built_with_the_tests(index, directory, file) {
+            continue;
+        }
+        let own = programs.entry(identity).or_insert_with(|| {
+            root.map_or_else(BTreeSet::new, |root| own_programs(root, directory))
+        });
+        if let Some(line) = program_name_line(&facts.source, own) {
+            let file = file.clone();
+            runs.insert(identity.to_string(), ProgramRun { file, line });
+        }
+    }
+    runs
+}
+
+/// The directory of a package's manifest, empty or with a `/` at its end.
+fn package_directory(identity: &str) -> Option<&str> {
+    let (directory, _) = identity.split_once("Cargo.toml:")?;
+    (directory.is_empty() || directory.ends_with('/')).then_some(directory)
+}
+
+/// Whether Cargo builds `file` into an integration test of the package in
+/// `directory`: `tests/a.rs`, `tests/a/main.rs`, or a file below `tests/a/`
+/// when that directory has a `main.rs` or a file beside it declares `mod a`. A
+/// data file such as `tests/ui/input.rs` is not built.
+fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> bool {
+    let tests = format!("{directory}tests/");
+    let within = |path: &Path| {
+        let path = path.display().to_string().replace('\\', "/");
+        path.strip_prefix(&tests).map(str::to_string)
+    };
+    let Some(relative) = within(file) else {
+        return false;
+    };
+    let Some((folder, _)) = relative.split_once('/') else {
+        return true;
+    };
+    let main = format!("{folder}/main.rs");
+    index.files().iter().any(|(other, facts)| {
+        within(other).is_some_and(|path| {
+            path == main || (!path.contains('/') && declares_module(&facts.source, folder))
+        })
+    })
+}
+
+fn declares_module(source: &str, name: &str) -> bool {
+    source.contains(name)
+        && mask_comments_and_strings(source)
+            .split(['\n', ';', '{', '}'])
+            .any(|item| {
+                let mut words = item.split_whitespace().rev();
+                words.next() == Some(name) && words.next() == Some("mod")
             })
-        })
-        .min_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)))
+}
+
+/// The names of the programs a package builds: its own name when it has a
+/// `src/main.rs`, the files and directories of `src/bin/`, and each `[[bin]]`.
+fn own_programs(root: &Path, directory: &str) -> BTreeSet<String> {
+    let package = root.join(directory);
+    let manifest = crate::bounded_input::read_repository_file_bytes(&package.join("Cargo.toml"))
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    let name = |table: &toml::Value| Some(table.get("name")?.as_str()?.to_string());
+    let declared = manifest.get("bin").and_then(toml::Value::as_array);
+    let mut names: BTreeSet<String> = declared.into_iter().flatten().filter_map(name).collect();
+    if package.join("src/main.rs").is_file() {
+        names.extend(manifest.get("package").and_then(name));
+    }
+    let entries = std::fs::read_dir(package.join("src/bin"));
+    names.extend(entries.into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        let program = path.extension().is_some_and(|extension| extension == "rs")
+            || path.join("main.rs").is_file();
+        program.then(|| Some(path.file_stem()?.to_str()?.to_string()))?
+    }));
+    names
 }
 
 /// Names the limit on a finding whose tests ripr links by proximity only, or
-/// not at all. The finding's own next step, written for a
-/// gap, is replaced.
+/// not at all. The finding's own next step, written for a gap, is replaced.
 pub(super) fn apply_limit(finding: &mut Finding, owner: &str, run: &ProgramRun) {
-    let place = format!(
-        "{}:{}",
-        run.file.display().to_string().replace('\\', "/"),
-        run.line
-    );
+    let place = place(&run.file, run.line);
+    // A test ripr links by name may still call the code in a way it can't read.
+    let named = finding
+        .related_tests
+        .iter()
+        .find(|test| {
+            matches!(
+                test.relation_reason,
+                Some(RelationReason::WeakTokenSubstring | RelationReason::OwnerNamedTest)
+            )
+        })
+        .map(|test| {
+            let place = self::place(&test.file, test.line);
+            format!(
+                " Read `{}` ({place}) too: ripr links it by name only.",
+                test.name
+            )
+        })
+        .unwrap_or_default();
     finding.static_limit_kind = Some(StaticLimitKind::RustSubprocessBinaryReachUnresolved);
     finding.evidence.push(format!(
-        "The integration tests of this package run its built program ({place}). ripr does not follow a test into a program it starts, so it can't tell whether one of them reaches `{owner}`."
+        "The integration tests of this package name its built program ({place}). ripr does not follow a test into a program it starts, so it can't tell whether one of them reaches `{owner}`."
     ));
     super::replace_unresolved_reach_advice(
         finding,
         format!(
-            "Check whether a test that runs the program ({place}) checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test."
+            "Check whether a test that runs the program ({place}) checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test.{named}"
         ),
     );
 }
 
+fn place(file: &Path, line: usize) -> String {
+    format!("{}:{line}", file.display().to_string().replace('\\', "/"))
+}
+
 /// Whether `file` is under a `src/` directory that no `tests/`, `examples/` or
 /// `benches/` directory holds.
-fn is_library_or_program_source(file: &Path) -> bool {
+pub(super) fn is_library_or_program_source(file: &Path) -> bool {
     file.components()
         .rev()
         .filter_map(|component| component.as_os_str().to_str())
@@ -79,40 +179,67 @@ fn is_library_or_program_source(file: &Path) -> bool {
         == Some("src")
 }
 
-/// The line of the first code in `source` that names a program Cargo built:
-/// `env!("CARGO_BIN_EXE_name")`, or `cargo_bin` of `assert_cmd` and
-/// `escargot`-style helpers called with the program's name.
-fn program_name_line(source: &str) -> Option<usize> {
-    const NAMES: [(&str, &str); 4] = [
-        ("env!", "\"CARGO_BIN_EXE_"),
-        ("cargo_bin", "\""),
-        ("cargo_bin!", ""),
-        ("cargo_bin_cmd!", ""),
-    ];
-    if !source.contains("CARGO_BIN_EXE_") && !source.contains("cargo_bin") {
-        return None;
-    }
+/// The line of the first code in `source` that names a program of the package:
+/// `env!("CARGO_BIN_EXE_name")`, `cargo_bin!` or `cargo_bin_cmd!`, which
+/// compile for the package's own programs only, or a `cargo_bin` call with the
+/// name of one of its `own` programs. Code that a `cfg` may remove from the
+/// test build names nothing.
+fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
     // Same byte offsets as `source`, with comments and texts blanked.
     let code = mask_comments_and_strings(source);
-    NAMES
+    let after_parenthesis = |at: usize| {
+        code.get(at..)?.trim_start().strip_prefix('(')?;
+        Some(
+            source
+                .get(at..)?
+                .trim_start()
+                .strip_prefix('(')?
+                .trim_start(),
+        )
+    };
+    let names_own = |argument: &str| {
+        let literal = argument
+            .strip_prefix('"')
+            .and_then(|rest| rest.split_once('"'));
+        literal.is_some_and(|(name, _)| own.contains(name))
+            || (!own.is_empty() && argument.starts_with("env!(\"CARGO_PKG_NAME\")"))
+    };
+    let mut places: Vec<usize> = ["env!", "cargo_bin", "cargo_bin!", "cargo_bin_cmd!"]
         .iter()
-        .flat_map(|(name, argument)| {
-            code.match_indices(name)
-                .map(move |(at, _)| (at, name.len(), *argument))
-        })
-        .filter(|(at, len, argument)| {
+        .flat_map(|name| code.match_indices(name))
+        .filter(|(at, name)| {
             let before = code.get(..*at).and_then(|text| text.chars().next_back());
             !before.is_some_and(|c| c == '_' || c.is_alphanumeric())
-                && code
-                    .get(at + len..)
-                    .is_some_and(|rest| rest.trim_start().starts_with('('))
-                && source
-                    .get(at + len..)
-                    .and_then(|rest| rest.trim_start().strip_prefix('('))
-                    .is_some_and(|rest| rest.trim_start().starts_with(argument))
+                && after_parenthesis(at + name.len()).is_some_and(|argument| match *name {
+                    "env!" => argument.starts_with("\"CARGO_BIN_EXE_"),
+                    "cargo_bin" => names_own(argument),
+                    _ => true,
+                })
         })
-        .map(|(at, _, _)| at)
-        .min()
-        .and_then(|at| source.get(..at))
-        .map(|before| before.matches('\n').count() + 1)
+        .map(|(at, _)| at)
+        .collect();
+    if places.is_empty() {
+        return None;
+    }
+    places.sort_unstable();
+    let file = SourceFile::parse(source, Edition::CURRENT).tree();
+    let at = places.into_iter().find(|at| is_built(&file, *at))?;
+    Some(source.get(..at)?.matches('\n').count() + 1)
+}
+
+/// Whether no attribute around the code at `at` may remove it from a test build.
+fn is_built(file: &SourceFile, at: usize) -> bool {
+    let Some(token) = TextSize::try_from(at)
+        .ok()
+        .and_then(|at| file.syntax().token_at_offset(at).right_biased())
+    else {
+        return false;
+    };
+    token
+        .parent_ancestors()
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|outer| outer.attrs().collect::<Vec<_>>())
+        .all(|attr| {
+            attribute_test_build_availability(&attr.syntax().text().to_string()) == Some(true)
+        })
 }

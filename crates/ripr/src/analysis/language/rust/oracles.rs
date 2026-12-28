@@ -200,6 +200,8 @@ pub(in crate::analysis) struct PropertyMacroMentionIndex<'a> {
             crate::analysis::facts::WorkspaceFileAuthority,
         >,
     >,
+    /// #21323: read on the first finding that asks, then a lookup.
+    program_runs: std::sync::OnceLock<super::program_tests::ProgramRuns>,
 }
 
 struct PropertyMacroLocation<'a> {
@@ -240,6 +242,7 @@ impl<'a> PropertyMacroMentionIndex<'a> {
                 .workspace_authority
                 .as_ref()
                 .map(|authority| &authority.files),
+            program_runs: std::sync::OnceLock::new(),
         }
     }
 
@@ -316,17 +319,25 @@ impl<'a> PropertyMacroMentionIndex<'a> {
         self.known_package(relative)
     }
 
-    /// Whether the owner's file and an indexed file have one known manifest in
-    /// common. An unknown package, or the manifestless directory fallback,
-    /// answers `false`.
-    pub(super) fn same_known_package(
+    /// Where the integration tests of `owner_file`'s own package name its built
+    /// program, when `owner_file` is in that package's `src/`. An unknown
+    /// package, or the manifestless directory fallback, gives nothing.
+    pub(super) fn program_run(
         &self,
+        index: &RustIndex,
         owner_file: &std::path::Path,
-        indexed_file: &std::path::Path,
-    ) -> bool {
-        self.owner_package(owner_file)
-            .filter(|package| !package.starts_with("directory:"))
-            .is_some_and(|package| self.known_package(indexed_file) == Some(package))
+    ) -> Option<&super::program_tests::ProgramRun> {
+        if !super::program_tests::is_library_or_program_source(owner_file) {
+            return None;
+        }
+        let package = self.owner_package(owner_file)?;
+        self.program_runs
+            .get_or_init(|| {
+                super::program_tests::program_runs(index, self.captured_root, |file| {
+                    self.known_package(file)
+                })
+            })
+            .get(package)
     }
 
     /// A test from a different known manifest cannot supply a local

@@ -2469,6 +2469,20 @@ fn needs_no_static_path_limit(finding: &Finding) -> bool {
         && finding.static_limit_kind.is_none()
 }
 
+/// #21323: a `no_static_path` finding whose related tests only share its file,
+/// module or name. A unit test beside the code says nothing about the tests
+/// that run the program.
+fn needs_no_static_path_program_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        && finding.static_limit_kind.is_none()
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
+}
+
 /// #19011: a `static_unknown` finding with no related test and no limit yet.
 /// Its reach stage reads no test path, the same unresolved negative a
 /// `no_static_path` finding has, so a transitive witness names the limit.
@@ -2607,12 +2621,22 @@ fn apply_rust_no_static_path_limit(
                 .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
         {
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+            transitive_reach_next_step(finding, &witness, &owner_name);
         } else {
             apply_rust_program_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
     if !needs_no_static_path_limit(finding) {
+        if needs_no_static_path_program_limit(finding)
+            && owner_name_from_id(&probe.owner, &probe.location.file).is_some_and(|owner| {
+                transitive_reach.transitive_witness(&owner).is_none()
+                    && transitive_reach.macro_reach_witness(&owner).is_none()
+                    && transitive_reach.deep_transitive_witness(&owner).is_none()
+            })
+        {
+            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
 
@@ -2681,10 +2705,9 @@ fn apply_rust_program_limit(
     packages: &oracles::PropertyMacroMentionIndex<'_>,
 ) -> bool {
     if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
-        && let Some(run) =
-            program_tests::program_run_by_package_tests(index, &probe.location.file, packages)
+        && let Some(run) = packages.program_run(index, &probe.location.file)
     {
-        program_tests::apply_limit(finding, &owner, &run);
+        program_tests::apply_limit(finding, &owner, run);
         return true;
     }
     false
@@ -3017,15 +3040,20 @@ fn transitive_reach_next_step(
         unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, owner);
         return;
     }
+    // A doc example's name already ends with its line.
+    let line = format!("(line {})", witness.test_line);
+    let test = if witness.test_name.ends_with(&line) {
+        format!("`{}`", witness.test_name)
+    } else {
+        format!("`{}` {line}", witness.test_name)
+    };
     replace_unresolved_reach_advice(
         finding,
         format!(
-            "No test is seen calling `{owner}` directly, but `{}` uses `{}`, and ripr matched calls from `{}` to `{owner}` by name only. ripr cannot tell whether that test would notice this change. Read `{}` (line {}). If it would not fail when this line is wrong, add a test that would.",
+            "No test is seen calling `{owner}` directly, but `{}` uses `{}`, and ripr matched calls from `{}` to `{owner}` by name only. ripr cannot tell whether that test would notice this change. Read {test}. If it would not fail when this line is wrong, add a test that would.",
             witness.test_file.display().to_string().replace('\\', "/"),
             witness.entry_symbol,
             witness.entry_symbol,
-            witness.test_name,
-            witness.test_line
         ),
     );
 }
@@ -3084,14 +3112,24 @@ impl SubprocessBinaryLimitation<'_> {
         finding.evidence.push(
             "An integration test invokes a Cargo-built binary, but ripr cannot yet map that binary back to the changed owner; no subprocess reach or receipt claim is made.".to_string(),
         );
+        let mut test_to_read = "an integration test that runs the program".to_string();
         if let Some(test) = self.inspection_test {
-            finding.evidence.push(format!(
-                "Where to inspect: {}:{} ({})",
-                test.file.display(),
-                test.start_line,
-                test.name
-            ));
+            let place = format!("{}:{}", test.file.display(), test.start_line);
+            finding
+                .evidence
+                .push(format!("Where to inspect: {place} ({})", test.name));
+            test_to_read = format!(
+                "`{}` ({}), which runs a built program,",
+                test.name,
+                place.replace('\\', "/")
+            );
         }
+        replace_unresolved_reach_advice(
+            finding,
+            format!(
+                "Check whether {test_to_read} checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test."
+            ),
+        );
     }
 }
 

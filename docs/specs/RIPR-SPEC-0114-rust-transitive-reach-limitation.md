@@ -249,8 +249,11 @@ file has none.
 
 ### Advice for a line behind a caller (#21363)
 
-When a traced witness names the limit on a finding whose related tests are
-linked by proximity only, the next step names the test to read: "No test is seen
+When a traced witness names the limit on a `weakly_exposed`,
+`reachable_unrevealed` or `infection_unknown` finding whose related tests are
+linked by proximity only, or on a `static_unknown` finding, the next step names
+the test to read. `no_static_path` and a `weakly_exposed` finding with a test
+named after the owner keep the sentence that names the unresolved edge: "No test is seen
 calling `width` directly, but `tests/persist.rs` uses `persist`, and ripr matched
 calls from `persist` to `width` by name only. ripr cannot tell whether that test
 would notice this change. Read `saves` (line 4). If it would not fail when this
