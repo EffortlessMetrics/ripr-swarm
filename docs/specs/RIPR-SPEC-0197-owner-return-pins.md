@@ -2339,19 +2339,23 @@ type, because a one-exit tail need not spell a constructor
    definitions, or asking where the name's token can come from, each left
    routes open (a wrapper, a rename, a macro handed over by name, a generated
    macro, a keyword or a path handed over as a fragment, a repetition, a glob
-   import, an included file). So the reading refuses whenever the owner's
-   module, or a module around it in the same file, holds a macro call in item
-   position that is not a standard macro known to write no type
-   (`thread_local!`, `compile_error!` and the like, bare or under `std` /
-   `core`, while nothing in the workspace defines or renames a macro of that
-   name and no import of the file can bring one in) (#21901).
+   import, an included file). So the reading refuses whenever a scope the
+   owner sits in (the file, an inline module, a block) holds a macro call in
+   item or statement position that is not a standard macro known to write no
+   type (`thread_local!`, `compile_error!` and the like, bare or under `std`
+   / `core`, while no workspace `macro_rules!` takes that name or defines
+   macros, and no import of the file binds that name, `std` or `core`)
+   (#21901). The file's imports are read again on the syntax tree, so a
+   spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
+   refuses as well.
 
-   A macro call inside a function body or an `impl` keeps the reading, as
-   does one in a sibling or nested module such as `mod tests`, whose items
-   reach the owner only through an import the file check above reads. Not
-   read: an attribute or derive macro, and a macro call in another file whose
-   items the owner's file imports (`use super::*;`). Accepted lost credit: an
-   owner whose module calls a macro that in fact writes no such item.
+   A macro call inside another function's body, an `impl`, an `extern` block,
+   a type or an expression keeps the reading, as does one in a sibling or
+   nested module such as `mod tests`, whose items reach the owner only
+   through an import. Not read: an attribute or derive macro, and a macro
+   call in another file whose items the owner's file imports by
+   `use super::*;`. Accepted lost credit: an owner beside a macro call that
+   in fact writes no such item.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside

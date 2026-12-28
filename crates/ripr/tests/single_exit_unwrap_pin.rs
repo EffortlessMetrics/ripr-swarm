@@ -185,6 +185,22 @@ const BODY_MACRO: Owner = Owner {
     new_tail: "    Some(n + 2)",
 };
 
+/// The macro call in a sibling module, its type imported under a raw name.
+const MACRO_MADE_RAW_IMPORT: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmod made {\n    mk!(Option);\n}\nuse made::r#Option;\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// The declaring macro defined under a standard macro's name, spelled raw.
+const MACRO_NAMED_LIKE_STANDARD: Owner = Owner {
+    top: "macro_rules! r#vec {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nvec!(Option);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
 /// A macro call in a nested module and one in an `impl`: neither writes an
 /// item of the owner's module.
 const MACRO_ELSEWHERE: Owner = Owner {
@@ -425,6 +441,8 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
         ("macro_generated_option", &MACRO_GENERATED_OPTION),
         ("macro_keyword_option", &MACRO_KEYWORD_OPTION),
         ("macro_repeated_option", &MACRO_REPEATED_OPTION),
+        ("macro_made_raw_import", &MACRO_MADE_RAW_IMPORT),
+        ("macro_named_like_standard", &MACRO_NAMED_LIKE_STANDARD),
     ] {
         assert_ne!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 7);")?,
