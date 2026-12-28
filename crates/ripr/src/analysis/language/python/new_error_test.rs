@@ -38,8 +38,7 @@ use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily}
 pub(super) use readers::UnnamedUses;
 use readers::{Target, exception_check_may_exist, is_test_source};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
-use std::collections::{BTreeSet, HashMap};
-use std::ops::RangeInclusive;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 const ACTION: &str = "suggested_repair_action: ";
@@ -628,121 +627,168 @@ fn fails_before_the_edit(
                 .is_some_and(|shown| shown.iter().all(|text| occurrences(text, message) == 0))
 }
 
-/// Whether the edit to production Python is this function's raises alone: the
-/// `raise` itself, or a text it reads from a local, and an import it needs. A
-/// changed condition, a raise that was not there or a changed helper sends
-/// inputs to the raise that met something else before: Python's own error, or
-/// the helper's, with the same message.
+/// Whether the edit to production Python is this function's raises alone, and
+/// an import they need: with those raises left out, the old file and the new
+/// one are the same. So an input that reaches the raise now reached the old
+/// one. Any other change may send inputs to it that met something else before:
+/// Python's own error, or a helper's, with the same message.
 fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str) -> bool {
-    let within = raise.owner.start_line..=raise.owner.end_line;
-    let messages = message_lines(raise, source, old_text);
-    let text_line = |text: &str| {
-        let text = text.trim_start_matches(['f', 'r', 'u']);
-        text.starts_with(['"', '\'']) && text.ends_with(['"', '\'', ',', ')'])
+    let file = &raise.owner.file;
+    let another_file = raise.changed.iter().any(|changed| {
+        changed.path != *file
+            && changed.path.extension().is_some_and(|kind| kind == "py")
+            && !is_test_source(&changed.path)
+            && changed
+                .added_lines
+                .iter()
+                .chain(&changed.removed_lines)
+                .any(|line| !is_blank_or_comment(&line.text))
+    });
+    let mut own = raise.changed.iter().filter(|changed| changed.path == *file);
+    let (false, Some(own), None) = (another_file, own.next(), own.next()) else {
+        return false;
     };
-    let inert = |text: &str| text.is_empty() || text.starts_with('#');
-    raise.changed.iter().all(|changed| {
-        let own_file = changed.path == raise.owner.file;
-        let python = changed
-            .path
-            .extension()
-            .is_some_and(|extension| extension == "py");
-        if !python || !own_file && is_test_source(&changed.path) {
-            return true;
-        }
-        let added = changed
-            .added_lines
-            .iter()
-            .map(|line| (line.line, line, true));
-        let removed = changed
-            .removed_lines
-            .iter()
-            .map(|line| (line.new_side_line, line, false));
-        added.chain(removed).all(|(at, line, added)| {
-            let text = line.text.trim();
-            if inert(text) {
-                return true;
-            }
-            if !own_file || !within.contains(&at) {
-                return own_file
-                    && added
-                    && (text.starts_with("import ") || text.starts_with("from "));
-            }
-            // The rest of a longer old statement was removed just after it.
-            if !added
-                && (text == ")" || text_line(text))
-                && messages.iter().any(|lines| lines.end() + 1 == at)
-            {
-                return true;
-            }
-            messages.iter().any(|lines| lines.contains(&at))
-                && (text == ")"
-                    || text.starts_with("raise ")
-                    || text_line(text)
-                    || text.split_once(" = ").is_some_and(|(name, value)| {
-                        (mentions_identifier(raise.text, name)
-                            || mentions_identifier(old_text, name))
-                            && (value == "(" || text_line(value))
-                    }))
+    let within = raise.owner.start_line..=raise.owner.end_line;
+    let added: BTreeSet<usize> = own.added_lines.iter().map(|line| line.line).collect();
+    let imports: BTreeSet<usize> = own
+        .added_lines
+        .iter()
+        .filter(|line| !within.contains(&line.line))
+        .filter(|line| {
+            let text = line.text.trim_start();
+            text.starts_with("import ") || text.starts_with("from ")
         })
-    })
+        .map(|line| line.line)
+        .collect();
+    let old_source = source_before(own, &added, source);
+    let (Some(new), Some(old)) = (
+        Outline::read(file, source, &raise.owner.name, &imports),
+        Outline::read(file, &old_source, &raise.owner.name, &BTreeSet::new()),
+    ) else {
+        return false;
+    };
+    let old_raise = new
+        .raises
+        .iter()
+        .position(|line| *line == raise.line)
+        .and_then(|index| old.raises.get(index))
+        .and_then(|line| old_source.lines().nth(line.saturating_sub(1)));
+    new.lines == old.lines && old_raise.is_some_and(|line| line.trim() == old_text.trim())
 }
 
-/// The lines of each `raise` that leaves the function, and of each text that
-/// the statement just before one binds to a name the changed one reads. A
-/// raise that something in the function may catch, or a string elsewhere (also
-/// in a local of the same name), may decide which inputs reach the changed one.
-fn message_lines(
-    raise: &ChangedRaise<'_>,
-    source: &str,
-    old_text: &str,
-) -> Vec<RangeInclusive<usize>> {
-    let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
-        return Vec::new();
-    };
-    let Some(body) = module.body.iter().find_map(|stmt| match stmt {
-        Stmt::FunctionDef(function) if function.name.as_str() == raise.owner.name => {
-            Some(&function.body)
-        }
-        _ => None,
-    }) else {
-        return Vec::new();
-    };
-    let text = SourceText::new(source);
-    let lines_of = |range| line_for_range_start(&text, range)..=line_for_range_end(&text, range);
-    let mut lines = Vec::new();
-    let mut raises = BTreeSet::new();
-    visit_statements(body, &mut |stmt| {
-        if let Stmt::Raise(node) = stmt {
-            let raised = lines_of(node.range);
-            if raise_is_open(body, &text, *raised.start(), &mut Vec::new()) == Some(true) {
-                raises.insert(*raised.start());
-                lines.push(raised);
+fn is_blank_or_comment(line: &str) -> bool {
+    let line = line.trim_start();
+    line.is_empty() || line.starts_with('#')
+}
+
+/// The file before the edit: each removed line at its old place, and the lines
+/// that were not added around them.
+fn source_before(changed: &ChangedFile, added: &BTreeSet<usize>, source: &str) -> String {
+    let removed: HashMap<usize, &str> = changed
+        .removed_lines
+        .iter()
+        .map(|line| (line.line, line.text.trim_end()))
+        .collect();
+    let mut kept = source
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| !added.contains(&(index + 1)))
+        .map(|(_, line)| line);
+    let mut before = String::new();
+    for number in 1.. {
+        let Some(line) = removed.get(&number).copied().or_else(|| kept.next()) else {
+            break;
+        };
+        before.push_str(line);
+        before.push('\n');
+    }
+    before
+}
+
+/// The code of a file with one mark for each `raise` that leaves the function,
+/// at its indentation. The text that the statement just before the raise puts
+/// in a local belongs to the raise: nothing else can read it.
+struct Outline<'a> {
+    lines: Vec<&'a str>,
+    /// The line of each marked raise.
+    raises: Vec<usize>,
+}
+
+impl<'a> Outline<'a> {
+    fn read(
+        file: &Path,
+        source: &'a str,
+        function: &str,
+        skipped: &BTreeSet<usize>,
+    ) -> Option<Self> {
+        let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+            return None;
+        };
+        let body = module.body.iter().find_map(|stmt| match stmt {
+            Stmt::FunctionDef(node) if node.name.as_str() == function => Some(&node.body),
+            _ => None,
+        })?;
+        let text = SourceText::new(source);
+        let source_lines: Vec<&str> = source.lines().collect();
+        let lines_of = |range| {
+            (
+                line_for_range_start(&text, range),
+                line_for_range_end(&text, range),
+            )
+        };
+        let mut kept_after = BTreeSet::new();
+        let mut texts = Vec::new();
+        let mut marked: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+        visit_statements(body, &mut |stmt| match stmt {
+            Stmt::Global(node) => kept_after.extend(node.names.iter().map(ToString::to_string)),
+            Stmt::Nonlocal(node) => kept_after.extend(node.names.iter().map(ToString::to_string)),
+            Stmt::Assign(assign)
+                if matches!(assign.value.as_ref(), Expr::JoinedStr(_))
+                    || is_text_with(&assign.value, "") =>
+            {
+                texts.push(assign.clone());
+            }
+            Stmt::Raise(node) => {
+                let (start, end) = lines_of(node.range);
+                let first = source_lines.get(start.saturating_sub(1));
+                if first.is_some_and(|line| line.trim_start().starts_with("raise "))
+                    && raise_is_open(body, &text, start, &mut Vec::new()) == Some(true)
+                {
+                    marked.insert(start, (end, start));
+                }
+            }
+            _ => {}
+        });
+        for assign in texts {
+            let (start, end) = lines_of(assign.range);
+            let raised = end + 1;
+            let is_local = !matches!(assign.targets.as_slice(), [Expr::Name(name)]
+                if kept_after.contains(name.id.as_str()));
+            if is_local
+                && runs_just_before(&assign, raised, source, &text)
+                && let Some(marked_raise) = marked.remove(&raised)
+            {
+                marked.insert(start, marked_raise);
             }
         }
-    });
-    visit_statements(body, &mut |stmt| {
-        let Stmt::Assign(assign) = stmt else {
-            return;
-        };
-        let is_text = match assign.value.as_ref() {
-            Expr::Constant(constant) => matches!(constant.value, Constant::Str(_)),
-            Expr::JoinedStr(_) => true,
-            _ => false,
-        };
-        let set = lines_of(assign.range);
-        let raised_next = set.end() + 1;
-        if is_text
-            && raises.contains(&raised_next)
-            && runs_just_before(assign, raised_next, source, &text)
-            && matches!(assign.targets.as_slice(), [Expr::Name(name)]
-                if mentions_identifier(raise.text, &name.id)
-                    || mentions_identifier(old_text, &name.id))
-        {
-            lines.push(set);
+        let mut lines = Vec::new();
+        let mut number = 1;
+        while let Some(line) = source_lines.get(number - 1) {
+            if let Some((end, _)) = marked.get(&number) {
+                lines.push(&line[..line.len() - line.trim_start().len()]);
+                number = end + 1;
+                continue;
+            }
+            if !is_blank_or_comment(line) && !skipped.contains(&number) {
+                lines.push(line.trim_end());
+            }
+            number += 1;
         }
-    });
-    lines
+        Some(Self {
+            lines,
+            raises: marked.values().map(|(_, raised)| *raised).collect(),
+        })
+    }
 }
 
 /// The text a one-line raise gives its exception, when every argument is a

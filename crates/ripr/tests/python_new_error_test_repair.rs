@@ -337,6 +337,41 @@ fn no_start_when_a_condition_reads_the_changed_local() -> Result<(), String> {
             },
         )?;
     }
+    let start = "def area(w, h):\n    msg = \"strict\"\n";
+    for (label, before, after) in [
+        (
+            "a removed text after another changed raise",
+            "    if w == \"neg\":\n        raise LookupError(\"negative\")\n    msg = \"loose\"\n",
+            "    if w == \"neg\":\n        raise LookupError(\"below\")\n",
+        ),
+        (
+            "a removed text above a raise on one line with its test",
+            "    msg = \"loose\"\n    if w == \"neg\": raise LookupError(\"negative\")\n",
+            "    if w == \"neg\": raise LookupError(\"negative\")\n",
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base: format!("{start}{before}{checked}").replace("CLASS", "ValueError"),
+                head: format!("{start}{after}{checked}").replace("CLASS", "TypeError"),
+                ..Case::default()
+            },
+        )?;
+    }
+    let guarded_twice = |raised: &str| {
+        format!(
+            "def area(w, h):\n    if h != 3:\n        if h == \"x\":\n            w = 1\n{raised}\n    return w * h\n"
+        )
+    };
+    refuses(
+        "the raise moved out of its test",
+        &Case {
+            base: guarded_twice("            raise ValueError(\"width is below zero\")"),
+            head: guarded_twice("        raise TypeError(\"width is below zero\")"),
+            ..Case::default()
+        },
+    )?;
     refuses(
         "a removed text after another raise",
         &Case {

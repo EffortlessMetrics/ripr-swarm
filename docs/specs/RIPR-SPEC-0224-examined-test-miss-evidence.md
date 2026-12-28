@@ -739,9 +739,10 @@ finding only when all of these hold:
   where no Python file names the call, as `csv.writer(value)` calls
   `value.write`;
 - the check fails on the code before the edit. In production Python the
-  edit changes only existing raises that leave the function, such a local's
-  text and an added import, so an input that reaches
-  it now reached the old one. The old exception was an untouched builtin that
+  edit changes only raises of this function that leave it, with such a local,
+  and adds imports: without those, the old and the new file are the same, line
+  by line and with their indentation. So an input that reaches it now reached
+  the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
   stands in no other place in the workspace's Python files, also not spelled
   with an f-string, an escape or a sum of literals. An added `raise`,
@@ -772,19 +773,21 @@ The gap ledger does not start this repair on Windows for a project below the
 workspace root: the command stays at the root there (#14230), and the new
 test has no node that the project-local form could name.
 
-Five things stay outside this rule. A check in a file that is not Python (a
+Six things stay outside this rule. A check in a file that is not Python (a
 doctest in a README), or a call from one (a `_target_` in YAML), is not seen.
 Neither is a module handed to a template when it exports the function only
 through `import *`, nor code in a dot directory, `node_modules` or an installed
 environment. Another error whose text only a run spells the same way is not
 seen, for example a value in an f-string or a sum, a `%`, `format` or `join`
 argument, a text added to a variable, decoded bytes, or a literal split in the
-default of a `lambda` or the guard of a `case`. A file that cannot be parsed is
-searched for the longest word of the message only. A module the edit deletes,
-or a name an added import replaces, is not compared with the old code. And ripr
-refuses a raise that visibly cannot run (after a statement that always leaves
-or an `assert`, under a constant, version or platform test, or under a test
-that already left), but does not prove that some input reaches it.
+default of a `lambda` or the guard of a `case`. An old raise whose own
+arguments failed, as `"a" + 1` does, is read as the error it names. A file that
+cannot be parsed is searched for the longest word of the message only. A module
+the edit deletes, or a name an added import replaces, is not compared with the
+old code. And ripr refuses a raise that visibly cannot run (after a statement
+that always leaves or an `assert`, under a constant, version or platform test,
+or under a test that already left), but does not prove that some input reaches
+it.
 
 Any shape the adapter cannot read keeps the ordinary placement and stays
 refused.
