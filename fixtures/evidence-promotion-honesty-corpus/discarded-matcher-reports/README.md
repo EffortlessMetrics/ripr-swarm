@@ -130,3 +130,36 @@ Provenance: local build of the PR head tree; the CLI-control test re-runs the
 same source/diff pairs and compares these bytes. As above, these are
 provisional local bytes; the routed hosted run on the same head is the
 binding byte-compare.
+
+## 2026-12-24 refresh — top-gap Next step is the action line (#20589)
+
+The same ten `human.txt` reports whose selected finding is a test gap changed
+because #20589 moves one `Start here` line on purpose: the `Next step` line
+now stands directly under `State:`, where the `Safe next action: follow the
+Next step below` line stood, and is no longer printed lower in the block. The
+diff in each of the ten files is exactly that: the pointer line is gone and
+the `Next step` line, with unchanged bytes, sits in its place. The other four
+`human.txt` reports, every `check.json` and every `human-full.txt` are
+byte-identical to the previous bytes, so classifications, counts, probe
+families, oracle kinds/strengths and consumers are unchanged.
+
+Provenance: the ten files were rewritten by moving the line; the CLI-control
+test re-runs the same source/diff pairs and compares these bytes. As above,
+these are provisional local bytes; the routed hosted run on the same head is
+the binding byte-compare.
+
+## 2026-12-25 refresh — shorter Counts and More lines (#20589)
+
+All 14 `human.txt` reports changed because #20589 shortens two parts of the
+default view on purpose. The `Counts:` line now gives the size of the diff
+only: the candidate line, the changed behavior and the finding that it also
+counted are each one here, and the `Summary:` line above still counts them.
+The trailing `More:` block is now one line that names the same two formats.
+The diff in each file is exactly those lines. Every `check.json` and every
+`human-full.txt` is byte-identical to the previous bytes, so classifications,
+counts, probe families, oracle kinds/strengths and consumers are unchanged.
+
+Provenance: the 14 files were rewritten by replacing those lines; the
+CLI-control test re-runs the same source/diff pairs and compares these bytes.
+As above, these are provisional local bytes; the routed hosted run on the same
+head is the binding byte-compare.

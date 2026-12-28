@@ -66,7 +66,9 @@ mod judged_uses;
 mod sealed_assertion;
 mod unmoved_argument;
 mod unowned_literal;
+mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
+pub(in crate::analysis) use untouched_part_read::ReturnedParts;
 
 // Equalities the diff itself lets hold on both versions (#21140, #20444).
 pub(in crate::analysis) use judged_uses::every_use_is_judged;
@@ -116,6 +118,7 @@ mod slice_counter_boundary;
 mod stop_reason_contract;
 mod targeted_calls;
 mod text;
+mod text_boundary;
 mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
@@ -237,7 +240,7 @@ pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
-    HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
+    HELPER_RESULT_NOT_FORWARDED, HelperChain, LinkReading, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
@@ -338,6 +341,7 @@ pub(in crate::analysis) use refusal_miss::{
     split_assertion_not_credited_misses,
 };
 pub(in crate::analysis) use related_tests::DependentPackageAdmission;
+pub(in crate::analysis) use related_tests::enters_chain_by_name_alone;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex,
     assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
@@ -383,6 +387,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
+pub(in crate::analysis) use text_boundary::refine_text_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_written_field};

@@ -29,6 +29,7 @@ pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
 pub(crate) mod harness_projection;
+mod import_redirect;
 mod input_facts;
 #[cfg(test)]
 pub(crate) use input_facts::PublishedInputFacts;
@@ -1802,7 +1803,9 @@ pub(crate) fn changed_const_reader_return_lines(
     declaring
         .into_iter()
         .flat_map(|file| {
-            probes::probes_for_file_with_relations(root, file, &index, test_harnesses)
+            // The same reading of the diff as `check` (#21997).
+            let realigned = probes::realign_function_ends(file, &index);
+            probes::probes_for_file_with_relations(root, &realigned, &index, test_harnesses)
                 .into_iter()
                 .filter(|seeded| seeded.const_reader)
                 .map(|seeded| {

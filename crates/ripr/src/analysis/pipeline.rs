@@ -1838,19 +1838,29 @@ fn run_pipeline_for_diff_text_with_language_config(
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
-        && own_artifact_files.is_empty()
-        && !diff::has_a_rust_binary_patch(diff_text);
+        && own_artifact_files.is_empty();
     let diff_coverage = DiffCoverage {
         whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
         // #21350: a deleted file is on no path in the new sources, and an
         // image holds no name.
         every_source_edit: every_text_edit_is_seen
+            && !diff::has_a_rust_binary_patch(diff_text)
             && !binary_paths.iter().any(|path| {
                 path.extension()
                     .is_none_or(|extension| extension == "rs" || extension == "toml")
             }),
         renames,
     };
+    // #22006: a changed file that is not in `changed_files`, or that the diff
+    // names by one of its two sides only. Read here, where every limitation
+    // is about such a file.
+    let some_files_unread = !limitations.is_empty()
+        || !configured_exclusions.is_empty()
+        || out_of_scope.count > 0
+        || truncated_file_sections > 0
+        || symlink_file_count > 0
+        || submodule_file_count > 0
+        || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -2768,6 +2778,12 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    super::import_redirect::withhold_class_pins(
+        &mut findings,
+        &changed_files,
+        &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
+        some_files_unread,
+    );
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
