@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_billing.py:5 test_billing_validate uses strong exact value oracle: assert proc.validate("card1234 ") == True; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `validate`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `validate`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_billing_validate` (tests/test_billing.py:5); if it still passes, check that a test runs `validate`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
 
 Next step
@@ -58,4 +58,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_adversarial_method_owner_imported_unbound_receiver/input --diff <cwd>/fixtures/python_adversarial_method_owner_imported_unbound_receiver/diff.patch --mode fast probe:src_auth.py:python_preview:d982555b
   ripr context --root <cwd>/fixtures/python_adversarial_method_owner_imported_unbound_receiver/input --diff <cwd>/fixtures/python_adversarial_method_owner_imported_unbound_receiver/diff.patch --mode fast --at probe:src_auth.py:python_preview:d982555b
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -21,22 +21,28 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-mod read_limit_disclosure;
+use ripr_contract::analysis::read_limit_disclosure;
 pub(crate) mod registered_edge_evidence;
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
-mod router;
+use ripr_contract::analysis::router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod unparsed_test_files;
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
 #[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::{
     BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
@@ -44,7 +50,9 @@ pub(crate) use typescript::{
     build_registered_edge_evidence_line_for_profile,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
+pub(crate) use typescript::{
+    NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+};
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
@@ -93,8 +101,9 @@ pub use rust::{
 pub(crate) use typescript::TypeScriptAdapter;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration,
-    file_names_node_test, is_test_file, resolve_package_discovery, verify_command_for_test_file,
+    TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,
+    file_has_node_test_registration, file_names_node_test, is_test_file, resolve_package_discovery,
+    verify_command_for_test_file,
 };
 
 #[cfg(test)]

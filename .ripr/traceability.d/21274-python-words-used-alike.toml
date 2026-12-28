@@ -1,0 +1,23 @@
+# RIPR-SPEC-0238: a changed word counts only where the test uses it alike (#21274).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/like_words.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/like_words/tests.rs::a_shared_word_of_a_message_is_not_a_read",
+  "crates/ripr/src/analysis/language/python/sink_alignment/like_words/tests.rs::a_word_in_the_same_role_is_a_read",
+  "crates/ripr/src/analysis/language/python/sink_alignment/like_words/tests.rs::text_that_does_not_split_keeps_its_words",
+  "crates/ripr/src/analysis/language/python/sink_alignment/like_words/tests.rs::strings_are_split_from_the_code_around_them",
+]
+fixtures = [
+  "fixtures/python_changed_text_repeated_by_test",
+  "fixtures/python_changed_text_word_in_other_key",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_changed_text_repeated_by_test",
+  "fixtures/python_changed_text_word_in_other_key",
+]

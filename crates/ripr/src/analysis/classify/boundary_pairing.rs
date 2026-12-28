@@ -18,7 +18,7 @@ use super::owner_pin::closure_adaptor::{
     AdaptorTail, admitted_owner_adaptor_tail, argument_sequences, owner_adaptor_tail,
 };
 use super::reveal::assertion_comparison_operands;
-use super::slice_boundary::literal_slice_length;
+use super::slice_boundary::{literal_slice_length, pairs_empty_vec_argument};
 use super::text::delimited_contents_at;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::*;
@@ -28,6 +28,7 @@ use crate::value_origins::LocatedValueFact as ValueFact;
 use ra_ap_syntax::ast::{HasArgList, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
+mod binder_scope;
 mod bound_result;
 mod folded_operand;
 mod literal_cast;
@@ -426,27 +427,14 @@ fn test_pairs_boundary_input_with_oracle(
     };
     // Computed at most once per test, and only when the entry path is live.
     let own_rows: std::cell::OnceCell<ActivationEvidence> = std::cell::OnceCell::new();
+    // Read once for the whole test: each is a pass over its body, and a long
+    // test asks about them again at every assertion.
+    let masked_body: std::cell::OnceCell<MaskedBody> = std::cell::OnceCell::new();
+    let folded: [std::cell::OnceCell<folded_operand::Bindings>; 2] = Default::default();
     test.assertions.iter().any(|assertion| {
         let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
         let site_line = boundary_call.line;
         let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
-        // An assertion whose text stands twice on its line pairs with no
-        // local.
-        let bound_names = assertion_column(test, assertion).map_or_else(Vec::new, |place| {
-            boundary_bound_locals(
-                probe,
-                owner,
-                test,
-                activation,
-                scope,
-                &calls_resolve,
-                ScanEnd {
-                    line: assertion.line,
-                    column: place.map(|(column, _)| column),
-                    rest_end: place.map(|(_, end)| end),
-                },
-            )
-        });
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
             || assert_eq_compares_two_owner_calls(&operands, owner)
@@ -490,14 +478,16 @@ fn test_pairs_boundary_input_with_oracle(
             && calls_resolve(&test.body, test.start_line);
         // Every discarding step is spelled with one of these, so a body
         // without them binds nothing an operand could fold (parse budget).
-        let bound = if test.body.contains(['*', '&', '%', '|']) {
-            folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
-        } else {
-            folded_operand::Bindings::default()
-        };
+        let bound = folded[usize::from(qualified)].get_or_init(|| {
+            if test.body.contains(['*', '&', '%', '|']) {
+                folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+            } else {
+                folded_operand::Bindings::default()
+            }
+        });
         if compared_assertion_operands(&assertion.text)
             .iter()
-            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
+            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, bound))
         {
             return false;
         }
@@ -520,7 +510,35 @@ fn test_pairs_boundary_input_with_oracle(
                 && assertion_observes_boundary_owner_call(
                     probe, owner, test, assertion, &operands, activation, index,
                 ))
-            || assertion_observes_bound_name(&operands, &bound_names)
+            || assertion_observes_boundary_local(
+                &operands,
+                test,
+                assertion,
+                masked_body.get_or_init(|| MaskedBody::of(test)),
+                |place, masked, names| {
+                    boundary_bound_locals(
+                        probe,
+                        owner,
+                        test,
+                        activation,
+                        scope,
+                        &calls_resolve,
+                        BindingScan {
+                            body: masked,
+                            names,
+                            before: ScanEnd {
+                                line: assertion.line,
+                                column: place.map(|(column, _)| column),
+                                rest_end: place.map(|(_, end)| end),
+                                tail_lines: place.map_or(0, |_| {
+                                    let span = assertion_physical_span(test, assertion);
+                                    span.end().saturating_sub(*span.start())
+                                }),
+                            },
+                        },
+                    )
+                },
+            )
             // The wrapper entry path keeps the strict discriminating-oracle
             // rule: the owner-return pin judges the owner's own call, never
             // a wrapper's.
@@ -1423,8 +1441,9 @@ fn assertion_observes_boundary_owner_call(
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
+    // #20375: an owner that compares the field with a parameter has arguments;
+    // the reader has already set them against the stored value.
     let receiver_boundary = lists.len() == 1
-        && lists[0].is_empty()
         && owner_call_sites(&assertion.text, owner).len() == 1
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
@@ -1669,6 +1688,11 @@ struct ScanEnd {
     /// false)`). Text after it runs after the observation and is not read. A
     /// helper call stops at the call.
     rest_end: Option<usize>,
+    /// #20227: how many lines the observation's own text continues below
+    /// its first. Their writes are read like `rest_end`'s, at the depth of
+    /// the observation: `assert_eq!(` over several lines can still hold
+    /// `{ got = true; got }`.
+    tail_lines: usize,
 }
 
 /// #20144: the column at which the assertion starts on its line, so code
@@ -1684,7 +1708,11 @@ struct ScanEnd {
 /// line's first code character. `None` when the text stands on the line more
 /// than once: which occurrence is this assertion is not known, and it pairs
 /// with no local.
-fn assertion_column(test: &TestSummary, assertion: &OracleFact) -> Option<Option<(usize, usize)>> {
+fn assertion_column(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    masked: &MaskedBody,
+) -> Option<Option<(usize, usize)>> {
     let offset = assertion.line.checked_sub(test.start_line)?;
     let Some(line) = test.body.lines().nth(offset) else {
         return Some(None);
@@ -1698,8 +1726,7 @@ fn assertion_column(test: &TestSummary, assertion: &OracleFact) -> Option<Option
     else {
         return Some(None);
     };
-    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-    let masked_line = masked.lines().nth(offset).unwrap_or(line);
+    let masked_line = masked.text.lines().nth(offset).unwrap_or(line);
     let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     // Occurrences that are code: not inside a comment or string, and not the
     // tail of a longer name (`debug_assert_eq!(`).
@@ -1734,10 +1761,65 @@ fn assertion_column(test: &TestSummary, assertion: &OracleFact) -> Option<Option
     }
 }
 
-fn assertion_observes_bound_name(operands: &str, bound_names: &[String]) -> bool {
+/// Whether the asserted operands name a local that holds a boundary call's
+/// result at the assertion. `boundary_locals` reads the bindings of the names
+/// it is given.
+fn assertion_observes_boundary_local(
+    operands: &str,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    masked: &MaskedBody,
+    boundary_locals: impl FnOnce(
+        Option<(usize, usize)>,
+        &MaskedBody,
+        &std::collections::BTreeSet<&str>,
+    ) -> Vec<String>,
+) -> bool {
     // A binding named only in a comment or string is not observed.
-    let masked = crate::analysis::extract::mask_comments_and_strings(operands);
-    bound_names.iter().any(|name| contains_ident(&masked, name))
+    let operands = crate::analysis::extract::mask_comments_and_strings(operands);
+    let mut names = identifier_words(&operands);
+    names.retain(|name| masked.bound.contains(*name));
+    if names.is_empty() {
+        return false;
+    }
+    // An assertion whose text stands twice on its line pairs with no local.
+    assertion_column(test, assertion, masked)
+        .is_some_and(|place| !boundary_locals(place, masked, &names).is_empty())
+}
+
+/// The ASCII identifier words of `text`, the unit [`contains_ident`] finds.
+fn identifier_words(text: &str) -> std::collections::BTreeSet<&str> {
+    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// A test body with its comments and strings masked, and the names its
+/// line-start `let`s bind.
+struct MaskedBody {
+    text: String,
+    bound: std::collections::BTreeSet<String>,
+    mutable: std::collections::BTreeSet<String>,
+}
+
+/// Which bindings [`boundary_bound_locals`] follows, and to where.
+struct BindingScan<'a> {
+    body: &'a MaskedBody,
+    names: &'a std::collections::BTreeSet<&'a str>,
+    before: ScanEnd,
+}
+
+impl MaskedBody {
+    fn of(test: &TestSummary) -> Self {
+        let text = crate::analysis::extract::mask_comments_and_strings(&test.body);
+        let bound = test.body.lines().filter_map(let_binding_name).collect();
+        let mutable = mutable_let_names(&text);
+        Self {
+            text,
+            bound,
+            mutable,
+        }
+    }
 }
 
 fn boundary_bound_locals(
@@ -1747,8 +1829,13 @@ fn boundary_bound_locals(
     activation: &ActivationEvidence,
     scope: super::argument_fold::FoldScope<'_>,
     calls_resolve: &dyn Fn(&str, usize) -> bool,
-    before: ScanEnd,
+    scan: BindingScan<'_>,
 ) -> Vec<String> {
+    let BindingScan {
+        body: masked,
+        names,
+        before,
+    } = scan;
     // Last binding of a name wins so `let got = gate(10); let got = gate(100)`
     // does not keep the shadowed boundary result. A post-let mutation
     // (`got = ...`, `got += ...`, `&mut got`) voids the binding fail-closed:
@@ -1765,18 +1852,67 @@ fn boundary_bound_locals(
     // assertion's valid pairing (#7042 item 1). Bindings are tracked per
     // brace depth so an inner block's mutation does not void an outer binding
     // (#7042 item 3).
-    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-    let masked_lines: Vec<&str> = masked.lines().collect();
-    let mutable = mutable_let_names(&masked);
+    // Only the bindings of `names` are followed: no other binding changes
+    // what they hold, and a long test binds far more than one assertion reads.
+    let masked_lines: Vec<&str> = masked.text.lines().collect();
+    let mutable = &masked.mutable;
     let mut last: Vec<(String, u32, bool)> = Vec::new();
     let mut depth = 0u32;
     let mut pending = String::new();
+    // #20227: names bound by a form the `let name = ..` reader does not see
+    // (a pattern `let`, a `for` or `if let` pattern, a closure parameter),
+    // with the depth they are in scope from. They only hide: a name hidden
+    // at the observation pairs with no boundary binding, and nothing else
+    // in the scan reads this table.
+    let mut hidden = binder_scope::Hidden::default();
+    // Parentheses the observation's own text has open at the end of a line:
+    // its later lines are read up to the one that closes it.
+    let mut tail_open = 0i32;
+    // Braces it has open there. Only a write inside one of its blocks is
+    // read: `got = got` at the top is a named format argument.
+    let mut tail_braces = 0i32;
+    let mut tail_pending = String::new();
     for (offset, original_line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
-        if line_number > before.line {
+        if line_number > before.line + before.tail_lines {
             break;
         }
         let masked_line = masked_lines.get(offset).copied().unwrap_or(original_line);
+        if line_number > before.line {
+            // A later line of the observation's own text: its writes count,
+            // its braces and bindings do not.
+            // Read apart from `pending`: what the first line left there
+            // is still read at the end of the scan, as before.
+            for ch in masked_line.chars() {
+                if tail_open <= 0 {
+                    break;
+                }
+                match ch {
+                    '(' | '[' => tail_open += 1,
+                    ')' | ']' => tail_open -= 1,
+                    '{' => tail_braces += 1,
+                    '}' | ';' if tail_braces > 0 => {
+                        // A statement of one of its blocks, or a block's
+                        // last write without a `;`.
+                        void_mutated_bound_names(&tail_pending, depth, &mut last, mutable);
+                        tail_pending.clear();
+                        if ch == '}' {
+                            tail_braces -= 1;
+                        }
+                        continue;
+                    }
+                    '}' => tail_braces -= 1,
+                    _ => {}
+                }
+                if tail_braces > 0 {
+                    tail_pending.push(ch);
+                } else {
+                    tail_pending.clear();
+                }
+            }
+            tail_pending.push('\n');
+            continue;
+        }
         // A helper may share its line with an earlier reassignment or a
         // later shadow. Stop at the actual call, keeping only its prefix.
         let (original_line, masked_line, rest) = match before.column {
@@ -1791,7 +1927,7 @@ fn boundary_bound_locals(
             _ => (original_line, masked_line, ""),
         };
         let bound = let_binding_name(masked_line).and_then(|_| let_binding_name(original_line));
-        if let Some(name) = bound.as_deref() {
+        if let Some(name) = bound.as_deref().filter(|name| names.contains(name)) {
             // Only this binding's initializer supplies its result. An
             // unrelated sibling call later on the same physical line must
             // not defeat an otherwise established owner boundary binding.
@@ -1812,6 +1948,8 @@ fn boundary_bound_locals(
                             probe, owner, test, &call, activation, scope, &result,
                         )
                 });
+            // A plain `let` of the name is the binding in force again.
+            hidden.rebound(name, depth);
             if let Some(existing) = last
                 .iter_mut()
                 .find(|(tracked, bind_depth, _)| tracked == name && *bind_depth == depth)
@@ -1830,20 +1968,23 @@ fn boundary_bound_locals(
         // not followed: `assert_eq!(got, true); }` observes inside the block.
         let observing_line = line_number == before.line && before.column.is_none();
         let mut seen_code = false;
-        for ch in masked_line.chars() {
+        let binders = binder_scope::binders(masked_line, &masked.text);
+        for (at, ch) in masked_line.char_indices() {
             let follow = !(observing_line && seen_code);
+            hidden.read(&binders, at, ch, depth);
             match ch {
                 '{' if follow => depth = depth.saturating_add(1),
                 '}' if follow => {
                     // A block's tail expression ends at its brace: a last
                     // write without a `;` (`got = 0 }`) lands inside it.
-                    void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                    void_mutated_bound_names(&pending, depth, &mut last, mutable);
                     pending.clear();
                     depth = depth.saturating_sub(1);
                     last.retain(|(_, bind_depth, _)| *bind_depth <= depth);
+                    hidden.leave(depth);
                 }
                 ';' => {
-                    void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                    void_mutated_bound_names(&pending, depth, &mut last, mutable);
                     pending.clear();
                     seen_code = true;
                     continue;
@@ -1856,20 +1997,44 @@ fn boundary_bound_locals(
         }
         // The observation's own text on its line: its writes are read at
         // the observation's depth, and its braces are not followed.
+        if line_number == before.line && before.tail_lines > 0 {
+            let count = |open: char, close: char| {
+                rest.chars().fold(0, |held, ch| match ch {
+                    ch if ch == open => held + 1,
+                    ch if ch == close => held - 1,
+                    _ => held,
+                })
+            };
+            // A binding made in the assertion's own text is not read, so a
+            // write there may land on it and not on the outer local: when a
+            // later line binds, calls a macro or writes a field, the later
+            // lines are left unread, as before.
+            let binds_below = masked_lines
+                .iter()
+                .skip(offset + 1)
+                .take(before.tail_lines)
+                .any(|line| !binder_scope::tail_is_plain(line));
+            if !binds_below {
+                tail_open = count('(', ')') + count('[', ']');
+                tail_braces = count('{', '}');
+            }
+        }
         let mut segments = rest.split(';').peekable();
         while let Some(segment) = segments.next() {
             pending.push_str(segment);
             if segments.peek().is_some() {
-                void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                void_mutated_bound_names(&pending, depth, &mut last, mutable);
                 pending.clear();
             }
         }
         pending.push('\n');
     }
     if !pending.trim().is_empty() {
-        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+        void_mutated_bound_names(&pending, depth, &mut last, mutable);
     }
-    visible_boundary_bindings(&last, depth)
+    let mut visible = visible_boundary_bindings(&last, depth);
+    visible.retain(|name| !hidden.hides(name, depth));
+    visible
 }
 
 /// Names of boundary bindings visible at `depth` after the scan.
@@ -2429,10 +2594,15 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                             argument_list_activates_boundary(probe, owner, test, args, scope)
                         }))
             },
-            ScanEnd {
-                line,
-                column: Some(column),
-                rest_end: None,
+            BindingScan {
+                body: &MaskedBody::of(test),
+                names: &std::collections::BTreeSet::from([expression]),
+                before: ScanEnd {
+                    line,
+                    column: Some(column),
+                    rest_end: None,
+                    tail_lines: 0,
+                },
             },
         )
         .iter()
@@ -2650,7 +2820,7 @@ fn owner_call_argument_lists(text: &str, name: &str) -> Vec<(usize, Vec<String>)
         if abs > 0 {
             let before = masked.as_bytes()[abs - 1];
             if before.is_ascii_alphanumeric() || before == b'_' {
-                from = abs + 1;
+                from = abs + name.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
         }
@@ -2686,7 +2856,7 @@ fn find_ident_at(text: &str, name: &str) -> Option<usize> {
         if before_ok && after_ok {
             return Some(abs);
         }
-        from = abs + 1;
+        from = abs + name.chars().next().map_or(1, char::len_utf8);
     }
     None
 }
@@ -2828,6 +2998,7 @@ fn owner_call_arguments_admit_activation_fallback(
                     right.as_str(),
                 )
                 || (slice_len_operand && literal_slice_length(argument).is_some())
+                || pairs_empty_vec_argument(owner, &probe.expression, argument)
         })
     })
 }

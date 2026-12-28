@@ -21,6 +21,9 @@
 //! (RIPR-SPEC-0243 rule 8), and a walk past [`MAX_CLOSURE_MODULES`] all keep
 //! the mock.
 //!
+//! A mock of a [`MARKER_PACKAGES`] package is dropped too: the package exports
+//! nothing, so the mock replaces no value (#21410).
+//!
 //! Import edges are read from the source text, not the parsed import list:
 //! every single-line string literal starting with `.` or `/`, plus every one
 //! after `from`, `import`, `import(`, `require(` or `require.resolve(`. That
@@ -48,6 +51,10 @@ const MAX_CLOSURE_MODULES: usize = 512;
 
 /// Longest string literal read as a module specifier.
 const MAX_SPECIFIER_LEN: usize = 512;
+
+/// Packages that export nothing. They only throw when a bundler loads them on
+/// the wrong side, so server tests mock them to be able to import the owner.
+const MARKER_PACKAGES: [&str; 2] = ["server-only", "client-only"];
 
 /// The workspace facts the closure walks read.
 pub(crate) struct ModuleGraphInputs<'a> {
@@ -143,7 +150,10 @@ pub(crate) fn add_inherited_owner_mocks(
         let inherited = candidate.test.mocks_in_file.iter();
         for mock in inherited.skip(candidate.local_mock_count) {
             let path = mock.specifier();
-            if !read.insert((test_file, path)) || mock_paths.iter().any(|kept| kept == path) {
+            if !read.insert((test_file, path))
+                || mock_paths.iter().any(|kept| kept == path)
+                || graph.is_marker_package(test_file, path)
+            {
                 continue;
             }
             let bears = specifier_mocks_module(
@@ -176,7 +186,7 @@ pub(crate) fn add_inherited_owner_mocks(
 }
 
 /// `true` only when `mock`, declared in `test_file`, is shown to name a
-/// workspace module off the owner's path.
+/// workspace module off the owner's path or a marker package.
 fn mock_is_off_owner_path(
     owner: &TypeScriptOwner,
     owner_module: &str,
@@ -186,6 +196,9 @@ fn mock_is_off_owner_path(
 ) -> bool {
     if mock == UNRESOLVED_MOCK_SPECIFIER {
         return false;
+    }
+    if graph.is_marker_package(test_file, mock) {
+        return true;
     }
     let Edge::Module(mocked) = graph.resolve(test_file, mock) else {
         return false;
@@ -293,6 +306,13 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
+    /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that
+    /// maps the name to a file of its own can export values from it.
+    fn is_marker_package(&self, importer: &Path, specifier: &str) -> bool {
+        MARKER_PACKAGES.contains(&specifier)
+            && !matches!(self.resolve(importer, specifier), Edge::Module(_))
+    }
+
     /// Whether `from`'s import closure reaches `target`.
     fn reaches(&self, from: &str, target: &str) -> Reach {
         let mut seen: HashSet<String> = HashSet::from([from.to_string()]);
@@ -342,7 +362,7 @@ impl<'a> ModuleGraph<'a> {
 /// first argument that is not one plain string literal, so the module it
 /// loads cannot be read from the text. Over-matching (a comment, a local
 /// function named `require`) only keeps more mocks.
-fn has_computed_module_load(source: &str) -> bool {
+pub(super) fn has_computed_module_load(source: &str) -> bool {
     // Bundler loaders that take a directory or glob, not one module.
     if source.contains("import.meta.glob") || source.contains("require.context") {
         return true;
@@ -400,7 +420,7 @@ fn alias_like(specifier: &str) -> bool {
 /// quote on the same line, so the scan keeps no lexer state and cannot lose
 /// a literal to a quote in a comment or a regex; the false candidates it
 /// also yields only add edges.
-fn import_specifiers(source: &str) -> Vec<String> {
+pub(super) fn import_specifiers(source: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (start, quote) in source
         .char_indices()

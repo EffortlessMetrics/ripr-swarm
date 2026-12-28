@@ -110,7 +110,7 @@ pub(super) fn test_finding(id: &str) -> Finding {
     }
 }
 
-fn test_output(findings: Vec<Finding>) -> CheckOutput {
+pub(super) fn test_output(findings: Vec<Finding>) -> CheckOutput {
     CheckOutput {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
@@ -159,6 +159,51 @@ fn agent_next_line_is_withheld_for_a_candidate_tree_subject() {
     );
 }
 
+/// #13502: a run whose `explain` command is withheld prints no hint that
+/// tells the reader to reuse it.
+#[test]
+fn hidden_rows_name_the_explain_command_only_when_it_is_printed() {
+    let mut top = super::super::tests::sample_finding();
+    top.id = "finding:top".to_string();
+    top.probe.location = SourceLocation::new("src/other.rs", 42, 1);
+    let mut hidden = super::super::tests::sample_finding();
+    hidden.id = "finding:hidden".to_string();
+    hidden.probe.id = ProbeId("finding:hidden".to_string());
+    let output = test_output(vec![top, hidden]);
+    let render = |navigation| {
+        super::super::render_bounded_with_config_and_navigation(
+            &output,
+            &RiprConfig::default(),
+            Some(&FindingDrillIn::Commands(navigation)),
+            CheckDiffProvenance::CommittedHistory,
+        )
+    };
+    let live = render(crate::app::FindingNavigation::legacy());
+    let withheld = render(crate::app::FindingNavigation::legacy().with_finding_routes_withheld());
+    for (text, printed) in [(&live, true), (&withheld, false)] {
+        assert!(text.contains("    - src/sample.rs:7 (weak)\n"), "{text}");
+        assert_eq!(text.contains("\n  ripr explain "), printed, "{text}");
+        assert_eq!(
+            text.contains("run the `explain` command above"),
+            printed,
+            "{text}"
+        );
+    }
+}
+
+/// Two findings of one function that each get a test stub keep a row each, so
+/// each row can carry its own `Test id`.
+#[test]
+fn hidden_rows_keep_findings_with_a_test_stub_apart() {
+    let mut first = super::super::tests::sample_finding();
+    first.probe.owner = Some(SymbolId("src/sample.rs::sample".to_string()));
+    let mut second = first.clone();
+    second.id = "finding:second".to_string();
+    second.probe.location = SourceLocation::new("src/sample.rs", 9, 1);
+    assert!(offers_test_stub(&first) && offers_test_stub(&second));
+    assert_eq!(hidden_rows(&[&first, &second]), vec![vec![0], vec![1]]);
+}
+
 #[test]
 fn limited_journey_hidden_rows_name_kind_and_reason() {
     let top = super::super::tests::sample_finding();
@@ -167,6 +212,8 @@ fn limited_journey_hidden_rows_name_kind_and_reason() {
     hidden.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
     hidden.class = ExposureClass::InfectionUnknown;
     hidden.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    // With nothing omitted on current code, each row keeps its reason (#21212).
+    hidden.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = test_output(vec![top, hidden]);
     output.summary.probes = 2;
     output.summary.findings = 2;
@@ -229,7 +276,7 @@ fn stub_block_names_the_inputs_the_stub_already_holds() {
         "label = \"a\u{202e}b\nc\"".to_string(),
     ]);
     let block = named
-        .split_once("Write a test for it:\n")
+        .split_once("If no existing test covers it, start one:\n")
         .map(|(_, block)| block)
         .unwrap_or_default();
     let mut lines = block.lines();
@@ -247,7 +294,7 @@ fn stub_block_names_the_inputs_the_stub_already_holds() {
     );
     let bare = render(Vec::new());
     assert!(
-        bare.contains("Write a test for it:\n  ripr agent stub "),
+        bare.contains("If no existing test covers it, start one:\n  ripr agent stub "),
         "{bare}"
     );
     assert!(!bare.contains("Inputs from the changed code"), "{bare}");
@@ -518,6 +565,40 @@ fn hand_written_predicate_step_matches_the_predicate_shape() {
             "{expression}: {step}"
         );
     }
+}
+
+/// #20899: an FFI or binding finding tells the reader to check the other
+/// language's tests, so no Rust stub is offered beside it, in text or JSON.
+#[test]
+fn a_cross_language_limited_finding_offers_no_rust_stub() {
+    let mut finding = super::super::tests::sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.family = ProbeFamily::Predicate;
+    assert!(
+        offers_test_stub(&finding),
+        "control: a plain gap offers one"
+    );
+    let navigation = crate::app::FindingNavigation::legacy().with_stub_routes(vec![
+        crate::app::test_stub::StubRoute {
+            finding_id: finding.id.clone(),
+            decision: crate::app::test_stub::StubRouteDecision::Stub {
+                file: "src/lib.rs".to_string(),
+                line: 3,
+                kind: "predicate",
+                preview: crate::app::test_stub::StubPreview::default(),
+            },
+        },
+    ]);
+    let stub_command = |finding: &Finding| {
+        finding_routes_json(&navigation, finding)
+            .get("stub_command")
+            .is_some()
+    };
+    assert!(stub_command(&finding));
+
+    finding.static_limit_kind = Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    assert!(!offers_test_stub(&finding));
+    assert!(!stub_command(&finding));
 }
 
 /// #10710 review: render the selected finding with a stub decision and a
@@ -1417,10 +1498,6 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     // its clause so a base-side row is not mistaken for an outranked
     // candidate.
     let top = super::super::tests::sample_finding();
-    let mut candidate = super::super::tests::sample_finding();
-    candidate.id = "finding:candidate".to_string();
-    candidate.probe.id = ProbeId("finding:candidate".to_string());
-    candidate.probe.location = SourceLocation::new("src/lib.rs", 21, 1);
     let mut base_side = super::super::tests::sample_finding();
     base_side.id = "finding:base".to_string();
     base_side.probe.id = ProbeId("finding:base".to_string());
@@ -1431,14 +1508,9 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     unresolved.probe.id = ProbeId("finding:unresolved".to_string());
     unresolved.probe.location = SourceLocation::new("src/lib.rs", 31, 1);
     unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
-    let output = super::super::tests::bounded_output_with_findings(vec![
-        top, candidate, base_side, unresolved,
-    ]);
+    let output =
+        super::super::tests::bounded_output_with_findings(vec![top, base_side, unresolved]);
     let rendered = super::super::render(&output);
-    assert!(
-        rendered.contains("    - src/sample.rs:7 (weak, lower-priority candidate); kind:"),
-        "{rendered}"
-    );
     assert!(
         rendered.contains("    - src/lib.rs:26 (weak, base-side); kind:"),
         "{rendered}"
@@ -1469,6 +1541,31 @@ fn finding_for_owner(
     finding.probe.location = SourceLocation::new(file, line, 1);
     finding.probe.owner = Some(SymbolId(format!("{file}::{owner}")));
     finding
+}
+
+/// #20297: a constant above the changed function has no next step, so it does
+/// not lead the function by line number. A stronger key still decides first.
+#[test]
+fn start_here_prefers_the_equal_finding_with_a_next_step() {
+    let file = "app/fee.py";
+    let constant = finding_for_owner("constant", file, 3, ExposureClass::NoStaticPath, "<module>");
+    let mut function = finding_for_owner("function", file, 9, ExposureClass::NoStaticPath, "fee");
+    function.recommended_next_step = Some("add a test that calls `fee(`".to_string());
+    let output = test_output(vec![constant.clone(), function.clone()]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("function")
+    );
+
+    let mut surer = constant;
+    surer.confidence = function.confidence + 0.2;
+    let output = test_output(vec![surer, function]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("constant")
+    );
 }
 
 /// #9346: a decisive production verdict must lead Start here ahead of
@@ -1505,16 +1602,10 @@ fn start_here_prefers_exposed_production_over_unknown_test_file() {
     assert!(out.contains("src/lib.rs"), "{out}");
 }
 
-const TOP_GAP_POINTER: &str =
-    "  Safe next action: follow the Next step below; this is static advisory evidence only";
 const TOP_GAP_NO_POINTER: &str = "  Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only";
 
-/// #14173: a selected gap whose digest prints a `Next step` gets an action
-/// line that points at it; the old internal phrase is gone.
-#[test]
-fn top_gap_action_points_at_the_next_step_the_digest_prints() {
-    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
-    gap.recommended_next_step = Some("Add an exact assertion for the changed value".to_string());
+/// Render `Start here` for one selected gap finding.
+fn render_top_gap(gap: Finding) -> String {
     let output = test_output(vec![gap]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(triage.state, HumanTriageState::TopGap);
@@ -1527,42 +1618,49 @@ fn top_gap_action_points_at_the_next_step_the_digest_prints() {
         None,
         CheckDiffProvenance::CommittedHistory,
     );
-    assert!(digest_prints_next_step(&out), "{out}");
-    assert_eq!(
-        out.lines()
-            .find(|line| line.starts_with("  Safe next action: ")),
-        Some(TOP_GAP_POINTER),
-        "{out}"
-    );
+    out
+}
+
+/// #20589: a selected gap's `Next step` is the action line. It sits directly
+/// under `State:`, above `File:`, it is printed once, and no line points at
+/// an instruction further down.
+#[test]
+fn top_gap_next_step_is_the_action_line_and_is_printed_once() {
+    const STEP: &str = "  Next step: Add an exact assertion for the changed value";
+    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
+    gap.recommended_next_step = Some("Add an exact assertion for the changed value".to_string());
+    let out = render_top_gap(gap);
+    let lines: Vec<&str> = out.lines().collect();
+    let state = lines.iter().position(|line| line.starts_with("  State: "));
+    let step = lines.iter().position(|line| *line == STEP);
+    let file = lines.iter().position(|line| line.starts_with("  File: "));
+    assert!(state.is_some() && file.is_some(), "{out}");
+    assert_eq!(step, state.map(|index| index + 1), "{out}");
+    assert!(step < file, "{out}");
+    assert_eq!(out.matches("Next step").count(), 1, "{out}");
+    assert!(!out.contains("Safe next action"), "{out}");
     assert!(!out.contains("non-exposed"), "{out}");
 }
 
-/// #14173 negative control: the pointer wording is chosen from the
-/// rendered digest, so a digest with no `Next step` line never gets it,
-/// and either prefix form of the line counts.
+/// #14173, #20589 negative control: a gap whose digest prints no `Next step`
+/// keeps the action line that names the lines to read, and gains no
+/// `Next step` line.
 #[test]
-fn top_gap_action_never_points_at_an_absent_next_step() {
+fn top_gap_without_a_next_step_keeps_the_look_at_action_line() {
+    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
+    gap.recommended_next_step = None;
+    let out = render_top_gap(gap);
+    assert!(!out.contains("Next step"), "{out}");
     assert_eq!(
-        top_gap_safe_action_line(false).trim_end_matches('\n'),
+        out.lines()
+            .find(|line| line.starts_with("  Safe next action: ")),
+        Some(TOP_GAP_NO_POINTER),
+        "{out}"
+    );
+    assert_eq!(
+        top_gap_action::NO_NEXT_STEP_LINE.trim_end_matches('\n'),
         TOP_GAP_NO_POINTER
     );
-    assert_eq!(
-        top_gap_safe_action_line(true).trim_end_matches('\n'),
-        TOP_GAP_POINTER
-    );
-    assert!(!digest_prints_next_step(
-        "  File: ./src/lib.rs:2\n  Related test: tests/a.rs:4 t\n  Evidence: reach yes\n"
-    ));
-    // A `Next step` mention inside another line is not the line itself.
-    assert!(!digest_prints_next_step(
-        "  no repair start offered: follow the Next step above\n"
-    ));
-    assert!(digest_prints_next_step(
-        "  File: ./src/lib.rs:2\n  Next step: Add an exact assertion\n"
-    ));
-    assert!(digest_prints_next_step(
-        "  Next step — Static limit: inspect the helper\n"
-    ));
 }
 
 /// #14080: a complete-with-findings outcome for `finding_count` findings.
@@ -1668,8 +1766,7 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
         "shared line must be named; got: {line}"
     );
     assert!(
-        line.contains("No test gap: 2 listed, 0 suppressed by your settings")
-            && !line.contains("found"),
+        line.ends_with(". No test gap") && !line.contains("found"),
         "all-clear Summary must not say found; got: {line}"
     );
     // Preview language: every finding reads noticed, but State keeps its
@@ -1683,7 +1780,7 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     assert_ne!(state, ALL_CLEAR_STATE);
     let line = summary_of(&preview);
     assert!(
-        line.contains("2 found, 0 suppressed by your settings") && !line.contains("No test gap"),
+        line.ends_with(": 2 appear noticed by tests"),
         "preview Summary must not claim the all-clear State withholds; got: {line}"
     );
     // Gap: the same shape with one finding not noticed keeps `found` and
@@ -1707,8 +1804,9 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     let line = summary_of(&gap);
     assert!(
         line.starts_with("Summary: 2 changed behaviors checked: ")
-            && line.contains("2 found, 0 suppressed by your settings"),
-        "gap Summary keeps `found` and omits the line note; got: {line}"
+            && line.contains(": 1 appear noticed by tests, 1 partly noticed")
+            && !line.contains("No test gap"),
+        "gap Summary omits the all-clear words and the line note; got: {line}"
     );
     Ok(())
 }
@@ -2080,6 +2178,55 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
     assert_eq!(
         triage.selected.map(|finding| finding.id.as_str()),
         Some("finding:no-path")
+    );
+}
+
+/// #21212: a change ripr could not classify carries a gap
+/// identity, a weak finding behind a named limit does not. The weak finding
+/// still leads, because it names a possible gap.
+#[test]
+fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
+    let mut unclassified = finding_at(
+        "finding:unclassified-let",
+        "src/a_prefix.rs",
+        ExposureClass::StaticUnknown,
+    );
+    unclassified.confidence = 0.30;
+    unclassified.canonical_gap = Some(FindingCanonicalGap {
+        id: "gap:rust:src/a_prefix.rs:prefix_matches:static_unknown".to_string(),
+        language: "rust".to_string(),
+        file: "src/a_prefix.rs".to_string(),
+        owner: "prefix_matches".to_string(),
+        behavior_kind: "static_unknown".to_string(),
+        probe_kind: "static_unknown".to_string(),
+        normalized_discriminator: "let_mut_path".to_string(),
+    });
+    let mut weak = finding_at(
+        "finding:limited-weak",
+        "src/z_prefix.rs",
+        ExposureClass::WeaklyExposed,
+    );
+    weak.confidence = 0.66;
+    weak.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+
+    let output = test_output(vec![unclassified.clone(), weak.clone()]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:limited-weak")
+    );
+
+    // Control: `no_static_path` names no gap either, so between it and the
+    // unknown the evidence keys still decide.
+    let mut no_path = weak;
+    no_path.id = "finding:no-path".to_string();
+    no_path.class = ExposureClass::NoStaticPath;
+    no_path.static_limit_kind = None;
+    let output = test_output(vec![no_path, unclassified]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:unclassified-let")
     );
 }
 
@@ -3123,16 +3270,14 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
         finding.base_line = Some(old);
         finding
     };
-    let mut current = test_finding("finding:current");
-    current.probe.family = ProbeFamily::Predicate;
-    current.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
-    current.class = ExposureClass::InfectionUnknown;
-    current.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    let mut unresolved = test_finding("finding:unresolved");
+    unresolved.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
+    unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = test_output(vec![
         top,
         removed("finding:old-67", 67),
         removed("finding:old-74", 74),
-        current,
+        unresolved,
     ]);
     output.summary.probes = 4;
     output.summary.findings = 4;

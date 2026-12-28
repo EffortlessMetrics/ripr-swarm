@@ -1,0 +1,9 @@
+# A receiver bound from an unwrapped Option/Result inherent constructor is
+# typed on the related-test side, as the owner-pin side already reads it (#20447).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unwrapped_constructor_receiver.rs::an_unwrapped_fallible_constructor_types_the_receiver",
+  "crates/ripr/tests/unwrapped_constructor_receiver.rs::an_inline_unwrapped_receiver_is_reached",
+  "crates/ripr/tests/unwrapped_constructor_receiver.rs::an_unestablished_constructor_leaves_the_receiver_untyped",
+]
