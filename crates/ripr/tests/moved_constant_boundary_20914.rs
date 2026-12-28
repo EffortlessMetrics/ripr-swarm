@@ -110,10 +110,6 @@ fn finding_with_rstest(old: u64, new: u64, test: &str) -> Result<Finding, String
     Ok(finding.clone())
 }
 
-fn class_with_rstest(old: u64, new: u64, test: &str) -> Result<ExposureClass, String> {
-    finding_with_rstest(old, new, test).map(|finding| finding.class)
-}
-
 #[test]
 fn only_the_new_bound_value_passes_on_both_versions() -> Result<(), String> {
     for body in [
@@ -157,7 +153,8 @@ fn pins(#[case] n: u64, #[case] want: bool) {\n\
 }\n";
     assert_eq!(
         finding_with_rstest(10, 12, test)?.class,
-        ExposureClass::Exposed
+        ExposureClass::Exposed,
+        "rstest case 11 should pair on a separating input"
     );
     Ok(())
 }
