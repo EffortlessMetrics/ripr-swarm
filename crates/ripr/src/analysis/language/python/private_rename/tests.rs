@@ -285,6 +285,10 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
             "_old = 1\n__all__ = ['_' 'old']\nx = _old\n",
         ),
         (
+            "escaped adjacent strings that join into the name",
+            "_old = 1\n__all__ = ('\\n_' 'old').split()\nx = _old\n",
+        ),
+        (
             "strings that join over a comment in a lambda default",
             "_old = 1\nf = lambda a=(\n    '_'  # half\n    'old'\n): a\nx = _old\n",
         ),

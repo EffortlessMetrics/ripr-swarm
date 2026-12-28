@@ -35,7 +35,7 @@ use super::source_facts::parse_module_result;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::lexer::lex;
-use rustpython_parser::{Mode, Tok};
+use rustpython_parser::{Mode, Parse, Tok};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -239,7 +239,7 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
     let mut printed = false;
     let mut reads = BTreeSet::new();
     let mut callees = BTreeSet::new();
-    visit_exprs_in_statements(body, &mut |outer| {
+    let mut joined_str = |outer: &Expr| {
         let Expr::JoinedStr(joined) = outer else {
             return;
         };
@@ -260,9 +260,46 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
                 _ => {}
             });
         }
+    };
+    visit_exprs_in_statements(body, &mut joined_str);
+    // Parameter annotations and `type` aliases are not statement headers that
+    // `visit_exprs_in_statements` walks; read their f-strings here only.
+    visit_statements(body, &mut |statement| {
+        let args = match statement {
+            Stmt::FunctionDef(def) => Some(&def.args),
+            Stmt::AsyncFunctionDef(def) => Some(&def.args),
+            _ => None,
+        };
+        if let Some(args) = args {
+            let plain = args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs);
+            for arg in plain {
+                if let Some(annotation) = arg.def.annotation.as_deref() {
+                    walk_expr(annotation, &mut joined_str);
+                }
+            }
+        }
+        if let Stmt::TypeAlias(alias) = statement {
+            walk_expr(&alias.value, &mut joined_str);
+        }
     });
     let hidden = !printed && (binding == Binding::Value || reads.is_subset(&callees));
     hidden.then_some(reads.len())
+}
+
+/// Lexer payloads keep escapes; decode a parsed ordinary literal's text.
+fn decoded_string_payload(source: &str, range: std::ops::Range<usize>) -> Option<String> {
+    let literal = source.get(range)?;
+    let parsed = Expr::parse(literal, "<string-spelling>").ok()?;
+    if let Expr::Constant(constant) = parsed {
+        if let Constant::Str(decoded) = constant.value {
+            return Some(decoded);
+        }
+    }
+    None
 }
 
 /// Whether every token of `source` that spells `name` is its one binding or a
@@ -272,10 +309,10 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
 fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolated: usize) -> bool {
     let mut tokens = Vec::new();
     for token in lex(source, Mode::Module) {
-        let Ok((token, _)) = token else {
+        let Ok((token, range)) = token else {
             return false;
         };
-        tokens.push(token);
+        tokens.push((token, range.start().to_usize()..range.end().to_usize()));
     }
     let mut depth = 0usize;
     let mut bindings = 0usize;
@@ -295,14 +332,24 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
     // (`'user_'` `'older'`) do not.
     let mut adjacent = String::new();
     let mut spelled_apart = 0usize;
-    for (at, token) in tokens.iter().enumerate() {
+    for (at, (token, token_range)) in tokens.iter().enumerate() {
         match token {
             Tok::String { value, kind, .. } => {
-                if !kind.is_any_fstring() && spells(value, name) {
+                let text = if !kind.is_any_fstring()
+                    && !kind.is_any_bytes()
+                    && value.contains('\\')
+                    && !kind.is_raw()
+                {
+                    decoded_string_payload(source, token_range.clone())
+                        .unwrap_or_else(|| value.to_owned())
+                } else {
+                    value.to_owned()
+                };
+                if !kind.is_any_fstring() && spells(&text, name) {
                     return false;
                 }
-                spelled_apart += times_spelled(value, name);
-                adjacent.push_str(value);
+                spelled_apart += times_spelled(&text, name);
+                adjacent.push_str(&text);
                 if times_spelled(&adjacent, name) > spelled_apart {
                     return false;
                 }
@@ -330,7 +377,8 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
             }
             // `from m import *` may bind the new name too.
             Tok::Import
-                if spelled_in_statement || matches!(tokens.get(at + 1), Some(Tok::Star)) =>
+                if spelled_in_statement
+                    || matches!(tokens.get(at + 1).map(|(tok, _)| tok), Some(Tok::Star)) =>
             {
                 return false;
             }
@@ -343,8 +391,8 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 spelled_in_f_strings += times_spelled(value, name);
             }
             Tok::Name { name: found } => {
-                let previous = at.checked_sub(1).map(|before| &tokens[before]);
-                let next = tokens.get(at + 1);
+                let previous = at.checked_sub(1).map(|before| &tokens[before].0);
+                let next = tokens.get(at + 1).map(|(tok, _)| tok);
                 let member = matches!(previous, Some(Tok::Dot));
                 if !found.is_ascii()
                     || NAME_READERS.contains(&found.as_str())
@@ -353,7 +401,13 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                     return false;
                 }
                 if ATTRIBUTE_READERS.contains(&found.as_str())
-                    && !reads_a_literal_attribute(&tokens[at + 1..])
+                    && !reads_a_literal_attribute(
+                        &tokens[at + 1..]
+                            .iter()
+                            .map(|(tok, _)| tok)
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    )
                 {
                     return false;
                 }
