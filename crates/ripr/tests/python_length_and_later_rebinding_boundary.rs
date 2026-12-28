@@ -1133,15 +1133,16 @@ fn a_reporting_line_above_does_not_hide_an_expected_exception() -> Result<(), St
             &tests,
         )
     };
+    let logger = "import logging\n\naudit = logging.getLogger(__name__)\n\n\n";
     for step in [
         "print(\"pick\")",
         "print(\"pick\", len(xs))",
         "print(f\"pick {len(xs)}\")",
-        "logger.debug(\"pick %s\", LEVEL)",
+        "audit.debug(\"pick %s\", LEVEL)",
         "logging.info(\"pick\")",
         "size = len(xs)",
     ] {
-        let found = read("", step)?;
+        let found = read(logger, step)?;
         assert_eq!(class(&found), "exposed", "{step}: {}", missing(&found));
     }
     // The exception may come from one of these.
@@ -1149,15 +1150,36 @@ fn a_reporting_line_above_does_not_hide_an_expected_exception() -> Result<(), St
         ("", "print(int(LEVEL))"),
         ("", "print(\"pick\", file=OUT)"),
         ("", "print(f\"{LEVEL:d}\")"),
-        ("", "logger.push(\"pick\")"),
+        (logger, "audit.push(\"pick\")"),
+        ("", "logger.debug(\"pick\")"),
+        ("logger = SizeAudit()\n\n\n", "logger.debug(\"pick\")"),
+        ("from audits import logging\n\n\n", "logging.info(\"pick\")"),
+        (
+            "import logging\n\nlogging.info = check\n\n\n",
+            "logging.info(\"pick\")",
+        ),
         ("", "size = len(OTHER)"),
         ("", "level = int(LEVEL)"),
         ("print = check\n\n\n", "print(\"pick\")"),
-        ("", "logger = check()\n    logger.debug(\"pick\")"),
+        (logger, "audit = check()\n    audit.debug(\"pick\")"),
     ] {
         let found = read(module, step)?;
-        assert_eq!(class(&found), "weakly_exposed", "{step}");
+        assert_eq!(class(&found), "weakly_exposed", "{module}{step}");
     }
+
+    // Below the condition the name may hold a value with no length.
+    let line = "    if len(xs) <= 5:";
+    let source = format!(
+        "def pick(xs, other=None):\n    mode = int(\"1\")\n{line}\n        return \"big\"\n    xs = other\n    print(len(xs))\n    return mode\n"
+    );
+    let tests = asserts(&[(FIVE, "big")])
+        + "def test_six():\n    with pytest.raises(TypeError):\n        pick([1, 2, 3, 4, 5, 6])\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert!(
+        !missing(&found).contains("len(xs) == 6"),
+        "{}",
+        missing(&found)
+    );
     Ok(())
 }
 

@@ -373,19 +373,27 @@ impl LengthGuard {
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
-        let reports = |value: &Expr| {
-            only_reports(value, &names, &|name| {
-                if name == "print" {
-                    builtin_ok(name)
-                } else {
-                    !bound.iter().any(|local| local == name)
-                        && !owner
-                            .parameters
-                            .iter()
-                            .any(|parameter| parameter.name == name)
-                }
-            })
+        // `print`, or a logger the module itself gets from `logging`. Another
+        // object with a `debug` method may raise.
+        let reporter = |name: &str| {
+            if name == "print" {
+                return builtin_ok(name);
+            }
+            let from_logging = |name: &str| {
+                module_bindings.bound_once(name)
+                    && (imports_logging(&module.body, name) || gets_logger(&module.body, name))
+            };
+            from_logging("logging")
+                && from_logging(name)
+                && !bound.iter().any(|local| local == name)
+                && !parameters.contains(&name)
+                && !LOG_METHODS
+                    .iter()
+                    .any(|method| module_bindings.may_assign_attribute(method))
         };
+        let reports = |value: &Expr| only_reports(value, &names, &reporter);
+        // Below the condition the name may hold another value.
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter);
         let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
@@ -430,7 +438,7 @@ impl LengthGuard {
             let start = stmt.range().start();
             out_may_raise |= start > condition_start
                 && !arm.as_ref().is_some_and(|arm| arm.contains(&start))
-                && !cannot_raise(stmt, &reports);
+                && !cannot_raise(stmt, &reports_below);
         });
         Some(Self {
             parameter: parameter.to_string(),
@@ -664,10 +672,36 @@ fn only_plain_steps_before(
         })
 }
 
-/// `print(...)`, or a call of a module's logger, on plain arguments: it does
-/// not raise in practice (`logging` catches a bad format itself). `usual` tells
-/// whether a name means what it usually does in the owner.
-fn only_reports(value: &Expr, names: &[&str], usual: &impl Fn(&str) -> bool) -> bool {
+const LOG_METHODS: [&str; 5] = ["debug", "info", "warning", "error", "critical"];
+
+/// Whether the module holds `import logging` and `name` is `logging`.
+fn imports_logging(body: &[Stmt], name: &str) -> bool {
+    name == "logging"
+        && body.iter().any(|stmt| {
+            matches!(stmt, Stmt::Import(import) if import.names.iter().any(|alias| {
+                alias.name.as_str() == "logging" && alias.asname.is_none()
+            }))
+        })
+}
+
+/// Whether the module holds `name = logging.getLogger(...)`.
+fn gets_logger(body: &[Stmt], name: &str) -> bool {
+    body.iter().any(|stmt| {
+        matches!(stmt, Stmt::Assign(assign)
+            if matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+                && matches!(assign.value.as_ref(), Expr::Call(call)
+                    if matches!(call.func.as_ref(), Expr::Attribute(found)
+                        if found.attr.as_str() == "getLogger"
+                            && matches!(found.value.as_ref(), Expr::Name(module)
+                                if module.id.as_str() == "logging"))))
+    })
+}
+
+/// `print(...)`, or a call of a standard logger, on plain arguments: it does
+/// not raise in practice (`logging` catches a bad format itself). An argument
+/// whose own string conversion raises is not told apart. `reporter` tells
+/// whether a name is `print` or such a logger.
+fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) -> bool {
     fn plain(expr: &Expr, names: &[&str]) -> bool {
         match expr {
             Expr::Constant(_) | Expr::Name(_) => true,
@@ -684,17 +718,11 @@ fn only_reports(value: &Expr, names: &[&str], usual: &impl Fn(&str) -> bool) -> 
         return false;
     };
     let reports = match call.func.as_ref() {
-        Expr::Name(function) => function.id.as_str() == "print" && usual("print"),
+        Expr::Name(function) => function.id.as_str() == "print" && reporter("print"),
         Expr::Attribute(method) => {
             matches!(method.value.as_ref(), Expr::Name(logger)
-                if matches!(
-                    logger.id.as_str(),
-                    "log" | "logger" | "logging" | "LOG" | "LOGGER" | "_log" | "_logger"
-                ) && usual(logger.id.as_str()))
-                && matches!(
-                    method.attr.as_str(),
-                    "debug" | "info" | "warning" | "error" | "critical"
-                )
+                if logger.id.as_str() != "print" && reporter(logger.id.as_str()))
+                && LOG_METHODS.contains(&method.attr.as_str())
         }
         _ => false,
     };
