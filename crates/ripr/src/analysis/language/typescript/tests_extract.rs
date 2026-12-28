@@ -681,6 +681,14 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        let harmless_spies =
+            super::method_replacement_guard::harmless_spy_members(&ret.program, source);
+        if !harmless_spies.is_empty() {
+            let harmless_spies: Shared<_> = harmless_spies.into();
+            for test in &mut tests {
+                test.harmless_spies_in_file = harmless_spies.clone();
+            }
+        }
         if super::inline_require::file_binds_require(&ret.program) {
             for test in &mut tests {
                 test.require_rebound_in_file = true;
@@ -4777,6 +4785,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),

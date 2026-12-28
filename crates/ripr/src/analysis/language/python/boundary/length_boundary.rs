@@ -373,6 +373,27 @@ impl LengthGuard {
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
+        // `print`, or a logger the module itself gets from `logging`. Another
+        // object with a `debug` method may raise.
+        let reporter = |name: &str| {
+            if name == "print" {
+                return builtin_ok(name);
+            }
+            let from_logging = |name: &str| {
+                module_bindings.bound_once(name)
+                    && (imports_logging(&module.body, name) || gets_logger(&module.body, name))
+            };
+            from_logging("logging")
+                && from_logging(name)
+                && !bound.iter().any(|local| local == name)
+                && !parameters.contains(&name)
+                && !LOG_METHODS
+                    .iter()
+                    .any(|method| module_bindings.may_assign_attribute(method))
+        };
+        let reports = |value: &Expr| only_reports(value, &names, &reporter);
+        // Below the condition the name may hold another value.
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter);
         let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
@@ -387,11 +408,17 @@ impl LengthGuard {
                     && source
                         .get(range.start..range.end.min(start))
                         .is_none_or(|text| mentions(text, &names) > 0)
-                    && !only_plain_steps_before(std::slice::from_ref(stmt), &names, None, start)
+                    && !only_plain_steps_before(
+                        std::slice::from_ref(stmt),
+                        &names,
+                        None,
+                        &reports,
+                        start,
+                    )
             })
         });
         let may_raise_first =
-            !only_plain_steps_before(&function.body, &names, fill.as_ref(), start)
+            !only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
                 || !builtin_ok("str");
         let condition_start = condition.range().start();
         let mut arm = None;
@@ -411,7 +438,7 @@ impl LengthGuard {
             let start = stmt.range().start();
             out_may_raise |= start > condition_start
                 && !arm.as_ref().is_some_and(|arm| arm.contains(&start))
-                && !cannot_raise(stmt);
+                && !cannot_raise(stmt, &reports_below);
         });
         Some(Self {
             parameter: parameter.to_string(),
@@ -600,13 +627,14 @@ fn condition_on_line<'a>(
 
 /// Whether every statement a call runs before `start` is one that cannot
 /// raise on a readable argument: a docstring, a readable length condition that
-/// leaves or encloses `start`, a literal (`total = 0`, `found = []`), the
-/// statement that fills in a missing value, or a plain, `str`, `list` or
-/// `tuple` copy.
+/// leaves or encloses `start`, a literal (`total = 0`, `found = []`), a
+/// `print` or logger call, `n = len(name)`, the statement that fills in a
+/// missing value, or a plain, `str`, `list` or `tuple` copy.
 fn only_plain_steps_before(
     body: &[Stmt],
     names: &[&str],
     fill: Option<&Fill>,
+    reports: &impl Fn(&Expr) -> bool,
     start: usize,
 ) -> bool {
     body.iter()
@@ -615,10 +643,14 @@ fn only_plain_steps_before(
             stmt if fill.is_some_and(|fill| fill.start == usize::from(stmt.range().start())) => {
                 true
             }
-            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
+            Stmt::Expr(expr) => {
+                matches!(expr.value.as_ref(), Expr::Constant(_)) || reports(&expr.value)
+            }
             Stmt::Assign(assign) => {
                 matches!(assign.targets.as_slice(), [Expr::Name(_)])
-                    && (is_plain_copy(&assign.value, names) || is_plain_start(&assign.value))
+                    && (is_plain_copy(&assign.value, names)
+                        || is_plain_start(&assign.value)
+                        || measured_name(&assign.value).is_some_and(|name| names.contains(&name)))
             }
             Stmt::If(found) => {
                 usize::from(found.test.range().start()) == start
@@ -626,12 +658,75 @@ fn only_plain_steps_before(
                         && if usize::from(found.range.end()) <= start {
                             can_leave(&found.body)
                         } else {
-                            only_plain_steps_before(&found.body, names, fill, start)
-                                && only_plain_steps_before(&found.orelse, names, fill, start)
+                            only_plain_steps_before(&found.body, names, fill, reports, start)
+                                && only_plain_steps_before(
+                                    &found.orelse,
+                                    names,
+                                    fill,
+                                    reports,
+                                    start,
+                                )
                         })
             }
             _ => false,
         })
+}
+
+const LOG_METHODS: [&str; 5] = ["debug", "info", "warning", "error", "critical"];
+
+/// Whether the module holds `import logging` and `name` is `logging`.
+fn imports_logging(body: &[Stmt], name: &str) -> bool {
+    name == "logging"
+        && body.iter().any(|stmt| {
+            matches!(stmt, Stmt::Import(import) if import.names.iter().any(|alias| {
+                alias.name.as_str() == "logging" && alias.asname.is_none()
+            }))
+        })
+}
+
+/// Whether the module holds `name = logging.getLogger(...)`.
+fn gets_logger(body: &[Stmt], name: &str) -> bool {
+    body.iter().any(|stmt| {
+        matches!(stmt, Stmt::Assign(assign)
+            if matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+                && matches!(assign.value.as_ref(), Expr::Call(call)
+                    if matches!(call.func.as_ref(), Expr::Attribute(found)
+                        if found.attr.as_str() == "getLogger"
+                            && matches!(found.value.as_ref(), Expr::Name(module)
+                                if module.id.as_str() == "logging"))))
+    })
+}
+
+/// `print(...)`, or a call of a standard logger, on plain arguments: it does
+/// not raise in practice (`logging` catches a bad format itself). An argument
+/// whose own string conversion raises is not told apart. `reporter` tells
+/// whether a name is `print` or such a logger.
+fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) -> bool {
+    fn plain(expr: &Expr, names: &[&str]) -> bool {
+        match expr {
+            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::JoinedStr(text) => text.values.iter().all(|part| match part {
+                Expr::FormattedValue(field) => {
+                    field.format_spec.is_none() && plain(&field.value, names)
+                }
+                part => plain(part, names),
+            }),
+            _ => measured_name(expr).is_some_and(|name| names.contains(&name)),
+        }
+    }
+    let Expr::Call(call) = value else {
+        return false;
+    };
+    let reports = match call.func.as_ref() {
+        Expr::Name(function) => function.id.as_str() == "print" && reporter("print"),
+        Expr::Attribute(method) => {
+            matches!(method.value.as_ref(), Expr::Name(logger)
+                if logger.id.as_str() != "print" && reporter(logger.id.as_str()))
+                && LOG_METHODS.contains(&method.attr.as_str())
+        }
+        _ => false,
+    };
+    reports && call.keywords.is_empty() && call.args.iter().all(|argument| plain(argument, names))
 }
 
 /// A constant or an empty display.
@@ -647,7 +742,7 @@ fn is_plain_start(value: &Expr) -> bool {
 
 /// Whether a statement, without its nested blocks, plainly cannot raise. False
 /// for anything not listed: a call, an index or arithmetic may.
-fn cannot_raise(stmt: &Stmt) -> bool {
+fn cannot_raise(stmt: &Stmt, reports: &impl Fn(&Expr) -> bool) -> bool {
     fn plain(expr: &Expr) -> bool {
         match expr {
             Expr::Constant(_) | Expr::Name(_) => true,
@@ -659,7 +754,7 @@ fn cannot_raise(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
         Stmt::Return(result) => result.value.as_deref().is_none_or(plain),
-        Stmt::Expr(alone) => plain(&alone.value),
+        Stmt::Expr(alone) => plain(&alone.value) || reports(&alone.value),
         Stmt::Assign(assign) => {
             plain(&assign.value)
                 && assign

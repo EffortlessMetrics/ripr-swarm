@@ -156,6 +156,14 @@ pub(super) fn classify_change_with_source(
     all_tests: &[PythonTest],
     owner_source: Option<&str>,
 ) -> Option<Finding> {
+    // The file before a one-line edit is the new one with the line put back.
+    let old_source = owner_source.zip(old_line_text).map(|(source, old)| {
+        let mut lines: Vec<&str> = source.lines().collect();
+        if let Some(changed) = line.checked_sub(1).and_then(|at| lines.get_mut(at)) {
+            *changed = old;
+        }
+        lines.join("\n")
+    });
     classify_change_full(
         file,
         line,
@@ -163,7 +171,10 @@ pub(super) fn classify_change_with_source(
         old_line_text,
         owners,
         all_tests,
-        PythonNoBehaviorContext::default(),
+        PythonNoBehaviorContext {
+            old_source: old_source.as_deref(),
+            ..PythonNoBehaviorContext::default()
+        },
         owner_source,
         None,
         None,
@@ -203,6 +214,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
     /// reconstruct the old module and keeps the abstention.
     pub(super) sole_line_replacement: bool,
+    /// The file before the edit, when it could be rebuilt (#21999).
+    pub(super) old_source: Option<&'a str>,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
     /// The changed line is the header of an `if` / `elif` arm the diff
@@ -938,6 +951,7 @@ fn classify_change_for_owner_inner<'a>(
             &mut related_candidates,
             owner,
             owner_source.unwrap_or(""),
+            no_behavior.old_source,
             old_line_text,
             line_text,
             &focus,
@@ -1641,6 +1655,7 @@ fn classify_change_for_owner_inner<'a>(
         owner,
         PythonBandSource {
             text: owner_source.unwrap_or(""),
+            old_text: no_behavior.old_source,
             sole_line_replacement: no_behavior.sole_line_replacement,
         },
         &related_candidates,
@@ -2787,6 +2802,7 @@ fn classify_change_for_owner_inner<'a>(
                 owner,
                 PythonBandSource {
                     text: owner_source.unwrap_or(""),
+                    old_text: no_behavior.old_source,
                     sole_line_replacement: no_behavior.sole_line_replacement,
                 },
                 &related_candidates,

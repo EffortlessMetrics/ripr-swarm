@@ -92,6 +92,7 @@ mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
 mod callback_argument;
+mod caller_reach;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
@@ -567,6 +568,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
 }
@@ -585,6 +587,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
     } = reach_limits;
@@ -612,6 +615,10 @@ fn changed_owner_line_context<'a>(
             .map(|(load, module)| {
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
+    }
+    // #21293: read only for an owner that would say "no test found".
+    if context.related_candidates.is_empty() {
+        context.caller_reach = caller_reach.caller_reach_of(owner);
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
@@ -656,7 +663,11 @@ fn ref_write_facts<'a>(
         .map(|candidate| candidate.test.file.as_path())
         .collect();
     let owner_module = normalized_module_path(&owner.file);
-    let owner_name = owner.name.clone();
+    // A test loads a method with its class or object.
+    let (owner_name, is_method) = match owner.owner_kind {
+        OwnerKind::ClassMethod => (owner.class_name.clone()?, true),
+        _ => (owner.name.clone(), false),
+    };
     let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
         old_source: comment_whitespace_only::reconstruct_old_source(
@@ -671,6 +682,7 @@ fn ref_write_facts<'a>(
             *answer.get_or_init(|| {
                 offpath_mocks::module_loaded_by_other_tests(
                     (&owner_module, &owner_name),
+                    is_method,
                     all_tests,
                     &read_files,
                     module_graph,
@@ -1696,6 +1708,7 @@ impl TypeScriptAdapter {
                 && alias_load_gap.is_none()
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
+        let caller_reach = caller_reach::CallerReachIndex::for_tests(&module_graph, &all_tests);
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.
@@ -2279,6 +2292,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
                                 },
@@ -2645,6 +2659,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
                             },

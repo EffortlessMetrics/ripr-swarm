@@ -16,7 +16,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const DEPTH: usize = 4;
 
@@ -55,6 +55,8 @@ pub(in crate::analysis) struct MovedExpectations {
     moved: MovedDeclarations,
     calls: Arc<Mutex<BTreeMap<CallKey, bool>>>,
     renames: Arc<Mutex<BTreeMap<PathBuf, Renames>>>,
+    /// Where the index holds the functions of each name.
+    named: Arc<OnceLock<BTreeMap<String, Vec<usize>>>>,
 }
 
 impl MovedExpectations {
@@ -190,11 +192,17 @@ impl Reader<'_> {
             {
                 return *answer;
             }
-            let index = self.index;
-            let mut bodies = index
-                .functions()
-                .iter()
-                .filter(|function| function.name == mention.name && container_is(function, ty));
+            let functions = self.index.functions();
+            let named = self.shared.named.get_or_init(|| {
+                let mut named = BTreeMap::<String, Vec<usize>>::new();
+                for (at, function) in functions.iter().enumerate() {
+                    named.entry(function.name.clone()).or_default().push(at);
+                }
+                named
+            });
+            let mut bodies = (named.get(&mention.name).into_iter().flatten())
+                .filter_map(|at| functions.get(*at))
+                .filter(|function| container_is(function, ty));
             let followed: Vec<&FunctionSummary> = bodies.by_ref().take(CANDIDATES).collect();
             let answer = bodies.next().is_none()
                 && followed.iter().any(|function| {

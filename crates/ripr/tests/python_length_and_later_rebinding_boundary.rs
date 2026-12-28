@@ -935,7 +935,7 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     // No test can assert a result on a side that raises, however it raises.
     for out in ["return abort()", "return xs[10]", "assert False"] {
         let source = format!(
-            "def pick(xs):\n    print(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
+            "def pick(xs):\n    check(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
         );
         let six = raising("with pytest.raises(Exception):\n    CALL");
         let found = finding(&source, "", line, &(five.clone() + &six))?;
@@ -1110,6 +1110,73 @@ fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
     assert_eq!(class(&found), "weakly_exposed");
     assert!(
         missing(&found).contains("`len(xs) == 4`"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}
+
+/// The length at the bound raises, so only a test that expects an exception
+/// can pass it. A line above that only reports does not hide it (#22262).
+#[test]
+fn a_reporting_line_above_does_not_hide_an_expected_exception() -> Result<(), String> {
+    let line = "    if len(xs) > 5:";
+    let tests = asserts(&[(SIX, "big")])
+        + "def test_five():\n    with pytest.raises(ValueError, match=\"short\"):\n        pick([1, 2, 3, 4, 5])\n\n\n";
+    let read = |module: &str, step: &str| {
+        finding(
+            &format!(
+                "{module}def pick(xs):\n    {step}\n{line}\n        return \"big\"\n    return abort()\n"
+            ),
+            "",
+            line,
+            &tests,
+        )
+    };
+    let logger = "import logging\n\naudit = logging.getLogger(__name__)\n\n\n";
+    for step in [
+        "print(\"pick\")",
+        "print(\"pick\", len(xs))",
+        "print(f\"pick {len(xs)}\")",
+        "audit.debug(\"pick %s\", LEVEL)",
+        "logging.info(\"pick\")",
+        "size = len(xs)",
+    ] {
+        let found = read(logger, step)?;
+        assert_eq!(class(&found), "exposed", "{step}: {}", missing(&found));
+    }
+    // The exception may come from one of these.
+    for (module, step) in [
+        ("", "print(int(LEVEL))"),
+        ("", "print(\"pick\", file=OUT)"),
+        ("", "print(f\"{LEVEL:d}\")"),
+        (logger, "audit.push(\"pick\")"),
+        ("", "logger.debug(\"pick\")"),
+        ("logger = SizeAudit()\n\n\n", "logger.debug(\"pick\")"),
+        ("from audits import logging\n\n\n", "logging.info(\"pick\")"),
+        (
+            "import logging\n\nlogging.info = check\n\n\n",
+            "logging.info(\"pick\")",
+        ),
+        ("", "size = len(OTHER)"),
+        ("", "level = int(LEVEL)"),
+        ("print = check\n\n\n", "print(\"pick\")"),
+        (logger, "audit = check()\n    audit.debug(\"pick\")"),
+    ] {
+        let found = read(module, step)?;
+        assert_eq!(class(&found), "weakly_exposed", "{module}{step}");
+    }
+
+    // Below the condition the name may hold a value with no length.
+    let line = "    if len(xs) <= 5:";
+    let source = format!(
+        "def pick(xs, other=None):\n    mode = int(\"1\")\n{line}\n        return \"big\"\n    xs = other\n    print(len(xs))\n    return mode\n"
+    );
+    let tests = asserts(&[(FIVE, "big")])
+        + "def test_six():\n    with pytest.raises(TypeError):\n        pick([1, 2, 3, 4, 5, 6])\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert!(
+        !missing(&found).contains("len(xs) == 6"),
         "{}",
         missing(&found)
     );
@@ -2197,6 +2264,187 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         )?;
         assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
     }
+    Ok(())
+}
+
+/// `int`, `float` and a lookup quote the text they are given, so the side with
+/// no `raise` can raise the checked message too (#22326).
+#[test]
+fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
+    let pick = |rest: &str| {
+        format!(
+            "TEXT = \"too big\"\nLIMIT = 10\n\n\ndef pick(value, items=\"1\", scale=2):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"value too big\")\n{rest}"
+        )
+    };
+    for (rest, call, expected) in [
+        (
+            "    return int(items)\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        ("    return int(TEXT)\n", "9", "weakly_exposed"),
+        (
+            "    message = \"too big\"\n    return int(message)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    message = \"too big\"\n    return float(message)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    value = \"too big\"\n    return int(value)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        ("    return int(value)\n", "9", "exposed"),
+        ("    return float(value * scale + 1)\n", "9", "exposed"),
+        ("    return int(len(items) / 2)\n", "9, \"ab\"", "exposed"),
+        ("    return items[value - 9]\n", "9, \"ab\"", "exposed"),
+        ("    return items[1:]\n", "9, \"ab\"", "exposed"),
+        (
+            "    match value:\n        case _ if int(items):\n            return 1\n    return 0\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            "    match value:\n        case _ if (value := items):\n            return int(value)\n    return 0\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        // Only the first line of a call is shown.
+        (
+            "    return int(items)\n",
+            "\n            9, \"too \" + \"big\",\n        ",
+            "weakly_exposed",
+        ),
+        // The comprehension binds its own `TEXT`.
+        (
+            "    zero = sum(0 for TEXT in ())\n    return int(TEXT)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    def inner():\n        TEXT = 1\n    return int(TEXT)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        // Items that are no text can quote none.
+        (
+            "    return sum(float(item) for item in items)\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    return sum(float(item) for item in items)\n",
+            "9, [\"too big\"]",
+            "weakly_exposed",
+        ),
+        // A key of the answer is no item of the list.
+        (
+            "    return {\"total\": sum(float(item) for item in items)}\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    return {\"total\": sum(float(item) for item in items)}\n",
+            "9, [\"too big\"]",
+            "weakly_exposed",
+        ),
+        (
+            "    total = 0\n    for item in items:\n        total += float(item)\n    return {\"total\": total}\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    items += [\"too big\"]\n    return sum(float(item) for item in items)\n",
+            "9, [1, 2]",
+            "weakly_exposed",
+        ),
+        ("    return {\"size\": int(items)}\n", "9, True", "exposed"),
+        (
+            "    match [\"too big\"]:\n        case items:\n            pass\n    return [float(item) for item in items]\n",
+            "9, [1, 2]",
+            "weakly_exposed",
+        ),
+        // A nested scope binds a name of its own.
+        (
+            "    def inner():\n        items = \"too big\"\n    return int(items)\n",
+            "9, 1",
+            "exposed",
+        ),
+        (
+            "    class Inner:\n        items = \"too big\"\n        size = int(items)\n    return 1\n",
+            "9, 1",
+            "weakly_exposed",
+        ),
+        (
+            "    size: int\n    size = max(value, 0)\n    return {\"size\": int(size)}\n",
+            "9",
+            "exposed",
+        ),
+        // Prose about the parameter binds nothing.
+        (
+            "    # value: the count, value = 5 or more\n    return int(value)\n",
+            "9",
+            "exposed",
+        ),
+        ("    out: list[int] = []\n    return out\n", "9", "exposed"),
+        (
+            "    total = value * 2\n    total += LIMIT\n    return int(total)\n",
+            "9",
+            "exposed",
+        ),
+        (
+            "    total = value\n    total = items\n    twice = total\n    return int(twice)\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            "    return [int(value) for value in [\"too big\"]]\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    match [\"too big\"]:\n        case [value]:\n            return int(value)\n",
+            "9",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = format!(
+            "def test_pick():\n    with pytest.raises(ValueError, match=\"too big\"):\n        pick({call})\n    assert pick(None) == 0\n\n"
+        );
+        let found = finding(
+            &pick(rest),
+            "    if value < 5:",
+            "    if value >= 5:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
+    }
+    // A lookup quotes a missing key.
+    for (rest, key, expected) in [
+        ("return table[key]", "\"too big\"", "weakly_exposed"),
+        ("table[key] += 1", "\"too big\"", "weakly_exposed"),
+        ("return table[key]", "4", "exposed"),
+        ("table[key] = 1", "\"too big\"", "exposed"),
+        ("out: dict[str, int] = {}", "\"too big\"", "exposed"),
+    ] {
+        let source = format!(
+            "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise KeyError(\"too big\")\n    {rest}\n"
+        );
+        let tests = format!(
+            "def test_pick():\n    with pytest.raises(KeyError, match=\"too big\"):\n        pick(9, {{}}, {key})\n    assert pick(None, {{}}, \"\") == 0\n\n"
+        );
+        let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+        assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
+    }
+    // A message that names a class expects no error of that class.
+    let source = "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"KeyError\")\n    return table[key]\n";
+    let tests = "def test_pick():\n    with pytest.raises(ValueError, match=\"KeyError\"):\n        pick(9, {}, \"KeyError\")\n    assert pick(None, {}, \"\") == 0\n\n";
+    let found = finding(source, "    if value < 5:", "    if value >= 5:", tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }
 
