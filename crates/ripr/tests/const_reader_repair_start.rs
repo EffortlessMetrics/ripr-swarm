@@ -995,6 +995,13 @@ fn full_check(repo: &Repo) -> Result<String, String> {
     Ok(text(&repo.ripr(&args)?))
 }
 
+/// The report has `constant`, and nothing in it is cleared.
+fn assert_not_cleared(repo: &Repo, constant: &str) -> Result<(), String> {
+    let check = full_check(repo)?;
+    let refused = reports(&check, constant) && check.contains("0 exposed");
+    refused.then_some(()).ok_or(check)
+}
+
 /// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
 fn scale_check(body: &str) -> Result<String, String> {
     let test = format!("use fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
@@ -1912,10 +1919,7 @@ fn a_test_of_another_function_of_the_name_does_not_clear_the_constant() -> Resul
         test,
         &[("tests/support/mod.rs", other)],
     )?;
-    let check = full_check(&repo)?;
-    assert!(reports(&check, "FACTOR"), "{check}");
-    assert!(check.contains("0 exposed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "FACTOR")
 }
 
 /// A `cfg` may give the build another constant or another reader.
@@ -1941,9 +1945,7 @@ fn a_constant_or_reader_behind_a_cfg_is_not_cleared() -> Result<(), String> {
             test,
             &[("src/elsewhere.rs", elsewhere)],
         )?;
-        let check = full_check(&repo)?;
-        assert!(reports(&check, "FACTOR"), "{item}\n{check}");
-        assert!(check.contains("0 exposed"), "{item}\n{check}");
+        assert_not_cleared(&repo, "FACTOR").map_err(|e| format!("{item}: {e}"))?;
     }
     Ok(())
 }
@@ -1977,10 +1979,7 @@ fn a_length_below_zero_is_no_result() -> Result<(), String> {
     };
     let test = "use fx::short;\n\n#[test]\nfn shorts() {\n    assert!(short(\"ab\"));\n}\n";
     let repo = Repo::create(&source(false), &source(true), test)?;
-    let check = full_check(&repo)?;
-    assert!(reports(&check, "STRICT"), "{check}");
-    assert!(check.contains("0 exposed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "STRICT")
 }
 
 /// `{:>WIDTH$}` reads the constant too: this test fails with both widths.
@@ -1993,10 +1992,7 @@ fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String>
     };
     let test = "use fx::{WIDTH, indent};\n\n#[test]\nfn indents() {\n    assert_eq!(format!(\"{:>WIDTH$}\", \"ab\"), \"  ab\");\n    assert_eq!(indent(2), 16);\n}\n";
     let repo = Repo::create(&source(4), &source(8), test)?;
-    let check = full_check(&repo)?;
-    assert!(reports(&check, "WIDTH"), "{check}");
-    assert!(check.contains("0 exposed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "WIDTH")
 }
 
 /// A rewrite (`3` to `1 + 2`) takes no credit from a test that is left out
@@ -2178,8 +2174,5 @@ fn a_constant_checked_at_compile_time_is_not_cleared() -> Result<(), String> {
     let checked = |source: &str| format!("{source}\nconst _: () = assert!(FACTOR % 2 == 1);\n");
     let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
     let repo = Repo::create(&checked(SCALE_OLD), &checked(SCALE_NEW), test)?;
-    let check = full_check(&repo)?;
-    assert!(reports(&check, "FACTOR"), "{check}");
-    assert!(check.contains("0 exposed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "FACTOR")
 }
