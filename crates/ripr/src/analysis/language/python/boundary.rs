@@ -479,12 +479,14 @@ fn boundary_evidence_from_test_calls(
         });
 
     let constants = unrebound_constants(owner, related_candidates);
+    let wrapper_returns =
+        wrapped_guard.map(|_| discarded_call::ReturnShape::of(owner, owner_source));
     let StrongOwnerCallRows {
         mut rows,
         mut gaps,
         unread_inputs,
-    } = if wrapped_guard.is_some() {
-        inserted_guard::wrapped::call_rows(owner, &constants, related_candidates, focus)
+    } = if let Some(returns) = wrapper_returns {
+        inserted_guard::wrapped::call_rows(owner, &constants, related_candidates, focus, returns)
     } else {
         strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
     };
@@ -903,7 +905,8 @@ fn boundary_evidence_from_test_calls(
                         .any(|parameter| parameter.name == filter.iterable)
             })
     };
-    let returns = discarded_call::ReturnShape::of(owner, owner_source);
+    let returns =
+        wrapper_returns.unwrap_or_else(|| discarded_call::ReturnShape::of(owner, owner_source));
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
             // A discarded call is not strong evidence, so its unresolved

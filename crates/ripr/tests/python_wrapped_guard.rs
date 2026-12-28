@@ -8,11 +8,12 @@
 mod common;
 
 use common::fixture_git::fixture_git_ok;
+use ripr::app::{CheckInput, OutputFormat, check_workspace, render_check};
+use ripr::cli::{CommandError, run};
 use serde_json::Value;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
 use tempfile::TempDir;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -22,16 +23,12 @@ const NEW: &str = "def pick(n):\n    if n <= 5:\n        return 'a'\n    return 
 const BOUND: &str = "assert pick(5) == 'a'";
 const GT: &str = "assert pick(6) == 'c'";
 
-fn test(root: &Path, assertions: &str) -> Result<()> {
+fn pytest(assertions: &str) -> String {
     let body: String = assertions
         .lines()
         .map(|line| format!("    {line}\n"))
         .collect();
-    fs::write(
-        root.join("tests/test_pick.py"),
-        format!("from pick import pick\n\ndef test_pick():\n{body}"),
-    )?;
-    Ok(())
+    format!("from pick import pick\n\ndef test_pick():\n{body}")
 }
 
 fn commit(root: &Path, message: &str) -> Result<()> {
@@ -52,7 +49,7 @@ fn commit(root: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
-fn repository(old: &str, new: &str, assertions: &str) -> Result<TempDir> {
+fn repository(old: &str, new: &str, test: &str) -> Result<TempDir> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("tests"))?;
@@ -61,7 +58,7 @@ fn repository(old: &str, new: &str, assertions: &str) -> Result<TempDir> {
         "[languages]\nenabled = [\"python\"]\n",
     )?;
     fs::write(root.join("pick.py"), old)?;
-    test(root, assertions)?;
+    fs::write(root.join("tests/test_pick.py"), test)?;
     fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
     fixture_git_ok(root, &["add", "-A"])?;
     commit(root, "base")?;
@@ -70,21 +67,15 @@ fn repository(old: &str, new: &str, assertions: &str) -> Result<TempDir> {
     Ok(dir)
 }
 
-fn ripr(root: &Path, args: &[&str]) -> Result<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(args)
-        .output()?)
-}
-
 fn header(root: &Path, line: usize) -> Result<Value> {
-    let output = ripr(root, &["check", "--base", "HEAD~1", "--format", "json"])?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let output = check_workspace(CheckInput {
+        root: root.to_path_buf(),
+        base: Some("HEAD~1".to_owned()),
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let report: Value = serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)?;
     let matches: Vec<_> = report["findings"]
         .as_array()
         .ok_or("missing findings")?
@@ -106,7 +97,7 @@ fn check(
     expected: &str,
     asked: &str,
 ) -> Result<()> {
-    let repo = repository(old, new, assertions)?;
+    let repo = repository(old, new, &pytest(assertions))?;
     let found = header(repo.path(), line)?;
     let context = format!("{old} -> {new} with {assertions}");
     assert_eq!(found["classification"], expected, "{context}");
@@ -215,48 +206,42 @@ fn one_request_names_both_inputs_and_only_the_complete_edit_closes() -> Result<(
         (GT, Some("n == 5")),
         (pair.as_str(), None),
     ] {
-        let repo = repository(OLD, NEW, start)?;
+        let repo = repository(OLD, NEW, &pytest(start))?;
         let root = repo.path();
         let found = header(root, 2)?;
         let id = found["canonical_gap_id"].as_str().ok_or("missing gap ID")?;
-        let before = ripr(
-            root,
-            &[
-                "agent", "repair", "--gap-id", id, "--base", "HEAD~1", "--phase", "before",
-            ],
+        assert_eq!(
+            found["activation"]["missing_discriminators"][0]["value"],
+            "n == 5 and 6, one assertion each"
+        );
+        // One isolated repository and one open attempt per continuation.
+        let path = root.to_str().ok_or("non-UTF-8 fixture path")?;
+        let cli = |args: &[&str]| {
+            run(std::iter::once("ripr")
+                .chain(args.iter().copied())
+                .chain(["--root", path])
+                .map(str::to_owned)
+                .collect())
+        };
+        cli(&[
+            "agent", "repair", "--gap-id", id, "--base", "HEAD~1", "--phase", "before",
+        ])
+        .map_err(|err| err.to_string())?;
+        fs::write(
+            root.join("tests/test_pick.py"),
+            pytest(&format!("{start}\n{added}")),
         )?;
-        assert!(before.status.success(), "{before:?}");
-        let request = String::from_utf8(before.stdout)?;
-        assert!(
-            request
-                .lines()
-                .any(|s| s.trim() == "missing discriminator: n == 5 and 6, one assertion each"),
-            "{request}"
-        );
-        let attempt = request
-            .split_once("--attempt ")
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .ok_or("missing attempt")?;
-        test(root, &format!("{start}\n{added}"))?;
         commit(root, "test")?;
-        let after = ripr(root, &["continue", "--attempt", attempt])?;
-        let text = format!(
-            "{}{}",
-            String::from_utf8(after.stdout)?,
-            String::from_utf8(after.stderr)?
-        );
-        if let Some(missing) = missing {
-            assert!(
-                !after.status.success()
-                    && text.contains("still reads `weakly_exposed`")
-                    && text.contains(missing),
-                "{text}"
-            );
-        } else {
-            assert!(
-                after.status.success() && text.contains("closed: weakly_exposed -> exposed"),
-                "{text}"
-            );
+        match (missing, cli(&["continue"])) {
+            (None, Ok(())) => {}
+            (Some(value), Err(CommandError::Decision(message))) => assert!(
+                message.contains("still reads `weakly_exposed`")
+                    && message.contains(&format!("to `{value}`")),
+                "{message}"
+            ),
+            (expected, actual) => {
+                return Err(format!("remaining {expected:?}, got {actual:?}").into());
+            }
         }
     }
     Ok(())
@@ -268,10 +253,15 @@ fn a_diagnostic_is_not_the_other_assertion() -> Result<()> {
         "assert pick(5) == 'a', pick(6)",
         "assert pick(5) == 'a', (\n    pick(6)\n)",
         "assert pick(5) == 'a'; pick(6)",
+        "assert pick(5) == 'a'; unused = pick(6)",
+        "assert pick(5) == 'a'; print(pick(6))",
+        "assert (pick(5), pick(6))[0] == 'a'",
+        "assert [pick(6), pick(5)][-1] == 'a'",
         "assert pick(5) == 'a'\nassert pick(4) == 'a'",
     ] {
         check(OLD, NEW, 2, body, "weakly_exposed", "n == 6")?;
     }
+    check(OLD, NEW, 2, &format!("{BOUND}; {GT}"), "exposed", "")?;
     // Two observed calls can also share an assertion and carry a message.
     check(
         OLD,
@@ -281,6 +271,29 @@ fn a_diagnostic_is_not_the_other_assertion() -> Result<()> {
         "exposed",
         "",
     )?;
+    Ok(())
+}
+
+#[test]
+fn only_the_compared_unittest_arguments_supply_inputs() -> Result<()> {
+    for (args, expected) in [
+        ("pick(5), 'a', pick(6)", "weakly_exposed"),
+        ("pick(5), 'a', msg=pick(6)", "weakly_exposed"),
+        ("(pick(5), pick(6)), ('a', 'c')", "exposed"),
+    ] {
+        let body = format!(
+            "from pick import pick\nfrom unittest import TestCase\n\nclass TestPick(TestCase):\n    def test_call(self):\n        self.assertEqual({args})\n"
+        );
+        let repo = repository(OLD, NEW, &body)?;
+        let found = header(repo.path(), 2)?;
+        assert_eq!(found["classification"], expected, "{args}");
+        if expected == "weakly_exposed" {
+            assert_eq!(
+                found["activation"]["missing_discriminators"][0]["value"], "n == 6",
+                "{args}"
+            );
+        }
+    }
     Ok(())
 }
 

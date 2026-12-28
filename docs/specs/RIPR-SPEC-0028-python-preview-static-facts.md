@@ -2479,6 +2479,9 @@ search as for a new strict arm then looks farther, skipping inputs known
 to give the same result. A discarded result supplies neither input. A call
 in an assertion message, such as `pick(6)` in `assert pick(5) == "a", pick(6)`,
 is evaluated only if the assertion fails and supplies no input either.
+A unittest comparison reads its operands, even when its message includes
+another call. Selecting one element of a literal tuple or list at a fixed
+index does not observe the other elements.
 
 For `if n <= 5:`, a test only at 5 leaves the header `weakly_exposed` and
 the request names `n == 6`. A test only at 6 leaves `n == 5`. When both are

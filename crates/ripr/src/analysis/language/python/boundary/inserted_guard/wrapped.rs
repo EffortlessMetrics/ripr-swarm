@@ -2,13 +2,17 @@
 //! condition lets the old body run. Keep the equality witness and require
 //! an observed call on the side where that body is now skipped too.
 
+use super::super::discarded_call::{ReturnShape, weak_read::only_prints};
 use super::super::{PythonAssertionFocus, StrongOwnerCallRows, strong_owner_call_rows_detail};
 use super::{
     Arm, BoundaryActivation, CallRow, Calls, ChangedFile, Entering, Expr, Mod,
     PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest, SourceText, Stmt,
     Strict, ValueContext, ValueFact, Verdict, ast, compare, end_of, nearest, parameters,
-    parse_module_shared, resolve_gate_operand, start_of, static_operand, visit_statements,
+    parse_module_shared, resolve_gate_operand, span, start_of, static_operand,
+    visit_exprs_in_statements, visit_statements,
 };
+use crate::analysis::language::python::admission::mentions_word;
+use crate::analysis::language::python::oracles::compared_operands;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
 use std::collections::BTreeSet;
 
@@ -77,11 +81,14 @@ pub(super) fn old_body(
             .filter(|line| !line.is_empty()))
 }
 
-/// The ordinary call reader already skips dead source ranges. Locally
-/// exclude calls used only as assertion diagnostics or bare calls next
-/// to an assertion on the same line. Otherwise the strong assertion on
-/// that line could supply both inputs in `assert f(5) == 'a', f(6)`.
-fn test_inputs(owner: &PythonOwner, test: &PythonTest) -> Option<Box<PythonTest>> {
+/// A strong assertion can share a line with other calls. Filter their byte
+/// ranges locally, before the ordinary reader groups owner calls by line.
+/// The test facts used by other predicates remain unchanged.
+fn test_inputs(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    returns: ReturnShape,
+) -> Option<Box<PythonTest>> {
     let body = &test.body_text;
     if !body.contains([',', ';']) {
         return None;
@@ -90,30 +97,86 @@ fn test_inputs(owner: &PythonOwner, test: &PythonTest) -> Option<Box<PythonTest>
     let Mod::Module(module) = module.as_ref() else {
         return None;
     };
+    let inline = |stmt: &Stmt| {
+        body[..start_of(stmt)]
+            .trim_end_matches([' ', '\t'])
+            .ends_with(';')
+            || body[end_of(stmt)..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with(';')
+    };
+    let direct = |call: &ast::ExprCall| matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == owner.name);
     let mut filtered = None;
-    visit_statements(&module.body, &mut |stmt| {
-        let ignored = match stmt {
-            Stmt::Assert(check) => check.msg.as_deref(),
-            Stmt::Expr(expression)
-                if matches!(expression.value.as_ref(), Expr::Call(call)
-                    if matches!(call.func.as_ref(), Expr::Name(name)
-                        if name.id.as_str() == owner.name))
-                    && (body[..start_of(stmt)]
-                        .trim_end_matches([' ', '\t'])
-                        .ends_with(';')
-                        || body[end_of(stmt)..]
-                            .trim_start_matches([' ', '\t'])
-                            .starts_with(';')) =>
-            {
-                Some(expression.value.as_ref())
+    let mut ignore = |expr: &Expr| {
+        let input = filtered.get_or_insert_with(|| Box::new(test.clone()));
+        input.dead_ranges.push((start_of(expr), end_of(expr)));
+    };
+    visit_statements(&module.body, &mut |stmt| match stmt {
+        Stmt::Assert(check) => {
+            if let Some(msg) = &check.msg {
+                ignore(msg);
             }
-            _ => None,
-        };
-        if let Some(expr) = ignored {
-            let input = filtered.get_or_insert_with(|| Box::new(test.clone()));
-            input.dead_ranges.push((start_of(expr), end_of(expr)));
         }
+        Stmt::Expr(expression) => {
+            let Expr::Call(call) = expression.value.as_ref() else {
+                return;
+            };
+            if let Some((first, second)) = compared_operands(call) {
+                // unittest evaluates the message but does not compare it.
+                for arg in call
+                    .args
+                    .iter()
+                    .chain(call.keywords.iter().map(|kw| &kw.value))
+                {
+                    if !std::ptr::eq(arg, first) && !std::ptr::eq(arg, second) {
+                        ignore(arg);
+                    }
+                }
+            } else if inline(stmt) && (direct(call) || only_prints(call, test, returns)) {
+                ignore(&expression.value);
+            }
+        }
+        Stmt::Assign(assign) if inline(stmt) => {
+            let unused = |target: &Expr| match target {
+                Expr::Name(name) => !mentions_word(&body[end_of(stmt)..], name.id.as_str()),
+                _ => false,
+            };
+            if matches!(assign.value.as_ref(), Expr::Call(call) if direct(call))
+                && assign.targets.iter().all(unused)
+            {
+                ignore(&assign.value);
+            }
+        }
+        _ => {}
     });
+    // Comparing a single element of a literal pair reads only that element.
+    // Keep a comparison of the whole pair intact.
+    if body.contains('[') {
+        visit_exprs_in_statements(&module.body, &mut |expr| {
+            let Expr::Subscript(sub) = expr else { return };
+            let items = match sub.value.as_ref() {
+                Expr::Tuple(tuple) => &tuple.elts,
+                Expr::List(list) => &list.elts,
+                _ => return,
+            };
+            if items.iter().any(|item| matches!(item, Expr::Starred(_))) {
+                return;
+            }
+            let Ok(index) = body[span(sub.slice.as_ref())].parse::<isize>() else {
+                return;
+            };
+            let selected = usize::try_from(index)
+                .ok()
+                .or_else(|| items.len().checked_add_signed(index));
+            if let Some(selected) = selected.and_then(|index| items.get(index)) {
+                for item in items {
+                    if !std::ptr::eq(item, selected) {
+                        ignore(item);
+                    }
+                }
+            }
+        });
+    }
     filtered
 }
 
@@ -122,8 +185,12 @@ pub(in crate::analysis::language::python::boundary) fn call_rows(
     constants: &[PythonModuleConstant],
     related: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    returns: ReturnShape,
 ) -> StrongOwnerCallRows {
-    let tests: Vec<_> = related.iter().map(|c| test_inputs(owner, c.test)).collect();
+    let tests: Vec<_> = related
+        .iter()
+        .map(|c| test_inputs(owner, c.test, returns))
+        .collect();
     let candidates: Vec<_> = related
         .iter()
         .zip(&tests)

@@ -2373,7 +2373,7 @@ pub(super) fn exception_assertion_callable(call: &ast::ExprCall) -> Option<(&Exp
 
 /// The two operands a comparison assertion call compares, positional or named
 /// (`first=`, `second=`); never its `msg`.
-fn compared_operands(call: &ast::ExprCall) -> Option<(&Expr, &Expr)> {
+pub(super) fn compared_operands(call: &ast::ExprCall) -> Option<(&Expr, &Expr)> {
     let name = expr_full_name(call.func.as_ref())?;
     let last_segment = name.rsplit('.').next().unwrap_or(name.as_str());
     if !matches!(

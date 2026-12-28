@@ -7,5 +7,6 @@ tests = [
   "crates/ripr/tests/python_wrapped_guard.rs::the_other_call_must_reach_the_header_and_be_observed",
   "crates/ripr/tests/python_wrapped_guard.rs::one_request_names_both_inputs_and_only_the_complete_edit_closes",
   "crates/ripr/tests/python_wrapped_guard.rs::a_diagnostic_is_not_the_other_assertion",
+  "crates/ripr/tests/python_wrapped_guard.rs::only_the_compared_unittest_arguments_supply_inputs",
   "crates/ripr/tests/python_wrapped_guard.rs::the_request_uses_a_reachable_call_and_only_a_value_that_can_differ",
 ]
