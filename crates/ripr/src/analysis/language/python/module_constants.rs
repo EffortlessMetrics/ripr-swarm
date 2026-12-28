@@ -42,6 +42,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod dynamic_module_import;
 mod imported_patch;
 mod module_stand_in;
 
@@ -1245,12 +1246,80 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Literal `__all__` entries under each package path for star-import expansion.
+pub(super) fn package_star_export_modules<'a>(
+    sources: impl IntoIterator<Item = (&'a PathBuf, &'a String)>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    use super::reexports::literal_export_statements;
+    use super::source_facts::parse_module_result;
+    use rustpython_parser::ast::Mod;
+    let mut map = std::collections::BTreeMap::new();
+    for (path, source) in sources.into_iter() {
+        if path.file_name().and_then(|name| name.to_str()) != Some("__init__.py") {
+            continue;
+        }
+        let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
+            continue;
+        };
+        let Some((_, names)) = literal_export_statements(&module.body) else {
+            continue;
+        };
+        for package in super::related_tests::owner_module_paths(path) {
+            let exports: &mut Vec<String> = map.entry(package.clone()).or_default();
+            for name in &names {
+                let submodule = format!("{package}.{name}");
+                if !exports.contains(&submodule) {
+                    exports.push(submodule);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// After per-file writes are collected, add package-star reach: `from tests
+/// import *` with `tests/__init__.py` binding `__all__ = ["test_app"]` can
+/// load `tests.test_app` the same way an explicit import (#21644).
+pub(super) fn expand_star_import_module_reach(
+    writes_by_file: &mut [(PathBuf, Vec<PythonModuleAttributeWrite>)],
+    package_star_exports: &std::collections::BTreeMap<String, Vec<String>>,
+) {
+    if package_star_exports.is_empty() {
+        return;
+    }
+    for (_, writes) in writes_by_file.iter_mut() {
+        let mut extra = Vec::new();
+        for write in writes.iter() {
+            if write.attribute != IMPORTED_BY_ANOTHER_FILE {
+                continue;
+            }
+            let Some(exports) = package_star_exports.get(&write.module) else {
+                continue;
+            };
+            for module in exports {
+                extra.push(PythonModuleAttributeWrite {
+                    module: module.clone(),
+                    attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+                });
+            }
+        }
+        writes.extend(extra);
+        writes.sort_by(|left, right| {
+            left.module
+                .cmp(&right.module)
+                .then_with(|| left.attribute.cmp(&right.attribute))
+        });
+        writes.dedup();
+    }
+}
+
 /// Stands in a foreign attribute list for "another file imports this module".
 pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
 
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
+    file: &Path,
     statements: &[Stmt],
     imports: &[PythonImport],
 ) -> Vec<PythonModuleAttributeWrite> {
@@ -1277,11 +1346,17 @@ pub(super) fn module_attribute_writes(
             modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
         }
         Stmt::ImportFrom(import) => {
-            let source = import
+            let mut source = import
                 .module
                 .as_ref()
                 .map(|module| module.to_string())
                 .unwrap_or_default();
+            if source.is_empty()
+                && import.names.iter().any(|alias| alias.name.as_str() == "*")
+                && let Some(package) = star_import_source_module(file, import.level)
+            {
+                source = package;
+            }
             // A star import names its source module only: `*` as a module
             // would stand for every module and withhold every test's client.
             for alias in import
@@ -1290,37 +1365,48 @@ pub(super) fn module_attribute_writes(
                 .filter(|alias| alias.name.as_str() != "*")
             {
                 modules.push(alias.name.to_string());
-                modules.push(format!("{source}.{}", alias.name));
+                if !source.is_empty() {
+                    modules.push(format!("{source}.{}", alias.name));
+                }
             }
-            modules.push(source);
+            if !source.is_empty() {
+                modules.push(source);
+            }
         }
         _ => {}
     });
-    // `import_module("tests.test_app")` and `__import__(..)` import by text;
-    // a name that is not a literal may be any module.
+    let importer_aliases =
+        dynamic_module_import::ImporterAliases::from_statements(statements, imports);
+    // `import_module("tests.test_app")`, `resolve_name`, `importorskip`,
+    // `exec("import …")` and `__import__(..)` import by text when the target
+    // module is spelled literally.
     visit_exprs_in_statements(statements, &mut |expr| {
+        modules.extend(dynamic_module_import::sys_modules_literal_keys(expr));
         let Expr::Call(call) = expr else {
             return;
         };
         let Some(func) = expr_full_name(call.func.as_ref()) else {
             return;
         };
-        let dynamic = ["import_module", "__import__"]
-            .iter()
-            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
-        if dynamic {
-            modules.push(
-                call.args
-                    .first()
-                    .and_then(string_constant)
-                    .unwrap_or_else(|| "*".to_string()),
-            );
+        modules.extend(dynamic_module_import::modules_from_dynamic_import_call(
+            call,
+            &func,
+            &importer_aliases,
+        ));
+        if (func == "patch" || func.ends_with(".patch"))
+            && let Some(path) = call
+                .args
+                .first()
+                .and_then(dynamic_module_import::concat_string_constant)
+            && let Some((module, attribute)) = dotted_module_and_attr(&path)
+        {
+            writes.push(PythonModuleAttributeWrite { module, attribute });
         }
     });
     let last_segments: Vec<String> = modules
         .iter()
-        .filter_map(|module| module.rsplit('.').next())
-        .map(str::to_string)
+        .filter(|module| !module.contains('.'))
+        .cloned()
         .collect();
     modules.extend(last_segments);
     modules.sort();
@@ -1348,6 +1434,18 @@ pub(super) fn module_attribute_writes(
 /// also yields the path below it, matching [`super::related_tests::owner_module_paths`].
 /// The file stem is last so `import test_pricing` in a pytest rootdir still
 /// names `tests/test_pricing.py`.
+/// The package module a relative `from . import *` names in `file`.
+fn star_import_source_module(
+    file: &Path,
+    level: Option<rustpython_parser::ast::Int>,
+) -> Option<String> {
+    level.filter(|level| level.to_u32() > 0)?;
+    let paths = super::related_tests::owner_module_paths(file);
+    let full = paths.first()?;
+    full.rsplit_once('.')
+        .map(|(package, _)| package.to_string())
+}
+
 fn test_module_import_paths(file: &Path) -> Vec<String> {
     let paths = super::related_tests::owner_module_paths(file);
     let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
@@ -1437,7 +1535,7 @@ fn push_dotted_write(path: &str, out: &mut Vec<PythonModuleAttributeWrite>) {
     }
 }
 
-fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
+pub(super) fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
     let (module, attribute) = path.rsplit_once('.')?;
     if module.is_empty() || attribute.is_empty() {
         return None;
@@ -1445,7 +1543,7 @@ fn dotted_module_and_attr(path: &str) -> Option<(String, String)> {
     Some((module.to_string(), attribute.to_string()))
 }
 
-fn string_constant(expr: &Expr) -> Option<String> {
+pub(super) fn string_constant(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Constant(constant) => match &constant.value {
             ast::Constant::Str(text) => Some(text.clone()),

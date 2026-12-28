@@ -1357,6 +1357,146 @@ fn a_module_client_another_file_imports_stays_unidentified() -> Result<(), Strin
         )?,
         IDENTIFIED
     );
+    for conftest in [
+        "from importlib import import_module as im\n\nim(\"tests.test_items\").client.__init__(None)\n",
+        "import importlib\n\nim = importlib.import_module\nim(\"tests.test_items\")\n",
+        "imp = __import__\nimp(\"tests.test_items\")\n",
+        "import pkgutil\n\npkgutil.resolve_name(\"tests.test_items:client\")\n",
+        "import pytest\n\npytest.importorskip(\"tests.test_items\")\n",
+        "exec(\"from tests.test_items import client; client.__init__(None)\")\n",
+        "import sys\n\nsys.modules[\"tests.test_items\"]\n",
+        "from unittest.mock import patch\n\npatch(\"tests.test_items.client\", object()).start()\n",
+    ] {
+        assert_ne!(
+            module_relation_across_files(&test, conftest)?,
+            IDENTIFIED,
+            "{conftest}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_dynamic_imports_do_not_withhold_a_module_client() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    assert_eq!(
+        module_relation_beside(
+            &test,
+            "shop/router.py",
+            "import importlib\n\nimportlib.import_module(f\"shop.{plugin}\")\n",
+        )?,
+        IDENTIFIED
+    );
+    assert_eq!(
+        module_relation_beside(
+            &test,
+            "shop/router.py",
+            "class Loader:\n    def import_module(self, name):\n        return None\n\nLoader().import_module(\"tests.test_items\")\n",
+        )?,
+        IDENTIFIED
+    );
+    assert_eq!(
+        module_relation_across_files(
+            &test,
+            "from shop.test_items import helper\n\nhelper.run()\n",
+        )?,
+        IDENTIFIED
+    );
+    Ok(())
+}
+
+#[test]
+fn a_star_import_through_literal_all_reaches_a_submodule_client() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    let files = [
+        ("app/a.py", OWN_APP),
+        ("tests/__init__.py", "__all__ = [\"test_items\"]\n"),
+        (
+            "tests/test_sibling.py",
+            "from . import *\n\ntest_items.client.__init__(None)\n",
+        ),
+        ("tests/test_items.py", &test),
+    ];
+    let (owners, mut tests) = super::fixtures_tests::workspace(&files);
+    let writes: Vec<_> = files
+        .iter()
+        .map(|(path, source)| {
+            let path = std::path::PathBuf::from(path);
+            let facts = super::source_facts::extract_source_facts(&path, source);
+            (path, facts.module_attribute_writes)
+        })
+        .collect();
+    let stored: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .map(|(path, source)| (std::path::PathBuf::from(path), (*source).to_string()))
+        .collect();
+    let package_star_exports = super::module_constants::package_star_export_modules(
+        stored.iter().map(|(path, source)| (path, source)),
+    );
+    let mut writes = writes;
+    super::module_constants::expand_star_import_module_reach(&mut writes, &package_star_exports);
+    super::module_constants::apply_foreign_module_attribute_writes(&mut tests, &writes);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "items")
+        .ok_or_else(|| "expected items owner".to_string())?;
+    let relation = related_test_candidates(owner, &tests)
+        .first()
+        .map(|candidate| candidate.relation);
+    assert_ne!(relation, IDENTIFIED);
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_conftest_withholds_a_module_level_route_client() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    let files = [
+        ("app/a.py", OWN_APP),
+        (
+            "tests/conftest.py",
+            "import pytest\n\n@pytest.fixture(autouse=True)\ndef noop():\n    pass\n",
+        ),
+        ("tests/test_items.py", &test),
+    ];
+    let (owners, mut tests) = super::fixtures_tests::workspace(&files);
+    let defs: std::collections::BTreeMap<_, _> = files
+        .iter()
+        .filter_map(|(path, source)| {
+            let facts =
+                super::source_facts::extract_source_facts(std::path::Path::new(path), source);
+            (!facts.fixtures.is_empty()).then(|| (std::path::PathBuf::from(path), facts.fixtures))
+        })
+        .collect();
+    let side: std::collections::BTreeMap<_, _> = files
+        .iter()
+        .map(|(path, source)| {
+            let facts =
+                super::source_facts::extract_source_facts(std::path::Path::new(path), source);
+            (
+                std::path::PathBuf::from(path),
+                super::fixtures::side_effects_of(&facts),
+            )
+        })
+        .collect();
+    super::fixtures::mark_isolated_fixture_defs(
+        &mut tests,
+        &defs,
+        &side,
+        |file| file.file_name().and_then(|name| name.to_str()) == Some("conftest.py"),
+        |file| {
+            files
+                .iter()
+                .find_map(|(path, source)| (std::path::Path::new(path) == file).then_some(*source))
+        },
+    );
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "items")
+        .ok_or_else(|| "expected items owner".to_string())?;
+    let relation = related_test_candidates(owner, &tests)
+        .first()
+        .map(|candidate| candidate.relation);
+    assert_ne!(relation, IDENTIFIED);
     Ok(())
 }
 
