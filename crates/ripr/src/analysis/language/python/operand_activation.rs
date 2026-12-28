@@ -522,7 +522,8 @@ fn unwrapped(body: &[Token]) -> (Vec<Wrapper>, &[Token]) {
             inside => (Wrapper::Not, inside),
         },
         [(Tok::Name { name }, _), rest @ ..] if name == "bool" => match whole_group(rest) {
-            Some(inner) => (Wrapper::Bool, unwrapped(inner)),
+            // `bool(a or b,)`; in plain parentheses that comma makes a tuple.
+            Some([inner @ .., (Tok::Comma, _)] | inner) => (Wrapper::Bool, unwrapped(inner)),
             None => return plain,
         },
         _ => match whole_group(body) {

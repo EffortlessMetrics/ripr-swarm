@@ -200,6 +200,7 @@ fn a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal() -> Res
 #[test]
 fn an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one() -> Result<(), String> {
     const OR: (&str, &str) = ("return bool(a or b)", "return bool(a or b == 2)");
+    const COMMA: (&str, &str) = ("return bool(a or b,)", "return bool(a or b == 2,)");
     const NOT: (&str, &str) = ("return not (a and b)", "return not (a and b == 2)");
     const GROUP: (&str, &str) = ("if (a or b):", "if (a or b == 2):");
     const WRAPPED: (&str, &str) = ("return a or b", "return bool(a or b)");
@@ -213,6 +214,20 @@ fn an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one() -> Result<(), St
             "weakly_exposed",
         ),
         ("bool-same", OR, "", "check(0, 2) is True", "weakly_exposed"),
+        (
+            "bool-trailing-comma",
+            COMMA,
+            "",
+            "check(1, 0) is True",
+            "weakly_exposed",
+        ),
+        (
+            "bool-trailing-comma-differs",
+            COMMA,
+            "",
+            "check(0, 1) is False",
+            "exposed",
+        ),
         ("bool-differs", OR, "", "check(0, 1) is False", "exposed"),
         (
             "not-skipped",
@@ -301,6 +316,37 @@ fn an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one() -> Result<(), St
 
 /// Under `bool(...)` two different operands can still read the same, so the
 /// advice asks for inputs where their truth differs, not their value.
+/// A returned text that shows a chain is data: every call returns the changed
+/// text, whatever its arguments.
+#[test]
+fn a_chain_inside_a_returned_text_is_no_operand() -> Result<(), String> {
+    for (old, new) in [
+        ("if (a or b):", "if (a or c):"),
+        ("return a or b", "return a or c"),
+    ] {
+        let source = format!("def check(a, b):\n    return \"\"\"\n{new}\n\"\"\"\n");
+        let diff = format!(
+            "diff --git a/src/rules.py b/src/rules.py\n--- a/src/rules.py\n+++ b/src/rules.py\n@@ -3 +3 @@\n-{old}\n+{new}\n"
+        );
+        let test = format!(
+            "from rules import check\n\n\ndef test_check():\n    assert check(1, 0) == \"\\n{old}\\n\"\n"
+        );
+        let findings = findings_with(
+            &("text", old, new, "", "True", ""),
+            &[
+                ("src/rules.py", &source),
+                ("tests/test_rules.py", &test),
+                ("change.diff", &diff),
+            ],
+        )?;
+        let text = serde_json::to_string(&findings).map_err(|error| error.to_string())?;
+        if findings.is_empty() || text.contains("decides") || text.contains("weakly_exposed") {
+            return Err(format!("`{new}` in a text was read as code: {text}"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_wrapped_operand_asks_for_a_different_truth() -> Result<(), String> {
     let findings = findings_for(&(
