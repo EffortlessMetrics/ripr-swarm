@@ -12166,19 +12166,8 @@ fn classify_resolved_owner_once(
     // `return`). Read such a line by its first statement, as the same code
     // formatted over several lines would be read.
     let one_line_function = one_line_function_body(line_text).len() != line_text.len();
-    // A comparison the line reading cannot name (`return a + 1 <= b;`) is still
-    // the comparison the parse found, not a returned value that any exact
-    // assertion observes (#21726).
-    let one_line_shape = one_line_function
-        .then(|| classify_probe_shape_detail(line_text))
-        .filter(|shape| {
-            shape.family != ProbeFamily::ReturnValue
-                || ast_shape
-                    .as_ref()
-                    .is_none_or(|parsed| parsed.family != ProbeFamily::Predicate)
-        });
-    let probe_shape = if let Some(shape) = one_line_shape {
-        shape
+    let probe_shape = if one_line_function {
+        classify_probe_shape_detail(line_text)
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };

@@ -7223,8 +7223,16 @@ fn a_one_line_method_is_read_by_its_statement() {
         "ok(a) ? b : { c: a > 1 }",
         "ok(a) : { c: a > 1 }",
         "ok(a, () => { return a > 1 })",
-        // The parsed shape of a longer body is kept.
+        // Every other body keeps its parsed shape.
         "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { return a + 1; }",
+        "ok(a) { return a + 1 > 2; }",
+        "ok(a) { return { big: a > 1 }; }",
+        "ok(a) { try { return a > 1 } catch { return false } }",
+        "ok(a) { for (const x of a) this.log.push(x) }",
+        "ok(a) { do { this.n++ } while (this.n < a) }",
+        "ok(a) { a > 1 && this.log.push(a); }",
+        "ok(a) { this.log.push(a); }",
         "ok(a) {",
         "ok(a) {}",
     ] {

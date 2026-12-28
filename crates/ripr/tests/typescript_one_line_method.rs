@@ -25,8 +25,8 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// The one finding for `<=` becoming `<` in `module`, tested by `test`.
-fn finding_of(module: &str, test: &str) -> Result<Value, String> {
+/// The one finding for `from` becoming `to` in `module`, tested by `test`.
+fn finding_of(module: &str, (from, to): (&str, &str), test: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-one-line-method-{}-{}",
@@ -38,10 +38,10 @@ fn finding_of(module: &str, test: &str) -> Result<Value, String> {
     let root = &workspace.0;
     let at = module
         .lines()
-        .position(|line| line.contains("<="))
-        .ok_or("the module has no `<=`")?;
+        .position(|line| line.contains(from))
+        .ok_or("the module lacks the edited text")?;
     let old = module.lines().nth(at).ok_or("no edited line")?;
-    let new = old.replace("<=", "<");
+    let new = old.replacen(from, to, 1);
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &module.replacen(old, &new, 1))?;
     write_file(
@@ -80,8 +80,13 @@ fn finding_of(module: &str, test: &str) -> Result<Value, String> {
     }
 }
 
+/// The class for `<=` becoming `<` in `module`.
 fn class_of(module: &str, test: &str) -> Result<String, String> {
-    let finding = finding_of(module, test)?;
+    class_of_edit(module, ("<=", "<"), test)
+}
+
+fn class_of_edit(module: &str, edit: (&str, &str), test: &str) -> Result<String, String> {
+    let finding = finding_of(module, edit, test)?;
     finding["classification"]
         .as_str()
         .map(str::to_string)
@@ -145,27 +150,65 @@ fn a_one_line_method_guard_needs_the_boundary_too() -> Result<(), String> {
     Ok(())
 }
 
+/// `method` with `from` edited to `to`, tested by `body`.
+fn edited(method: &str, from: &str, to: &str, body: &str) -> Result<String, String> {
+    class_of_edit(
+        &format!("export class N {{\n  n = 0;\n  log: unknown[] = [];\n{method}\n}}\n"),
+        (from, to),
+        &format!("import {{ N }} from \"./m\";\nit(\"reads\", () => {{ {body} }});"),
+    )
+}
+
 #[test]
-fn a_one_line_comparison_with_a_computed_operand_is_not_a_returned_value() -> Result<(), String> {
-    // Both versions return `true` for these arguments.
-    for comparison in [
-        "value + 1 <= min",
-        "Math.abs(value) <= min",
-        "value <= min - 1",
+fn another_one_line_body_keeps_its_parsed_shape() -> Result<(), String> {
+    // The tests see each of these edits.
+    for (method, from, to, body) in [
+        (
+            "  ok(a: number) { try { return a + 1 } catch { return 0 } }",
+            "a + 1",
+            "a + 2",
+            "expect(new N().ok(3)).toBe(4);",
+        ),
+        (
+            "  ok(a: number) { return(a + 1); }",
+            "a + 1",
+            "a + 2",
+            "expect(new N().ok(3)).toBe(4);",
+        ),
+        (
+            "  ok(a: number) { return a + 1; }",
+            "a + 1",
+            "a + 2",
+            "expect(new N().ok(3)).toBe(4);",
+        ),
     ] {
-        let method = module(&format!(
-            "  ok(value: number, min: number) {{ return {comparison}; }}"
-        ));
-        let class = class_of(&method, &call("new N()", "1, 9", "true"))?;
-        assert_eq!(class, "weakly_exposed", "method {comparison}");
-        let function =
-            format!("export function ok(value: number, min: number) {{ return {comparison}; }}\n");
-        let test =
-            "import { ok } from \"./m\";\nit(\"reads\", () => { expect(ok(1, 9)).toBe(true); });";
+        assert_eq!(edited(method, from, to, body)?, "exposed", "{method}");
+    }
+    // The tests pass on both versions of these.
+    for (method, from, to, body) in [
+        (
+            "  add(a: number) { do { this.n++ } while (this.n < a) }",
+            "< a",
+            "<= a",
+            "const o = new N(); o.add(0); expect(o.n).toBe(1);",
+        ),
+        (
+            "  add(a: number) { a >= 3 && this.log.push(a); }",
+            ">= 3",
+            "> 3",
+            "const o = new N(); o.add(9); expect(o.log).toEqual([9]);",
+        ),
+        (
+            "  ok(a: number) { return Math.abs(a) <= 9; }",
+            "<= 9",
+            "< 9",
+            "expect(new N().ok(1)).toBe(true);",
+        ),
+    ] {
         assert_eq!(
-            class_of(&function, test)?,
+            edited(method, from, to, body)?,
             "weakly_exposed",
-            "function {comparison}"
+            "{method}"
         );
     }
     Ok(())

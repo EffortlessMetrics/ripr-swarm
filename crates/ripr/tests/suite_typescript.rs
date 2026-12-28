@@ -124,6 +124,8 @@ mod typescript_node_test_member_registration;
 mod typescript_object_method_replacement;
 #[path = "typescript_offpath_mocks.rs"]
 mod typescript_offpath_mocks;
+#[path = "typescript_one_line_method.rs"]
+mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
