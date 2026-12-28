@@ -313,6 +313,11 @@ fn ubq_replacement_and_identity_details() -> Result<(), String> {
     let test = "import { assert, spyOn, test } from 'ubqtest'\nimport { big } from '../src/t.ts'\nconst log = { line: () => '' }\ntest('b', () => {\n  spyOn(log, 'line', () => 'big')\n  assert.equal(big(10), true)\n})\n";
     let (finding, _) = analyze(PACKAGE, BIG, test)?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A comment's comma does not hide the replaced name, under any runner.
+    let test = "import { expect, test, vi } from 'vitest'\nimport * as mod from '../src/t.ts'\ntest('b', () => {\n  vi.spyOn(/* stub, 'fast', path */ mod, 'big').mockReturnValue(true)\n  expect(mod.big(10)).toBe(true)\n})\n";
+    let (finding, _) = analyze(r#"{"devDependencies":{"vitest":"4"}}"#, BIG, test)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 

@@ -7422,10 +7422,14 @@ fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
 }
 
 /// The second argument of a `spyOn(` call when it is a plain string literal.
-/// A third argument may hold string literals of its own.
+/// A third argument may hold string literals of its own. A list that may hold
+/// a comment is not split: a comma inside the comment would shift the count.
 fn spied_name_argument(after_open: &str) -> Option<&str> {
-    let close = spy_call_close_offset(after_open)?;
-    let name = super::function_replacement::top_level_arguments(&after_open[..close])
+    let arguments = &after_open[..spy_call_close_offset(after_open)?];
+    if arguments.contains("/*") || arguments.contains("//") {
+        return None;
+    }
+    let name = super::function_replacement::top_level_arguments(arguments)
         .get(1)
         .copied()?
         .trim();
