@@ -781,10 +781,10 @@ test passes the input:
 
 - a value joined with `&&` or `||`, except in a `return` or an arrow body that
   stands on one line;
-- a comparison inside `y?.f(..)`, or in the default of a destructured name;
+- a comparison after a `?.` in the same chain (`y?.f(d == null)`), or in the default of a destructured name;
 - the default of a parameter (for an inner function, its call can replace it);
 - a comparison in an inner function (`rows.filter((r) => r.v == null)`,
-  `new Promise((done) => done(d == null))`), of a local or of a destructured
+  `new Promise((done) => done(d == null))`) or a class field, of a local or of a destructured
   parameter;
 - a value or a constant that the condition rule does not read either (`d.a.b`,
   `d[key]`, `-1`);

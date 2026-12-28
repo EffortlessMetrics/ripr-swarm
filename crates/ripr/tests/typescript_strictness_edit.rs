@@ -718,6 +718,16 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         ("", "  return Number(`${d == null ? 1 : 2}`);\n", "}\n"),
         ("", "  r = 0; r = d == null ? 1 : 2; return r;\n", "}\n"),
         ("  return {\n", "    k: d == null ? 1 : 2,\n", "  }.k;\n}\n"),
+        (
+            "",
+            "  return Number(`${{ k: d == null ? 1 : 2 }.k}`);\n",
+            "}\n",
+        ),
+        (
+            "",
+            "  return Number((d == null ? 'a' : 'bc')?.length);\n",
+            "}\n",
+        ),
     ] {
         let before = format!("{head}{before}");
         let edited = line.replace("==", "===");
@@ -770,6 +780,20 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         &["expect(isBlank(undefined)).toBe(false);"],
     )?;
     assert!(expression_body.exposed, "{expression_body:?}");
+    // The arrow function ends before the `;` of its last line.
+    let body_below = |check: &str| {
+        read_edit(
+            "export const isBlank = (d: any) =>\n",
+            "  d == null;\n",
+            "  d === null;\n",
+            "",
+            &[check],
+        )
+    };
+    let reading = body_below("expect(isBlank(undefined)).toBe(false);")?;
+    assert!(reading.exposed, "{reading:?}");
+    let reading = body_below("expect(isBlank(null)).toBe(true);")?;
+    assert_eq!(reading, weak(Some("d == undefined")));
     Ok(())
 }
 
@@ -846,6 +870,19 @@ fn an_assigned_equality_the_input_may_not_reach_earns_nothing() -> Result<(), St
             "  ({ r = d == null } = e);\n",
             tail,
             "expect(isBlank(undefined, { r: 7 })).toBe(7);",
+        ),
+        // `write` is declared below the template.
+        (
+            "  write();\n",
+            "  return `${e.k == null}`;\n",
+            "  function write() { e.k = 5; }\n}\n",
+            "expect(isBlank(1, {})).toBe('false');",
+        ),
+        (
+            "",
+            "  return class K { p = d == null }.name;\n",
+            "}\n",
+            "expect(isBlank(undefined)).toBe('K');",
         ),
         // Nothing calls the inner function.
         (

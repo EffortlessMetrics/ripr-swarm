@@ -404,6 +404,16 @@ fn changed_strictness_operators<'t>(
     (!changed.is_empty() && old_line.get(old_at..) == new_line.get(new_at..)).then_some(changed)
 }
 
+/// Whether the owner ends partway through the line that starts at `line_start`
+/// of its text: the `;` after an arrow function's body belongs to the statement
+/// around it.
+fn ends_inside_line(source: &str, line_start: usize, line_text: &str) -> bool {
+    source.get(line_start..).is_some_and(|rest| {
+        let rest = rest.trim();
+        !rest.is_empty() && !rest.contains('\n') && line_text.trim().starts_with(rest)
+    })
+}
+
 /// The equalities whose operators stand at `places` of the trimmed `line_text`,
 /// read from the parsed owner: the text of each, and where its operator stands
 /// in it and in the owner's text. `None` when the owner or the line in it cannot be read.
@@ -444,6 +454,8 @@ fn equalities_in_owner(
         0
     } else if index == 0 && !owned.is_empty() {
         line_text.find(owned)?
+    } else if ends_inside_line(source, line_start, line_text) {
+        0
     } else {
         return None;
     };
@@ -751,7 +763,8 @@ fn path_to_comparison(
     // The owner's first line can start or end inside the file's line
     // (`export const f = (d) => d === null ? 1 : 2;`).
     let same = on_line.trim() == line_text.trim()
-        || (index == 0 && !on_line.trim().is_empty() && line_text.contains(on_line.trim()));
+        || (index == 0 && !on_line.trim().is_empty() && line_text.contains(on_line.trim()))
+        || (place.is_some() && ends_inside_line(&source, line_start, line_text));
     if !same {
         return None;
     }
@@ -787,14 +800,21 @@ fn path_to_comparison(
     };
     let before = source.get(..target)?;
     if held(before, subject) != HeldValue::Kept
-        // Inside `${..}` the text so far leaves the template open.
-        && held(&format!("{before}}}`"), subject) != HeldValue::Kept
+        // Inside `${..}` the text so far leaves the template open, and maybe
+        // an object literal or two in it.
+        && !(1..=4).any(|braces| {
+            held(&format!("{before}{}`", "}".repeat(braces)), subject) == HeldValue::Kept
+        })
     {
         return None;
     }
     // A function declared below the line can be called above it.
+    // Read from the line and from the whole text: a comparison in a template has
+    // the template's end below it, which hides what follows from the first.
     let below = ts_mask_literals_and_comments(source.get(target..)?);
-    if !identifier_offsets(&below, "function").is_empty()
+    let whole = ts_mask_literals_and_comments(&source);
+    let declares = |text: &str| !identifier_offsets(text, "function").is_empty();
+    if (declares(&below) || whole.get(target..).is_none_or(declares))
         && held(&source, subject) != HeldValue::Kept
     {
         return None;
@@ -819,6 +839,7 @@ fn path_to_comparison(
                 found: false,
                 inside: false,
                 conditions: Vec::new(),
+                chains: Vec::new(),
             };
             arms.visit_program(&parsed.program);
             if arms.found {
@@ -847,6 +868,8 @@ struct SkippedArms<'s> {
     inside: bool,
     /// The `if` and `while` tests and returned values around the comparison.
     conditions: Vec<Span>,
+    /// The optional chains around the node being read.
+    chains: Vec<Span>,
 }
 
 impl SkippedArms<'_> {
@@ -858,6 +881,17 @@ impl SkippedArms<'_> {
         if holds(expression.span(), self.at) {
             self.conditions.push(expression.span());
         }
+    }
+
+    /// `y?.f(d == null)` runs nothing after `?.` when `y`, which ends at `end`,
+    /// is nullish.
+    fn link(&mut self, optional: bool, end: u32) {
+        self.found |= optional
+            && self.at >= end
+            && self
+                .chains
+                .last()
+                .is_some_and(|chain| holds(*chain, self.at));
     }
 
     fn function(&mut self, span: Span) {
@@ -938,10 +972,26 @@ impl<'a> Visit<'a> for SkippedArms<'_> {
         oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
     }
 
-    // `y?.f(d == null)` calls nothing when `y` is nullish.
     fn visit_chain_expression(&mut self, chain: &oxc_ast::ast::ChainExpression<'a>) {
-        self.found |= holds(chain.span, self.at);
+        self.chains.push(chain.span);
         oxc_ast_visit::walk::walk_chain_expression(self, chain);
+        self.chains.pop();
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        self.link(call.optional, call.callee.span().end);
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_member_expression(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) {
+        self.link(member.optional(), member.object().span().end);
+        oxc_ast_visit::walk::walk_member_expression(self, member);
+    }
+
+    // `class { p = d == null }` runs its fields when it is constructed.
+    fn visit_property_definition(&mut self, field: &oxc_ast::ast::PropertyDefinition<'a>) {
+        self.found |= self.inside && holds(field.span, self.at);
+        oxc_ast_visit::walk::walk_property_definition(self, field);
     }
 
     fn visit_assignment_pattern(&mut self, pattern: &oxc_ast::ast::AssignmentPattern<'a>) {
