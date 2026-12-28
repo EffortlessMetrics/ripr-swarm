@@ -292,19 +292,24 @@ fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<()
     assert_eq!(side_in(&moved, None, &new, "v >= 11")?, OldSide::NoOldCode);
     moved.record_deleted("src/old.rs".to_string());
     assert_eq!(side_in(&moved, None, &new, "v >= 11")?, OldSide::Unknown);
-    // Moved here under a new name, from a file that lost it. A function whose
-    // head changed in place is still there.
+    // Moved here under a new name, from a file that lost it, though another
+    // type keeps one of that name. A function whose head changed in place is
+    // still there, and a test does not become the code it tests.
     let root = std::env::temp_dir().join(format!("ripr-moved-owner-{}", std::process::id()));
     std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     let mut sides = Vec::new();
-    for rest in ["pub fn other() {}\n", "pub fn accepts(v: i64, w: i64) {}\n"] {
+    let twin = "pub fn other() {}\npub struct B;\nimpl B {\n    pub fn accepts() {}\n}\n";
+    let old = "pub fn accepts(v: i64) -> bool { v >= 10 }";
+    for (rest, old) in [
+        ("pub fn other() {}\n", old),
+        (twin, old),
+        ("pub fn accepts(v: i64, w: i64) {}\n", old),
+        ("pub fn other() {}\n", "#[test] fn accepts() {}"),
+    ] {
         std::fs::write(root.join("src/rules.rs"), rest).map_err(|error| error.to_string())?;
         let mut moved = diff("src/lib.rs", "", &new);
         moved.record("src/rules.rs".to_string(), [1]);
-        moved.record_removed_lines(
-            "src/rules.rs".to_string(),
-            [(1, "pub fn accepts(v: i64) -> bool {".to_string())],
-        );
+        moved.record_removed_lines("src/rules.rs".to_string(), [(1, old.to_string())]);
         let change = ConditionChange {
             root: &root,
             constant: None,
@@ -313,7 +318,13 @@ fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<()
         sides.push(old_side(change, &seam(&new, "v >= 11")?, &new));
     }
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-    assert_eq!(sides, [OldSide::Unknown, OldSide::NoOldCode]);
+    let expected = [
+        OldSide::Unknown,
+        OldSide::Unknown,
+        OldSide::NoOldCode,
+        OldSide::NoOldCode,
+    ];
+    assert_eq!(sides, expected);
     // Two functions of that name in one place.
     let twins = format!("#[cfg(unix)]\n{new}#[cfg(windows)]\n{new}");
     let before = twins.replacen("v >= 11", "v >= 10", 1);
@@ -425,15 +436,19 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         ..change
     };
     let exported = old_side(change, &seam(&source, "v >= MAX")?, &source);
-    // The constant, or the condition itself, calls a `const fn` over there.
+    // The constant, the condition or a branch calls a `const fn` over there.
     let mut calls = Vec::new();
-    for limit in ["CAP", "limits::threshold()"] {
+    for (limit, qualifier) in [
+        ("CAP", ""),
+        ("limits::threshold()", "extern \"C\" "),
+        ("9 && limits::threshold() > 3", ""),
+    ] {
         let source = format!(
             "use crate::limits;\npub const CAP: i64 = limits::threshold();\n{}",
             imported.replace("MAX", limit)
         );
         for body in ["    11\n", "    10\n"] {
-            let file = format!("pub const fn threshold() -> i64 {{\n{body}}}\n");
+            let file = format!("pub const {qualifier}fn threshold() -> i64 {{\n{body}}}\n");
             std::fs::write(&limits, file).map_err(|error| error.to_string())?;
             let mut index = diff("src/lib.rs", &source.replace(">=", ">"), &source);
             index.record("src/limits.rs".to_string(), [2]);
@@ -455,6 +470,8 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         was("v > CAP"),
         OldSide::Unknown,
         was("v > limits::threshold()"),
+        OldSide::Unknown,
+        was("v > 9 && limits::threshold() > 3"),
     ];
     assert_eq!(calls, expected);
     Ok(())
