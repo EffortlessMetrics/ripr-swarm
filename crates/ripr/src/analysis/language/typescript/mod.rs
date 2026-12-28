@@ -1770,12 +1770,12 @@ impl TypeScriptAdapter {
         // not reachable by TypeScript imports, so it keeps the workspace-wide
         // partial-extraction disclosure (#10436).
         let mut cross_language_consumed = false;
+        let changes = std::sync::Arc::new(mock_payload_guard::Changes::of(changed_files));
         // #18053: changed test files, and whether any other accepted file
         // changed (production, declaration, or excluded/generated). Only an
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
-        let changes = std::sync::Arc::new(mock_payload_guard::Changes::of(changed_files));
         // #21412: a file only a type checker reads asks for no test, and its
         // own `test()` calls earn no credit, so it is not a test file. A
         // workspace that was not read completely may hold an importer.
@@ -2277,6 +2277,7 @@ impl TypeScriptAdapter {
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
                             context.versions.clone_from(&versions);
+                            context.changes = changes.clone();
                             context.single_owner_replacement = replacements_only
                                 && owner.start_line <= owner.end_line
                                 && counterparts
@@ -2284,7 +2285,6 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
-                            context.changes = changes.clone();
                             context.removed_lines_keep_names =
                                 throw_reach::removed_lines_keep_names(
                                     &owner.name,

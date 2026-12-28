@@ -25,13 +25,13 @@ pub(crate) struct MockCallFacts {
     calls: Vec<ParameterCall>,
     /// Rule 4: changed-line calls on an exported module object.
     module_calls: Vec<spy::ModuleObjectCall>,
+    /// Rule 7: the changed call gains a literal default.
+    new_default: Option<new_default::NewDefault>,
     /// Rule 4: related test files that may spy on a `module_calls` object.
     spy_targets: Vec<spy::SpyTarget>,
     /// The changed line has no removed counterpart, so it adds a call and a
     /// mock call count can see the change (RIPR-SPEC-0243 decision 22).
     line_added: bool,
-    /// Rule 7: the changed call gains a literal default.
-    new_default: Option<new_default::NewDefault>,
 }
 
 /// A call `p(...)` or `p.m(...)` through the owner parameter `p` at
@@ -209,6 +209,34 @@ impl MockCallFacts {
         }
     }
 
+    /// Rule 1 through [`Self::credits_with_factories`], or rule 4: a spy on
+    /// a module object the changed line calls.
+    pub(crate) fn credits_in_test(
+        &self,
+        payload: &TypeScriptMockPayload,
+        test: &TypeScriptTest,
+    ) -> bool {
+        self.credits_with_factories(
+            payload,
+            &test.body_text,
+            &test.mock_factories_in_file,
+            &test.mock_spread_sources_in_file,
+        ) || (payload.kind == TypeScriptMockPayloadKind::CalledWith
+            && !ts_mask_literals_and_comments(&payload.expected).contains('{')
+            && spy::credits_spy(
+                &self.spy_targets,
+                &self.owner_name,
+                &payload.target,
+                &test.file,
+                &test.body_text,
+            ))
+            // Rule 7: a literal default the change adds.
+            || self
+                .new_default
+                .as_ref()
+                .is_some_and(|added| added.credits(payload, test))
+    }
+
     /// Rule 7: reads a literal default the changed line adds to a call, and
     /// the mocks that stand for the called method in each related test file.
     pub(crate) fn read_new_default<'t>(
@@ -231,33 +259,6 @@ impl MockCallFacts {
             .filter_map(|file| Some((file, read_file(file)?)));
         added.admit_files(files, owner);
         self.new_default = Some(added);
-    }
-
-    /// Rule 1 through [`Self::credits_with_factories`], rule 4: a spy on
-    /// a module object the changed line calls, or rule 7.
-    pub(crate) fn credits_in_test(
-        &self,
-        payload: &TypeScriptMockPayload,
-        test: &TypeScriptTest,
-    ) -> bool {
-        self.credits_with_factories(
-            payload,
-            &test.body_text,
-            &test.mock_factories_in_file,
-            &test.mock_spread_sources_in_file,
-        ) || (payload.kind == TypeScriptMockPayloadKind::CalledWith
-            && !ts_mask_literals_and_comments(&payload.expected).contains('{')
-            && spy::credits_spy(
-                &self.spy_targets,
-                &self.owner_name,
-                &payload.target,
-                &test.file,
-                &test.body_text,
-            ))
-            || self
-                .new_default
-                .as_ref()
-                .is_some_and(|added| added.credits(payload, test))
     }
 
     /// Whether an assertion in `test` records the literal default the change
