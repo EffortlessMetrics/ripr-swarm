@@ -267,10 +267,25 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
         .ok_or("empty JSON output")?
         .map_err(|e| format!("{e}: {json}"))?;
     assert_eq!(document["canonical_next_action"]["stop"]["case"], "top_gap");
-    assert!(
-        document["finding_routes"].to_string().contains(seam),
-        "{json}"
-    );
+    // The start sits on the weak gap's own route, never on the lead's.
+    let id_of = |class: &str| {
+        document["findings"]
+            .as_array()
+            .and_then(|all| all.iter().find(|row| row["classification"] == class))
+            .map(|row| row["id"].clone())
+            .ok_or_else(|| format!("no {class} finding: {json}"))
+    };
+    let gap = id_of("weakly_exposed")?;
+    let lead = id_of("no_static_path")?;
+    assert_eq!(document["canonical_next_action"]["subject"]["item"], lead);
+    let starts: Vec<_> = document["finding_routes"]
+        .as_array()
+        .ok_or("no finding routes")?
+        .iter()
+        .filter(|route| route["repair"].is_object())
+        .map(|route| (&route["finding_id"], &route["repair"]["seam_id"]))
+        .collect();
+    assert_eq!(starts, [(&gap, &serde_json::json!(seam))], "{json}");
 
     let (code, repair) = repo.ripr_status(&["repair", "--base", "HEAD~1"])?;
     assert_eq!(code, Some(0), "{repair}");

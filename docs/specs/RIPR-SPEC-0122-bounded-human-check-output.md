@@ -675,8 +675,9 @@ selected line's own refusal if it has one, the JSON keeps it on that finding's r
 byte budget keeps the finding, and `ripr repair` without an id takes it. When the selected line has a start of its
 own (a function nothing calls), that start is the one offered and taken. `ripr pilot`, the agent brief and
 the pull request comments keep their own order (RIPR-SPEC-0237): they rank the
-gaps a repair can start from, so they can name a different line. `--format agent` still lists such a line under `limits=`, not as a gap,
-so its `next=` can name another line too.
+gaps a repair can start from, so they can name a different line. `--format agent` still
+lists such a line under `limits=`, not as a gap, unless nothing calls the
+function, so its `next=` can name another line too.
 
 The rule is measured. Changed lines of published releases were edited one at a
 time and each package's own tests were run; a line is a real gap when the tests
