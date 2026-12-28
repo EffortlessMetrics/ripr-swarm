@@ -80,7 +80,6 @@ impl Type {
     }
 }
 
-/// One version of the owner.
 #[derive(Debug)]
 struct Body {
     parameters: Vec<(String, Type)>,
@@ -561,7 +560,6 @@ impl Run<'_> {
     }
 }
 
-/// What `Display` writes for the value.
 fn displayed(value: &Value) -> String {
     match value {
         Value::Int(number) => number.to_string(),
@@ -570,7 +568,6 @@ fn displayed(value: &Value) -> String {
     }
 }
 
-/// An unsuffixed integer, a `bool` or a plain string literal.
 fn literal_value(literal: &ast::Literal) -> Option<Value> {
     match literal.kind() {
         ast::LiteralKind::IntNumber(number) if number.suffix().is_none() => {
@@ -584,7 +581,6 @@ fn literal_value(literal: &ast::Literal) -> Option<Value> {
     }
 }
 
-/// A literal, a negated integer literal, or a string literal made a `String`.
 fn literal_text(expression: &ast::Expr) -> Option<Value> {
     match expression {
         ast::Expr::Literal(literal) => literal_value(literal),
