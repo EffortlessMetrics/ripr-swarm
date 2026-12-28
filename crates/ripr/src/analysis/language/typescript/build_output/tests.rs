@@ -341,6 +341,12 @@ fn alternate_project_files_tie_build_output() -> Result<(), String> {
         config/dist/index.js | src/index | config/tsconfig.build.json = {"compilerOptions":{"outDir":"dist","rootDir":"../src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p config/tsconfig.build.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = {"references":[{"path":"./other"}],"include":["src"],"compilerOptions":{"outDir":"dist","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b tsconfig.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p"}}
+        dist/index.js | src/index | tsconfig.json = {"extends":["./a.json","./b.json"],"include":["src"]} ; a.json = {"compilerOptions":{"outDir":"build","rootDir":"src"}} ; b.json = {"compilerOptions":{"outDir":"dist","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc"}}
+        config/dist/index.js | src/index | tsconfig.build.json = {"extends":"./config/base.json","include":["src"]} ; config/base.json = {"compilerOptions":{"outDir":"dist","rootDir":"../src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && tsup src/index.ts"}}
+        dist/esm/index.js | src/index | tsconfig.esm.json = {"compilerOptions":{"outDir":"dist/esm","rootDir":"src"}} ; tsconfig.cjs.json = {"compilerOptions":{"outDir":"dist/cjs","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json"}}
+        dist/cjs/index.js | src/index | tsconfig.esm.json = {"compilerOptions":{"outDir":"dist/esm","rootDir":"src"}} ; tsconfig.cjs.json = {"compilerOptions":{"outDir":"dist/cjs","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b . tsconfig.build.json"}}
         "#,
     )
 }

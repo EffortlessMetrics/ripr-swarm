@@ -250,18 +250,61 @@ impl BuildScripts {
         found
     }
 
-    /// Which project file's layout [`super::BuildOutputLayouts::load`] reads.
-    pub(super) fn layout_config_path(&self) -> &str {
-        let unique: std::collections::BTreeSet<&str> = self
+    /// Each plain-`tsc` project file whose layout may be loaded.
+    pub(super) fn layout_projects(&self) -> Vec<String> {
+        let mut projects: std::collections::BTreeSet<String> = self
+            .tsc_targets
+            .iter()
+            .map(|target| target.project.clone())
+            .collect();
+        if projects.is_empty() {
+            projects.insert("tsconfig.json".to_string());
+        }
+        projects.into_iter().collect()
+    }
+
+    /// Which project layout applies to `joined`, when that is unambiguous.
+    pub(super) fn resolved_layout_project(
+        &self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Option<String> {
+        if self.layout_refused {
+            return None;
+        }
+        let projects: std::collections::BTreeSet<&str> = self
             .tsc_targets
             .iter()
             .map(|target| target.project.as_str())
             .collect();
-        if let Some(only) = unique.iter().next().filter(|_| unique.len() == 1) {
-            only
-        } else {
-            "tsconfig.json"
+        if projects.is_empty() {
+            return Some("tsconfig.json".to_string());
         }
+        let covering = self.covering_targets(workspace, directory, joined);
+        let unique_covering: std::collections::BTreeSet<&str> = covering
+            .iter()
+            .map(|target| target.project.as_str())
+            .collect();
+        if unique_covering.len() == 1 {
+            return unique_covering.into_iter().next().map(str::to_string);
+        }
+        if projects.len() == 1 {
+            return projects.into_iter().next().map(str::to_string);
+        }
+        None
+    }
+
+    fn covering_targets<'a>(
+        &'a self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Vec<&'a TscTarget> {
+        self.tsc_targets
+            .iter()
+            .filter(|target| target_covers(workspace, directory, target, joined))
+            .collect()
     }
 
     /// Why `joined`, an import relative to the package, may not be what `tsc`
@@ -321,20 +364,9 @@ impl BuildScripts {
         directory: &str,
         joined: &str,
     ) -> Option<UnmappedCause> {
-        let covers = |target: &TscTarget| {
-            target
-                .out_dir
-                .as_deref()
-                .is_some_and(|out_dir| out_dir_covers(out_dir, joined))
-                || (target.out_dir.is_none()
-                    && known_out_dir(workspace, directory, &target.project)
-                        .as_deref()
-                        .is_some_and(|out_dir| out_dir_covers(out_dir, joined)))
-        };
         let projects: std::collections::BTreeSet<&str> = self
-            .tsc_targets
+            .covering_targets(workspace, directory, joined)
             .iter()
-            .filter(|target| covers(target))
             .map(|target| target.project.as_str())
             .collect();
         if projects.len() <= 1 {
@@ -693,7 +725,7 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
     let mut root_dir = None;
     let mut out_dir = None;
     let mut builds_references = false;
-    let mut build_projects: Vec<&str> = Vec::new();
+    let mut build_projects: Vec<String> = Vec::new();
     let mut words = arguments.iter().peekable();
     while let Some(word) = words.next() {
         // Compiler options are read in any case, with one dash or two.
@@ -732,14 +764,14 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
             }
             option if option.starts_with('-') => {}
             _ if builds_references => {
-                if is_root_config(word) {
-                    continue;
-                }
-                if literal(word).is_some() {
-                    build_projects.push(word);
-                } else {
+                let Some(path) = literal(word) else {
                     return other(Reach::Anywhere);
-                }
+                };
+                build_projects.push(if is_root_config(&path) {
+                    "tsconfig.json".to_string()
+                } else {
+                    normalize_project_file(&path)
+                });
             }
             // `tsc a.ts` reads no config.
             file if [".ts", ".tsx", ".mts", ".cts", ".js"]
@@ -756,7 +788,7 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
             return other(Reach::Anywhere);
         }
         named_project = true;
-        project = Some(normalize_project_file(build_projects[0]));
+        project = Some(build_projects[0].clone());
     }
     let project_path = project
         .clone()
@@ -810,6 +842,17 @@ fn known_out_dir(workspace: &Path, directory: &str, project_path: &str) -> Optio
         Some(Some(out_dir)) => Some(out_dir),
         _ => None,
     }
+}
+
+fn target_covers(workspace: &Path, directory: &str, target: &TscTarget, joined: &str) -> bool {
+    target
+        .out_dir
+        .as_deref()
+        .is_some_and(|out_dir| out_dir_covers(out_dir, joined))
+        || (target.out_dir.is_none()
+            && known_out_dir(workspace, directory, &target.project)
+                .as_deref()
+                .is_some_and(|out_dir| out_dir_covers(out_dir, joined)))
 }
 
 fn out_dir_covers(out_dir: &str, joined: &str) -> bool {
