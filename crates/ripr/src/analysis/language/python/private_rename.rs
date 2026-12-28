@@ -294,10 +294,10 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
 fn decoded_string_payload(source: &str, range: std::ops::Range<usize>) -> Option<String> {
     let literal = source.get(range)?;
     let parsed = Expr::parse(literal, "<string-spelling>").ok()?;
-    if let Expr::Constant(constant) = parsed {
-        if let Constant::Str(decoded) = constant.value {
-            return Some(decoded);
-        }
+    if let Expr::Constant(constant) = parsed
+        && let Constant::Str(decoded) = constant.value
+    {
+        return Some(decoded);
     }
     None
 }
@@ -401,13 +401,7 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                     return false;
                 }
                 if ATTRIBUTE_READERS.contains(&found.as_str())
-                    && !reads_a_literal_attribute(
-                        &tokens[at + 1..]
-                            .iter()
-                            .map(|(tok, _)| tok)
-                            .cloned()
-                            .collect::<Vec<_>>(),
-                    )
+                    && !reads_a_literal_attribute(&tokens[at + 1..])
                 {
                     return false;
                 }
@@ -464,12 +458,13 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
 
 /// Whether the call whose arguments start `tokens` passes a plain string as
 /// its second argument.
-fn reads_a_literal_attribute(tokens: &[Tok]) -> bool {
-    let Some((Tok::Lpar, arguments)) = tokens.split_first() else {
+fn reads_a_literal_attribute(tokens: &[(Tok, std::ops::Range<usize>)]) -> bool {
+    let Some((Tok::Lpar, _)) = tokens.first() else {
         return false;
     };
+    let arguments = &tokens[1..];
     let mut depth = 0usize;
-    for (at, token) in arguments.iter().enumerate() {
+    for (at, (token, _)) in arguments.iter().enumerate() {
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace if depth == 0 => return false,
@@ -477,7 +472,7 @@ fn reads_a_literal_attribute(tokens: &[Tok]) -> bool {
             Tok::Comma if depth == 0 => {
                 return matches!(
                     arguments.get(at + 1..at + 3),
-                    Some([Tok::String { kind, .. }, Tok::Comma | Tok::Rpar])
+                    Some([(Tok::String { kind, .. }, _), (Tok::Comma | Tok::Rpar, _)])
                         if !kind.is_any_fstring()
                 );
             }
