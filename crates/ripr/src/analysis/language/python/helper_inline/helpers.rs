@@ -665,12 +665,13 @@ impl Reader<'_> {
             Stmt::Assert(assertion) => {
                 let mut pieces = vec![Piece::Text("assert ".to_string())];
                 pieces.extend(self.pieces(&assertion.test)?);
-                // The message is built for a failed assert only, and has no
-                // say in whether it fails.
-                if let Some(message) = assertion.msg.as_deref()
-                    && matches!(message, Expr::Name(_) | Expr::Constant(_))
-                    && let Some(mut message) = self.pieces(message)
-                {
+                // Even a message built only on failure can make the helper a
+                // generator (yield) or bind a local (:=). Never drop it.
+                if let Some(message) = assertion.msg.as_deref() {
+                    if !matches!(message, Expr::Name(_) | Expr::Constant(_)) {
+                        return None;
+                    }
+                    let mut message = self.pieces(message)?;
                     for piece in &mut message {
                         if let Piece::Parameter { message, .. } = piece {
                             *message = true;

@@ -271,6 +271,8 @@ one changed raise only (#12952); the general class-only table row stays weak.
    scope by its full project path and the standard mock module or wildcard
    directly, call the function with positional scalar literals and make
    one unconditional assertion. Its optional failure message must be a literal.
+   A same-file assertion helper can supply this assertion only after the
+   rewrite in RIPR-SPEC-0028 preserves the message, if present.
    The function and the test may each start with one string literal as a
    docstring. The return must still occupy its own line.
    Either return may be `None`. A display needs distinct literal string or

@@ -3464,8 +3464,10 @@ run the same code. All of these must hold; otherwise the call reads as before:
 - the helper's body, after an optional docstring, only binds plain names, each
   once and none a parameter, asserts, or calls something as a statement, with at
   least one assertion or call of another helper. It holds no `lambda`,
-  comprehension, f-string, walrus, `await` or `yield`; an assert message that is
-  not a plain name or literal is left out. A name bound to one plain call is
+  comprehension, f-string, walrus, `await` or `yield`. An assert message must
+  be a plain name or literal that the rewrite can keep. Dropping a message
+  such as `(yield n)` would turn a generator into an ordinary function.
+  A name bound to one plain call is
   replaced by that call (`assert total(0) == False`) when the next statement
   alone reads it, once and first, and asserts on it as it is: whole, after
   `not`, in one comparison or as an argument of an assertion. A computed value

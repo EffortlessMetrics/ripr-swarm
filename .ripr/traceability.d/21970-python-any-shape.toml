@@ -9,6 +9,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::repeated_imports_preserve_the_wildcard_only_in_the_scope_that_reads_it",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_equality_can_tell_exactly_one_return_shape",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_equality_needs_a_known_shape_and_a_deciding_assertion",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::an_assertion_helper_cannot_discard_its_failure_message",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_wildcard_shape_needs_the_real_import_and_no_replacing_setup",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::shape_credit_requires_the_same_owner_and_an_executable_test",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::wildcard_shape_requires_inert_test_packages",

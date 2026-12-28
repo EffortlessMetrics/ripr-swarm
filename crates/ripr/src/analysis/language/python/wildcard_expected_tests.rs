@@ -748,6 +748,37 @@ fn wildcard_equality_needs_a_known_shape_and_a_deciding_assertion() -> Result<()
 }
 
 #[test]
+fn an_assertion_helper_cannot_discard_its_failure_message() -> Result<(), String> {
+    for (expected, message, exposed) in [
+        ("[ANY]", "'length'", true),
+        ("[ANY]", "(yield n)", false),
+        ("[ANY]", "(yield from ())", false),
+        ("[ANY]", "(ANY := 2)", false),
+        ("[ANY]", "1/0", false),
+        ("[2]", "(yield n)", false),
+    ] {
+        let import = if expected == "[ANY]" {
+            "from unittest.mock import ANY\n"
+        } else {
+            ""
+        };
+        let test = format!(
+            "from src.lib import f\n{import}\n\
+             def verify(n):\n    assert f(n) == {expected}, {message}\n\n\
+             def test_f():\n    verify(2)\n"
+        );
+        let finding =
+            shape_from_source("    return [n]", 2, "def f(n):\n    return [n, n]\n", &test)?;
+        assert_eq!(
+            finding.class == crate::domain::ExposureClass::Exposed,
+            exposed,
+            "{test}\n{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_wildcard_shape_needs_the_real_import_and_no_replacing_setup() -> Result<(), String> {
     use crate::domain::ExposureClass::Exposed;
     for (header, leaf, exposed) in [
