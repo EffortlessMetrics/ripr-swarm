@@ -6,7 +6,7 @@
 //! judged against the missing check as if the assertion held the call itself.
 
 use super::{
-    BoundaryReach, ObservedOwnerValue, StaticComparisonOp, TargetAssertionShape,
+    BoundaryReach, ObservedOwnerValue, StaticCall, StaticComparisonOp, TargetAssertionShape,
     TypeScriptBoundaryInputFact, TypeScriptBoundaryParametersFact, argument_equals_none,
     call_callee_is_owner, call_positions_are_stable, observed_owner_value,
     parameter_argument_values, parse_integer_literal, parse_static_call_expression,
@@ -262,17 +262,7 @@ fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
         return false;
     };
     if let Some((index, values)) = typescript_boundary_keyword_fact(facts.finding) {
-        return call.args.get(index).is_some_and(|argument| {
-            let argument = argument.trim();
-            let literal = parse_static_literal(argument);
-            values.iter().any(|value| {
-                argument == *value
-                    || literal
-                        .as_ref()
-                        .zip(parse_static_literal(value))
-                        .is_some_and(|(literal, value)| literal.runs_as(&value))
-            })
-        });
+        return argument_is_one_of(&call, index, values);
     }
     let Some(comparison) = parse_static_comparison(facts.discriminator, facts.parameters) else {
         return false;
@@ -295,6 +285,22 @@ fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
     })
 }
 
+/// Whether the argument at `index` is one of the two compared values: the
+/// written one and the one it replaced, where the two versions part.
+fn argument_is_one_of(call: &StaticCall, index: usize, values: [&str; 2]) -> bool {
+    call.args.get(index).is_some_and(|argument| {
+        let argument = argument.trim();
+        let literal = parse_static_literal(argument);
+        values.iter().any(|value| {
+            argument == *value
+                || literal
+                    .as_ref()
+                    .zip(parse_static_literal(value))
+                    .is_some_and(|(literal, value)| literal.runs_as(&value))
+        })
+    })
+}
+
 /// #21888: a complete packet would ask for `ser("a")` where the missing check
 /// is `value == null`, a call that both versions answer alike.
 pub(super) fn refuse_keyword_miss(
@@ -312,25 +318,33 @@ pub(super) fn refuse_keyword_miss(
     };
     // The shape repeats the owner call inside `!ser("c")`,
     // `ser("c") === false` or `ser("c") as T`, so judge that call.
-    let call = match observed_owner_value(observed, callable) {
-        ObservedOwnerValue::Text(text) => {
-            value_preserving_core(&text).and_then(parse_static_call_expression)
-        }
-        ObservedOwnerValue::NotWholeOwnerCall => None,
+    let ObservedOwnerValue::Text(value) = observed_owner_value(observed, callable) else {
+        return shape;
     };
-    match call.filter(|call| {
-        call_callee_is_owner(&call.callee, callable) && argument_equals_none(call, index, values)
-    }) {
-        Some(call) => TargetAssertionShape::Unreachable {
+    let Some(call) = value_preserving_core(&value)
+        .and_then(parse_static_call_expression)
+        .filter(|call| call_callee_is_owner(&call.callee, callable))
+    else {
+        return shape;
+    };
+    if argument_equals_none(&call, index, values) {
+        return TargetAssertionShape::Unreachable {
             shape: format!(
                 "expect({}(/* boundary input for {} */)).toBe(expected)",
                 call.callee, facts.discriminator
             ),
             observed_call: observed.to_string(),
             discriminator: facts.discriminator.to_string(),
-        },
-        None => shape,
+        };
     }
+    // The missing check names only the written value, but the replaced one
+    // shows the change as well (#22231).
+    if call_positions_are_stable(&call) && argument_is_one_of(&call, index, values) {
+        return TargetAssertionShape::Observed {
+            shape: format!("expect({value}).toBe(expected)"),
+        };
+    }
+    shape
 }
 
 /// Why the `target` test has no room for one more assertion, as the analyzer

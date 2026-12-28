@@ -2308,7 +2308,8 @@ fn parameter_pair_fact_reads_a_constant_shaped_owner_parameter() -> Result<(), S
 }
 
 /// Literal and constant sides keep their #4105/#4215 reading in either
-/// order, and value keywords stay undecided, so the identifier reading
+/// order, and value keywords stay unparsed (an input that does not write one is
+/// not shown to meet it, #22231), so the identifier reading
 /// only takes comparisons the earlier rules left unparsed.
 #[test]
 fn identifier_boundary_reading_leaves_earlier_comparisons_alone() {
@@ -2339,7 +2340,7 @@ fn identifier_boundary_reading_leaves_earlier_comparisons_alone() {
             Some("discount"),
         );
         assert!(
-            matches!(shape, TargetAssertionShape::Observed { .. }),
+            matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
             "{keyword}"
         );
     }
@@ -2410,14 +2411,14 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("login('z')", "null", fact(0, "null"), false),
         ("!login('z')", "null", fact(0, "null"), false),
         ("login(null) === false", "null", fact(0, "null"), false),
-        ("login(nan)", "null", fact(0, "null"), false),
-        ("login(inf)", "null", fact(0, "null"), false),
+        ("login(nan)", "null", fact(0, "null"), true),
+        ("login(inf)", "null", fact(0, "null"), true),
         ("login([null][0])", "null", fact(0, "null"), false),
         ("login('a', null)", "null", fact(1, "null"), false),
-        ("login(undefined)", "null", fact(0, "null"), false),
-        ("login()", "null", fact(0, "null"), false),
-        ("login(...['a'])", "null", fact(0, "null"), false),
-        ("login(...names, 'a')", "null", fact(1, "null"), false),
+        ("login(undefined)", "null", fact(0, "null"), true),
+        ("login()", "null", fact(0, "null"), true),
+        ("login(...['a'])", "null", fact(0, "null"), true),
+        ("login(...names, 'a')", "null", fact(1, "null"), true),
         // A comma inside an earlier argument moves no position.
         ("login(/a,b/, 'tag', 'c')", "null", fact(2, "null"), true),
         ("login(/a,b/, 'z', 'c')", "null", fact(1, "null"), false),
@@ -2435,7 +2436,7 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             false,
         ),
         ("login('a/b', 'c')", "null", fact(1, "null"), true),
-        ("login('a')", "null", None, false),
+        ("login('a')", "null", None, true),
         // One JavaScript number, and two.
         (
             "login(9007199254740993)",
@@ -2934,4 +2935,35 @@ fn a_wrapped_owner_call_is_judged_by_the_call_inside() {
     let hits = shape_of("free(50) as number", None);
     assert_eq!(hits.shape(), "expect(free(50) as number).toBe(expected)");
     assert!(hits.packet_ineligibility_reason().is_none(), "{hits:?}");
+}
+
+/// #22231: the boundary value may belong to another parameter (`free(4, 50)`),
+/// so a test that checks this call exactly is not asked to do so again. A weak
+/// check of it still gets the exact one.
+#[test]
+fn an_exact_check_with_an_unplaced_boundary_is_not_repeated() -> Result<(), String> {
+    for (strength, observed, discriminator, ready) in [
+        (OracleStrength::Strong, "login(4, 50)", "n == 50", false),
+        (OracleStrength::Weak, "login(4, 50)", "n == 50", true),
+        (
+            OracleStrength::Strong,
+            "login({ n: 5 }, 1)",
+            "o.n == 5",
+            false,
+        ),
+        (OracleStrength::Weak, "login({ n: 5 }, 1)", "o.n == 5", true),
+    ] {
+        let mut finding = boundary_finding(observed, "1", discriminator);
+        for row in &mut finding.related_tests {
+            row.oracle_kind = OracleKind::ExactValue;
+            row.oracle_strength = strength.clone();
+        }
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_ok(),
+            ready,
+            "{strength:?} {observed}"
+        );
+    }
+    Ok(())
 }

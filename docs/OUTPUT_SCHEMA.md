@@ -3965,10 +3965,11 @@ JSON fields:
   `assertion_shape` derivation (issue #4105): the shape reuses the observed
   oracle expression (`typescript_oracle_observed`) only when the observed call
   input reaches the named missing discriminator, or when the discriminator is
-  not a comparison with a literal that an input can be checked against (value
-  keywords such as `true` or `NaN`) or the callee does not resolve to the
-  owner. In a call with several arguments and no signature evidence, one
-  argument that equals the boundary is enough. An input whose value the call
+  not a comparison or the callee does not resolve to the owner. A value keyword
+  (`true`, `null`, `NaN`) is reached by an argument that writes it, or that
+  writes the literal it replaced. In a call with several arguments and no signature evidence, one
+  argument that equals the boundary is enough, unless the test checks this call
+  exactly already. An input whose value the call
   does not show (`free(n)`, `free(3 + 1)`, an escaped string literal, or
   `free(3, 4)` for `n == 50`) fails closed with the boundary placeholder below,
   because the test that makes this call exists already (#22231). A

@@ -14,7 +14,7 @@
 //! - No parallel TypeScript-specific completeness validator is introduced.
 //!   The only flip gate is `validate_agent_gap_record_packet(..) == Ok(())`.
 
-use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState};
+use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, RelatedTest, StageState};
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
@@ -123,10 +123,11 @@ pub(crate) enum TargetAssertionShape {
     /// No concrete shape is built from it. `shape` names the owner call with
     /// a placeholder input, and the packet fails closed.
     NotWholeOwnerCall { shape: String, owner: String },
-    /// The missing check names a result (`return value == n * 3`), and the
-    /// related test already checks the result of the observed call, which is
-    /// not shown to tell the two versions apart (#22231). `shape` asks for
-    /// another input, and the packet fails closed.
+    /// The related test already checks the result of the observed call, which
+    /// is not shown to tell the two versions apart (#22231): the missing check
+    /// names a result (`return value == n * 3`), or the boundary value stands
+    /// where another parameter may take it. `shape` asks for another input,
+    /// and the packet fails closed.
     RepeatedCheck {
         shape: String,
         observed_call: String,
@@ -709,15 +710,7 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     else {
         return observed_shape;
     };
-    // `f(3)!`, `(f(3) as T)` and `await f(3)` hold the value of the call inside,
-    // so that call is judged (#22231). A thunk (`() => f(3)`) is run by its matcher.
-    let call = parse_static_call_expression(observed)
-        .or_else(|| {
-            value_preserving_core(observed)
-                .filter(|_| !is_thunk(observed))
-                .and_then(parse_static_call_expression)
-        })
-        .filter(|call| call_callee_is_owner(&call.callee, owner_name));
+    let call = observed_owner_call(observed, owner_name);
     let wait = if holds_awaited_value(observed) {
         "await "
     } else {
@@ -825,6 +818,39 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
             operand,
         },
     }
+}
+
+/// The owner call that `observed` holds. `f(3)!`, `(f(3) as T)` and `await f(3)`
+/// have the value of the call inside, so that call is judged (#22231). A thunk
+/// (`() => f(3)`) is run by its matcher.
+fn observed_owner_call(observed: &str, owner_name: Option<&str>) -> Option<StaticCall> {
+    parse_static_call_expression(observed)
+        .or_else(|| {
+            value_preserving_core(observed)
+                .filter(|_| !is_thunk(observed))
+                .and_then(parse_static_call_expression)
+        })
+        .filter(|call| call_callee_is_owner(&call.callee, owner_name))
+}
+
+/// The owner call of `observed` when it holds the boundary value but nothing
+/// shows that the comparison reads it there (`f(99, 10)` for `x == 10`). An
+/// exact check of such a call that the test has already is not worth a second.
+fn call_with_an_unplaced_boundary(
+    observed: &str,
+    owner_name: Option<&str>,
+    discriminator: &str,
+    boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
+) -> Option<StaticCall> {
+    let call = observed_owner_call(observed, owner_name)?;
+    let unplaced = match parse_static_comparison(discriminator, boundary_parameters) {
+        Some(comparison) => matches!(
+            static_argument_reaches_boundary(&call, &comparison, boundary_parameters),
+            BoundaryReach::Undecided
+        ),
+        None => split_static_comparison(discriminator).is_some(),
+    };
+    unplaced.then_some(call)
 }
 
 /// The kind a `typeof <operand> == "<kind>"` discriminator tests.
@@ -2110,6 +2136,40 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             }
         }
         None => target_shape,
+    };
+    let checked_exactly = |row: &RelatedTest| {
+        row.oracle_strength == OracleStrength::Strong && row.oracle_kind == OracleKind::ExactValue
+    };
+    let target_shape = match (&target_shape, missing_discriminator.as_deref()) {
+        (TargetAssertionShape::Observed { .. }, Some(discriminator))
+            if finding.probe.family == ProbeFamily::Predicate
+                // That fact places the value, and is judged above.
+                && typescript_boundary_keyword_fact(finding).is_none()
+                && !names_a_result(&finding.probe.family, discriminator)
+                && checked_exactly(
+                    proof_ref
+                        .and_then(|reference| proof_row(finding, reference))
+                        .unwrap_or(related_test),
+                ) =>
+        {
+            match call_with_an_unplaced_boundary(
+                observed,
+                callable,
+                discriminator,
+                boundary_parameters.as_ref(),
+            ) {
+                Some(call) => TargetAssertionShape::RepeatedCheck {
+                    shape: format!(
+                        "expect({}(/* boundary input for {discriminator} */)).toBe(expected)",
+                        call.callee
+                    ),
+                    observed_call: observed.to_string(),
+                    discriminator: discriminator.to_string(),
+                },
+                None => target_shape,
+            }
+        }
+        _ => target_shape,
     };
     let target_shape = refuse_boundary_on_local(
         finding,
