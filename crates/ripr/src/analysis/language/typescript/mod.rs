@@ -317,6 +317,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod response_body_guard;
 mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
