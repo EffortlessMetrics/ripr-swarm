@@ -98,9 +98,9 @@ fn verified_parent(child: &Path, deadline: Option<Duration>) -> Option<(PathBuf,
                 .is_some_and(|dir| directory.starts_with(dir))
     });
     if changed
-        || hidden_index_snapshot_configs(child_parent, directory_prefix, true, deadline)
-            .ok()
-            .is_some_and(|paths| !paths.is_empty())
+        || !hidden_index_snapshot_configs(child_parent, directory_prefix, true, false, deadline)
+            .ok()?
+            .is_empty()
     {
         return None;
     }

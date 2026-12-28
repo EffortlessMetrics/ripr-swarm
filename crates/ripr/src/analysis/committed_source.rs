@@ -727,7 +727,7 @@ pub(crate) fn probe(
     };
     #[cfg(any(test, feature = "lang-typescript"))]
     let hidden_snapshot_configs =
-        hidden_index_snapshot_configs(root, relative_root, true, deadline)?;
+        hidden_index_snapshot_configs(root, relative_root, true, true, deadline)?;
     #[cfg(not(any(test, feature = "lang-typescript")))]
     let hidden_snapshot_configs: Vec<String> = Vec::new();
     #[cfg(feature = "lang-typescript")]
@@ -886,9 +886,13 @@ pub(super) fn hidden_index_snapshot_configs(
     directory: &Path,
     prefix: &str,
     include_current: bool,
+    include_descendants: bool,
     deadline: Option<Duration>,
 ) -> Result<Vec<String>, CoreError> {
-    let specs = parent_snapshot_pathspecs(prefix, include_current);
+    let mut specs = parent_snapshot_pathspecs(prefix, include_current);
+    if include_descendants {
+        specs.extend(descendant_snapshot_pathspecs(prefix));
+    }
     if specs.is_empty() {
         return Ok(Vec::new());
     }
@@ -959,6 +963,20 @@ fn parent_snapshot_pathspecs(prefix: &str, include_current: bool) -> Vec<String>
         specs.push(format!(":(glob){parent}vitest.workspace.*"));
     }
     specs
+}
+
+/// Runner-config names anywhere under the analysis root's repository prefix.
+fn descendant_snapshot_pathspecs(prefix: &str) -> Vec<String> {
+    let rooted = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", prefix.trim_end_matches('/'))
+    };
+    vec![
+        format!(":(glob){rooted}**/package.json"),
+        format!(":(glob){rooted}**/*.config.*"),
+        format!(":(glob){rooted}**/vitest.workspace.*"),
+    ]
 }
 
 /// Untracked and gitignored files a language adapter routes, root-relative

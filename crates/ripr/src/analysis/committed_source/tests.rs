@@ -633,6 +633,62 @@ fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Resu
         OracleStrength::Strong,
         "unrelated skip-worktree file does not demote",
     )?;
+
+    write(
+        &repo.0,
+        "packages/shop/src/price.ts",
+        "export function price(cents: number) { return cents - 10; }\n",
+    )?;
+    write(&repo.0, "packages/shop/test/price.test.ts", TEST)?;
+    write(
+        &repo.0,
+        "packages/shop/test/__snapshots__/price.test.ts.snap",
+        SNAP,
+    )?;
+    write(&repo.0, "packages/shop/jest.config.cjs", "module.exports = {};\n")?;
+    commit_all(&repo.0, "descendant package resolver")?;
+    let check_descendant_from_repo_root =
+        |expected: OracleStrength, case: &str| -> Result<(), String> {
+            let overlay = probe(&repo.0, DEADLINE)?.map(Arc::new);
+            with_overlay(overlay, || {
+                assert_eq!(
+                    crate::analysis::language::committed_snapshot_strengths(
+                        &repo.0,
+                        Path::new("packages/shop/test/price.test.ts"),
+                        TEST,
+                    ),
+                    vec![expected],
+                    "{case}"
+                );
+            });
+            Ok(())
+        };
+    check_descendant_from_repo_root(OracleStrength::Strong, "repo-root probe clean descendant")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(
+            &repo.0,
+            &["update-index", mark, "packages/shop/jest.config.cjs"],
+        )?;
+        std::fs::remove_file(repo.0.join("packages/shop/jest.config.cjs"))
+            .map_err(|e| e.to_string())?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain", "packages/shop/jest.config.cjs"])?
+                .is_empty(),
+            "{mark}: descendant removal hidden from status"
+        );
+        check_descendant_from_repo_root(
+            OracleStrength::Medium,
+            &format!("repo-root hidden descendant config {mark}"),
+        )?;
+        git(
+            &repo.0,
+            &["update-index", unmark, "packages/shop/jest.config.cjs"],
+        )?;
+        git(&repo.0, &["restore", "packages/shop/jest.config.cjs"])?;
+    }
     Ok(())
 }
 
