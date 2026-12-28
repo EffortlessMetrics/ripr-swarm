@@ -280,7 +280,8 @@ fn refuse_repeat_for_strictness_edit(
 }
 
 /// #20482: the owner computes the compared value itself, so a call argument
-/// that equals the boundary literal is not shown to hit it. A shape that would
+/// that equals the boundary literal is not shown to hit it. #22276: nor is one
+/// that no reading of both versions confirmed. A shape that would
 /// be ready becomes an unbound operand; a shape already refused keeps its own
 /// reason.
 fn refuse_boundary_on_local(
@@ -290,7 +291,9 @@ fn refuse_boundary_on_local(
     missing_discriminator: Option<&str>,
     callable: Option<&str>,
 ) -> TargetAssertionShape {
-    let Some(local) = evidence_value(finding, "typescript_boundary_local: ") else {
+    let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
+    else {
         return shape;
     };
     let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
@@ -1759,6 +1762,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // G-A: only the terminal `incomplete_repair_packet` branch is eligible.
     let category = evidence_value(finding, "actionability_category: ")?;
     if category != "incomplete_repair_packet" {
+        return None;
+    }
+
+    // #20478: a `throw` on the line of its guard earns credit by stricter
+    // rules than the braced form these targets are made for, so a repaired
+    // check could fail or never close.
+    if evidence_value(finding, "typescript_one_line_guard: ").is_some() {
         return None;
     }
 
