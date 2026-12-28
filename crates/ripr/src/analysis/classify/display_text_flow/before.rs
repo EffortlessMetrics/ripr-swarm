@@ -3,7 +3,7 @@
 
 use super::names::{Builds, Declared, Module, ModuleKey, Names};
 use super::raised::{
-    DISPLAY, Raised, called_function, implementing_type, asking_module, plain_type,
+    DISPLAY, Raised, asking_module, called_function, implementing_type, plain_type,
     standard_from_str,
 };
 use crate::analysis::facts::TestSummary;
@@ -32,11 +32,7 @@ fn declares_same_type(left: &Declared, right: &Declared) -> bool {
 }
 
 impl<'a> Before<'a> {
-    pub(super) fn new(
-        builds: Builds<'a>,
-        file: &'a Path,
-        lines: RangeInclusive<usize>,
-    ) -> Self {
+    pub(super) fn new(builds: Builds<'a>, file: &'a Path, lines: RangeInclusive<usize>) -> Self {
         Self {
             builds,
             file,

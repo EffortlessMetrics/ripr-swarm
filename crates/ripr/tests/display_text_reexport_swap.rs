@@ -242,10 +242,7 @@ fn honest_display_twin(imports: &str, body: &str, label: &str) -> Result<(), Str
         .enumerate()
         .find(|(_, line)| line.contains("OLD"))
         .ok_or("shape fixture: no OLD line")?;
-    let (old_line, new_line) = (
-        line.replace("OLD", OLD),
-        line.replace("OLD", NEW),
-    );
+    let (old_line, new_line) = (line.replace("OLD", OLD), line.replace("OLD", NEW));
     let patch = format!(
         "diff --git a/src/shape.rs b/src/shape.rs\n--- a/src/shape.rs\n+++ b/src/shape.rs\n@@ -{},{old_lines} +{at},{new_lines} @@\n-{old_body}\n+{new_body}\n",
         at = at + 1,
@@ -262,10 +259,7 @@ fn honest_display_twin(imports: &str, body: &str, label: &str) -> Result<(), Str
             "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         ),
         ("diff.patch", &patch),
-        (
-            "src/lib.rs",
-            "pub mod shape;\npub use shape::*;\n",
-        ),
+        ("src/lib.rs", "pub mod shape;\npub use shape::*;\n"),
         ("src/shape.rs", &shape),
         ("tests/t.rs", &test),
     ] {
