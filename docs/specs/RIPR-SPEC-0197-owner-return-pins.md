@@ -2344,7 +2344,7 @@ type, because a one-exit tail need not spell a constructor
    item or statement position that is not a standard macro known to write no
    type (`thread_local!`, `compile_error!` and the like, written bare,
    while no workspace `macro_rules!` takes that name or defines macros, no
-   workspace file holds an `include!` call, no `#[macro_use] extern crate`
+   workspace file spells the word `include` in code, no `#[macro_use] extern crate`
    brings a dependency's macros in, and no import of the file binds that
    name; a qualified call such as `core::vec!` is not taken for the standard
    one, because a manifest can rename a dependency to `core`)

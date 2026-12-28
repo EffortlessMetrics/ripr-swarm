@@ -114,18 +114,20 @@ fn may_bind(
     }
     let mut editions = EDITIONS.to_vec();
     editions.dedup();
+    let mut readings: Vec<(SyntaxNode, Option<SyntaxNode>)> = editions
+        .into_iter()
+        .map(|edition| {
+            let root = ast::SourceFile::parse(source, edition).syntax_node();
+            let owner = owner_node(&root, source, owner_start_line, name);
+            (root, owner)
+        })
+        .collect();
     // An edition that cannot read the owner's own header (`fn gen` under
     // 2024) is not the file's edition, unless none reads it.
-    let places_owner = |edition: Edition| {
-        let parsed = ast::SourceFile::parse(source, edition);
-        owner_node(&parsed.syntax_node(), source, owner_start_line, name).is_some()
-    };
-    if editions.iter().any(|edition| places_owner(*edition)) {
-        editions.retain(|edition| places_owner(*edition));
+    if readings.iter().any(|(_, owner)| owner.is_some()) {
+        readings.retain(|(_, owner)| owner.is_some());
     }
-    editions.into_iter().any(|edition| {
-        let parsed = ast::SourceFile::parse(source, edition);
-        let root = parsed.syntax_node();
+    readings.into_iter().any(|(root, owner)| {
         let imports = imports(&root);
         let std_module = if std_type == "Result" {
             "result"
@@ -146,13 +148,12 @@ fn may_bind(
         // The scopes the owner sits in: the file, inline modules, and any
         // block around it. An owner this cannot place is read against every
         // scope of the file.
-        let around: Option<Vec<SyntaxNode>> = owner_node(&root, source, owner_start_line, name)
-            .map(|owner| {
-                owner
-                    .ancestors()
-                    .filter(|node| is_scope(node.kind()))
-                    .collect()
-            });
+        let around: Option<Vec<SyntaxNode>> = owner.map(|owner| {
+            owner
+                .ancestors()
+                .filter(|node| is_scope(node.kind()))
+                .collect()
+        });
         root.descendants()
             .filter_map(ast::MacroCall::cast)
             .filter(|call| {
@@ -315,16 +316,14 @@ fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
                         });
                 // An included file is not indexed: it may define a macro of
                 // any name, and textual scope carries it into later files.
+                // The word alone counts, so a renamed import of the macro
+                // (`use core::include as pull;`) or a call written inside
+                // another macro's arguments is not missed.
                 found.defines_macros |= includes
                     && root
-                        .descendants()
-                        .filter_map(ast::MacroCall::cast)
-                        .any(|call| {
-                            call.path()
-                                .and_then(|path| path.segment())
-                                .and_then(|segment| segment.name_ref())
-                                .is_some_and(|name| raw(name.text()) == "include")
-                        });
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .any(|token| raw(token.text()) == "include");
                 let mut listed = 0usize;
                 for rule in root.descendants().filter_map(ast::MacroRules::cast) {
                     listed += 1;
