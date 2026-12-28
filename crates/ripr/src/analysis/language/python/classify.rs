@@ -56,7 +56,7 @@ use super::related_tests::{
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
-use super::row_miss::{RowMissChange, annotate_row_misses};
+use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
 use super::sink_alignment::field_apart::FieldsApart;
 use super::sink_alignment::{
@@ -98,6 +98,15 @@ use std::path::Path;
 /// line asks the user to check existing tests before adding one.
 pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
     "ripr found no Python test that references ";
+
+/// The Missing line for a weak finding whose strong assertions are not seen to
+/// read the owner's output. It is replaced when a row says ripr could not tell.
+fn output_not_observed_missing(owner: &PythonOwner) -> String {
+    format!(
+        "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
+        owner.name
+    )
+}
 
 #[cfg(test)]
 mod tests;
@@ -3505,10 +3514,7 @@ fn classify_change_for_owner_inner<'a>(
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
             } else {
-                format!(
-                    "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
-                    owner.name
-                )
+                output_not_observed_missing(owner)
             }],
         )
     } else {
@@ -4708,6 +4714,21 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
+    // The rows just said which strong assertion ripr could not judge. The
+    // reason must not claim that same assertion misses the output (#22151).
+    if missing.first() == Some(&output_not_observed_missing(owner))
+        && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
+    {
+        missing[0] = format!(
+            "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
+            owner.name,
+            crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+            row.name,
+            super::normalized_path(&row.file),
+            row.line,
+            owner.name
+        );
+    }
     evidence.extend(
         stale_raised_type_pins
             .iter()
