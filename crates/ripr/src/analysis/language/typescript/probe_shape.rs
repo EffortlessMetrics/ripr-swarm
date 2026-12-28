@@ -145,9 +145,10 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
 /// also with a trailing comma in an object literal), with its closing brace,
 /// as [`one_line_function_body`] gives a function's (#21726).
 ///
-/// Only a body that starts with an `if`, or is one `return` of a comparison or
-/// conditional the line reading names, is read. Every other body (`try`, a
-/// loop, a call, `return a + 1 <= b;`) keeps its parsed shape.
+/// Only a body that is one `return` of a `<`, `<=`, `>` or `>=` comparison of
+/// two simple operands is read. Every other body keeps its parsed shape: a
+/// guard or conditional read apart from what follows it would credit an exact
+/// result that both versions give (`if (a >= 3) { return 3 } return a`).
 fn one_line_method_body(line_text: &str) -> Option<&str> {
     let text = line_text.trim();
     let text = text.strip_suffix(',').map_or(text, str::trim_end);
@@ -212,18 +213,7 @@ fn one_line_method_body(line_text: &str) -> Option<&str> {
     }
     let body = block.get(1..)?.trim();
     let statements = body.strip_suffix('}')?.trim_end();
-    let guard = statements
-        .strip_prefix("if")
-        .is_some_and(|rest| rest.trim_start().starts_with('('));
-    let returned_comparison = || {
-        let expression = statements.strip_suffix(';').unwrap_or(statements);
-        let shape = classify_probe_shape_detail(statements);
-        statements.starts_with("return ")
-            && !expression.contains(';')
-            && shape.specific
-            && shape.family == ProbeFamily::Predicate
-    };
-    (guard || returned_comparison()).then_some(body)
+    return_relational_comparison(statements).map(|_| body)
 }
 
 /// Syntax-first probe-family classifier for a changed line of TypeScript

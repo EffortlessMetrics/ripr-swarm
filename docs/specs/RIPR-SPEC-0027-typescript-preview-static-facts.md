@@ -585,9 +585,9 @@ values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
 A `function` opened and closed on the changed line is read by its body
-(#11487, #17361). So is a class or object method whose one-line body starts with
-an `if`, or is a single `return` of a comparison of two simple operands or of a
-conditional (#21726). Every other one-line method keeps its parsed shape.
+(#11487, #17361). So is a class or object method whose one-line body is a single
+`return` of a `<`, `<=`, `>` or `>=` comparison of two simple operands (#21726).
+Every other one-line method keeps its parsed shape.
 
 A changed return names the missing check `return value == <expression>`. An
 expression whose top-level operator binds no tighter than `==` (comparison,

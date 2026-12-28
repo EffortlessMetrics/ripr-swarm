@@ -138,18 +138,6 @@ fn a_one_line_method_reads_like_the_same_method_over_several_lines() -> Result<(
     Ok(())
 }
 
-#[test]
-fn a_one_line_method_guard_needs_the_boundary_too() -> Result<(), String> {
-    let source =
-        module("  ok(value: number, min: number) { if (value <= min) { return 1 } return 0 }");
-    assert_eq!(class_of(&source, &call("new N()", "5, 5", "1"))?, "exposed");
-    assert_eq!(
-        class_of(&source, &call("new N()", "2, 5", "1"))?,
-        "weakly_exposed"
-    );
-    Ok(())
-}
-
 /// `method` with `from` edited to `to`, tested by `body`.
 fn edited(method: &str, from: &str, to: &str, body: &str) -> Result<String, String> {
     class_of_edit(
@@ -197,6 +185,18 @@ fn another_one_line_body_keeps_its_parsed_shape() -> Result<(), String> {
             ">= 3",
             "> 3",
             "const o = new N(); o.add(9); expect(o.log).toEqual([9]);",
+        ),
+        (
+            "  ok(a: number) { if (a >= 3) { return 3; } return a; }",
+            ">= 3",
+            "> 3",
+            "expect(new N().ok(3)).toBe(3);",
+        ),
+        (
+            "  ok(a: number) { return a >= 3 ? 1 : 0; }",
+            ": 0",
+            ": 2",
+            "expect(new N().ok(3)).toBe(1);",
         ),
         (
             "  ok(a: number) { return Math.abs(a) <= 9; }",

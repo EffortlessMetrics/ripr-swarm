@@ -7206,10 +7206,6 @@ fn a_one_line_method_is_read_by_its_statement() {
             "return a > 1;",
         ),
         ("get #big() { return this.n > 1; }", "return this.n > 1;"),
-        (
-            "ok(a) { if (a > 1) { return 2; } return 0; }",
-            "if (a > 1) { return 2; }",
-        ),
     ] {
         assert_eq!(first(line), statement, "{line}");
     }
@@ -7225,6 +7221,10 @@ fn a_one_line_method_is_read_by_its_statement() {
         "ok(a, () => { return a > 1 })",
         // Every other body keeps its parsed shape.
         "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { if (a > 1) { return 2; } return 0; }",
+        "ok(a) { return a > 1 ? 2 : 0; }",
+        "ok(a) { return a === 1; }",
+        "ok(a) { return a > 1; return 2; }",
         "ok(a) { return a + 1; }",
         "ok(a) { return a + 1 > 2; }",
         "ok(a) { return { big: a > 1 }; }",
