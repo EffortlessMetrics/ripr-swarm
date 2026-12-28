@@ -2516,12 +2516,19 @@ unequal numbers or strings (`n < 5` to `n >= 5`, also as the whole header
 assertion reads it: the call is the only owner call of that assertion or of the
 test, the assertion is an `assert` whose every `and` operand is one `==` or `is`
 comparison of two different texts or an `==` chain of owner calls and at least
-one literal, the assertion is `self.assertEqual`, `self.assertIs` or a typed
-sibling on two different texts, or the call's result is bound to a name the
-assertion mentions. When the assertion also calls the owner, that name must be
-compared with a constant by `==`, be bound to exactly the call and appear nowhere
-else in the test. When several statements share the call's line, each must be a
-strong assertion that compares one owner call directly. A call inside the failure
+one literal, the assertion is `self.assertEqual` or a typed sibling on two
+different texts, the call is the only owner call of a `with` block that checks an
+error's type and message (`pytest.raises(..., match=...)`,
+`self.assertRaisesRegex`), or its type alone when the function's text holds one
+`raise`, or the callable given to such a check, or the call's
+result is bound to a name the assertion mentions. An equality that holds several
+owner calls must keep their results apart: each is a whole side, an item of a
+tuple, list or dict, or joined into text. `f(9) + f(3) == 5` still holds when the
+two results trade places, so it reads neither. When the assertion also calls the
+owner, that name must be compared with a constant by `==` or `is`, be bound to
+exactly the call and appear nowhere else in the test. When several statements
+share the call's line, each one that calls the owner must be a strong assertion
+that compares one owner call directly. A call inside the failure
 message of an `assert` or of such a `self.assert*` call is not read. When the edit
 rewrites an operand, a call with the new operands equal is no witness if the old
 comparison, read with the module constants as they are now, gives it the same

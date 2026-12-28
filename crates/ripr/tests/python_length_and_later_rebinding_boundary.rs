@@ -1275,6 +1275,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "assert pick(9) == \"big\"",
             "assert pick(9) == \"big\"; assert pick(3) == \"small\"",
             "assert pick(9) == pick(8) == \"big\"",
+            "other = 1; assert pick(9) == \"big\"\n    assert pick(3) == \"small\"",
             "self.assertEqual(pick(9), \"big\"); self.assertEqual(pick(3), \"small\")",
             "self.assertEqual(pick(9), \"big\", \"pick(9) is big\")\n        self.assertEqual(pick(3), \"small\")",
             "self.assertEqual(pick(9), \"big\", msg=f\"{pick(9)}\")\n        self.assertEqual(pick(3), \"small\")",
@@ -1299,6 +1300,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "assert pick(9) == pick(8) == pick(7)\n    assert pick(None) == \"none\"",
             "assert (pick(9) == pick(8)) == True == True\n    assert pick(None) == \"none\"",
             "assert len([pick(9)]) == 1; assert pick(None) == \"none\"",
+            "assert (pick(None) if pick(9) else 0) == \"none\"",
         ] {
             assert_eq!(
                 class_of(&text(unread))?,
@@ -1307,6 +1309,54 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             );
         }
     }
+    // Two results that trade places keep their sum, and the test passes on both
+    // versions.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 5:\n        value = 0\n        return 4\n    return 1\n";
+    for (check, expected) in [
+        ("self.assertEqual(pick(9) + pick(3), 5)", "weakly_exposed"),
+        (
+            "self.assertCountEqual([pick(9), pick(3)], [4, 1])",
+            "weakly_exposed",
+        ),
+        ("self.assertEqual([pick(9), pick(3)], [4, 1])", "exposed"),
+    ] {
+        let found = finding(
+            source,
+            "    if value < 5:",
+            "    if value >= 5:",
+            &unittest(check),
+        )?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    // A check of the error's message reads the call it wraps.
+    for guard in ["", "    if value is None:\n        return 0\n"] {
+        let source = format!(
+            "def pick(value):\n{guard}    if value >= 5:\n        raise ValueError(\"too big\")\n    value = value * 2\n    return value\n"
+        );
+        for tests in [
+            text(
+                "with pytest.raises(ValueError, match=\"too big\"):\n        pick(9)\n    with pytest.raises(ValueError, match=\"too big\"):\n        pick(7)",
+            ),
+            text("with pytest.raises(ValueError):\n        pick(9)\n    assert pick(3) == 6"),
+            unittest(
+                "with self.assertRaisesRegex(ValueError, \"too big\"):\n            pick(9)\n        self.assertEqual(pick(3), 6)",
+            ),
+        ] {
+            let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+            assert_eq!(
+                class(&found),
+                "exposed",
+                "{guard}{tests}: {}",
+                missing(&found)
+            );
+        }
+    }
+    // Both sides of the condition raise the type this check asks for.
+    let source = "def pick(value):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 0\n        raise ValueError(\"big\")\n    raise ValueError(\"small\")\n";
+    let tests =
+        text("with pytest.raises(ValueError):\n        pick(9)\n    assert pick(None) == 0");
+    let found = finding(source, "    if value < 5:", "    if value >= 5:", &tests)?;
+    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
     // A digit separator does not hide the bound.
     let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 1_000:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
     let found = finding(
