@@ -23,7 +23,7 @@ pub(crate) use separator::separator_only_lines;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
-pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
+pub(crate) use every_section::{every_changed_file, rust_source_hidden_by_deleted_or_binary};
 pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;

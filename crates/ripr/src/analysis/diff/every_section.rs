@@ -6,22 +6,41 @@
 use super::copy_section::expand_copy_destinations;
 use super::model::ChangedFile;
 use super::parse::parse_unified_diff_bounded_scoped_core;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn path_is_rust_source(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "rs")
+}
+
+/// Whether a deleted or binary section may hide Rust source the before-diff
+/// readings need (#22414). A deleted document or image does not; a deleted or
+/// binary `.rs` file may have held the type or trait they read.
+pub(crate) fn rust_source_hidden_by_deleted_or_binary(
+    deleted_paths: &[PathBuf],
+    binary_paths: &[PathBuf],
+    diff_text: &str,
+) -> bool {
+    deleted_paths.iter().any(|path| path_is_rust_source(path))
+        || binary_paths.iter().any(|path| path_is_rust_source(path))
+        || has_a_rust_binary_patch(diff_text)
+}
 
 /// Every changed file `diff_text` carries, or `None` when it may have changed
 /// Rust code that this text does not show or the parser did not read. The names
 /// of deleted files are not reported.
 pub(crate) fn every_changed_file(diff_text: &str, root: &Path) -> Option<Vec<ChangedFile>> {
     let mut diff = parse_unified_diff_bounded_scoped_core(diff_text, |_| true).ok()?;
-    let is_rust = |path: &Path| path.extension().is_some_and(|extension| extension == "rs");
     let unread = diff.truncated_file_sections > 0
         || diff.submodule_file_count > 0
         || diff.symlink_file_count > 0
-        || has_a_rust_binary_patch(diff_text)
-        || diff.binary_paths.iter().any(|path| is_rust(path))
+        || rust_source_hidden_by_deleted_or_binary(
+            &diff.deleted_paths,
+            &diff.binary_paths,
+            diff_text,
+        )
         || diff.limitations.iter().any(|limitation| {
             let path = limitation.path.as_deref();
-            path.is_none_or(|path| is_rust(Path::new(path)))
+            path.is_none_or(|path| path_is_rust_source(Path::new(path)))
         });
     if unread {
         return None;

@@ -21,19 +21,20 @@ fn a_section_that_hides_rust_code_leaves_the_diff_unknown() {
     let only = Some(vec!["src/a.rs".to_string()]);
     assert_eq!(names(""), only);
     assert_eq!(names(&binary("logo.png")), only);
+    assert_eq!(
+        names(
+            "diff --git a/old.md b/old.md\ndeleted file mode 100644\n--- a/old.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-notes\n"
+        ),
+        only
+    );
     let patch = |name: &str| {
         format!(
             "diff --git a/{name} b/{name}\nindex 8352675..1592e5c 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
         )
     };
     assert_eq!(names(&patch("logo.png")), only);
-    assert_eq!(
-        names(
-            "diff --git a/src/b.rs b/src/b.rs\ndeleted file mode 100644\n--- a/src/b.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-fn b() {}\n"
-        ),
-        only
-    );
     for hidden in [
+        "diff --git a/src/b.rs b/src/b.rs\ndeleted file mode 100644\n--- a/src/b.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-fn b() {}\n".to_string(),
         binary("src/b.rs"),
         patch("src/b.rs"),
         "diff --git a/dep b/dep\nindex 1111111..2222222 160000\n--- a/dep\n+++ b/dep\n@@ -1 +1 @@\n-Subproject commit 1111111111111111111111111111111111111111\n+Subproject commit 2222222222222222222222222222222222222222\n".to_string(),
