@@ -142,6 +142,8 @@ mod typescript_push_argument_observation;
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
+#[path = "typescript_ref_write_later_read.rs"]
+mod typescript_ref_write_later_read;
 #[path = "typescript_related_test_discovery.rs"]
 mod typescript_related_test_discovery;
 #[path = "typescript_related_test_one_selection.rs"]
