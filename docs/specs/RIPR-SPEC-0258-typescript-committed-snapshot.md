@@ -395,7 +395,9 @@ existing rules and limits.
   when `git status` reports such a config as differing from `HEAD`, including
   a deleted config, and when the repository's own index marks a runner config
   skip-worktree or assume-unchanged so `git status` cannot see a local edit or
-  removal.
+  removal. The probe lists hidden configs in ancestor directories and, below the
+  analysis prefix, in descendant package directories; the superproject check
+  stays ancestor-only.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
 - When the walk crosses a submodule pointer, a committed-history run
