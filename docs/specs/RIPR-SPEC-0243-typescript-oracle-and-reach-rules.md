@@ -1270,7 +1270,11 @@ reading does not follow, and a payload with any other matcher keep the
 ladder's reading. So does an error the test may not see as thrown: the throw
 stands in a `try` block or before a promise handler of the owner, inside a
 callback handed to another call, or the matched expression is not itself a
-call of the owner.
+call of the owner. A name the file binds itself (`import { SyntaxError } from
+"./errors"`) is no built-in class. An edited argument that reads a member which
+the old one read only behind a guard (`user ? user.name : "?"` to `user.name`)
+can throw an error of its own, and the payload keeps the ladder's reading too
+(amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
@@ -1664,7 +1668,8 @@ A `reject` handed on (`.catch(reject)`, `fail = reject`) is one, because it
 forwards an error ripr cannot read (amended 2026-12-24, #19416). A name
 counts as a parameter only when `=>` or the body `{` follows its list on
 the same line: `g(reject)` before a block on the next line is a call
-(amended 2026-12-26, #19416). An anchored regex credits only when ripr can match it as a plain literal
+(amended 2026-12-26, #19416). After `function` or `function name` a list is
+always one of parameters (amended 2026-12-28, #22004). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as

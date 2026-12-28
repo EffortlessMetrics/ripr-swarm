@@ -81,34 +81,33 @@ pub(super) fn moved_error_keys(
     })
     .ok()
     .flatten()?;
-    let keys = if BUILTIN_ERROR_CLASSES.contains(&edit.class.as_str())
-        && !ts_mask_literals_and_comments(source).contains(&format!("class {} ", edit.class))
-    {
-        let mut keys = BTreeSet::new();
-        for position in &edit.positions {
-            keys.extend(builtin_keys(*position)?);
+    let keys = parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
         }
-        keys
-    } else {
-        parse_on_worker(file, source, move |file, source, allocator| {
-            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-            if parsed.panicked || !parsed.errors.is_empty() {
-                return None;
+        let mut finder = ClassFinder {
+            name: &edit.class,
+            positions: &edit.positions,
+            found: Vec::new(),
+        };
+        finder.visit_program(&parsed.program);
+        match finder.found.as_mut_slice() {
+            // A built-in error, unless the file binds its name to another
+            // class (`import { SyntaxError } from "./errors"`).
+            [] if BUILTIN_ERROR_CLASSES.contains(&edit.class.as_str()) => {
+                let mut keys = BTreeSet::new();
+                for position in &edit.positions {
+                    keys.extend(builtin_keys(*position)?);
+                }
+                Some(keys)
             }
-            let mut finder = ClassFinder {
-                name: &edit.class,
-                positions: &edit.positions,
-                found: Vec::new(),
-            };
-            finder.visit_program(&parsed.program);
-            match finder.found.as_mut_slice() {
-                [keys] => keys.take(),
-                _ => None,
-            }
-        })
-        .ok()
-        .flatten()?
-    };
+            [keys] => keys.take(),
+            _ => None,
+        }
+    })
+    .ok()
+    .flatten()?;
     Some(MovedErrorKeys(keys))
 }
 
@@ -279,9 +278,15 @@ fn argument_edit(old: &Expression<'_>, new: &Expression<'_>, text: &str) -> Opti
         if old_text == new_text {
             continue;
         }
-        let mut reads = MayThrow {
-            old: old_text,
+        let mut known = AlwaysRead {
             text,
+            read: BTreeSet::new(),
+        };
+        known.visit_expression(old);
+        let mut reads = MayThrow {
+            old: &known.read,
+            text,
+            within_old: false,
             found: false,
         };
         reads.visit_expression(new);
@@ -313,15 +318,81 @@ fn constructed<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e NewExpressi
     }
 }
 
-/// Whether an argument calls something, or reads a member the old argument
-/// did not read (`user.name` of a missing `user` throws).
-struct MayThrow<'t> {
-    old: &'t str,
+/// The members an argument reads whenever it is evaluated, and the choices
+/// (`user ? user.name : "?"`) it then makes, as written. A member behind a
+/// guard is left out: the guard may be what keeps the read from throwing.
+struct AlwaysRead<'t> {
     text: &'t str,
+    read: BTreeSet<&'t str>,
+}
+
+impl<'t> AlwaysRead<'t> {
+    fn add(&mut self, span: oxc_span::Span) {
+        self.read.extend(
+            self.text
+                .get(span.start as usize..span.end as usize)
+                .into_iter(),
+        );
+    }
+}
+
+impl<'a> Visit<'a> for AlwaysRead<'_> {
+    fn visit_member_expression(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) {
+        self.add(member.span());
+        if !member.optional() {
+            walk::walk_member_expression(self, member);
+        }
+    }
+
+    fn visit_conditional_expression(&mut self, choice: &oxc_ast::ast::ConditionalExpression<'a>) {
+        self.add(choice.span);
+        self.visit_expression(&choice.test);
+    }
+
+    fn visit_logical_expression(&mut self, choice: &oxc_ast::ast::LogicalExpression<'a>) {
+        self.add(choice.span);
+        self.visit_expression(&choice.left);
+    }
+
+    fn visit_chain_expression(&mut self, chain: &oxc_ast::ast::ChainExpression<'a>) {
+        self.add(chain.span);
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+}
+
+/// Whether an argument calls something, or reads a member the old argument
+/// did not always read (`user.name` of a missing `user` throws).
+struct MayThrow<'o, 't> {
+    old: &'o BTreeSet<&'t str>,
+    text: &'t str,
+    /// Inside a choice that the old argument makes as well.
+    within_old: bool,
     found: bool,
 }
 
-impl<'a> Visit<'a> for MayThrow<'_> {
+impl MayThrow<'_, '_> {
+    fn known(&self, span: oxc_span::Span) -> bool {
+        self.within_old
+            || self
+                .text
+                .get(span.start as usize..span.end as usize)
+                .is_some_and(|read| self.old.contains(read))
+    }
+
+    /// Reads `span` with `walk`, and takes it as known when the old argument
+    /// holds it too.
+    fn choice(&mut self, span: oxc_span::Span, walk: impl FnOnce(&mut Self)) {
+        let outer = self.within_old;
+        self.within_old = self.known(span);
+        walk(self);
+        self.within_old = outer;
+    }
+}
+
+impl<'a> Visit<'a> for MayThrow<'_, '_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let safe =
             matches!(&call.callee, Expression::Identifier(callee) if callee.name == "String");
@@ -338,12 +409,26 @@ impl<'a> Visit<'a> for MayThrow<'_> {
     }
 
     fn visit_member_expression(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) {
-        let span = member.span();
-        self.found |= self
-            .text
-            .get(span.start as usize..span.end as usize)
-            .is_none_or(|read| !self.old.contains(read));
+        self.found |= !self.known(member.span());
         walk::walk_member_expression(self, member);
+    }
+
+    fn visit_conditional_expression(&mut self, choice: &oxc_ast::ast::ConditionalExpression<'a>) {
+        self.choice(choice.span, |reads| {
+            walk::walk_conditional_expression(reads, choice);
+        });
+    }
+
+    fn visit_logical_expression(&mut self, choice: &oxc_ast::ast::LogicalExpression<'a>) {
+        self.choice(choice.span, |reads| {
+            walk::walk_logical_expression(reads, choice);
+        });
+    }
+
+    fn visit_chain_expression(&mut self, chain: &oxc_ast::ast::ChainExpression<'a>) {
+        self.choice(chain.span, |reads| {
+            walk::walk_chain_expression(reads, chain);
+        });
     }
 }
 
@@ -361,6 +446,11 @@ impl<'a> Visit<'a> for ClassFinder<'_> {
             self.found.push(None);
         }
     }
+
+    // A type of that name is no value `new` could construct.
+    fn visit_ts_interface_declaration(&mut self, _: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {}
+
+    fn visit_ts_type_alias_declaration(&mut self, _: &oxc_ast::ast::TSTypeAliasDeclaration<'a>) {}
 
     fn visit_class(&mut self, class: &Class<'a>) {
         if class.is_declaration() && class.id.as_ref().is_some_and(|id| id.name == self.name) {

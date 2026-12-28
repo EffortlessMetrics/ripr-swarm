@@ -736,8 +736,8 @@ fn reject_site_starts(masked: &str) -> Vec<usize> {
 }
 
 /// Whether the name at `at` sits directly in a parameter list: the
-/// enclosing `( ... )` is followed on the same line by `=>` or by a
-/// function body `{`.
+/// enclosing `( ... )` follows `function` or `function name`, or is followed
+/// on the same line by `=>` or by a function body `{`.
 fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     // A default value (`(resolve, fail = reject) => ...`) hands the
     // reference on, so only a name at the start of a parameter counts.
@@ -762,6 +762,9 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
     let Some(open) = open else {
         return false;
     };
+    if follows_function_keyword(masked[..open].trim_end()) {
+        return true;
+    }
     let mut depth = 0usize;
     for (offset, ch) in masked[open..].char_indices() {
         match ch {
@@ -779,6 +782,21 @@ fn is_parameter_declaration(masked: &str, at: usize) -> bool {
         }
     }
     false
+}
+
+/// Whether `before` ends in `function`, `function*` or `function name`: its
+/// parameter list comes next, wherever the body's brace stands.
+fn follows_function_keyword(before: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let keyword = |text: &str| {
+        let text = text.strip_suffix('*').map_or(text, str::trim_end);
+        text.strip_suffix("function")
+            .is_some_and(|head| !head.ends_with(|c: char| is_word(c) || c == '.'))
+    };
+    keyword(before) || {
+        let head = before.trim_end_matches(is_word);
+        head.len() < before.len() && keyword(head.trim_end())
+    }
 }
 
 /// The end of the statement starting at `start`: a `;` or line break at

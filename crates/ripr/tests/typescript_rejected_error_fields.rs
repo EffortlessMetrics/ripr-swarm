@@ -505,3 +505,111 @@ fn a_comment_after_the_moved_field_keeps_its_credit() -> Result<(), String> {
         "exposed",
     )
 }
+
+/// The owner's file around one edited throw for a missing user.
+fn guarded(old: &'static str, new: &'static str) -> Edit {
+    Edit {
+        source: r#"export class HttpError extends Error {
+  code = "E_BAD";
+  constructor(message: string) {
+    super(message);
+  }
+}
+export async function load(user: any): Promise<number> {
+  if (!user || !user.ok) {
+    throw @@;
+  }
+  return 1;
+}
+"#,
+        old,
+        new,
+    }
+}
+
+const REJECTS_NULL: &str = r#"it("c", async () => {
+  await expect(load(null)).rejects.toMatchObject({ code: "E_BAD" });
+});
+"#;
+
+/// #22004: without its guard the read of a missing user throws a `TypeError`,
+/// which has no `code`.
+#[test]
+fn a_message_that_loses_its_null_guard_keeps_its_credit() -> Result<(), String> {
+    let choice = guarded(
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("no " + user.name)"#,
+    );
+    let and = guarded(
+        r#"new HttpError("no " + (user && user.name))"#,
+        r#"new HttpError("no " + user.name)"#,
+    );
+    let other_guard = guarded(
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("no " + (user === null ? user.name : "?"))"#,
+    );
+    assert_class(
+        &[
+            ("conditional", &choice, file(REJECTS_NULL)),
+            ("logical", &and, file(REJECTS_NULL)),
+            ("another guard", &other_guard, file(REJECTS_NULL)),
+        ],
+        "exposed",
+    )
+}
+
+/// Controls: the read is as safe as it was.
+#[test]
+fn a_message_that_keeps_its_null_guard_earns_no_exact_credit() -> Result<(), String> {
+    let choice = guarded(
+        r#"new HttpError("no " + (user ? user.name : "?"))"#,
+        r#"new HttpError("none " + (user ? user.name : "?"))"#,
+    );
+    let chain = guarded(
+        r#"new HttpError("no " + user?.name)"#,
+        r#"new HttpError("none " + user?.name)"#,
+    );
+    assert_class(
+        &[
+            ("conditional", &choice, file(REJECTS_NULL)),
+            ("optional chain", &chain, file(REJECTS_NULL)),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// #22004: an imported class can store its first argument anywhere, also when
+/// it is named like a built-in error.
+#[test]
+fn an_imported_class_named_like_a_built_in_error_keeps_its_credit() -> Result<(), String> {
+    let edit = Edit {
+        source: r#"import { SyntaxError } from "./errors";
+export async function load(n: number): Promise<number> {
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+        old: r#"new SyntaxError("bad", 1)"#,
+        new: r#"new SyntaxError("bad", 2)"#,
+    };
+    let message = Edit {
+        source: edit.source,
+        old: r#"new SyntaxError("bad")"#,
+        new: r#"new SyntaxError("worse")"#,
+    };
+    let test = file(
+        r#"it("c", async () => {
+  await expect(load(-1)).rejects.toMatchObject({ line: 1 });
+});
+"#,
+    );
+    assert_class(
+        &[
+            ("second argument", &edit, test.clone()),
+            ("first argument", &message, test),
+        ],
+        "exposed",
+    )
+}

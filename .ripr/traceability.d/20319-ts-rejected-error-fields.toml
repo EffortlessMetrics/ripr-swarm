@@ -8,6 +8,9 @@ tests = [
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_handler_away_from_the_throw_earns_no_exact_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_throw_reached_through_another_function_keeps_its_reading",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_comment_after_the_moved_field_keeps_its_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_loses_its_null_guard_keeps_its_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_keeps_its_null_guard_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::an_imported_class_named_like_a_built_in_error_keeps_its_credit",
 ]
 fixtures = [
   "fixtures/typescript_rejects_match_object_other_field",

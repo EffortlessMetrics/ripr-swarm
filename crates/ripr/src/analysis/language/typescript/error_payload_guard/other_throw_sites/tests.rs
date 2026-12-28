@@ -199,6 +199,10 @@ fn an_executor_parameter_named_reject_is_not_a_site() {
         "new Promise((resolve, reject) => {",
         "new Promise(function (resolve, reject) {",
         "new Promise((resolve: Done, reject: Fail) => {",
+        // #22004: the brace can stand on the next line, or behind a type.
+        "new Promise(function (resolve, reject)\n  {",
+        "new Promise(function run(resolve, reject)\n  {",
+        "new Promise(function (resolve, reject): void {",
     ] {
         let owner = format!(
             "function f (a) {{\n  return {head}\n    if (a) reject(new Error('x'))\n    resolve(a)\n  }})\n}}"
