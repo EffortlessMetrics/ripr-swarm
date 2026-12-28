@@ -278,6 +278,10 @@ struct Text<'a> {
     /// that can carry a keyword or a name. One bound no other way is not
     /// listed in `plain`.
     plain: Vec<&'a str>,
+    /// Metavariables every matcher binds as the whole of a repetition with
+    /// no separator (`$($t:tt)*`): written back as `$($t)*`, their tokens
+    /// keep the order the arguments had.
+    in_order: Vec<&'a str>,
 }
 
 /// What may stand right before a token of an expansion.
@@ -328,9 +332,21 @@ impl<'a> Text<'a> {
         // `$name:fragment` in a matcher.
         let mut wordy = Vec::new();
         let mut plain = Vec::new();
+        let mut in_order = Vec::new();
+        let mut split = Vec::new();
         for at in 0..tokens.len().saturating_sub(3) {
             if tokens[at].0 == T![$] && tokens[at + 2].0 == T![:] && tokens[at + 3].0 != T![:] {
                 let name = tokens[at + 1].1.as_str();
+                let whole = at >= 2
+                    && tokens[at - 1].0 == T!['(']
+                    && tokens[at - 2].0 == T![$]
+                    && tokens.get(at + 4).is_some_and(|close| close.0 == T![')'])
+                    && is_op(at + 5);
+                if whole {
+                    in_order.push(name);
+                } else {
+                    split.push(name);
+                }
                 if matches!(tokens[at + 3].1.as_str(), "ident" | "tt") {
                     wordy.push(name);
                 } else {
@@ -339,11 +355,13 @@ impl<'a> Text<'a> {
             }
         }
         plain.retain(|name| !wordy.contains(name));
+        in_order.retain(|name| !split.contains(name));
         Self {
             tokens,
             repetition_ends,
             repetition_opens,
             plain,
+            in_order,
         }
     }
 
@@ -410,6 +428,15 @@ impl<'a> Text<'a> {
                 && match separator {
                     Some(separator) => {
                         found.push(separator);
+                        true
+                    }
+                    // `$($t)*` of an in-order metavariable: the previous
+                    // round's token stood before this one in the arguments.
+                    None if close == previous + 3
+                        && self
+                            .in_order
+                            .contains(&self.tokens[previous + 2].1.as_str()) =>
+                    {
                         true
                     }
                     None => join(self.before(close, depth + 1)),
