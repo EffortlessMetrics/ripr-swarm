@@ -264,6 +264,12 @@ impl<'t> Reads<'t> {
         !self.calls && self.members.iter().all(|read| old.contains(read.text))
     }
 
+    /// Whether the argument invokes something that may throw before the callee
+    /// runs (#21589).
+    pub(super) fn may_invoke_throw(&self) -> bool {
+        self.calls
+    }
+
     /// Whether this argument calls nothing, and no member it reads is one of a
     /// value that may be missing where the `old` argument did not throw.
     pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript preview now keeps `exposed` credit for `await expect(...).rejects.toMatchObject({ ... })` when the thrown error is not the simple built-in case (#21589). Demotion to `weakly_exposed` still applies for the simple path: global `Error`, literal arguments that cannot throw, a constructor that cannot throw, and a receiver known to be the edited function's module.

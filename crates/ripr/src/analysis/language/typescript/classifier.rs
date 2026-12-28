@@ -11703,19 +11703,30 @@ pub(crate) fn strongest_family_matching_oracle(
         // this test whatever relation won, so a direct call elsewhere in
         // the test does not hide `parseHeader(...)` in the payload.
         // A named import binds a module export, never a class method.
-        let owner_aliases = if matches!(
+        let owner_alias_owned = if matches!(
             scope.owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod
         ) {
             Vec::new()
         } else {
-            import_alias_owner_locals(
+            let mut aliases: Vec<String> = import_alias_owner_locals(
                 candidate.test,
                 scope.owner,
                 scope.alias_map,
                 scope.workspace_root,
             )
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            aliases.extend(owner_namespace_receivers(
+                candidate.test,
+                scope.owner,
+                scope.alias_map,
+                scope.workspace_root,
+            ));
+            aliases
         };
+        let owner_aliases: Vec<&str> = owner_alias_owned.iter().map(String::as_str).collect();
         let mock_counts =
             if matches!(probe_family, ProbeFamily::SideEffect) && !mock_facts.line_added() {
                 mock_call_count_assertions(candidate.test)

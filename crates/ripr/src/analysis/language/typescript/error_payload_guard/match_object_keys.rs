@@ -84,6 +84,9 @@ pub(super) fn moved_error_keys(
     })
     .ok()
     .flatten()?;
+    if class_prototype_touched(source, &edit.class) {
+        return None;
+    }
     let keys = parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
@@ -114,6 +117,14 @@ pub(super) fn moved_error_keys(
     .ok()
     .flatten()?;
     Some(MovedErrorKeys(keys))
+}
+
+/// Whether the file assigns to `class.prototype`, so listed own properties
+/// may come from outside the constructor ripr reads (#21589).
+fn class_prototype_touched(source: &str, class: &str) -> bool {
+    let needle = format!("{class}.prototype");
+    super::super::committed_snapshot::blank_comments(source)
+        .is_some_and(|body| body.contains(&needle))
 }
 
 /// The properties a built-in error sets from the argument at `position`:
@@ -234,9 +245,10 @@ impl<'a> Visit<'a> for ThrowRoute {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let settles = match &call.callee {
-            Expression::StaticMemberExpression(member) => {
-                matches!(member.property.name.as_str(), "then" | "catch" | "finally")
-            }
+            Expression::StaticMemberExpression(member) => matches!(
+                member.property.name.as_str(),
+                "then" | "catch" | "finally" | "allSettled"
+            ),
             Expression::ComputedMemberExpression(_) => true,
             _ => false,
         };
@@ -298,7 +310,12 @@ fn argument_edit(
         if old_text == new_text {
             continue;
         }
-        let (before, after) = (Reads::of(old, text), Reads::of(new, text));
+        let before = Reads::of(old, text);
+        // The old argument can throw an error ripr does not model (#21589).
+        if before.may_invoke_throw() {
+            return None;
+        }
+        let after = Reads::of(new, text);
         proof.new_reads |= !after.reads_only_from(old_text);
         proof.new_in |= after.asks_new_in(&before);
         positions.push(position);
@@ -585,6 +602,9 @@ fn class_keys(class: &Class<'_>, positions: &[usize]) -> Option<BTreeSet<String>
                 if !matches!(target.object, Expression::ThisExpression(_)) {
                     return None;
                 }
+                if constructor_rhs_may_throw(&assignment.right) {
+                    return None;
+                }
                 let mut this = ReadsThis(false);
                 this.visit_expression(&assignment.right);
                 if this.0 {
@@ -598,6 +618,28 @@ fn class_keys(class: &Class<'_>, positions: &[usize]) -> Option<BTreeSet<String>
         }
     }
     Some(keys)
+}
+
+/// Calls and `new` on the right-hand side of a constructor assignment can
+/// throw an error the reader cannot model (#21589).
+fn constructor_rhs_may_throw(expression: &Expression<'_>) -> bool {
+    struct MayThrow(bool);
+    impl<'a> Visit<'a> for MayThrow {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if !is_error_setup(call) {
+                self.0 = true;
+            }
+            walk::walk_call_expression(self, call);
+        }
+
+        fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+            self.0 = true;
+            walk::walk_new_expression(self, new);
+        }
+    }
+    let mut reader = MayThrow(false);
+    reader.visit_expression(expression);
+    reader.0
 }
 
 /// `Object.setPrototypeOf(this, ..)` and `Error.captureStackTrace(..)`.
