@@ -33,7 +33,7 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
     }
     let source = owner_source?;
     let arms = read_guard_arm_messages(owner, source, line)?;
-    let mut patterns: Vec<String> = Vec::new();
+    let mut verdicts: Vec<(String, PatternVerdict)> = Vec::new();
     let mut saw_match = false;
     for candidate in related_candidates
         .iter()
@@ -45,32 +45,34 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
             }
             let pattern = literal_message_pattern(&assertion.text)?;
             saw_match = true;
-            if !pattern_is_literal(&pattern) {
-                return fail_closed(&arms, &pattern, boundary_discriminator);
-            }
-            let (Some(true_message), Some(false_message)) =
-                (arms.true_message.as_ref(), arms.false_message.as_ref())
-            else {
-                let true_message = arms.true_message.as_ref()?;
-                if arms.false_message.is_none() && !pattern_matches(&pattern, true_message) {
-                    return None;
-                }
-                return fail_closed(&arms, &pattern, boundary_discriminator);
-            };
-            let matches_true = pattern_matches(&pattern, true_message);
-            let matches_false = pattern_matches(&pattern, false_message);
-            match (matches_true, matches_false) {
-                (true, true) => {
-                    if !patterns.contains(&pattern) {
-                        patterns.push(pattern);
-                    }
-                }
-                (false, false) => {}
-                _ => return None,
-            }
+            let verdict = classify_pattern(&arms, &pattern);
+            verdicts.push((pattern, verdict));
         }
     }
-    if !saw_match || patterns.is_empty() {
+    if !saw_match {
+        return None;
+    }
+    if verdicts
+        .iter()
+        .any(|(_, verdict)| matches!(verdict, PatternVerdict::Distinguishing))
+    {
+        return None;
+    }
+    if let Some((pattern, _)) = verdicts
+        .iter()
+        .find(|(_, verdict)| matches!(verdict, PatternVerdict::FailClosed))
+    {
+        return fail_closed(&arms, pattern, boundary_discriminator);
+    }
+    let mut patterns: Vec<String> = verdicts
+        .iter()
+        .filter_map(|(pattern, verdict)| {
+            matches!(verdict, PatternVerdict::SharedBoth).then(|| pattern.clone())
+        })
+        .collect();
+    patterns.sort();
+    patterns.dedup();
+    if patterns.is_empty() {
         return None;
     }
     let names = patterns
@@ -91,6 +93,38 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         action: "Add a `match=` pattern that one raised message satisfies and the other does not.",
         matches_neither_only: false,
     })
+}
+
+enum PatternVerdict {
+    Distinguishing,
+    SharedBoth,
+    /// The pattern does not match either static arm message.
+    MatchesNeither,
+    FailClosed,
+}
+
+fn classify_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
+    if !pattern_is_literal(pattern) {
+        return PatternVerdict::FailClosed;
+    }
+    let (Some(true_message), Some(false_message)) =
+        (arms.true_message.as_ref(), arms.false_message.as_ref())
+    else {
+        let Some(true_message) = arms.true_message.as_ref() else {
+            return PatternVerdict::FailClosed;
+        };
+        if arms.false_message.is_none() && !pattern_matches(pattern, true_message) {
+            return PatternVerdict::Distinguishing;
+        }
+        return PatternVerdict::FailClosed;
+    };
+    let matches_true = pattern_matches(pattern, true_message);
+    let matches_false = pattern_matches(pattern, false_message);
+    match (matches_true, matches_false) {
+        (true, true) => PatternVerdict::SharedBoth,
+        (false, false) => PatternVerdict::MatchesNeither,
+        _ => PatternVerdict::Distinguishing,
+    }
 }
 
 fn fail_closed(

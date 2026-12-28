@@ -105,6 +105,21 @@ fn match_that_pins_the_old_outcome_stays_exposed_when_the_other_arm_is_a_call() 
 }
 
 #[test]
+fn distinguishing_assertion_wins_over_fail_closed_patterns_in_any_order() -> Result<(), String> {
+    let regex_first = "import pytest\nfrom fee import fee\n\ndef test_anchor():\n    with pytest.raises(ValueError, match='^bad'):\n        fee(10)\n\ndef test_pin():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(10)\n";
+    let pin_first = "import pytest\nfrom fee import fee\n\ndef test_pin():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(10)\n\ndef test_anchor():\n    with pytest.raises(ValueError, match='^bad'):\n        fee(10)\n";
+    for tests in [regex_first, pin_first] {
+        let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "order-sensitive gap: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn non_literal_pattern_fails_closed() -> Result<(), String> {
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad (small|big)'):\n        fee(10)\n";
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
