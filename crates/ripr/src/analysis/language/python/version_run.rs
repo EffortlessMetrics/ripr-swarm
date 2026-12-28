@@ -188,6 +188,27 @@ fn float_text(value: f64) -> Option<String> {
     (value == 0.0 || (1e-4..1e15).contains(&value.abs())).then(|| format!("{value:?}"))
 }
 
+/// Whether evaluating the expression makes its function a generator. The
+/// defaults of a lambda are evaluated where it is written.
+fn yields(expression: &Expr) -> bool {
+    match expression {
+        Expr::Yield(_) | Expr::YieldFrom(_) => true,
+        Expr::Lambda(lambda) => {
+            let arguments = &lambda.args;
+            let mut found = false;
+            arguments
+                .posonlyargs
+                .iter()
+                .chain(&arguments.args)
+                .chain(&arguments.kwonlyargs)
+                .filter_map(|argument| argument.default.as_deref())
+                .for_each(|default| walk_expr(default, &mut |inner| found |= yields(inner)));
+            found
+        }
+        _ => false,
+    }
+}
+
 /// The value `key` holds, after comparing it with every key. Python raises for
 /// a key that holds a list.
 fn entry<'v>(entries: &'v [(Value, Value)], key: &Value) -> Option<Option<&'v Value>> {
@@ -281,6 +302,8 @@ type Names = BTreeMap<String, Value>;
 struct Run<'m, 'a> {
     module: &'m Module<'a>,
     steps: usize,
+    /// Keys of dict literals compared with those before them.
+    compared: usize,
     calls: usize,
     nesting: usize,
     copied: usize,
@@ -298,6 +321,7 @@ impl<'m, 'a> Run<'m, 'a> {
         Self {
             module,
             steps: 0,
+            compared: 0,
             calls: 0,
             nesting: 0,
             copied: 0,
@@ -327,7 +351,7 @@ impl<'m, 'a> Run<'m, 'a> {
         // A `yield` anywhere makes every call return a generator.
         let mut generator = false;
         own_scope_expressions(&function.body, &mut |expression| {
-            generator |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
+            generator |= yields(expression);
         });
         if generator {
             return None;
@@ -495,8 +519,7 @@ impl<'m, 'a> Run<'m, 'a> {
                 let mut entries: Vec<(Value, Value)> = Vec::new();
                 for (key, value) in dict.keys.iter().zip(&dict.values) {
                     // Each key is compared with all before it.
-                    self.steps += entries.len() / 8;
-                    self.step()?;
+                    self.compared += entries.len();
                     let key = self.value(key.as_ref()?, names)?;
                     if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_))
                         || entry(&entries, &key)?.is_some()

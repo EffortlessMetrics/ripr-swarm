@@ -21,10 +21,10 @@ const MAX_UNREAD: usize = 60;
 /// Steps of all runs together, shared by the lines of an edit: each of them is
 /// its own search.
 const MAX_STEPS: usize = 1_000_000;
-/// Literals taken from the changed lines, and values tried in place of a list's
-/// first item.
-const MAX_LITERALS: usize = 40;
-const MAX_ITEMS: usize = 200;
+/// Dict keys compared that cost as much as one step.
+const KEYS_A_STEP: usize = 8;
+/// Literals taken from the changed lines, more than `MAX_RUNS` can try.
+const MAX_LITERALS: usize = 400;
 /// Lists inside lists that are varied.
 const MAX_DEPTH: usize = 3;
 /// The longest input or value a message shows.
@@ -92,7 +92,7 @@ pub(super) fn telling_input(
                 let mut answer = |module| {
                     let mut run = Run::new(module);
                     let value = run.call(&owner.name, positional.clone(), keywords.clone());
-                    steps = steps.saturating_sub(run.steps);
+                    steps = steps.saturating_sub(run.steps + run.compared / KEYS_A_STEP);
                     match (value, run.raised) {
                         (Some(value), _) => Some(Answer::Value(value)),
                         (None, Some(raised)) => Some(Answer::Raised(raised.name)),
@@ -313,19 +313,25 @@ const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
 fn lists(items: &[Value], literals: &[Value], depth: usize) -> Vec<Vec<Value>> {
     let mut lists = vec![Vec::new()];
     if let Some(first) = items.first() {
-        let mut others = nearby(first, literals, depth);
-        others.truncate(MAX_ITEMS);
-        lists.push([items, std::slice::from_ref(first)].concat());
-        lists.extend(others.iter().map(|other| vec![other.clone()]));
+        let others = nearby(first, literals, depth);
+        let around = |before: &[Value], after: &[Value]| [before, after].concat();
+        lists.push(around(items, std::slice::from_ref(first)));
+        // No more than all runs together could try.
         lists.extend(
             others
                 .iter()
-                .map(|other| [items, std::slice::from_ref(other)].concat()),
-        );
-        lists.extend(
-            others
-                .iter()
-                .map(|other| [std::slice::from_ref(other), items].concat()),
+                .map(|other| vec![other.clone()])
+                .chain(
+                    others
+                        .iter()
+                        .map(|other| around(items, std::slice::from_ref(other))),
+                )
+                .chain(
+                    others
+                        .iter()
+                        .map(|other| around(std::slice::from_ref(other), items)),
+                )
+                .take(MAX_RUNS),
         );
     }
     let mut reversed = items.to_vec();

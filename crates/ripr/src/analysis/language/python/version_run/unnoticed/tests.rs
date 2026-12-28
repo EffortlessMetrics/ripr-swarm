@@ -427,8 +427,29 @@ fn a_function_made_a_generator_is_not_run() -> Result<(), String> {
     let old = "def fee(size):\n    total = size * 2\n    return total\n";
     let new = "def fee(size):\n    if size > 100:\n        yield 0\n    total = max(size, 1) * 2\n    return total\n";
     let tests = "from src.m import fee\n\n\ndef test_five():\n    assert fee(5) == 10\n";
-    let found = finding_on("total = max", (old, new), tests)?;
-    assert_eq!(found.class, ExposureClass::Exposed);
+    // The default of a lambda runs in the function that holds it.
+    for new in [
+        new.to_string(),
+        new.replace("yield 0", "key = lambda a=(yield): a"),
+    ] {
+        let found = finding_on("total = max", (old, &new), tests)?;
+        assert_eq!(found.class, ExposureClass::Exposed, "{new}");
+    }
+    Ok(())
+}
+
+/// The entry an edit adds to a long table is an input to try.
+#[test]
+fn a_long_line_is_searched_to_its_end() -> Result<(), String> {
+    let table = (0..60)
+        .map(|at| format!("\"k{at}\": {}", at + 100))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let old = format!("def fee(code):\n    return {{{table}}}.get(code, 0)\n");
+    let new = old.replace("}", ", \"last\": 7}");
+    let tests = "from src.m import fee\n\n\ndef test_other():\n    assert fee(\"US\") == 0\n";
+    let found = finding_on("return {", (&old, &new), tests)?;
+    assert_eq!(found.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
