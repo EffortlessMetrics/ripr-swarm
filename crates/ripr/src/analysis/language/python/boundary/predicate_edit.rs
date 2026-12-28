@@ -244,7 +244,8 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     let constants = unrebound_constants(owner, candidates);
     let mut calls = (Vec::new(), false);
     for candidate in candidates {
-        let (rows, gaps, _) = candidate_call_rows(owner, &constants, candidate, false, 0, false);
+        let (rows, gaps, _) =
+            candidate_call_rows(owner, &constants, candidate, false, 0, false, None);
         calls.0.extend(rows);
         calls.1 |= gaps;
     }

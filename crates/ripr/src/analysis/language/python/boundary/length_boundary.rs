@@ -1228,7 +1228,8 @@ pub(super) fn evidence(
     guard.entering_is_enough = entering.is_some();
     guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
-    let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    let detail =
+        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
@@ -1259,7 +1260,7 @@ pub(super) fn evidence(
             // A gap beside an unread call is a call that gave no row. An unread
             // argument of a call with a row may be another parameter's.
             let (rows, gaps, unread) =
-                candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
+                candidate_call_rows(owner, &constants, candidate, method_call, skip, false, None);
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
                 match row_length(row, &guard) {

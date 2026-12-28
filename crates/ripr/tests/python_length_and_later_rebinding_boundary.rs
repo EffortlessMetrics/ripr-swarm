@@ -2472,3 +2472,128 @@ fn the_withheld_repair_quotes_the_assertion_on_the_boundary() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// Boundary rows from `f(*args)` must match the owner's fixed signature (#21837).
+mod parametrize_splat_arity {
+    use super::*;
+
+    const F_OWNER: &str = "def f(a, b):\n    if a >= b:\n        return 1\n    return 0\n";
+    const F_BEFORE: &str = "    if a > b:";
+    const F_AFTER: &str = "    if a >= b:";
+    const F_FLAG_BEFORE: &str = "    if a > b and flag:";
+    const F_FLAG_AFTER: &str = "    if a >= b and flag:";
+
+    fn f_finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value, String> {
+        let line = owner
+            .lines()
+            .position(|text| text == after)
+            .map(|at| at + 1)
+            .ok_or("the owner must hold the changed line")?;
+        let diff = format!(
+            "diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"
+        );
+        let scratch = Scratch::create()?;
+        scratch.write("f.py", owner)?;
+        scratch.write("tests/__init__.py", "")?;
+        scratch.write(
+            "tests/test_f.py",
+            &format!("import pytest\nfrom f import f\n\n\n{tests}"),
+        )?;
+        scratch.write("change.diff", &diff)?;
+        let mut config = RiprConfig::default();
+        config.languages.enabled = vec![LanguageId::Python];
+        let report = check_workspace_with_config(
+            CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(scratch.0.join("change.diff")),
+                mode: Mode::Fast,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            },
+            &config,
+        )?;
+        let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+            .map_err(|error| error.to_string())?;
+        let findings = json["findings"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| format!("missing findings: {json}"))?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("expected one finding: {findings:?}"));
+        };
+        Ok(finding.clone())
+    }
+
+    #[test]
+    fn too_many_splat_row_args_do_not_earn_exposed() -> Result<(), String> {
+        let tests = "@pytest.mark.parametrize(\"args\", [(3, 3, 3)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(F_OWNER, F_BEFORE, F_AFTER, tests)?;
+        assert_ne!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn too_few_splat_row_args_do_not_earn_exposed() -> Result<(), String> {
+        let tests = "@pytest.mark.parametrize(\"args\", [(3,)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(F_OWNER, F_BEFORE, F_AFTER, tests)?;
+        assert_ne!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_keyword_only_param_on_splat_does_not_earn_exposed() -> Result<(), String> {
+        let owner =
+            "def f(a, b, *, flag):\n    if a >= b and flag:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3, 3)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(owner, F_FLAG_BEFORE, F_FLAG_AFTER, tests)?;
+        assert_ne!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn valid_splat_row_still_earns_exposed() -> Result<(), String> {
+        let tests = "@pytest.mark.parametrize(\"args\", [(3, 3)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(F_OWNER, F_BEFORE, F_AFTER, tests)?;
+        assert_eq!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn omitted_default_on_splat_still_earns_exposed() -> Result<(), String> {
+        let owner = "def f(a, b=3):\n    if a >= b:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3,)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(owner, F_BEFORE, F_AFTER, tests)?;
+        assert_eq!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn keyword_only_default_omitted_on_splat_still_earns_exposed() -> Result<(), String> {
+        let owner =
+            "def f(a, b, *, flag=True):\n    if a >= b and flag:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3, 3)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(owner, F_FLAG_BEFORE, F_FLAG_AFTER, tests)?;
+        assert_eq!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn varargs_accepts_extra_splat_row() -> Result<(), String> {
+        let owner = "def f(a, b, *extra):\n    if a >= b:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3, 3, 99)])\ndef test_a(args):\n    assert f(*args) == 1\n";
+        let finding = f_finding(owner, F_BEFORE, F_AFTER, tests)?;
+        assert_eq!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn required_keyword_only_supplied_beside_splat_still_earns_exposed() -> Result<(), String> {
+        let owner =
+            "def f(a, b, *, flag):\n    if a >= b and flag:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3, 3)])\ndef test_a(args):\n    assert f(*args, flag=True) == 1\n";
+        let finding = f_finding(owner, F_FLAG_BEFORE, F_FLAG_AFTER, tests)?;
+        assert_eq!(class(&finding), "exposed");
+        Ok(())
+    }
+}
