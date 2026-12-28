@@ -10,4 +10,6 @@ tests = [
   "crates/ripr/tests/python_none_identity_skip_raise.rs::a_number_like_name_can_hide_an_input_on_the_boundary",
   "crates/ripr/tests/python_none_identity_skip_raise.rs::an_indirect_argument_may_already_select_the_changed_branch",
   "crates/ripr/tests/python_none_identity_skip_raise.rs::all_parsed_calls_must_be_accounted_for_before_naming_a_miss",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::a_discarded_boundary_call_can_already_fail_the_test",
+  "crates/ripr/tests/python_none_identity_skip_raise.rs::a_return_expression_may_raise_the_same_error_at_the_boundary",
 ]

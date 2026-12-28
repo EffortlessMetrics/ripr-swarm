@@ -118,7 +118,7 @@ pub(in crate::analysis::language::python) fn moved_validator_input(
         // The row reader removes numeric separators, so a parameter
         // spelled like "_1" can also look like the literal 1.
         && literal_value(&bound.variable).is_none()
-        && literal_validator_calls(owner, candidates, all_tests)
+        && literal_validator_calls(owner, candidates, all_tests, &bound)
 }
 
 /// A comment before the opening parenthesis can hide an entire call from
@@ -128,12 +128,26 @@ fn literal_validator_calls(
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
+    bound: &super::moved_bound::MovedBound,
 ) -> bool {
-    let mut related: BTreeSet<_> = candidates
-        .iter()
-        .filter(|c| c.relation.uses_oracle())
-        .map(|c| (&c.test.file, c.test.line))
-        .collect();
+    // A call can already fail the test by raising, even when its return
+    // goes unread. Check all rows before the boundary reader's filtering.
+    let constants = unrebound_constants(owner, candidates);
+    let mut related = BTreeSet::new();
+    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+        let Some(rows) = super::owner_call_rows_for_candidate(owner, &constants, candidate) else {
+            return false;
+        };
+        if rows.iter().any(|row| {
+            row.bindings
+                .get(&bound.variable)
+                .and_then(|binding| bound.splits(&binding.value))
+                != Some(false)
+        }) {
+            return false;
+        }
+        related.insert((&candidate.test.file, candidate.test.line));
+    }
     for test in all_tests {
         let eligible = related.remove(&(&test.file, test.line));
         let names = if eligible {

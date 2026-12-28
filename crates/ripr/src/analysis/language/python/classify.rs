@@ -3328,11 +3328,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![if gap.activation == BoundaryActivation::UnplacedOperand {
-                // The first diagnostic belongs to the boundary producer. The
-                // typed cap lets renderers repeat it without parsing it.
-                gap.reason.clone()
-            } else if let Some(pins) = validator_gap
+            vec![if let Some(pins) = validator_gap
                 && let Some(value) = &gap.discriminator
             {
                 let note = pins
@@ -3345,6 +3341,10 @@ fn classify_change_for_owner_inner<'a>(
                     "{note} A strong check of the changed boundary `{value}` is missing. {}.",
                     gap.reason,
                 )
+            } else if gap.activation == BoundaryActivation::UnplacedOperand {
+                // The first diagnostic belongs to the boundary producer. The
+                // typed cap lets renderers repeat it without parsing it.
+                gap.reason.clone()
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",

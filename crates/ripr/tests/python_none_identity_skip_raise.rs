@@ -350,6 +350,57 @@ fn all_parsed_calls_must_be_accounted_for_before_naming_a_miss() -> Result<(), S
 }
 
 #[test]
+fn a_discarded_boundary_call_can_already_fail_the_test() -> Result<(), String> {
+    let source =
+        "def validate(n):\n    if n > 11:\n        raise ValueError()\n    return {}.get(n)\n";
+    for call in ["validate(11)", "x = validate(11)", "validate(n=11)"] {
+        let tests = format!(
+            "from src.validation import validate\n\ndef test_low():\n    assert validate(1) is None\n    {call}\n"
+        );
+        let found = finding(source, 2, "    if n > 10:", &tests)?;
+        assert_eq!(
+            found.class,
+            ExposureClass::StaticUnknown,
+            "{call}: {found:?}"
+        );
+        assert!(found.activation.missing_discriminators.is_empty());
+        assert!(found.recommended_next_step.is_none());
+    }
+    // A discarded call away from the edit leaves the missing input intact.
+    let tests = "from src.validation import validate\n\ndef test_low():\n    assert validate(1) is None\n    validate(2)\n";
+    let found = finding(source, 2, "    if n > 10:", tests)?;
+    assert_eq!(found.class, ExposureClass::WeaklyExposed, "{found:?}");
+    assert!(
+        found
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|gap| gap.value == "n == 11")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_return_expression_may_raise_the_same_error_at_the_boundary() -> Result<(), String> {
+    let tests =
+        "from src.validation import validate\n\ndef test_low():\n    assert validate(10) is None\n";
+    for result in ["[None][n - 10]", "{}.get(n, [None][n - 10])"] {
+        let source = format!(
+            "def validate(n):\n    if n > 11:\n        raise IndexError('list index out of range')\n    return {result}\n"
+        );
+        let found = finding(&source, 2, "    if n > 10:", tests)?;
+        assert_eq!(
+            found.class,
+            ExposureClass::StaticUnknown,
+            "{result}: {found:?}"
+        );
+        assert!(found.activation.missing_discriminators.is_empty());
+        assert!(found.recommended_next_step.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unread_guard_exit_cannot_justify_boundary_advice() -> Result<(), String> {
     let tests =
         "from src.validation import validate\n\ndef test_low():\n    assert validate(1) is None\n";
