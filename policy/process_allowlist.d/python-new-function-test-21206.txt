@@ -1,1 +1,2 @@
 crates/ripr/tests/python_new_function_test_repair.rs|Command::new|1|cli-tests|#21206: runs the built ripr binary (check, agent repair, continue) in an isolated temp repository. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_new_function_test_repair.rs|subprocess.run|3|cli-tests|#21206: the text of Python test files that the fixtures write, to check that ripr sees a function a test's child process uses. The Rust test only writes these files and never runs them.

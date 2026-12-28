@@ -506,7 +506,7 @@ fn no_start_for_a_function_the_named_check_may_not_close() -> Result<(), String>
         ("a match on more than a name", "def share(part, whole):\n    match (part, whole):\n        case (0, _):\n            return 0\n    return part / whole\n".to_string()),
         ("a match with a condition", "def share(part, whole):\n    match part:\n        case x if x > 5:\n            return 0\n    return part / whole\n".to_string()),
         ("a loop that returns at once", "def share(part, whole):\n    for _ in (0,):\n        return part\n    return whole\n".to_string()),
-        ("a match on a local", "def share(part, whole):\n    k = part % 3\n    match k:\n        case 0:\n            return 0\n    return part / whole\n".to_string()),
+        ("a match on a local", "def share(part, whole):\n    rest = part % 3\n    match rest:\n        case 0:\n            return 0\n    return part / whole\n".to_string()),
         ("two early returns of one value", "def share(part, whole):\n    if part is None:\n        return None\n    if whole is None:\n        return None\n    return part / whole\n".to_string()),
         ("the last value is returned before", "def share(part, whole):\n    if part > whole:\n        return whole\n    return whole\n".to_string()),
         ("an assertion that always fails", "def share(part, whole):\n    assert False, part\n    return whole\n".to_string()),
