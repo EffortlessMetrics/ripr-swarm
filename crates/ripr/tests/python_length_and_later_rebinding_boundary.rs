@@ -1984,6 +1984,32 @@ fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
         ("    return int(len(items) / 2)\n", "9, \"ab\"", "exposed"),
         ("    return items[value - 9]\n", "9, \"ab\"", "exposed"),
         ("    return items[1:]\n", "9, \"ab\"", "exposed"),
+        (
+            "    match value:\n        case _ if int(items):\n            return 1\n    return 0\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            "    match value:\n        case _ if (value := items):\n            return int(value)\n    return 0\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        // Items that are no text can quote none.
+        (
+            "    return sum(float(item) for item in items)\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    return sum(float(item) for item in items)\n",
+            "9, [\"too big\"]",
+            "weakly_exposed",
+        ),
+        (
+            "    size: int\n    size = max(value, 0)\n    return {\"size\": int(size)}\n",
+            "9",
+            "exposed",
+        ),
         // Prose about the parameter binds nothing.
         (
             "    # value: the count, value = 5 or more\n    return int(value)\n",

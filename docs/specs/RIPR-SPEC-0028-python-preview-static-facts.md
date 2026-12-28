@@ -2559,13 +2559,17 @@ other side may call only builtins such as `int` and `len` (`max` and `min` only
 of two or more arguments, since they have a message for one empty argument),
 with no keyword argument and no string literal, and may pass `int` and `float`
 only numbers, since their error quotes the text they are given. The same holds
-for the key of a lookup (`table[key]`, `table[key] += 1`) when the test names
-`KeyError`, `LookupError`, `Exception` or `BaseException`. A number is a written
-one, a comparison, the result of `abs`, `bool`, `float`, `int`, `len`, `round`
-or `sum`, arithmetic on numbers, or a name that holds one: a parameter the call
-or its default gives a number, a numeric module constant, a local or a loop
-variable over `range`, when no statement outside the raising side binds the name to
-anything else (#22326). Otherwise the other side must
+for the key of a lookup (`table[key]`, `table[key] += 1`, `del table[key]`) when
+the test names `KeyError`, `LookupError`, `Exception` or `BaseException`. A
+number is a written one, a comparison or `not`, the result of `abs`, `bool`,
+`float`, `int`, `len`, `round` or `sum`, `max` or `min` of numbers, arithmetic,
+`and`, `or` or a conditional expression over numbers, or a name that holds one:
+a parameter the call or its default gives a number, a numeric module constant, a
+local or a loop variable over `range`, when no statement outside the raising
+side binds the name to anything else. Any value will do when no text can arrive:
+outside the raising side the function writes no string, has no `try`, and reads
+no attribute, no parameter given text and no name whose value is not known
+(#22326). Otherwise the other side must
 hold nothing but `return`, `pass`, assignments to names and `if`, over names,
 literals, comparisons and their sums, differences and products, and the test
 must name the raised class and none of `TypeError`, `NameError`,
