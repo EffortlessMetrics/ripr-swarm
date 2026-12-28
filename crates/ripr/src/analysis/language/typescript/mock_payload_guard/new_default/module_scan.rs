@@ -532,47 +532,32 @@ fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<S
             let Expression::ObjectExpression(object) = body.get_inner_expression() else {
                 return None;
             };
-            let mut mock_key: Option<String> = None;
-            let mut seen_keys = Vec::new();
-            for property in &object.properties {
-                match property {
-                    ObjectPropertyKind::SpreadProperty(_) => return None,
-                    ObjectPropertyKind::ObjectProperty(property) => {
-                        if property.computed {
-                            return None;
-                        }
-                        let key = property.key.static_name()?;
-                        if seen_keys.iter().any(|seen| seen == &key) {
-                            return None;
-                        }
-                        seen_keys.push(key.clone());
-                        if is_mock_factory(&property.value) {
-                            if mock_key.is_some() {
-                                return None;
-                            }
-                            mock_key = Some(key.into_owned());
-                        }
-                    }
-                }
+            if object.properties.len() != 1 || pattern.properties.len() != 1 {
+                return None;
             }
-            let key = mock_key?;
-            let mut bound: Option<String> = None;
-            for property in &pattern.properties {
-                if property.computed {
-                    return None;
-                }
-                if property.key.static_name().as_deref() != Some(key.as_str()) {
-                    continue;
-                }
-                let BindingPattern::BindingIdentifier(local) = &property.value else {
-                    return None;
-                };
-                if bound.is_some() {
-                    return None;
-                }
-                bound = Some(local.name.to_string());
+            let property = &object.properties[0];
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return None;
+            };
+            if property.computed || property.kind != PropertyKind::Init {
+                return None;
             }
-            bound
+            let key = property.key.static_name()?;
+            if !is_mock_factory(&property.value) {
+                return None;
+            }
+            let pattern_property = &pattern.properties[0];
+            if pattern_property.computed {
+                return None;
+            }
+            let pattern_key = pattern_property.key.static_name()?;
+            if pattern_key != key {
+                return None;
+            }
+            let BindingPattern::BindingIdentifier(local) = &pattern_property.value else {
+                return None;
+            };
+            Some(local.name.to_string())
         }
         _ => None,
     }

@@ -33,6 +33,18 @@ fn hoisted_duplicate_destructure_key_ignored() {
 }
 
 #[test]
+fn hoisted_quoted_duplicate_pattern_ignored() {
+    let source = "const { setPositionMock, 'setPositionMock': record } = vi.hoisted(() => ({ setPositionMock: vi.fn() }));";
+    assert!(file_mocks(source).is_empty());
+}
+
+#[test]
+fn hoisted_object_getter_ignored() {
+    let source = "const { m, record } = vi.hoisted(() => ({ m: vi.fn(), get record() { return this.m; } }));";
+    assert!(file_mocks(source).is_empty());
+}
+
+#[test]
 fn let_mock_not_registered() {
     let source = "let m = vi.fn();";
     assert!(file_mocks(source).is_empty());

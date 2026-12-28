@@ -139,30 +139,17 @@ fn hoisted_object_mock_is_exclusive(hoisted_body: &str, property: &str) -> bool 
     if entries.is_empty() {
         return false;
     }
-    let mut mock_factories = 0u32;
-    let needle = format!("{property}:");
-    let mut property_mock = false;
-    let mut seen_keys = Vec::new();
-    for entry in entries {
-        let entry = entry.trim();
-        if entry.starts_with("...") || entry.starts_with('[') {
-            return false;
-        }
-        let Some((key, value)) = static_object_entry(entry) else {
-            return false;
-        };
-        if seen_keys.iter().any(|seen| seen == key) {
-            return false;
-        }
-        seen_keys.push(key.to_string());
-        if direct_mock_factory(value) {
-            mock_factories += 1;
-            if key == property && entry.starts_with(&needle) {
-                property_mock = true;
-            }
-        }
+    if entries.len() != 1 {
+        return false;
     }
-    mock_factories == 1 && property_mock
+    let entry = entries[0].trim();
+    if entry.starts_with("...") || entry.starts_with('[') || entry.contains("get ") {
+        return false;
+    }
+    let Some((key, value)) = static_object_entry(entry) else {
+        return false;
+    };
+    key == property && direct_mock_factory(value)
 }
 
 fn hoisted_object_literal_inner(hoisted_body: &str) -> Option<&str> {
@@ -265,20 +252,26 @@ fn object_pattern_binds_mock_key_once(pattern: &str, key: &str) -> bool {
     else {
         return false;
     };
-    let mut matches = 0u32;
-    for part in inner.split(',') {
-        let part = part.trim();
-        if part == key {
-            matches += 1;
-            continue;
-        }
-        if let Some((property, _)) = part.split_once(':')
-            && property.trim() == key
-        {
-            matches += 1;
-        }
+    let parts: Vec<_> = inner
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() != 1 {
+        return false;
     }
-    matches == 1
+    binding_part_targets_key(parts[0], key)
+}
+
+fn binding_part_targets_key(part: &str, key: &str) -> bool {
+    if part.contains('\'') || part.contains('"') {
+        return false;
+    }
+    if part == key {
+        return true;
+    }
+    part.split_once(':')
+        .is_some_and(|(property, _)| property.trim() == key)
 }
 
 fn top_level_statement_break(text: &str) -> bool {

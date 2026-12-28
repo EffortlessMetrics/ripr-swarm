@@ -353,7 +353,8 @@ impl NewDefault {
         (only_checked
             && scan.uses_of(mock).filter(|how| **how == Use::Bound).count() == 1
             && scan.bound_once(mock)
-            && (ast_mock || text_mock))
+            && ast_mock
+            && text_mock)
             .then(|| mock.clone())
     }
 

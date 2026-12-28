@@ -129,6 +129,26 @@ fn computed_hoisted_key_refused() {
 }
 
 #[test]
+fn hoisted_quoted_duplicate_key_refused() {
+    let source = "const { setPositionMock, 'setPositionMock': record } = vi.hoisted(() => ({ setPositionMock: vi.fn() }));";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
+fn hoisted_getter_second_property_refused() {
+    let source = "const { setPositionMock, record } = vi.hoisted(() => ({ setPositionMock: vi.fn(), get record() { return this.setPositionMock; } }));";
+    assert!(!is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
 fn mention_inside_mock_factory_is_not_a_binding() {
     let source = "const { setPositionMock } = vi.hoisted(() => ({ setPositionMock: vi.fn() }));\nvi.mock('m', () => ({ fn() { this.setPosition = setPositionMock; } }));";
     assert!(is_file_mock_binding(
