@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Rust: an exact check written through `.unwrap()` no longer earns `exposed` when a macro call in the function's file may have given `Option` or `Result` another meaning (`mk!(Option);` declaring a type of that name with its own `unwrap`). A macro call that never meets the name keeps the credit (#21901).
+- Rust: an exact check written through `.unwrap()` no longer earns `exposed` when a module-level macro call in the function's file may have given `Option` or `Result` another meaning (`mk!(Option);` declaring a type of that name with its own `unwrap`, also through a wrapper, a rename, a generated macro or `include!`). A macro call shown to write no such item keeps the credit (#21901).

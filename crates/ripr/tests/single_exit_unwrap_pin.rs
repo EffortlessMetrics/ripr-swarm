@@ -105,6 +105,38 @@ const MACRO_WRAPPED_OPTION: Owner = Owner {
     new_tail: "    Option(n + 2)",
 };
 
+/// The wrapper reached under another name.
+const MACRO_RENAMED_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmacro_rules! all {\n    () => {\n        mk!(Option);\n    };\n}\nuse all as build;\nbuild!();\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// The wrapper written by another macro.
+const MACRO_GENERATED_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmacro_rules! def {\n    ($g:ident) => {\n        macro_rules! $g {\n            () => {\n                mk!(Option);\n            };\n        }\n    };\n}\ndef!(make);\nmake!();\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// A standard macro handed the name as a type argument.
+const THREAD_LOCAL_OPTION: Owner = Owner {
+    top: "thread_local! {\n    static LAST: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };\n}\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
+/// A local macro whose body calls another harmless local macro.
+const NESTED_HARMLESS_MACRO: Owner = Owner {
+    top: "macro_rules! inner {\n    () => {\n        const _: () = ();\n    };\n}\nmacro_rules! outer {\n    () => {\n        inner!();\n    };\n}\nouter!();\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
 /// A module-level macro call that never meets the standard name.
 const UNRELATED_MACRO: Owner = Owner {
     top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmk!(Maybe);\nmacro_rules! nothing {\n    () => {};\n}\nnothing!();\n",
@@ -348,6 +380,8 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
         ("macro_made_raw_option", &MACRO_MADE_RAW_OPTION),
         ("macro_imported_option", &MACRO_IMPORTED_OPTION),
         ("macro_wrapped_option", &MACRO_WRAPPED_OPTION),
+        ("macro_renamed_option", &MACRO_RENAMED_OPTION),
+        ("macro_generated_option", &MACRO_GENERATED_OPTION),
     ] {
         assert_ne!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 7);")?,
@@ -355,11 +389,14 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
             "{name}: a macro call may have given `Option` another meaning"
         );
     }
-    // A macro call that never meets the name, and one inside a function
-    // body, leave the standard type in place.
+    // A macro call that never meets the name, one inside a function body,
+    // `thread_local!` naming the type, and a local macro that only calls
+    // another harmless one leave the standard type in place.
     for (name, owner) in [
         ("unrelated_macro", &UNRELATED_MACRO),
         ("body_macro", &BODY_MACRO),
+        ("thread_local_option", &THREAD_LOCAL_OPTION),
+        ("nested_harmless_macro", &NESTED_HARMLESS_MACRO),
     ] {
         assert_eq!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 4);")?,

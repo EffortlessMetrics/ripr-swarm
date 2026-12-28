@@ -2335,14 +2335,34 @@ type, because a one-exit tail need not spell a constructor
    A macro can give the name another meaning without spelling it where those
    scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
    struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
-   So a module-level macro call in the owner's file refuses too when its
-   arguments hold the name as a token, or when it calls a workspace
-   `macro_rules!` whose definition holds the name, directly or through
-   another workspace macro it calls (#21901). A macro call that never meets
-   the name keeps the reading, as does one inside a function body or an
-   `impl`. Not read: a macro defined outside the workspace that declares the
-   name without being handed it, an attribute or derive macro, and a macro
-   call in a parent module's file reached by `use super::*;`.
+   Where the name is spelled does not settle it (a wrapper, a rename, a
+   generated macro or an included file can carry it), so each module-level
+   macro call in the owner's file is judged by what its definitions can
+   write, and the reading refuses unless every such call is shown to write no
+   item of the name (#21901):
+
+   - a call of workspace `macro_rules!` definitions (every definition of the
+     called name, or of a name a `use` renames to it) keeps the reading when
+     each definition holds no `use` or `extern crate`, declares nothing from a
+     metavariable (`struct $n`) while the call hands over the name or an item
+     keyword, and calls only standard macros that expand to an expression or
+     workspace macros that pass the same reading;
+   - a call of a macro the index does not hold keeps the reading unless it is
+     `include!`, is handed the name or an item keyword (`thread_local!` may
+     name the type), the workspace has a macro that defines macros, or the
+     macro may come from a workspace package the run did not index (its path
+     starts at a member crate or a rename of one, a `use` takes its name from
+     one, or it is called bare and unbound while a glob import of the file or
+     a `#[macro_use] extern crate` reaches one);
+   - arguments that hold another macro call refuse.
+
+   A macro call inside a function body or an `impl` keeps the reading. Not
+   read: a macro of a crate outside the workspace that declares the name
+   without being handed it, an attribute or derive macro, and a macro call in
+   a parent module's file reached by `use super::*;`. Accepted lost credit: a
+   local macro that declares a type from a metavariable and is handed
+   `Option<..>` only as a field type, and an `include!` of a file that
+   declares nothing of the name.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
