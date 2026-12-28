@@ -2118,13 +2118,14 @@ impl DiffOnlyNote {
         let files = change.diff_only_inspection_files();
         let (file, source) = files.first()?;
         let changed_rust = change.changed_rust_files();
+        let tracked_diff_only = change.diff_only_files();
         let untracked_only = !change.is_changed() && !change.untracked_diff_only_files().is_empty();
         Some(Self {
             file: file.clone(),
             source: *source,
             count: files.len(),
             whole_change: untracked_only
-                || (!changed_rust.is_empty() && files.len() == changed_rust.len()),
+                || (!changed_rust.is_empty() && tracked_diff_only.len() == changed_rust.len()),
             untracked_only,
         })
     }
@@ -2154,23 +2155,22 @@ impl DiffOnlyNote {
         } else {
             self.file.clone()
         };
-        let includes = if self.untracked_only && !also {
-            if self.count == 1 {
-                format!("an untracked {file}")
-            } else {
-                format!(
-                    "{count} untracked files pilot's repo-wide ranking leaves out, such as {file}",
-                    count = self.count
-                )
-            }
-        } else if also {
-            "the change also includes".to_string()
-        } else {
-            "the change includes".to_string()
-        };
         if self.untracked_only && !also {
-            return format!("{includes}, {kind}, which pilot's repo-wide ranking leaves out");
+            if self.count == 1 {
+                return format!(
+                    "an untracked {file}, {kind}, which pilot's repo-wide ranking leaves out"
+                );
+            }
+            return format!(
+                "{count} untracked files pilot's repo-wide ranking leaves out, such as {file} ({kind})",
+                count = self.count
+            );
         }
+        let includes = if also {
+            "the change also includes"
+        } else {
+            "the change includes"
+        };
         match (self.count, self.whole_change && !also) {
             (1, true) => format!(
                 "every changed Rust line is in {file}, {kind}, which pilot's repo-wide ranking leaves out"

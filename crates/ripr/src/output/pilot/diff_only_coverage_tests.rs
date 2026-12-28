@@ -98,6 +98,27 @@ fn ranked_gap_still_renders_with_a_recommendation() {
     assert!(!terminal.contains(ALL_CLEAR), "{terminal}");
 }
 
+/// An untracked build script beside a changed library file is not the whole change.
+#[test]
+fn untracked_build_script_beside_changed_lib_is_not_the_whole_change() {
+    let diff = one_line_diff("src/lib.rs", 3);
+    let change =
+        PilotCurrentChange::from_diff_text(Path::new("."), Some("main".to_string()), &diff)
+            .with_untracked_diff_only_files(vec![(
+                PathBuf::from("build.rs"),
+                DiffOnlySource::BuildScript,
+            )])
+            .with_seams_counted(&[], None);
+    let (terminal, md) = render_empty(&change);
+    for text in [&terminal, &md] {
+        assert!(
+            !text.contains("every changed Rust line is in build.rs"),
+            "{text}"
+        );
+        assert!(text.contains("build.rs"), "{text}");
+    }
+}
+
 /// A missed diff-only lookup is reported as unknown instead of all-clear.
 #[test]
 fn diff_only_lookup_unconfirmed_points_to_check_instead_of_all_clear() {
