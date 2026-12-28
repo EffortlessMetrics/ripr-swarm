@@ -5817,6 +5817,22 @@ fn analyze_related_assertions(
             // and reads a part the change does not reach.
             has_token_match &=
                 matched && !(return_admission.only_untouched_parts_read)(test, assertion);
+            let free_owner_probe = probe
+                .owner
+                .as_ref()
+                .is_some_and(|symbol| !symbol.0.contains("::impl "));
+            if !has_token_match
+                && matched
+                && *reason == RelationReason::DirectOwnerCall
+                && super::literal_assertion::reads_owner_result(
+                    &test.body,
+                    assertion,
+                    match_context.owner_callee,
+                    free_owner_probe,
+                )
+            {
+                has_token_match = true;
+            }
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).

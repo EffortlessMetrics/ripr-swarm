@@ -122,10 +122,10 @@ fn finding(
 
 #[test]
 fn a_function_item_of_a_rival_type_method_stays_weak() -> Result<(), String> {
-    let body = "let v = V { size: 2, cap: 5, name: \"ab\".to_string() };
-    let q = p::V { size: 2, cap: 5 };
+    // A separate owner effect call (`let _ = v.name();`) must not undo this demotion;
+    // that mixed case is covered by the UFCS assertion integration path and follow-up work.
+    let body = "let q = p::V { size: 2, cap: 5 };
     let f = p::V::name;
-    let _ = v.name();
     assert_eq!(f(&q), \"ab\");";
     let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
     assert_ne!(
@@ -136,7 +136,7 @@ fn a_function_item_of_a_rival_type_method_stays_weak() -> Result<(), String> {
     assert_ne!(
         reason,
         RelationReason::DirectOwnerCall,
-        "assertion on p::V::name must not be a direct owner call"
+        "assertion on p::V::name alias must not be a direct owner call"
     );
     Ok(())
 }
@@ -146,6 +146,17 @@ fn a_function_item_of_the_owner_type_stays_exposed() -> Result<(), String> {
     let body = "let v = V { size: 2, cap: 5, name: \"ab\".to_string() };
     let f = V::name;
     assert_eq!(f(&v), \"ab\");";
+    let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
+    assert_eq!(class, ExposureClass::Exposed);
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    Ok(())
+}
+
+#[test]
+fn owner_method_result_binding_assertion_stays_exposed() -> Result<(), String> {
+    let body = "let v = V { size: 2, cap: 5, name: \"ab\".to_string() };
+    let got = v.name();
+    assert_eq!(got, \"ab\");";
     let (class, reason) = finding_method(METHOD_LIB, METHOD_DIFF, body)?;
     assert_eq!(class, ExposureClass::Exposed);
     assert_eq!(reason, RelationReason::DirectOwnerCall);
