@@ -573,7 +573,7 @@ fn shape_from_source(
     source: &str,
     test: &str,
 ) -> Result<crate::domain::Finding, String> {
-    shape_in_run(old, line, source, test, false)
+    shape_in_run(old, line, source, test, None)
 }
 
 fn shape_in_run(
@@ -581,7 +581,7 @@ fn shape_in_run(
     line: usize,
     source: &str,
     test: &str,
-    warning_may_fail: bool,
+    filter: Option<&str>,
 ) -> Result<crate::domain::Finding, String> {
     use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
     use super::owners_tests::extract_owners;
@@ -591,7 +591,19 @@ fn shape_in_run(
     let mut tests = extract_tests(Path::new("tests/test_lib.py"), test);
     assert!(owners.iter().any(|owner| owner.name == "f"));
     assert_eq!(tests.len(), 1);
-    tests[0].warning_may_fail = warning_may_fail;
+    if let Some(filter) = filter {
+        let root = tempfile::tempdir().map_err(|err| err.to_string())?;
+        std::fs::write(
+            root.path().join("pytest.ini"),
+            format!("[pytest]\nfilterwarnings = {filter}\n"),
+        )
+        .map_err(|err| err.to_string())?;
+        super::collection_config::apply_collection_config(
+            &mut tests,
+            &std::collections::HashMap::new(),
+            root.path(),
+        );
+    }
     classify_change_with_context(
         file,
         line,
@@ -687,11 +699,13 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
     use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
     let source = "def helper(x):\n    return x is 1\n\ndef f(n):\n    return [n, n]\n";
     let test = "from src.lib import f\nfrom unittest.mock import ANY\n\ndef test_f():\n    assert f(2) == [ANY]\n";
-    let ordinary = shape_in_run("    return [n]", 5, source, test, false)?;
+    let ordinary = shape_in_run("    return [n]", 5, source, test, Some("ignore"))?;
     assert_eq!(ordinary.class, Exposed);
-    let strict = shape_in_run("    return [n]", 5, source, test, true)?;
-    assert_eq!(strict.class, WeaklyExposed);
-    assert!(strict.observed_sink.is_none());
+    for filter in ["error", "e", "err::SyntaxWarning"] {
+        let strict = shape_in_run("    return [n]", 5, source, test, Some(filter))?;
+        assert_eq!(strict.class, WeaklyExposed, "{filter}");
+        assert!(strict.observed_sink.is_none());
+    }
     Ok(())
 }
 

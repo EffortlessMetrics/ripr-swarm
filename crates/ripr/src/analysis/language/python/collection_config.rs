@@ -151,6 +151,16 @@ pub(super) fn apply_collection_config(
             cases.may_have_more = true;
         }
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
+        // Pytest also accepts action prefixes such as "err::SyntaxWarning".
+        // They can block a shape proof. Keep them separate from warning_may_fail,
+        // which can grant identity-swap credit (#20843).
+        if test.constant_rebinding.plain_wildcard_scope
+            && chain
+                .iter()
+                .any(|(_, rules)| rules.configs.iter().any(|config| config.abbreviated_error))
+        {
+            test.constant_rebinding.plain_wildcard_scope = false;
+        }
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
@@ -1232,6 +1242,8 @@ struct IniRules {
     norecursedirs: Option<Vec<String>>,
     /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
     warnings_filtered: bool,
+    /// An abbreviated `error` action in `filterwarnings` (#21970).
+    abbreviated_error: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -1291,6 +1303,14 @@ impl IniRules {
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
                 "filterwarnings" => {
+                    rules.abbreviated_error = words.as_ref().is_some_and(|words| {
+                        words.iter().any(|word| {
+                            matches!(
+                                word.split(':').next().map(str::trim),
+                                Some("e" | "er" | "err" | "erro")
+                            )
+                        })
+                    });
                     rules.warnings_filtered |= words.is_none_or(|words| {
                         words
                             .iter()
