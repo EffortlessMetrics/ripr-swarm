@@ -320,12 +320,11 @@ impl StoredFacts {
     fn from_facts(facts: &PythonSourceFacts) -> Self {
         let mut facts = facts.clone();
         facts.facts.clear();
-        let owner_imports = Interned::intern(
-            facts
-                .owners
-                .iter_mut()
-                .map(|owner| std::mem::take(&mut owner.imports)),
-        );
+        let owner_imports = Interned::intern(facts.owners.iter_mut().map(|owner| {
+            let imports = owner.imports.to_vec();
+            owner.imports = super::shared_list::SharedList::default();
+            imports
+        }));
         let test_imports = Interned::intern(
             facts
                 .tests
@@ -432,7 +431,7 @@ impl StoredFacts {
                 .zip(owner_module_rebound_names)
                 .zip(owner_module_constants)
         {
-            owner.imports = imports;
+            owner.imports = super::shared_list::SharedList::from(imports);
             owner.foreign_writes = foreign_writes;
             owner.class_facts.module_objects = module_objects;
             owner.class_facts.module_rebound_names = rebound_names;
@@ -474,6 +473,7 @@ impl StoredFacts {
             test.imports = imports;
             test.constant_rebinding = rebinding;
         }
+        super::shared_list::reshare_owner_imports(&mut facts.owners);
         Some(facts)
     }
 }

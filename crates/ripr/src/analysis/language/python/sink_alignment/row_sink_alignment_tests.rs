@@ -12,7 +12,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         end_line: 2,
         owner_kind: None,
         decorators: Vec::new(),
-        imports: Vec::new(),
+        imports: Default::default(),
         cli_receiver_names: Vec::new(),
         route_paths: Vec::new(),
         route_methods: Vec::new(),

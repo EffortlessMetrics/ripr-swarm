@@ -44,7 +44,7 @@ impl<'a> StoreReach<'a> {
             modules: owner_module_paths(&owner.file),
             own_file: None,
             names: None,
-            imports: owner.imports.clone(),
+            imports: owner.imports.to_vec(),
         };
         if source.is_empty() {
             return reach;

@@ -62,7 +62,7 @@ pub(super) fn collect_owners_from_statements(
     statements: &[Stmt],
     class_context: Option<&str>,
     function_context: Option<&str>,
-    imports: &[PythonImport],
+    file_imports: &super::shared_list::SharedList<PythonImport>,
     module_constants: &[PythonModuleConstant],
     out: &mut Vec<PythonOwner>,
 ) {
@@ -71,7 +71,7 @@ pub(super) fn collect_owners_from_statements(
         source,
         class_context,
         nested_in_function: function_context.is_some(),
-        imports,
+        imports: file_imports,
         module_constants,
     };
     // A definition under a statically decided module-level `if` runs on every
@@ -111,7 +111,7 @@ pub(super) fn collect_owners_from_statements(
                     &function.body,
                     class_context,
                     Some(parent_qualified.as_str()),
-                    imports,
+                    file_imports,
                     module_constants,
                     out,
                 );
@@ -140,7 +140,7 @@ pub(super) fn collect_owners_from_statements(
                     &function.body,
                     class_context,
                     Some(parent_qualified.as_str()),
-                    imports,
+                    file_imports,
                     module_constants,
                     out,
                 );
@@ -157,7 +157,7 @@ pub(super) fn collect_owners_from_statements(
                     &class.body,
                     Some(class_path.as_str()),
                     None,
-                    imports,
+                    file_imports,
                     module_constants,
                     out,
                 );
@@ -171,7 +171,7 @@ pub(super) fn collect_owners_from_statements(
                         std::slice::from_ref(*definition),
                         Some(class_path.as_str()),
                         None,
-                        imports,
+                        file_imports,
                         module_constants,
                         out,
                     );
@@ -239,7 +239,7 @@ pub(super) fn collect_owners_from_statements(
                         source,
                         class_context,
                         nested_in_function: function_context.is_some(),
-                        imports,
+                        imports: file_imports,
                         module_constants,
                     },
                     class.name.as_str(),
@@ -299,7 +299,7 @@ struct PythonOwnerContext<'a> {
     source: &'a SourceText<'a>,
     class_context: Option<&'a str>,
     nested_in_function: bool,
-    imports: &'a [PythonImport],
+    imports: &'a super::shared_list::SharedList<PythonImport>,
     module_constants: &'a [PythonModuleConstant],
 }
 
@@ -866,7 +866,7 @@ fn owner_from_function(
         end_line: line_for_range_end(context.source, range),
         owner_kind: Some(owner_kind),
         decorators,
-        imports: context.imports.to_vec(),
+        imports: context.imports.clone(),
         cli_receiver_names: collect_static_cli_receiver_names(context.source, context.imports),
         route_paths,
         route_methods,
@@ -1044,7 +1044,7 @@ fn owner_from_class(
         end_line: line_for_range_end(context.source, range),
         owner_kind: None,
         decorators: decorator_names(decorators),
-        imports: context.imports.to_vec(),
+        imports: context.imports.clone(),
         cli_receiver_names: collect_static_cli_receiver_names(context.source, context.imports),
         route_paths: collect_static_route_paths(context.source, decorators),
         route_methods: collect_static_route_methods(context.source, decorators),
@@ -1096,7 +1096,7 @@ pub(super) fn module_owner(
     file: &Path,
     source: &SourceText<'_>,
     range: TextRange,
-    imports: &[PythonImport],
+    file_imports: &super::shared_list::SharedList<PythonImport>,
 ) -> PythonOwner {
     PythonOwner {
         name: "<module>".to_string(),
@@ -1106,8 +1106,8 @@ pub(super) fn module_owner(
         end_line: line_for_range_end(source, range),
         owner_kind: Some(OwnerKind::ModuleFunction),
         decorators: Vec::new(),
-        imports: imports.to_vec(),
-        cli_receiver_names: collect_static_cli_receiver_names(source, imports),
+        imports: file_imports.clone(),
+        cli_receiver_names: collect_static_cli_receiver_names(source, file_imports),
         route_paths: Vec::new(),
         route_methods: Vec::new(),
         route_receivers: Vec::new(),
