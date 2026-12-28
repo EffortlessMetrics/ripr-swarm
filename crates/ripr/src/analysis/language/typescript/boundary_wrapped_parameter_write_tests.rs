@@ -138,6 +138,12 @@ fn wrapped_read_or_later_write_keeps_operator_boundary_exposed() -> Result<(), S
             "  expect(isBlank(3)).toBe(1);",
         ),
         (
+            "condition-paren-then-other-increment",
+            3,
+            guard_source("  if (d) ++count;", added),
+            "  expect(isBlank(3)).toBe(1);",
+        ),
+        (
             "read-non-null-binding",
             3,
             guard_source("  const x = d!;", added),

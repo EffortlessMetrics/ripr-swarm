@@ -12,7 +12,7 @@
 pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
     if before.ends_with('(') {
         let lead = before.trim_end_matches(|ch: char| ch == '(' || ch.is_whitespace());
-        if lead.ends_with("++") || lead.ends_with("--") {
+        if (lead.ends_with("++") || lead.ends_with("--")) && paren_groups_identifier_only(before) {
             return true;
         }
     }
@@ -58,7 +58,7 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
     }
     let rest = rest.trim_start();
     if rest.starts_with("++") || rest.starts_with("--") {
-        return true;
+        return postfix_update_targets_name(before);
     }
     let operator_end = rest
         .find(|ch: char| {
@@ -84,6 +84,35 @@ pub(super) fn wrapped_identifier_write(before: &str, rest: &str) -> bool {
     })
 }
 
+/// The `(` immediately before the identifier wraps only that name, not `if (` /
+/// `fn(` condition or call parentheses.
+fn postfix_update_targets_name(head: &str) -> bool {
+    let head = head.trim_end();
+    if head.ends_with('>') {
+        return true;
+    }
+    paren_groups_identifier_only(head)
+}
+
+fn paren_groups_identifier_only(head: &str) -> bool {
+    let head = head.trim_end();
+    if !head.ends_with('(') {
+        return false;
+    }
+    let before = head[..head.len().saturating_sub(1)].trim_end();
+    if before.is_empty() {
+        return true;
+    }
+    if before
+        .chars()
+        .last()
+        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
+    {
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::wrapped_identifier_write;
@@ -97,5 +126,13 @@ mod tests {
     #[test]
     fn parenthesized_identifier_in_array_literal_is_not_a_write() {
         assert!(!wrapped_identifier_write("[(", ")];"));
+    }
+
+    #[test]
+    fn condition_parens_do_not_bind_following_updates() {
+        assert!(!wrapped_identifier_write("if (", ") ++count;"));
+        assert!(!wrapped_identifier_write("while (", ") --n;"));
+        assert!(wrapped_identifier_write("(", ")++;"));
+        assert!(wrapped_identifier_write("(<any>", ")++;"));
     }
 }
