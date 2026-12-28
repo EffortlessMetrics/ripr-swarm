@@ -1,7 +1,7 @@
 //! Whether a type name in the test meant the same `Display` self type before the
 //! diff (#22321).
 
-use super::names::{Builds, Module, ModuleKey, Names};
+use super::names::{Builds, Declared, Module, ModuleKey, Names};
 use super::raised::{
     DISPLAY, Raised, called_function, implementing_type, asking_module, plain_type,
     standard_from_str,
@@ -22,6 +22,13 @@ pub(super) struct Before<'a> {
     pub(super) lines: RangeInclusive<usize>,
     /// Whether each path in a test module named the changed type before too.
     same: BTreeMap<(ModuleKey, Vec<String>), bool>,
+}
+
+fn declares_same_type(left: &Declared, right: &Declared) -> bool {
+    left == right
+        || plain_type(left.clone())
+            .zip(plain_type(right.clone()))
+            .is_some_and(|(left, right)| left == right)
 }
 
 impl<'a> Before<'a> {
@@ -87,6 +94,58 @@ impl<'a> Before<'a> {
         self.named_the_same(path, &here, names, index)
     }
 
+    fn old_display_target(
+        &mut self,
+        names: &Rc<Names<'a>>,
+        index: &'a RustIndex,
+    ) -> Option<Declared> {
+        let old = self.builds.like(index, names);
+        old.restart();
+        let function = old.function_at(self.file, "fmt", self.lines.clone())?;
+        let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
+        implementing_type(&item, self.file, DISPLAY, &old)
+    }
+
+    /// Whether a call that returns the changed type did so before the diff too.
+    pub(super) fn call_returns_same_type(
+        &mut self,
+        path: &[String],
+        test: &TestSummary,
+        names: &Rc<Names<'a>>,
+        index: &'a RustIndex,
+        changed: &Declared,
+    ) -> bool {
+        let Some(here) = path
+            .first()
+            .and_then(|first| asking_module(test, first, names))
+        else {
+            return false;
+        };
+        let Some(runs) = called_function(path, &here, names, index) else {
+            return false;
+        };
+        let Some(returned) = runs.returned(names) else {
+            return false;
+        };
+        if !declares_same_type(&returned, changed) {
+            return false;
+        }
+        let Some(old_target) = self.old_display_target(names, index) else {
+            return false;
+        };
+        let old = self.builds.like(index, names);
+        let Some(old_here) = old.module_like(&here) else {
+            return false;
+        };
+        old.restart();
+        let Some(old_runs) = called_function(path, &old_here, &old, index) else {
+            return false;
+        };
+        old_runs.returned(&old).is_some_and(|returned| {
+            declares_same_type(&returned, changed) && declares_same_type(&old_target, changed)
+        })
+    }
+
     /// Whether an error-producing call reached the same error type before.
     pub(super) fn raised_reaches_same_error(
         &mut self,
@@ -121,15 +180,10 @@ impl<'a> Before<'a> {
                 if runs.error(names) != Some(error) {
                     return false;
                 }
-                let old = self.builds.like(index, names);
-                old.restart();
-                let Some(old_target) = (|| {
-                    let function = old.function_at(self.file, "fmt", self.lines.clone())?;
-                    let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
-                    implementing_type(&item, self.file, DISPLAY, &old)
-                })() else {
+                let Some(old_target) = self.old_display_target(names, index) else {
                     return false;
                 };
+                let old = self.builds.like(index, names);
                 let Some(old_here) = old.module_like(&here) else {
                     return false;
                 };
@@ -144,7 +198,9 @@ impl<'a> Before<'a> {
                 let Some(old_runs) = old_runs else {
                     return false;
                 };
-                old_runs.error(&old) == Some(old_target)
+                old_runs
+                    .error(&old)
+                    .is_some_and(|error| declares_same_type(&error, &old_target))
             }
         }
     }

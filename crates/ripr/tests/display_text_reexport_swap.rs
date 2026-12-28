@@ -9,6 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const NEW: &str = "duration was empty";
 const OLD: &str = "value was empty";
 
+const HELPERS: &str = r#"    impl E {
+        pub fn new() -> Self {
+            E::A
+        }
+    }
+    pub fn make() -> E {
+        E::A
+    }
+"#;
+
 fn v1() -> String {
     format!(
         r#"pub mod v1 {{
@@ -19,7 +29,7 @@ fn v1() -> String {
             f.write_str("{NEW}")
         }}
     }}
-}}
+{HELPERS}}}
 "#
     )
 }
@@ -34,7 +44,7 @@ fn v2(text: &str) -> String {
             f.write_str("{text}")
         }}
     }}
-}}
+{HELPERS}}}
 "#
     )
 }
@@ -68,15 +78,23 @@ impl Drop for TempRepo {
     }
 }
 
-fn classes(row: &Row) -> Result<Vec<ExposureClass>, String> {
+fn classes_with_modules(row: &Row, include_v1: bool) -> Result<Vec<ExposureClass>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let repo = TempRepo(std::env::temp_dir().join(format!(
         "ripr-display-reexport-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )));
-    let before = format!("{}\n{}{}", v1(), v2(OLD), row.before_tail);
-    let after = format!("{}\n{}{}", v1(), v2(NEW), row.after_tail);
+    let before = if include_v1 {
+        format!("{}\n{}{}", v1(), v2(OLD), row.before_tail)
+    } else {
+        format!("{}{}", v2(OLD), row.before_tail)
+    };
+    let after = if include_v1 {
+        format!("{}\n{}{}", v1(), v2(NEW), row.after_tail)
+    } else {
+        format!("{}{}", v2(NEW), row.after_tail)
+    };
     let lib = after.clone();
     let mut hunk = String::new();
     for (old, new) in before.lines().zip(after.lines()) {
@@ -129,12 +147,27 @@ fn classes(row: &Row) -> Result<Vec<ExposureClass>, String> {
     Ok(findings.into_iter().map(|finding| finding.class).collect())
 }
 
+fn classes(row: &Row) -> Result<Vec<ExposureClass>, String> {
+    classes_with_modules(row, true)
+}
+
 fn require(rows: &[Row]) -> Result<(), String> {
+    require_modules(rows, true)
+}
+
+fn require_modules(rows: &[Row], include_v1: bool) -> Result<(), String> {
     for row in rows {
-        let classes = classes(row)?;
-        if classes
+        let classes = classes_with_modules(row, include_v1)?;
+        if row.exposed {
+            if !classes
+                .iter()
+                .any(|class| *class == ExposureClass::Exposed)
+            {
+                return Err(format!("{}: {classes:?}", row.name));
+            }
+        } else if classes
             .iter()
-            .any(|class| (*class == ExposureClass::Exposed) != row.exposed)
+            .any(|class| *class == ExposureClass::Exposed)
         {
             return Err(format!("{}: {classes:?}", row.name));
         }
@@ -167,6 +200,20 @@ fn a_type_name_that_meant_another_type_says_nothing() -> Result<(), String> {
             body: r#"assert_eq!(format!("{}", E::A), "duration was empty");"#,
             ..ROW
         },
+        Row {
+            name: "associated constructor after export retarget",
+            body: r#"assert_eq!(E::new().to_string(), "duration was empty");"#,
+            ..ROW
+        },
+        Row {
+            name: "free function after export retarget",
+            before_tail: "pub use v1::make;\n",
+            after_tail: "pub use v2::make;\n",
+            imports: "use demo::make;",
+            body: r#"assert_eq!(make().to_string(), "duration was empty");"#,
+            exposed: false,
+            below: &[],
+        },
     ])
 }
 
@@ -188,6 +235,14 @@ impl fmt::Display for Shape {{
         f.write_str("{text}")
     }}
 }}
+impl Shape {{
+    pub fn new() -> Self {{
+        Shape::Empty
+    }}
+}}
+pub fn make() -> Shape {{
+    Shape::Empty
+}}
 "#
         )
     };
@@ -207,13 +262,6 @@ impl fmt::Display for Shape {{
         side('+'),
         side('-'),
     );
-    let test = r#"use demo::Shape;
-
-#[test]
-fn pins() {
-    assert_eq!(Shape::Empty.to_string(), "duration was empty");
-}
-"#;
     for (path, text) in [
         (
             "Cargo.toml",
@@ -221,34 +269,63 @@ fn pins() {
         ),
         ("diff.patch", &patch),
         ("src/lib.rs", &after),
-        ("tests/t.rs", test),
     ] {
         let path = repo.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap_or(&repo.0))
             .and_then(|()| std::fs::write(path, text))
             .map_err(|error| error.to_string())?;
     }
-    let findings = check_workspace(CheckInput {
-        root: repo.0.clone(),
-        base: None,
-        diff_file: Some(repo.0.join("diff.patch")),
-        mode: Mode::Ready,
-        format: OutputFormat::Json,
-        include_unchanged_tests: true,
-        ..CheckInput::default()
-    })?
-    .findings;
-  if findings
-        .iter()
-        .any(|finding| finding.class != ExposureClass::Exposed)
-    {
-        return Err(format!(
-            "plain display edit without export swap: {:?}",
-            findings
-                .iter()
-                .map(|finding| format!("{:?}", finding.class))
-                .collect::<Vec<_>>()
-        ));
+    for (name, label, imports, body) in [
+        (
+            "variant_without_export_swap",
+            "variant without export swap",
+            "use demo::Shape;",
+            r#"assert_eq!(Shape::Empty.to_string(), "duration was empty");"#,
+        ),
+        (
+            "constructor_without_export_swap",
+            "associated constructor without export swap",
+            "use demo::Shape;",
+            r#"assert_eq!(Shape::new().to_string(), "duration was empty");"#,
+        ),
+        (
+            "free_fn_without_export_swap",
+            "free function without export swap",
+            "use demo::make;",
+            r#"assert_eq!(make().to_string(), "duration was empty");"#,
+        ),
+    ] {
+        let test_path = repo.0.join(format!("tests/{name}.rs"));
+        std::fs::create_dir_all(test_path.parent().unwrap_or(&repo.0))
+            .and_then(|()| {
+                std::fs::write(
+                    &test_path,
+                    format!("{imports}\n\n#[test]\nfn pins() {{\n    {body}\n}}\n"),
+                )
+            })
+            .map_err(|error| error.to_string())?;
+        let findings = check_workspace(CheckInput {
+            root: repo.0.clone(),
+            base: None,
+            diff_file: Some(repo.0.join("diff.patch")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?
+        .findings;
+        if !findings
+            .iter()
+            .any(|finding| finding.class == ExposureClass::Exposed)
+        {
+            return Err(format!(
+                "{label}: {:?}",
+                findings
+                    .iter()
+                    .map(|finding| format!("{:?}", finding.class))
+                    .collect::<Vec<_>>()
+            ));
+        }
     }
     Ok(())
 }

@@ -135,7 +135,15 @@ impl Built {
         }
         let returned = (self.form == Form::Call)
             .then(|| called_function(&self.path, &here, &names, index)?.returned(&names))??;
-        (is_changed(&returned) && agrees(&self.path)).then_some(Formatted { variant: None })
+        (is_changed(&returned)
+            && before.call_returns_same_type(
+                &self.path,
+                test,
+                &names,
+                index,
+                &changed,
+            ))
+        .then_some(Formatted { variant: None })
     }
 }
 
