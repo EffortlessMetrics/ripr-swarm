@@ -1977,15 +1977,31 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
     let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
+    let related_check = related_test
+        .oracle
+        .as_deref()
+        .map(|text| assertion_style::RelatedCheck {
+            text,
+            expected: evidence_value(finding, "typescript_oracle_expected: "),
+            reads_a_structure: ["return [", "return {"]
+                .iter()
+                .any(|built| finding.probe.expression.trim_start().starts_with(built))
+                // A local usually holds that whole result. One that holds a
+                // primitive part compares the same either way.
+                && (is_plain_identifier(observed)
+                    || parse_static_call_expression(observed.trim_start_matches("await "))
+                        .is_some_and(|call| call_callee_is_owner(&call.callee, callable))),
+        });
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
         None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
-        None => Some(assertion_style::respell(&shape, style)),
-        Some("promise") => assertion_style::respell_awaited(
+        None => Some(assertion_style::respell_beside(
             &shape,
             style,
-            related_test.oracle.as_deref(),
-            |value| {
+            related_check,
+        )),
+        Some("promise") => {
+            assertion_style::respell_awaited(&shape, style, related_check, |value| {
                 if parse_static_call_expression(value)
                     .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
                 {
@@ -1996,8 +2012,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     Some("settled") => Some(false),
                     _ => None,
                 }
-            },
-        ),
+            })
+        }
         // An async iterator is not settled by `await`.
         Some(_) => None,
     });
