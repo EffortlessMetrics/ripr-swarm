@@ -172,12 +172,5 @@ fn plain_string(argument: &str) -> Option<&str> {
 }
 
 fn integer(text: &str) -> Option<i128> {
-    let text = text.trim();
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if !digits.starts_with(|ch: char| ch.is_ascii_digit())
-        || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
-    {
-        return None;
-    }
-    text.replace('_', "").parse().ok()
+    crate::analysis::value_resolution::parse_rust_integer_literal(text)
 }

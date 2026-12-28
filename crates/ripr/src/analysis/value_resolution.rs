@@ -1155,10 +1155,86 @@ pub(crate) fn argument_names_constant(argument: &str, name: &str) -> bool {
         .is_some_and(|path| !path.is_empty() && path.split("::").all(is_simple_identifier))
 }
 
+const RUST_INTEGER_SUFFIXES: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
+/// Whether `text` spells one Rust integer literal (decimal, radix-prefixed,
+/// optional `_` separators, optional type suffix, optional unary `-`).
+pub(crate) fn is_rust_integer_literal(text: &str) -> bool {
+    parse_rust_integer_literal(text).is_some()
+}
+
+/// The `i128` value of a plain Rust integer literal. Computed expressions,
+/// floats, strings and identifiers are not literals.
+pub(crate) fn parse_rust_integer_literal(text: &str) -> Option<i128> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let negative = trimmed.starts_with('-');
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed).trim();
+    let body = strip_rust_integer_suffix(body)?;
+    let digits: String = body.chars().filter(|ch| *ch != '_').collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let lowered = digits.to_ascii_lowercase();
+    let magnitude = if let Some(hex) = lowered.strip_prefix("0x") {
+        if hex.is_empty() {
+            return None;
+        }
+        i128::from_str_radix(hex, 16).ok()?
+    } else if let Some(bin) = lowered.strip_prefix("0b") {
+        if bin.is_empty() {
+            return None;
+        }
+        i128::from_str_radix(bin, 2).ok()?
+    } else if let Some(oct) = lowered.strip_prefix("0o") {
+        if oct.is_empty() {
+            return None;
+        }
+        i128::from_str_radix(oct, 8).ok()?
+    } else if lowered.chars().all(|ch| ch.is_ascii_digit()) {
+        lowered.parse::<i128>().ok()?
+    } else {
+        return None;
+    };
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
+}
+
+/// Two integer literal spellings name the same value when they are equal
+/// text or parse to the same `i128` (for example `255` and `0xff`).
+pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
+    if left.trim() == right.trim() {
+        return true;
+    }
+    match (
+        parse_rust_integer_literal(left),
+        parse_rust_integer_literal(right),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn strip_rust_integer_suffix(body: &str) -> Option<&str> {
+    for suffix in RUST_INTEGER_SUFFIXES {
+        if let Some(prefix) = body.strip_suffix(suffix)
+            && (prefix.is_empty() || prefix.ends_with('_'))
+        {
+            return Some(prefix.trim_end_matches('_'));
+        }
+    }
+    Some(body)
+}
+
 fn is_integer_literal(value: &str) -> bool {
-    let digits = value.strip_prefix('-').unwrap_or(value);
-    digits.starts_with(|ch: char| ch.is_ascii_digit())
-        && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+    is_rust_integer_literal(value)
 }
 
 /// Position of the first top-level `;` in `text`, or `None` if no
@@ -1438,8 +1514,7 @@ fn split_constant_offset(rhs: &str) -> Option<(&str, char, &str)> {
 }
 
 fn parse_integer_literal(value: &str) -> Option<i128> {
-    let normalized: String = value.trim().chars().filter(|ch| *ch != '_').collect();
-    normalized.parse::<i128>().ok()
+    parse_rust_integer_literal(value)
 }
 
 fn is_unconditional_test_statement(body: &str, offset: usize) -> bool {
@@ -2511,8 +2586,11 @@ fn looks_like_literal(expr: &str) -> bool {
     if trimmed.starts_with('"') || trimmed.starts_with('\'') {
         return true;
     }
-    // Numeric literal (with optional negative sign and `_`).
+    // Numeric literal (decimal, float, or radix-prefixed integer).
     let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if is_rust_integer_literal(trimmed) {
+        return true;
+    }
     if !body.is_empty()
         && body.chars().next().is_some_and(|c| c.is_ascii_digit())
         && body

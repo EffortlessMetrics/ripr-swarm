@@ -1165,15 +1165,20 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             input_literals.extend(plain);
             input_literals.sort();
             input_literals.dedup();
+            let boundary_reaches_input = |boundary: &str| {
+                input_literals.iter().any(|input| {
+                    crate::analysis::value_resolution::integer_literals_equal(boundary, input)
+                })
+            };
             let boundary_input_literals = probe_literals
                 .iter()
-                .filter(|literal| input_literals.contains(literal))
+                .filter(|literal| boundary_reaches_input(literal))
                 .cloned()
                 .collect::<Vec<_>>();
             let boundary_oracle_only_literals = probe_literals
                 .iter()
                 .filter(|literal| {
-                    !input_literals.contains(literal) && test_literals.contains(&literal.as_str())
+                    !boundary_reaches_input(literal) && test_literals.contains(&literal.as_str())
                 })
                 .cloned()
                 .collect::<Vec<_>>();
