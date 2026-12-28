@@ -252,10 +252,10 @@ fn inline_test(
         ) {
             guarded.push(span(statement));
         }
-        if let Stmt::With(ast::StmtWith { items, body, .. })
-        | Stmt::AsyncWith(ast::StmtAsyncWith { items, body, .. }) = statement
-            && let (Some(item), Some(first)) = (items.first(), body.first())
-            && source[span(item).0..span(first).0].contains("aises")
+        if let Stmt::With(ast::StmtWith { body, .. })
+        | Stmt::AsyncWith(ast::StmtAsyncWith { body, .. }) = statement
+            && let Some(first) = body.first()
+            && source[span(statement).0..span(first).0].contains("aises")
         {
             raising.push(span(statement));
         }
