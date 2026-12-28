@@ -781,19 +781,29 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
     )?;
     assert!(expression_body.exposed, "{expression_body:?}");
     // The arrow function ends before the `;` of its last line.
-    let body_below = |check: &str| {
+    let below = |body: &str, check: &str| {
         read_edit(
-            "export const isBlank = (d: any) =>\n",
-            "  d == null;\n",
-            "  d === null;\n",
+            "export const isBlank = (d?: any, e?: any) =>\n",
+            &format!("  {body};\n"),
+            &format!("  {};\n", body.replace("d == null", "d === null")),
             "",
             &[check],
         )
     };
-    let reading = body_below("expect(isBlank(undefined)).toBe(false);")?;
+    let reading = below("d == null", "expect(isBlank(undefined)).toBe(false);")?;
     assert!(reading.exposed, "{reading:?}");
-    let reading = body_below("expect(isBlank(null)).toBe(true);")?;
+    let reading = below("d == null", "expect(isBlank(null)).toBe(true);")?;
     assert_eq!(reading, weak(Some("d == undefined")));
+    let reading = below(
+        "d == null || d === ''",
+        "expect(isBlank(undefined)).toBe(false);",
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    let reading = below(
+        "e || d == null",
+        "expect(isBlank(undefined, true)).toBe(true);",
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
     Ok(())
 }
 
@@ -852,6 +862,13 @@ fn an_assigned_equality_the_input_may_not_reach_earns_nothing() -> Result<(), St
             "    d == null\n",
             "  );\n}\n",
             "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        // The `if` is not the condition that the comparison stands in.
+        (
+            "",
+            "  if (e) return e || d == null;\n",
+            tail,
+            "expect(isBlank(undefined, true)).toBe(true);",
         ),
         (
             "",

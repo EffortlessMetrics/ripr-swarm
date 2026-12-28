@@ -50,7 +50,7 @@ impl StrictnessEdit {
         line: usize,
         line_text: &str,
         boundary_text: &str,
-        place: Option<usize>,
+        value: Option<&ValueEdit>,
         inputs: &[String],
     ) -> Option<Self> {
         let TsBoundaryComparison::Operands { left, right, .. } =
@@ -64,6 +64,11 @@ impl StrictnessEdit {
             right.clone()
         };
         let source = owner.source_text.as_deref();
+        let place = value.and_then(|edit| edit.place);
+        // The clauses of a returned value, also when it stands below its `=>`.
+        let clauses = value
+            .and_then(|edit| edit.returned.as_deref())
+            .map(|value| format!("return {value};"));
         let writes = parameter_writes(owner);
         let base = base_name(&subject);
         let above = line_start_in(
@@ -88,7 +93,7 @@ impl StrictnessEdit {
                     let read = |name: &str| {
                         path.iter()
                             .map(|condition| condition.text.as_str())
-                            .chain([line_text])
+                            .chain([line_text, clauses.as_deref().unwrap_or_default()])
                             .any(|text| !identifier_offsets(text, name).is_empty())
                     };
                     writes.as_ref().is_some_and(|writes| {
@@ -101,7 +106,7 @@ impl StrictnessEdit {
             subject,
             left,
             right,
-            line_text: line_text.to_string(),
+            line_text: clauses.clone().unwrap_or_else(|| line_text.to_string()),
             inputs: Vec::new(),
         };
         // `d = d ?? 5` above the line: no input of the call is known to decide.
@@ -283,6 +288,8 @@ pub(crate) struct ValueEdit {
     new: String,
     /// Where the changed operator stands in the owner's text.
     place: Option<usize>,
+    /// The whole returned value it stands in, when that is on one line.
+    returned: Option<String>,
 }
 
 impl ValueEdit {
@@ -299,8 +306,11 @@ impl ValueEdit {
             old: String::new(),
             new: String::new(),
             place: None,
+            returned: None,
         };
-        let Some(equalities) = equalities_in_owner(owner, line, new_line.trim(), &places) else {
+        let Some((equalities, returned)) =
+            equalities_in_owner(owner, line, new_line.trim(), &places)
+        else {
             return Some(withheld);
         };
         // The text of a string or a comment changed, not an operator.
@@ -320,6 +330,7 @@ impl ValueEdit {
             old: format!("{before}{}{after}", change.old),
             new: new.clone(),
             place: Some(*place),
+            returned,
         })
     }
 
@@ -339,10 +350,6 @@ impl ValueEdit {
 
     pub(crate) fn equality(&self) -> &str {
         &self.new
-    }
-
-    pub(crate) fn place(&self) -> Option<usize> {
-        self.place
     }
 }
 
@@ -404,6 +411,10 @@ fn changed_strictness_operators<'t>(
     (!changed.is_empty() && old_line.get(old_at..) == new_line.get(new_at..)).then_some(changed)
 }
 
+/// The text of an equality, and where its operator stands in it and in the
+/// owner's text.
+type OwnedEquality = (String, usize, usize);
+
 /// Whether the owner ends partway through the line that starts at `line_start`
 /// of its text: the `;` after an arrow function's body belongs to the statement
 /// around it.
@@ -415,21 +426,50 @@ fn ends_inside_line(source: &str, line_start: usize, line_text: &str) -> bool {
 }
 
 /// The equalities whose operators stand at `places` of the trimmed `line_text`,
-/// read from the parsed owner: the text of each, and where its operator stands
-/// in it and in the owner's text. `None` when the owner or the line in it cannot be read.
+/// read from the parsed owner, and the returned value around them when it is on
+/// one line. `None` when the owner or the line in it cannot be read.
 fn equalities_in_owner(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
     places: &[usize],
-) -> Option<Vec<(String, usize, usize)>> {
+) -> Option<(Vec<OwnedEquality>, Option<String>)> {
     struct Equalities<'s> {
         source: &'s str,
         owner_start: usize,
         targets: Vec<usize>,
-        found: Vec<(String, usize, usize)>,
+        found: Vec<OwnedEquality>,
+        returned: Option<String>,
+    }
+    impl Equalities<'_> {
+        fn returned(&mut self, value: &Expression<'_>) {
+            let holds_one = |at: &usize| holds(value.span(), *at as u32);
+            if self.targets.iter().any(holds_one) {
+                let text = value.span().source_text(self.source);
+                self.returned = (!text.contains('\n')).then(|| text.to_string());
+            }
+        }
     }
     impl<'a> Visit<'a> for Equalities<'_> {
+        fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
+            if let Some(value) = &statement.argument {
+                self.returned(value);
+            }
+            oxc_ast_visit::walk::walk_return_statement(self, statement);
+        }
+
+        fn visit_arrow_function_expression(
+            &mut self,
+            arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+            if arrow.expression
+                && let Some(Statement::ExpressionStatement(body)) = arrow.body.statements.first()
+            {
+                self.returned(&body.expression);
+            }
+            oxc_ast_visit::walk::walk_arrow_function_expression(self, arrow);
+        }
+
         fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
             let between = binary.left.span().end as usize..binary.right.span().start as usize;
             if binary.operator.is_equality()
@@ -479,9 +519,10 @@ fn equalities_in_owner(
                     owner_start: prefix.len(),
                     targets,
                     found: Vec::new(),
+                    returned: None,
                 };
                 equalities.visit_program(&parsed.program);
-                Some(equalities.found)
+                Some((equalities.found, equalities.returned))
             })
             .ok()
             .flatten()
@@ -801,8 +842,8 @@ fn path_to_comparison(
     let before = source.get(..target)?;
     if held(before, subject) != HeldValue::Kept
         // Inside `${..}` the text so far leaves the template open, and maybe
-        // an object literal or two in it.
-        && !(1..=4).any(|braces| {
+        // a few object literals in it.
+        && !(1..=8).any(|braces| {
             held(&format!("{before}{}`", "}".repeat(braces)), subject) == HeldValue::Kept
         })
     {
