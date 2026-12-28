@@ -18347,6 +18347,8 @@ tests = [
   "xtask/src/reports/verdict_corpus_tests.rs::case_output_refuses_an_unavailable_perl_run_only_for_packet_cases",
   "xtask/src/reports/verdict_corpus_tests.rs::committed_python_corpus_is_valid_and_covers_each_test_library",
   "xtask/src/reports/verdict_corpus_tests.rs::python_expected_rows_agree_with_corpus_labels",
+  "crates/ripr/tests/real_pull_request_gaps.rs::useful_findings_from_real_pull_requests_are_still_reported",
+  "crates/ripr/tests/real_pull_request_gaps.rs::a_missing_or_credited_finding_counts_as_lost",
 ]
 fixtures = [
   "fixtures/rust-verdict-corpus",
@@ -18597,8 +18599,10 @@ tests = [
   "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::changed_dict_key_limit_suppression_uses_the_classifier_focus",
   "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::changed_except_clause_keeps_the_handler_value_assertion",
   "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::changed_raise_class_is_independent_of_assertion_order",
+  "crates/ripr/tests/python_new_error_test_repair.rs",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::python_new_error_test_opens_one_reason_for_the_named_test",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::no_family_relevant_row_for_same_method_on_other_class_stays_advisory",
-  "crates/ripr/src/app/tests/python_family_selection_packets.rs::no_family_relevant_row_for_wrapper_value_on_changed_raise_stays_advisory",
+  "crates/ripr/src/app/tests/python_family_selection_packets.rs::a_changed_raise_beside_a_wrapper_value_is_delegated_only_as_a_new_test",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::no_family_relevant_row_for_exception_on_changed_return_stays_advisory",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::passed_over_stronger_assertion_card_is_not_newly_delegated",
   "crates/ripr/src/app/tests/python_family_selection_packets.rs::error_path_class_is_independent_of_assertion_source_order",
@@ -18685,6 +18689,7 @@ code = [
   "crates/ripr/src/analysis/classifier/evidence.rs",
   "crates/ripr-contract/src/domain/probe.rs",
   "crates/ripr/src/analysis/language/python/assertion_selection.rs",
+  "crates/ripr/src/analysis/language/python/new_error_test.rs",
   "crates/ripr/src/analysis/language/python/classify.rs",
   "crates/ripr/src/analysis/language/python/static_limits.rs",
   "crates/ripr/src/output/gap_decision_ledger.rs",

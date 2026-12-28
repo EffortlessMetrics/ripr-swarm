@@ -947,6 +947,7 @@ pub(in crate::analysis::language::python) fn asked_input(
         elements: BTreeMap::new(),
         dict_keys: BTreeMap::new(),
         lengths: BTreeMap::new(),
+        call_start: None,
     };
     if parameters(arm.function).any(|name| name == entering.variable) {
         like.bindings.insert(
