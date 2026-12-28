@@ -1,0 +1,45 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+
+use std::path::Path;
+
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+
+use super::super::super::source_type_for;
+use super::spy_may_replace_unnamed_member;
+
+fn may_replace(source: &str) -> bool {
+    let allocator = Allocator::default();
+    let file = Path::new("cart.test.ts");
+    let ret = Parser::new(&allocator, source, source_type_for(file)).parse();
+    assert!(
+        ret.errors.is_empty(),
+        "fixture must parse: {0:?}",
+        ret.errors
+    );
+    spy_may_replace_unnamed_member(&ret.program, source)
+}
+
+#[test]
+fn a_loop_spy_with_a_variable_member_and_mock_value_may_replace_any_member() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  vi.spyOn(c, name).mockReturnValue(90);\n}\n";
+    assert!(may_replace(source), "{source}");
+}
+
+#[test]
+fn a_loop_spy_with_a_variable_member_on_console_does_not_replace_class_members() {
+    let source = "import { vi } from 'vitest';\nfor (const name of ['log', 'warn'] as const) {\n  vi.spyOn(console, name).mockImplementation(() => {});\n}\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn a_call_through_loop_spy_with_a_variable_member_does_not_replace_every_member() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  vi.spyOn(c, name);\n}\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn a_literal_name_spy_alone_does_not_replace_unnamed_members() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nvi.spyOn(c, 'apply');\n";
+    assert!(!may_replace(source), "{source}");
+}

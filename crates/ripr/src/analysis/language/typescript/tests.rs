@@ -188,6 +188,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         harmless_spies_in_file: Default::default(),
+        spy_may_replace_unnamed_member_in_file: false,
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),

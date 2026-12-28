@@ -90,13 +90,28 @@ const REGISTRARS: [&str; 8] = [
     "test",
 ];
 
-pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<String> {
-    let spies = source.contains(".spyOn") || source.contains("mock.method");
-    if !spies || source.contains("getOwnPropertyDescriptor") {
-        return Vec::new();
+fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
+    let mentions_spies = source.contains(".spyOn") || source.contains("mock.method");
+    if !mentions_spies || source.contains("getOwnPropertyDescriptor") {
+        return None;
     }
     let mut spies = Spies::default();
     spies.visit_program(program);
+    Some(spies)
+}
+
+/// `true` when a spy or sibling replacement in the file may touch a class
+/// member it does not name, such as `vi.spyOn(cart, name).mockReturnValue(1)`
+/// in a loop. Harmless spies on unrelated objects (`console`, Node modules) do
+/// not set this.
+pub(crate) fn spy_may_replace_unnamed_member(program: &Program<'_>, source: &str) -> bool {
+    spies_from_program(program, source).is_some_and(|spies| spies.may_replace_any_member())
+}
+
+pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<String> {
+    let Some(spies) = spies_from_program(program, source) else {
+        return Vec::new();
+    };
     if spies.may_replace_any_member() {
         return Vec::new();
     }
@@ -117,6 +132,10 @@ pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<S
         .map(|(member, _)| member.to_string())
         .collect()
 }
+
+#[cfg(test)]
+#[path = "harmless_spies_tests.rs"]
+mod tests;
 
 /// Whether the file still names `member` as replaced once these spies are
 /// taken out of it.

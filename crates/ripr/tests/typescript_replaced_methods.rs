@@ -515,3 +515,57 @@ fn a_spy_that_may_be_given_a_value_withholds() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #22418: a variable-member spy that fakes the method, with no literal-name
+/// spy beside it, must withhold like the mixed case already covered above.
+#[test]
+fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Result<(), String> {
+    assert_all(
+        Owner::Apply,
+        &[
+            (
+                "m-unnamed-only-loop",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const name of ['apply'] as const) vi.spyOn(c, name).mockReturnValue(90);\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-for-of",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const name of ['apply']) vi.spyOn(c, name).mockImplementation(() => 90);\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-foreach",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    ['apply'].forEach((name) => {{ vi.spyOn(c, name).mockResolvedValue(90); }});\n{CALL}"
+                ),
+            ),
+        ],
+        false,
+    )?;
+    // Honest twins: unrelated object or call-through variable-name spy keeps credit.
+    assert_all(
+        Owner::Apply,
+        &[
+            (
+                "m-unnamed-only-console",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-call-through",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const name of ['apply'] as const) vi.spyOn(c, name);\n{CALL}"
+                ),
+            ),
+        ],
+        true,
+    )
+}
