@@ -134,10 +134,30 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
-/// #21901: per `macro_rules!` name, what each definition can write (an
-/// import or an unnamed call, the macros it calls, a type declared from a
-/// metavariable), and whether some workspace macro may define others.
-pub(super) type MacroDefinitions = (BTreeMap<String, Vec<(bool, Vec<String>, bool)>>, bool);
+/// #21901: what one workspace `macro_rules!` definition can write.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinition {
+    /// It holds a `use`, an `extern crate`, or a macro call whose name is
+    /// not one bare identifier.
+    pub(super) writes_import: bool,
+    /// The macros it calls by a bare name.
+    pub(super) calls: Vec<String>,
+    /// It declares a type from a metavariable (`struct $n`).
+    pub(super) declares: bool,
+    /// It spells an item keyword, or `Option` (first) / `Result` (second),
+    /// which a macro it calls may then be handed.
+    pub(super) hands: [bool; 2],
+}
+
+/// #21901: the workspace's `macro_rules!` definitions, read once per index.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinitions {
+    pub(super) by_name: BTreeMap<String, Vec<MacroDefinition>>,
+    /// Per name a `use .. as name` binds somewhere, the names it renames.
+    pub(super) renamed: BTreeMap<String, Vec<String>>,
+    /// Some macro may define macros `by_name` does not list.
+    pub(super) defines_macros: bool,
+}
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a

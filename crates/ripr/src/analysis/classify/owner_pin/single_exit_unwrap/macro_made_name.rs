@@ -18,12 +18,12 @@
 //!
 //! - A call of workspace `macro_rules!` definitions (every definition of the
 //!   called name, or of the name a `use` of the file renames) keeps the pin
-//!   when each definition holds no `use` or `extern crate`, calls nothing but
-//!   the listed standard macros that expand to an expression, and, if the
-//!   call hands over the name or an item keyword, declares nothing from a
-//!   metavariable (`struct $n`).
-//! - A call of a macro the workspace does not define (another crate's)
-//!   keeps the pin unless it is `include!`, is handed the name or an item
+//!   when each definition holds no `use` or `extern crate`, declares nothing
+//!   from a metavariable (`struct $n`) if the call hands over the name or an
+//!   item keyword, and calls only the listed standard macros that expand to
+//!   an expression or workspace macros that pass the same reading.
+//! - A call of a macro the index does not hold (another crate's, or a
+//!   workspace package the run did not index) keeps the pin unless it is `include!`, is handed the name or an item
 //!   keyword, or the workspace has a macro that defines macros.
 //! - Arguments that hold another macro call withhold either way.
 //!
@@ -31,15 +31,15 @@
 //! workspace type-name table. A macro call inside a function body or an
 //! `impl` writes no item of the owner's module and is not read.
 //!
-//! Not read: a macro of another crate that declares the name without being
-//! handed it, an attribute or derive macro, and a macro call in the file of
+//! Not read: a macro outside the indexed sources that declares the name
+//! without being handed it, an attribute or derive macro, and a macro call in the file of
 //! a parent module reached by `use super::*;`.
 
 use super::super::super::super::rust_index::RustIndex;
+use super::super::super::call_identity::{MacroDefinition, MacroDefinitions};
 use super::super::super::reveal::flattened_use_paths;
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, T, ast};
-use std::collections::BTreeMap;
 
 /// Standard macros that expand to an expression or to nothing, so a call of
 /// one writes no item. Each counts only while the workspace defines no
@@ -77,14 +77,12 @@ const EXPRESSION_MACROS: [&str; 30] = [
     "writeln",
 ];
 
-/// What one `macro_rules!` definition can write: whether it holds a `use`,
-/// an `extern crate` or a call that cannot be named; the macros it calls;
-/// and whether it declares a type from a metavariable.
-type Definition = (bool, Vec<String>, bool);
+/// The standard names [`super::wrapper`] reads, in [`MacroDefinition::hands`]
+/// order.
+const NAMES: [&str; 2] = ["Option", "Result"];
 
-/// Every workspace `macro_rules!` definition by name, and whether some macro
-/// of the workspace may define macros this table does not list.
-type Definitions = (BTreeMap<String, Vec<Definition>>, bool);
+/// How many workspace macros one call is followed through.
+const MAX_DEPTH: usize = 12;
 
 /// Whether a module-level macro call of `source` (the owner's file at
 /// `file`) may declare or import `std_type` in a module of that file.
@@ -105,6 +103,9 @@ fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
     if !source.contains('!') {
         return false;
     }
+    let Some(slot) = NAMES.iter().position(|name| *name == std_type) else {
+        return true;
+    };
     let parsed = ast::SourceFile::parse(source, ra_ap_syntax::Edition::CURRENT);
     let calls: Vec<ast::MacroCall> = parsed
         .syntax_node()
@@ -122,12 +123,14 @@ fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
     if calls.is_empty() {
         return false;
     }
-    let (definitions, defines_macros) = workspace_definitions(index);
+    let definitions = workspace_definitions(index);
     let uses = flattened_use_paths(source);
     calls.iter().any(|call| {
-        let Some(name) = call
-            .path()
-            .and_then(|path| path.segment())
+        let Some(path) = call.path() else {
+            return true;
+        };
+        let Some(name) = path
+            .segment()
             .and_then(|segment| segment.name_ref())
             .map(|name| name.text().trim_start_matches("r#").to_string())
         else {
@@ -142,21 +145,15 @@ fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
             .map(|tree| tokens(tree.syntax()))
             .unwrap_or_default();
         let (unnamed, nested) = called_macros(&arguments);
+        let handed = spells(&arguments, std_type);
         if unnamed
             || nested
                 .iter()
-                .any(|inner| !expression_macro(inner, definitions))
+                .any(|inner| may_write(inner, true, definitions, slot, &mut Vec::new()))
         {
             return true;
         }
-        let handed = arguments.iter().any(|(kind, text)| {
-            matches!(
-                kind,
-                T![struct] | T![enum] | T![type] | T![use] | T![extern] | T![mod]
-            ) || (*kind == SyntaxKind::IDENT
-                && [std_type, "union"].contains(&text.trim_start_matches("r#")))
-        });
-        // The called name, and any name a `use` of the file binds it from.
+        // The called name, and any name a `use` binds it from.
         let mut called = vec![name.clone()];
         for import in &uses {
             let last = import.path.rsplit("::").next().unwrap_or("");
@@ -164,38 +161,100 @@ fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
                 called.push(last.trim_start_matches("r#").to_string());
             }
         }
-        let known: Vec<&Definition> = called
+        called.extend(
+            definitions
+                .renamed
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        if !called
             .iter()
-            .filter_map(|called| definitions.get(called))
-            .flatten()
-            .collect();
-        if known.is_empty() {
-            let bare = call.path().is_some_and(|path| {
-                path.qualifier().is_none() && path.coloncolon_token().is_none()
+            .any(|called| definitions.by_name.contains_key(called))
+        {
+            // A macro of another crate, as far as the index shows.
+            let standard = path.qualifier().is_none_or(|qualifier| {
+                matches!(
+                    qualifier.syntax().text().to_string().as_str(),
+                    "std" | "::std" | "core" | "::core"
+                )
             });
-            return *defines_macros
+            return definitions.defines_macros
                 || name == "include"
-                || (handed && !(bare && name == "thread_local"));
+                || (handed && !(standard && name == "thread_local"));
         }
-        known.into_iter().any(|(writes_import, inner, declares)| {
-            *writes_import
-                || inner
-                    .iter()
-                    .any(|inner| !expression_macro(inner, definitions))
-                || (handed && *declares)
-        })
+        called
+            .iter()
+            .filter(|called| definitions.by_name.contains_key(*called))
+            .any(|called| may_write(called, handed, definitions, slot, &mut Vec::new()))
     })
 }
 
-fn expression_macro(name: &str, definitions: &BTreeMap<String, Vec<Definition>>) -> bool {
-    EXPRESSION_MACROS.contains(&name) && !definitions.contains_key(name)
+/// Whether tokens spell an item keyword or `std_type`.
+fn spells(tokens: &[(SyntaxKind, String)], std_type: &str) -> bool {
+    tokens.iter().any(|(kind, text)| {
+        matches!(
+            kind,
+            T![struct] | T![enum] | T![type] | T![use] | T![extern] | T![mod]
+        ) || (*kind == SyntaxKind::IDENT
+            && [std_type, "union"].contains(&text.trim_start_matches("r#")))
+    })
 }
 
-fn workspace_definitions(index: &RustIndex) -> &Definitions {
+/// Whether a call of `name` may write an item of the standard name at
+/// `slot`, given whether its arguments may hold that name or an item
+/// keyword. A listed expression macro writes none; a workspace macro is
+/// followed through every definition of its name and the macros those call.
+fn may_write(
+    name: &str,
+    handed: bool,
+    definitions: &MacroDefinitions,
+    slot: usize,
+    open: &mut Vec<String>,
+) -> bool {
+    let Some(known) = definitions.by_name.get(name) else {
+        return !EXPRESSION_MACROS.contains(&name);
+    };
+    // A macro already being followed is judged where it was first met.
+    if open.iter().any(|seen| seen == name) {
+        return false;
+    }
+    if open.len() >= MAX_DEPTH {
+        return true;
+    }
+    open.push(name.to_string());
+    let writes = known.iter().any(|definition| {
+        definition.writes_import
+            || (handed && definition.declares)
+            || definition.calls.iter().any(|inner| {
+                may_write(
+                    inner,
+                    handed || definition.hands[slot],
+                    definitions,
+                    slot,
+                    open,
+                )
+            })
+    });
+    open.pop();
+    writes
+}
+
+fn workspace_definitions(index: &RustIndex) -> &MacroDefinitions {
     index.call_identity_memos.macro_definitions(|| {
-        let mut definitions: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
-        let mut defines_macros = false;
+        let mut found = MacroDefinitions::default();
         for facts in index.files().values() {
+            for import in flattened_use_paths(&facts.source) {
+                if let Some(alias) = import.alias {
+                    let last = import.path.rsplit("::").next().unwrap_or("");
+                    found
+                        .renamed
+                        .entry(alias.trim_start_matches("r#").to_string())
+                        .or_default()
+                        .push(last.trim_start_matches("r#").to_string());
+                }
+            }
             if !facts.source.contains("macro_rules") {
                 continue;
             }
@@ -215,24 +274,30 @@ fn workspace_definitions(index: &RustIndex) -> &Definitions {
                     .name()
                     .map(|name| name.text().trim_start_matches("r#").to_string())
                 else {
-                    defines_macros = true;
+                    found.defines_macros = true;
                     continue;
                 };
-                let (unnamed, inner) = called_macros(&body);
-                defines_macros |= inner.iter().any(|inner| inner == "macro_rules");
-                let writes_import = unnamed
-                    || body
-                        .iter()
-                        .any(|(kind, _)| matches!(kind, T![use] | T![extern]));
-                let declares = body.windows(2).any(|pair| {
-                    (matches!(pair[0].0, T![struct] | T![enum] | T![type])
-                        || (pair[0].0 == SyntaxKind::IDENT && pair[0].1 == "union"))
-                        && pair[1].0 == T![$]
-                });
-                definitions
+                let (unnamed, calls) = called_macros(&body);
+                found.defines_macros |= body
+                    .iter()
+                    .any(|(kind, text)| *kind == SyntaxKind::IDENT && text == "macro_rules");
+                found
+                    .by_name
                     .entry(name)
                     .or_default()
-                    .push((writes_import, inner, declares));
+                    .push(MacroDefinition {
+                        writes_import: unnamed
+                            || body
+                                .iter()
+                                .any(|(kind, _)| matches!(kind, T![use] | T![extern])),
+                        calls,
+                        declares: body.windows(2).any(|pair| {
+                            (matches!(pair[0].0, T![struct] | T![enum] | T![type])
+                                || (pair[0].0 == SyntaxKind::IDENT && pair[0].1 == "union"))
+                                && pair[1].0 == T![$]
+                        }),
+                        hands: NAMES.map(|std_type| spells(&body, std_type)),
+                    });
             }
             // A definition spelled inside another macro's arguments is tokens,
             // not an item: it is not listed above.
@@ -240,9 +305,9 @@ fn workspace_definitions(index: &RustIndex) -> &Definitions {
                 .iter()
                 .filter(|(kind, text)| *kind == SyntaxKind::IDENT && text == "macro_rules")
                 .count();
-            defines_macros |= spelled > listed;
+            found.defines_macros |= spelled > listed;
         }
-        (definitions, defines_macros)
+        found
     })
 }
 
