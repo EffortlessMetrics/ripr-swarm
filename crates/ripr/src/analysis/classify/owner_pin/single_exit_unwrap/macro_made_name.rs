@@ -160,16 +160,17 @@ fn may_bind(
         root.descendants()
             .filter_map(ast::MacroCall::cast)
             .filter(|call| {
-                // The nearest scope of the call: an `impl` or trait body
-                // holds its items; any other is where they land.
+                // A call in item or statement position lands its items in
+                // the scope right around it. One in an `impl`, an `extern`
+                // block, a type or an expression declares nothing there.
                 call.syntax()
                     .ancestors()
                     .skip(1)
                     .find(|node| {
-                        is_scope(node.kind()) || node.kind() == SyntaxKind::ASSOC_ITEM_LIST
+                        !matches!(node.kind(), SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT)
                     })
                     .is_some_and(|scope| {
-                        scope.kind() != SyntaxKind::ASSOC_ITEM_LIST
+                        is_scope(scope.kind())
                             && around.as_ref().is_none_or(|around| around.contains(&scope))
                     })
             })
