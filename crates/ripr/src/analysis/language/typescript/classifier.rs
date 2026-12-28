@@ -13056,6 +13056,7 @@ fn classify_resolved_owner_once(
                 line,
                 line_text,
                 boundary_text,
+                value_strictness.as_ref().and_then(|edit| edit.place()),
                 inputs,
             )
         });

@@ -779,10 +779,15 @@ assigned value or object property (`r = d == null ? 1 : 2`, also when the
 comparison stands on a line of its own). These earn no credit there, also when a
 test passes the input:
 
-- a value joined with `&&` or `||` in an assignment;
+- a value joined with `&&` or `||`, except in a `return` or an arrow body that
+  stands on one line;
+- a comparison inside `y?.f(..)`, or in the default of a destructured name;
 - the default of a parameter (for an inner function, its call can replace it);
-- a callback's own parameter (`rows.filter((r) => r.v == null)`), a local and a
-  destructured parameter;
+- a comparison in an inner function (`rows.filter((r) => r.v == null)`,
+  `new Promise((done) => done(d == null))`), of a local or of a destructured
+  parameter;
+- a value or a constant that the condition rule does not read either (`d.a.b`,
+  `d[key]`, `-1`);
 - a compared value under a cast, `!` or parentheses (`(d as any) == null`), and an
   equality that is itself split over two lines;
 - a template inside a template, a generator, and a line on which two equalities

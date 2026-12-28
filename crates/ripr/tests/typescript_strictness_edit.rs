@@ -701,6 +701,7 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         "expect(isBlank(3)).toBe(2);",
     ];
     let told_apart = &["expect(isBlank(undefined)).toBe(2);"];
+    let told_apart_text = &["expect(isBlank(undefined)).toBe('b');"];
     let head = "export function isBlank(d: any): any {\n  let r: any;\n  const o: any = {};\n";
     for (before, line, after) in [
         ("", "  r = d == null ? 1 : 2;\n", "  return r;\n}\n"),
@@ -743,6 +744,15 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
         assert_eq!(reading, weak(Some(missing)), "{new}");
     }
+    // A template that spells the comparison is no second one.
+    let spelled = read_edit(
+        "export function isBlank(d: any): any {\n",
+        "  if (d == null) return `is d === null`;\n",
+        "  if (d === null) return `is d === null`;\n",
+        "  return 'b';\n}\n",
+        told_apart_text,
+    )?;
+    assert!(spelled.exposed, "{spelled:?}");
     // No constant to name an input for: the returned value is read as before.
     let two_values = read_edit(
         "export function isBlank(a: any, b: any): any {\n",
@@ -818,6 +828,24 @@ fn an_assigned_equality_the_input_may_not_reach_earns_nothing() -> Result<(), St
             "    d == null\n",
             "  );\n}\n",
             "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        (
+            "",
+            "  return String(e?.f(d == null));\n",
+            "}\n",
+            "expect(isBlank(undefined)).toBe('undefined');",
+        ),
+        (
+            "",
+            "  [r = d == null] = [7];\n",
+            tail,
+            "expect(isBlank(undefined)).toBe(7);",
+        ),
+        (
+            "",
+            "  ({ r = d == null } = e);\n",
+            tail,
+            "expect(isBlank(undefined, { r: 7 })).toBe(7);",
         ),
         // Nothing calls the inner function.
         (

@@ -50,6 +50,7 @@ impl StrictnessEdit {
         line: usize,
         line_text: &str,
         boundary_text: &str,
+        place: Option<usize>,
         inputs: &[String],
     ) -> Option<Self> {
         let TsBoundaryComparison::Operands { left, right, .. } =
@@ -78,7 +79,9 @@ impl StrictnessEdit {
         let mut edit = Self {
             path: source
                 .filter(|_| !subject_written)
-                .and_then(|_| path_to_comparison(owner, line, line_text, boundary_text, &subject))
+                .and_then(|_| {
+                    path_to_comparison(owner, line, line_text, boundary_text, place, &subject)
+                })
                 // `(e as any) = 5` anywhere may change what a condition on the
                 // way or another clause of the line reads.
                 .filter(|path| {
@@ -278,6 +281,8 @@ pub(crate) struct ValueEdit {
     /// one changed or the owner cannot be read.
     old: String,
     new: String,
+    /// Where the changed operator stands in the owner's text.
+    place: Option<usize>,
 }
 
 impl ValueEdit {
@@ -293,6 +298,7 @@ impl ValueEdit {
         let withheld = Self {
             old: String::new(),
             new: String::new(),
+            place: None,
         };
         let Some(equalities) = equalities_in_owner(owner, line, new_line.trim(), &places) else {
             return Some(withheld);
@@ -301,7 +307,7 @@ impl ValueEdit {
         if equalities.is_empty() {
             return None;
         }
-        let ([change], [(new, at)]) = (changed.as_slice(), equalities.as_slice()) else {
+        let ([change], [(new, at, place)]) = (changed.as_slice(), equalities.as_slice()) else {
             return Some(withheld);
         };
         let Some((before, after)) = new.get(..*at).zip(
@@ -313,6 +319,7 @@ impl ValueEdit {
         Some(Self {
             old: format!("{before}{}{after}", change.old),
             new: new.clone(),
+            place: Some(*place),
         })
     }
 
@@ -332,6 +339,10 @@ impl ValueEdit {
 
     pub(crate) fn equality(&self) -> &str {
         &self.new
+    }
+
+    pub(crate) fn place(&self) -> Option<usize> {
+        self.place
     }
 }
 
@@ -395,17 +406,18 @@ fn changed_strictness_operators<'t>(
 
 /// The equalities whose operators stand at `places` of the trimmed `line_text`,
 /// read from the parsed owner: the text of each, and where its operator stands
-/// in it. `None` when the owner or the line in it cannot be read.
+/// in it and in the owner's text. `None` when the owner or the line in it cannot be read.
 fn equalities_in_owner(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
     places: &[usize],
-) -> Option<Vec<(String, usize)>> {
+) -> Option<Vec<(String, usize, usize)>> {
     struct Equalities<'s> {
         source: &'s str,
+        owner_start: usize,
         targets: Vec<usize>,
-        found: Vec<(String, usize)>,
+        found: Vec<(String, usize, usize)>,
     }
     impl<'a> Visit<'a> for Equalities<'_> {
         fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
@@ -416,6 +428,7 @@ fn equalities_in_owner(
                 self.found.push((
                     binary.span.source_text(self.source).to_string(),
                     target - binary.span.start as usize,
+                    target - self.owner_start,
                 ));
             }
             oxc_ast_visit::walk::walk_binary_expression(self, binary);
@@ -451,6 +464,7 @@ fn equalities_in_owner(
                 }
                 let mut equalities = Equalities {
                     source: text,
+                    owner_start: prefix.len(),
                     targets,
                     found: Vec::new(),
                 };
@@ -720,12 +734,14 @@ fn declared_type_admits(source: &str, owner: &TypeScriptOwner, index: usize, inp
 /// comparison with `subject` still holding what it passed, or `None` when that is
 /// not known: the line sits in a loop, a `switch`, a `try` or a nested
 /// function, an exit above it has another shape than an `if`, or `subject`
-/// may be written first.
+/// may be written first. `place` is where the comparison's operator stands in
+/// the owner's text, when that is known.
 fn path_to_comparison(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
     boundary_text: &str,
+    place: Option<usize>,
     subject: &str,
 ) -> Option<Vec<GuardCondition>> {
     let source = owner.source_text.as_deref()?.to_string();
@@ -747,13 +763,7 @@ fn path_to_comparison(
         return None;
     };
     let places = |text: &str| {
-        // The operators in code; a template's `${..}` is code too.
-        let operators = if text.contains('`') {
-            equality_spellings(text)
-        } else {
-            super::probe_shape::comparison_operators_in_code(text)
-        };
-        operators
+        super::probe_shape::comparison_operators_in_code(text)
             .into_iter()
             .filter(|(at, operator)| {
                 // The operands are read with `d?.kind` as `d.kind`.
@@ -765,11 +775,16 @@ fn path_to_comparison(
             .map(|(at, _)| at)
             .collect::<Vec<_>>()
     };
-    let (owned, whole) = (places(on_line), places(line_text));
-    let ([column], [_]) = (owned.as_slice(), whole.as_slice()) else {
-        return None;
+    let target = match place {
+        Some(place) => place,
+        None => {
+            let (owned, whole) = (places(on_line), places(line_text));
+            let ([column], [_]) = (owned.as_slice(), whole.as_slice()) else {
+                return None;
+            };
+            line_start + column
+        }
     };
-    let target = line_start + column;
     let before = source.get(..target)?;
     if held(before, subject) != HeldValue::Kept
         // Inside `${..}` the text so far leaves the template open.
@@ -820,8 +835,8 @@ fn path_to_comparison(
 }
 
 /// Finds a comparison that something else on its way decides or never runs: an
-/// arm of `?:`, `??` or a logical assignment (`r ||= d == null`), the default of
-/// an inner function's parameter, the body of an inner function, or `&&` / `||`
+/// arm of `?:`, `??`, `?.` or a logical assignment (`r ||= d == null`), the default
+/// of an inner function's parameter or of a destructured name, the body of an inner function, or `&&` / `||`
 /// in a place where its clauses are not read. The clauses of a condition or a
 /// returned value on one line are read from the line's text (#19510).
 struct SkippedArms<'s> {
@@ -921,6 +936,36 @@ impl<'a> Visit<'a> for SkippedArms<'_> {
     fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
         self.found |= assignment.operator.is_logical() && holds(assignment.right.span(), self.at);
         oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
+    }
+
+    // `y?.f(d == null)` calls nothing when `y` is nullish.
+    fn visit_chain_expression(&mut self, chain: &oxc_ast::ast::ChainExpression<'a>) {
+        self.found |= holds(chain.span, self.at);
+        oxc_ast_visit::walk::walk_chain_expression(self, chain);
+    }
+
+    fn visit_assignment_pattern(&mut self, pattern: &oxc_ast::ast::AssignmentPattern<'a>) {
+        self.found |= holds(pattern.right.span(), self.at);
+        oxc_ast_visit::walk::walk_assignment_pattern(self, pattern);
+    }
+
+    fn visit_assignment_target_with_default(
+        &mut self,
+        target: &oxc_ast::ast::AssignmentTargetWithDefault<'a>,
+    ) {
+        self.found |= holds(target.init.span(), self.at);
+        oxc_ast_visit::walk::walk_assignment_target_with_default(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        target: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.found |= target
+            .init
+            .as_ref()
+            .is_some_and(|init| holds(init.span(), self.at));
+        oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, target);
     }
 
     fn visit_formal_parameters(&mut self, parameters: &oxc_ast::ast::FormalParameters<'a>) {
