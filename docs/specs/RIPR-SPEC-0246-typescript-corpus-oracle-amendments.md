@@ -635,6 +635,32 @@ call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
 
+Amended 2026-12-24 (#17885): either side of the comparison may be a plain
+number or a bare name (`v <= t || "no"`, `18 <= a`, `a >= LIMIT`), with a name
+on at least one side. A name takes its number from the tested call when it is
+an owner parameter. Otherwise it must be an integer `const` declared once at
+the top of the owner's module, not redeclared or written in the owner, in a
+diff that changes nothing else in the file. An omitted argument (a default
+value) or any other name keeps the ladder result. When both sides are names
+and only the operator changes, the missing line says how they must relate
+(`value` equals `threshold`). The comparison may also follow an arrow's `=>`,
+on its line or the line above. A comparison that runs to the end of a line it
+does not open (`return ok && a >= 18` without a semicolon) is read when the
+line below opens with one of the #19444 closers, or the owner ends there.
+Restating one comparison is not such an edit and keeps the ladder result:
+its sides swapped (`age >= 18` to `18 <= age`), or its number replaced by a
+module constant that holds the same number.
+
+The same amendment covers what every rule that closes the test file accepts:
+a `describe` title that is the owner's name, as a string, `owner.name` or
+`owner`, is not a reference to the owner. The observed-call reading fails open
+when another test of the same file names the owner but is not related to it,
+since that test may pass an input through an alias. An inline literal
+`it.each` table gives one call per row. A method is read through `C`,
+`new C(..)`, or a local that is only `const c = new C(..)` and the receiver of
+member reads; any other receiver or a computed member call keeps the ladder
+result. Still not read: a comparison on a callback parameter.
+
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
 function around the changed line's last character is a closure that opens
@@ -938,7 +964,9 @@ and the rejected alternative.
 - `crates/ripr/tests/typescript_operand_comparison_far_input.rs` pins the
   rule 11 operand amendment through the built binary; fixture
   `typescript_field_comparison_far_input` and its honesty-corpus case pin
-  the field form.
+  the field form. `typescript_parameter_comparison_far_input` and
+  `typescript_parameter_comparison_at_boundary`, each with its honesty-corpus
+  case, pin the two-parameter form in a suite titled with the owner's name.
 - `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
   pins rule 12 (example 20): the classifier verdicts, the reader's callee
   naming, the stale-line refusal and the wrapper-owner refusal.

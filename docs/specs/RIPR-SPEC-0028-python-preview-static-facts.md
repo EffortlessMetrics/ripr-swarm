@@ -166,13 +166,56 @@ a test input (`if expected is None:`), on a computed local, and
 interpreter is past. A walrus, `global`, `nonlocal` or `match` in the body
 leaves the test unread by this rule. An exit counts only when every condition
 on the way to it reads outside names, so `elif expected is None: return` keeps
-the test active. A name the test sets through a call is the test's own: a
-mutating method on it (`os.environ.update(..)`), a `monkeypatch` method or a
-`mock.patch` family call or decorator that names it (`monkeypatch.setattr(sys,
-..)`, `patch.dict(os.environ, ..)`), and `os` for `setenv`/`delenv`. A
-condition that calls a bare name (`if is_adult(18):`) runs code the test
-imports and is not a guard. The finding reads `test_activation_unresolved`
-with the guard's line and condition.
+the test active. A name the test sets is the test's own from the point the
+write runs on every path to the guard (#19466): a mutating method on it
+(`os.environ.update(..)`), a `monkeypatch` method or a `mock.patch` family call
+in the body that names it (`monkeypatch.setattr(sys, ..)`,
+`patch.dict(os.environ, ..)`), or an attribute or item write (`sys.platform =
+..`). A patch decorator is not read. A write after the guard, in one `if` arm
+only, in an `except` handler, or in a `with` item whose block has ended does
+not count; a write in a loop, `try` or `with` body, in both arms of an `if`, in
+one arm whose other arm returns, skips, raises or calls `pytest.fail`, or in an
+arm chosen by something the test supplies, does. So does the write that settles
+the literal environment key its own `if` asks about: it fills in a missing key
+(`if "K" not in os.environ:`), removes a present one, or sets one that is not
+the string asked for (`if os.environ.get("K") != "1":`), where the condition is
+one membership test, truth test or comparison with `None` or a string literal,
+any default of the read is a literal, and a removal stands directly in the arm.
+`setenv`/`delenv`, `os.environ["K"] = ..`, `os.environ.pop("K")`,
+`.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
+"K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
+`K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]`
+or `"K" in os.environ` reads. A key the write does not name as a literal, or
+`patch.dict` with `clear=True`, sets any key. `expanduser` reads `HOME` and
+`USERPROFILE`. A read whose key the reader cannot name, `expandvars`, or any
+other use of `os` itself but `os.name` counts as set once any key is. An
+exiting branch asserts first only when the assertion's block cannot swallow it:
+a `with` body counts under `pytest.raises`-style blocks, `open`, the
+`mock.patch` family, `tempfile` handles, `warnings.catch_warnings`, and calls
+whose method name is `open`, `at_level`, `disabled`, `subTest` or `freeze_time`
+(`path.open(..)`, `caplog.at_level(..)`, `capsys.disabled()`), or
+`monkeypatch.context()`, and not under `contextlib.suppress` or any other
+context manager, which may swallow it. An assertion under `contextlib.suppress`
+of `AssertionError`, `Exception`, `BaseException` or an argument that is not a
+plain name, or in a `try` whose first handler that catches an `AssertionError`
+(a bare `except:` or one of these three, alone or in a tuple) only passes,
+returns, skips, prints or warns, outside the guard does not keep the test
+active. When such a block swallows an assertion or a call that may assert (by
+bare name or on `self`, a statement of its own), a `pytest.fail` or a `raise`
+of anything but a skip that the test reaches later outside it does, as in a
+hand-written `pytest.raises`; so does a `pytest.fail` later in the block unless
+it catches `BaseException`. In an `if`/`else` arm only the `try` form with a
+`pytest.fail` in its body, or a `pytest.fail`, `self.fail` or `raise
+AssertionError` in its `else`, is read. An arm of an `if`/`else` chain asserts
+when an assertion, a `raise AssertionError` or a `pytest.fail` stands in it:
+one nested under another outside condition counts only when that `if` asserts
+on every branch too, and none after a nested statement that may return or skip
+before it asserts counts. In a loop, a handler or a branch on something the
+test supplies, an assertion counts as if it ran, and `pytest.fail` alone there,
+or in a `try` with handlers or a `with` that may swallow it whose body holds no
+such call, does not. A condition that calls a bare name (`if is_adult(18):`)
+runs code the test imports and is not a guard. The finding reads
+`test_activation_unresolved` with the guard's line and condition.
 
 Oracle admission does not prove the absence of side effects. Expected-failure
 bodies may execute, conditional skips may be inactive, and a pytest-skipped
@@ -588,6 +631,31 @@ mock expectations, and custom `assert_*` helpers.
 - `self.assertTrue(...)` / `assertFalse(...)` → smoke oracle, except the bounded bool-owner exception below
   `assert f(..) is True|False` (one `is`, either operand order) is an exact
   identity pin for any owner and arguments (#15250), like `== True|False`.
+  A standalone `assert f(..) is None` or `assert None is f(..)` records an
+  exact result pin (#18100 J2). For a single-line replacement, an assertion
+  on a direct imported free-function call with literal positional inputs
+  establishes discrimination when the call returns None on one side and
+  raises or returns another literal on the other. A raise counts only when
+  it names an ordinary builtin exception class (for example `ValueError`)
+  with literal arguments and no cause, in a module that does not bind that
+  name. A runner skip (`unittest.SkipTest`, `pytest.skip.Exception` or a
+  local subclass) skips the test instead of failing it, so it, a bare
+  re-raise, a computed argument or cause, and a `BaseException` exit such as
+  `SystemExit` leave the outcome unresolved. The assertion must be a
+  direct statement reached after at most literal expressions, simple local
+  assignments of literals, or `pass`. A surrounding exception handler or context
+  manager can absorb a raise. Inline comments and multiline formatting do
+  not change its parsed call, and a fully supplied argument supersedes a
+  literal default. An edit that renames or reorders the parameter list leaves
+  the outcome unresolved. The reader follows string equality and literal string
+  membership guards, including a bare return
+  and falling off the end of the function. When the direct call's predicate
+  path is unreadable, a named static limit records the existing return pin.
+  When the existing input gives the same result on both versions, the
+  finding names the existing pin. It suggests a concrete alternative input
+  only when a literal from the changed guard demonstrably distinguishes
+  the two versions. The assertion alone cannot establish exposure to a side
+  effect or to two equal None outcomes.
   Bool-owner exception (#13620): `self.assertTrue(f(lit, ..))`,
   `self.assertFalse(f(lit, ..))` and `self.assertIs(f(lit, ..), True|False)`
   are re-read as `f(lit, ..) == True|False` exact pins only when `f` is a
@@ -609,7 +677,7 @@ mock expectations, and custom `assert_*` helpers.
   handed on from a classmethod such as `setUpClass`, the module handed on
   (`sys.modules[__name__]`, `globals()`) and a class patched from another
   file are not detected.
-  `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
+  `is not`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
   exception above; the unittest forms never do).
@@ -777,22 +845,45 @@ at top level the name must be listed in it; any other binding of `__all__`
 (an import, `del`, a loop target, a binding inside a conditional block, or a
 value other than a literal list or tuple of strings or a `+=` of one) fails
 closed, and a mention of `__all__` in a comment or docstring is not a binding.
+In diff mode a plain module that imports the function or class by name at its
+top level is an import path of it too (#21329): `from .writer import Writer` in
+`app/http.py` lets `from app import http` + `http.Writer(...)`,
+`import app.http` and `from app.http import Writer` name
+`app/writer.py::Writer`. The rules above apply, and more. A star import, an
+import inside a function and a module that may write to its own namespace
+(`globals()`, `locals()`, `setattr`) are not followed. Nor is a name the
+owner's file binds more than once, nor a module whose package `__init__.py`
+binds the module's own name to something else, assigns to its attributes
+(`http.Writer = Fake`), writes to `sys.modules` or has a star import. Nor is a
+name that some module writes on another object (`api.total = fake`, or a string
+beside `setattr`). Test
+files are never followed. For packages and modules alike, a `:=`, a `case`
+capture or a `global` declaration of the name counts as another binding, and
+an alias that two imports of the test bind to different things names neither.
 When the initializer also binds the name to something else (a second import
 under that name, a star import from another module that defines it, its own
 definition, an assignment, `del`, a loop or `with` target, or any binding
 inside a conditional block), the re-export is not followed, because the
 reader does not order bindings. An unreadable or unparsable initializer
 re-exports nothing.
-A re-exported package name is shadowed like an src-layout short name: when a plain
-module of the same project (beside `src/` or at the repo root) resolves under the
-package's name, `from core import price` cannot be told apart from it, so the
-re-export identifies no owner and credits no test.
+A plain module beside `src/` or at the repository root can shadow a package
+that re-exports the owner. In that case neither `from core import price` nor
+`import core` followed by `core.price(...)` establishes owner identity (#13988).
+Even when another call relates the test to the owner, a shadowed receiver
+cannot supply the changed boundary input.
+
+For the bare call `price(...)`, shadowing alone preserves the weak name
+relation. When the root `core.py` itself defines `price` and no other import
+reaches `src/core/impl.py`, the exact rival definition removes that relation
+under #8759. The owner in `src/core.py` keeps the weak relation in the same
+situation because `core` is also its own module name and either file can load
+first on `sys.path`.
 Module owners are never re-exported. A method is not re-exported either, but
 its class is (#15967): a method of a top-level class the file defines exactly
 once, and binds nowhere else except as `Name = wrap(Name)`, carries that
 class's re-exporting packages, so `from pkg import Manager`
 or `import pkg` / `pkg.Manager(...)` binds a receiver to the owner's class the
-way `from pkg.manager import Manager` does. Only a plain `import` names the
+way `from pkg.manager import Manager` does. Only a plain `import` names a
 package as a receiver: `from parent import pkg` binds whatever
 `parent/__init__.py` put under the name. A rival project's package of the
 same name makes the class exporter as ambiguous as a function's (#13786). A class imported under the same
@@ -936,6 +1027,20 @@ attribute store in another module, a class that reaches a base list through
 an expression (`type(...)`, a conditional, a container, a default argument),
 and a call inside a nested function or an `async` method, which stays a silent
 `no_static_path`.
+
+A method of a class written inside another class is reached through the outer
+class (#20581). `self.Parser.parse(...)`, `cls.Parser.parse(...)`,
+`Spec.Parser.parse(...)`, `Parser().parse(...)` on either spelling, and the
+same call on a local bound once to `self.Parser` or `self.Parser()` make an
+edge from the outer method to the nested one, when the outer class or its
+single same-file base chain defines `Parser` and nothing assigns that name. A
+test gets the weak `helper_owner_call` relation to the nested method when it
+constructs the outer class and `__init__` leads there, or when it calls an
+outer method that does. Calls between methods of each class are followed. The
+relation carries no oracle and never reaches `exposed`. An outer method the
+test does not call makes no relation, and neither does a test that replaces
+the nested class or a method on the way. A test under a conditional skip is
+left out when another test that runs has the relation.
 
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
@@ -1181,14 +1286,25 @@ comments, strings, and docstrings:
   (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
   `client.get(...)`; #17644). A plain class is defined once at module level
   with no decorators, keywords or base other than `object`, and the module
-  does not also import, assign or redefine its name. A class that may
-  delegate to the owner is not such an instance's class: any method body that
-  makes a call other than an inert builtin or the construction of a module
-  class that defines no method (`self._call(path)`,
-  `StatusView(False).get(None)`), or names an import, a module-level function
-  or a module-level assigned name, keeps the call; a star import keeps every
-  call. Any other receiver,
-  including an unresolved fixture or parameter, keeps the call;
+  does not also import, assign or redefine its name, including through
+  unpacking. A local must hold the construction as its entire assigned
+  value. A parameter that shadows the class name or a fixture defined in
+  another file cannot establish that receiver. A method decorator other
+  than an unshadowed builtin `staticmethod` or `classmethod`, a replacement
+  binding in the class body, or an instance assignment such
+  as `self.get = impl` or `self.__class__ = kind`, or a write into
+  `self.__dict__`, keeps the call (#18755, #19233). The same applies
+  when a method body, including a match guard, names an import, a
+  module-level function or a module-level assigned name, or calls anything
+  beyond an inert builtin or a module class that defines no method. A
+  parameter default is read as the body is, and a parameter or local that
+  takes a builtin's name is not that builtin. The call is also kept when the
+  class body assigns `__new__`, `__init__` or `__getattribute__`, when other
+  code in the test module writes the method on any object
+  (`client.get = ...`, `monkeypatch.setattr(FakeClient, "get", ...)`,
+  `@patch.object(FakeClient, "get")`) or through a name it does not spell,
+  and when the test body binds the class name or the local again in any form.
+  A star import or any unresolved receiver also keeps the call.
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -1481,6 +1597,38 @@ A workspace assignment to a function's `__code__`, `__defaults__`, `__kwdefaults
 `__closure__` can replace a reader without rebinding its name, so it withholds the module
 constant's credit for scalar and table constants alike (#10626).
 
+A method written under an `if` or `try` in a class body is its own owner, named
+like any other method of the class (#21803). A test of another method does not
+credit it. When another branch, or the class body itself, also defines the name,
+a test that calls it may run the other version. A related test then leaves the
+finding `static_unknown` with a limit that names the method. One case stays
+decided: when every other version only raises, the working version keeps the
+credit a test of its result earns. `x = None`, an `@x.setter` pair and an
+`if TYPE_CHECKING:` block are not second versions.
+
+A `def` inside a `with`, `match`, `for` or `while` of the class body is its own
+method too, except in a loop that also reads the function by name. These
+bindings count as another version: a `def`, a plain, annotated or tuple
+assignment, an import, a loop or `with` target and a nested class. One that
+always runs later in the class body (`dump = alt`, a second `def dump`, `del
+dump`) replaces the method: a finding an assertion would credit reads
+`static_unknown` instead. One that a later `def` always overwrites does not
+count, nor does a wrapper that receives the method (`dump = decorator(dump)`).
+A stand-in may assign its message before it raises. The `else` of `if not
+TYPE_CHECKING:` never runs. When the class body or a line of the file gives
+`TYPE_CHECKING` a value other than `False`, it is an ordinary condition. When a
+branch may leave the method out, an assertion credits it only if a failed call
+would fail the test: not after a `try`, `suppress(...)` or `hasattr(...)`, nor
+inside a `raises(...)` block. The same limit applies when something else may
+supply the name: a base class, `__getattr__`, a class decorator, a metaclass,
+`Box.dump = ...` or `setattr(Box, ...)`. A base in the same file with no bases
+of its own is ruled out when the file defines the method only once; so are
+`object`, `ABC`, and `dict` or `list` for a name they lack. A base class and
+`__getattr__` do not count when the other arm of the same `if` defines the
+method too. For a method the class body always defines, a walrus target, a
+write through `vars()` and a write from outside the class body are not read
+here.
+
 A method owner's boundary input comes only from a call that runs the owner
 (#11044). A `.method(...)` call whose receiver is bound to another class
 supplies none: an inline construction `Other(...).method(...)`, a test-body
@@ -1501,6 +1649,37 @@ missed credit, never added credit. Other receivers (`self.x`, a fixture, a
 factory call, a rebound local, an annotated or `with ... as` binding) are not
 judged by this rule. When the remaining owner calls
 place no input at the changed boundary, the finding is `weakly_exposed`.
+
+A method owner's comparison that reads a field through `self`
+(`self.balance >= amount`) takes the field's value from the test's build of
+the receiver when the constructor decides it (#21435). The owner is a plain
+method of a top-level class whose `__init__` stores the parameter unchanged,
+as the constructor rows (#17850) read it; no other method stores the field or
+lets `self` escape, no function or class nested in a method or in `__init__`
+stores it, the class scope does not bind the name, no statement of
+the module assigns, augments or deletes an attribute reached through the
+class name (`Account.__init__ = _init`, `Account.balance = property(..)`),
+hands the class on as a value (`A = Account`, `patch(Account)`) or binds its
+name again (`Account = Low`), and the module names no `setattr`, `__dict__` or
+`vars(`. The test runs under
+no fixture, hook, conftest or module code that substitutes an imported name
+(`fixture_substitution`), and its file writes no dunder or same-named
+attribute. A conftest that changes the class under another name
+(`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
+the owner's module, builds it exactly once with arguments the constructor
+rows read whole, and calls the method only on that object: inline
+(`Account(100).can_withdraw(100)`) or through one local bound once to the
+build and used for nothing else. A test with a nested function, lambda or
+class, a receiver from a fixture or setup hook, a second build, or a test
+that writes the field or hands the object on lends no field value, and the
+call keeps the earlier reading. So does a comparison the call may not reach:
+one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
+longer statement, one inside a loop, `try` or `with`, one the method holds twice, and one under or after an
+`if` that the call's own arguments do not decide the needed way. When the edit
+does more than move the boundary of one comparison (`self.balance == amount`
+to `self.limit == amount`, `>` to `<`, another operand), equal operands can
+give both versions the same result. The call then gets the field values only
+when they read the old and the new comparison and give two different results.
 
 A boundary input that a test passes as a plain name resolves like a literal
 when the name is bound once in the test body, by a top-level single-target
@@ -1778,11 +1957,20 @@ literal list or tuple of strings, or a `+=` of one, on lines of its own, and a
 list may not be added to a tuple, which raises. Every old name must still be
 listed after the last of them, and an annotation must stay as it was. The file
 may not name `__all__` anywhere else, comments and strings included, because
-code that reads the list can act on a new entry. A removed or renamed entry, a
+code that reads the list can act on a new entry; a module-level, undecorated
+`def __dir__(): return __all__` is the one reader allowed, since it only lists
+the names again (#21212). A removed or renamed entry, a
 computed list, and the first `__all__` of a file that already had code keep
 their findings, since each can change what `from module import *` binds. Other
 code removed where a quiet line now stands keeps its own finding. The reading
 does not check that a newly listed name exists in the module.
+
+A line of `__lazy_modules__`, the list PEP 810 reads to load the named modules
+lazily, is read like an import line on each side of the edit (#21499), added or
+removed. It must be the file's only mention of that name: one top-level literal
+list, tuple or set of strings on lines of its own. A computed list, a list
+with a second name (`__lazy_modules__ = LIMIT = [..]`) and a file that reads the
+list keep their findings.
 
 The adapter must not emit a probe for the one-line `def` header of a new
 function (no removed counterpart) whose body holds another added behavior
@@ -1790,12 +1978,72 @@ line: the body lines carry its behavior. A header with a default value, a
 changed header, a one-line `def f(x): return x`, and a multi-line header keep
 their probe.
 
+In a diff, a fully added wrapped statement or compound header can produce
+one finding (#21522). Its lexical boundary includes nested brackets and
+explicit joins and stops before the suite. All physical lines must be new.
+A partial edit, a line shared by statements, or disagreement between any
+fragment and the whole statement on owner, verdict, RIPR stage states,
+related tests, limits, oracle evidence or repair target keeps the individual
+findings. A shape
+inferred only from an unlinked fragment (such as a call inside a condition)
+can take the full statement's shape. A change to the evidence cannot.
+
+The grouped probe starts on the opening line. Its expression preserves the
+exact multi-line source for identity and navigation. The digest shows the
+joined code and names the full line range, including when hidden. Changed
+and candidate line counts keep their physical meaning. Probe and finding
+counts count the statement once. Deleted lines keep the base-side rules.
+
 In diff mode the adapter must not emit a probe for a line of a multi-line
 `def` header that only names parameters or opens or closes the header
 (`self,`, `key: int,`, `*args,`, `*,`, `def name(`, `):`, `) -> bool:`),
 when the paired old line, if any, has the same shape. A parameter default, an
 annotation with a call, a trailing comment, and a `)` that closes a call in a
 body keep their probe.
+
+A `def` header whose edit changes only annotations, layout or comments gets no
+probe on either side, however its lines pair in the diff (#21212). The whole
+header of the same function is compared: its qualified name must be defined
+once in each version of the file, and async-ness, parameter names and order,
+default sources and the `/` and `*` markers must be equal. A decorator other
+than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
+`staticmethod` keeps the probe, because it may read the annotations at run time
+(`@app.get`, `@validate_call`). A body statement on the header's last line
+keeps that line analyzable.
+
+A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
+one of its parent directories is benchmark code (#21212): it gets no probe and
+is counted and named with changed test files. `benchmark_dir` defaults to
+`benchmarks`. A `benchmarks` directory with no such configuration, a
+configuration that does not parse, and a directory that is the configuration's
+own or leaves it stay production code.
+
+A changed file under an `examples` folder is example code (#21428), with no
+probe and counted and named the same way, when all of these hold:
+
+- the folder sits beside a `pyproject.toml`, `setup.py` or `setup.cfg` and has
+  no `__init__.py`;
+- no test file, `conftest.py` or `def test` lies in it, and no link from
+  outside leads into it;
+- no Python file outside the folder, and no doctest in it, imports the changed
+  module, itself or through another example. An import counts at any place in a
+  line, under the folder's name or under any tail of the module's path below
+  the folder (`app`, `shop.app`, or the package `shop`, for
+  `examples/x/src/shop/app.py`). A relative import that finds its module
+  outside the folder does not count;
+- no Python file outside names the folder on a line with `sys.path`,
+  `PYTHONPATH` or `addsitedir` or in a string that opens with a file or module
+  of it (`"examples/app.py"`, `"examples.app"`), and no test file or `conftest.py` names it as a
+  path or pattern, a dotted module name (also one built from parts), a whole
+  string or in a shell command;
+- no setting names it in the `pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `tox.ini`, `pyproject.toml` or `setup.cfg` of a folder above
+  it or above a test file, nor does the `setup.py` ship it. Linter settings,
+  exclusions, dependency sets and descriptions do not count. A
+  `--doctest-glob` setting counts, whatever it names;
+- the run read every Python source it discovered.
+
+If any of them fails, the file stays production code.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
@@ -1856,7 +2104,8 @@ values defined in RIPR-SPEC-0026:
   module stem is not this limit for that owner (#9098), when the owner is an
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
-  function or of a value builtin, and it reads no attribute or imported name.
+  function, of a value builtin or of a method the builtin values have
+  (`text.strip()`, #20401), and it reads no other attribute and no imported name.
   The values it works on are literals too: the test calls the owner by name
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can
@@ -1951,6 +2200,25 @@ spine as other languages:
   downgrades to `weakly_exposed` with a typed reason. Reach plus a strong oracle
   alone must not credit `exposed`, or the classification degrades into coverage.
 
+An edit that only swaps `==` for `is`, or `!=` for `is not`, in either
+direction, is not `exposed` when every value the strong calls show that equals
+the other operand is the same object (#20843). That holds for a builtin type
+against `type(value)`, or against an unrebound parameter for which every strong
+call spells a builtin type (`f(int)`); any other value may bring its own
+equality, as `numpy.dtype("float64") == float` does. It holds for a name bound once to `object()`, a member of a plain
+`Enum` of the owner's file, also through one local (`YEARS = Unit.YEARS`), a
+flag of `A, B, C = range(3)`, and a string of at most one Latin-1 character.
+It holds for a name-like string or an int from -5 to 256 against an unrebound
+parameter that every strong call binds to a literal. The finding is
+`weakly_exposed`, names no input and carries no repair card, since no ordinary
+input tells the two spellings apart. Two plain names, a longer computed
+string, `LIMIT = 1000`, an `IntEnum`, a class with its own `__eq__`, a display
+and a call the reader cannot place keep their verdict. So does a string or int
+literal when the pytest configuration holds a `filterwarnings` entry that
+starts with `error`, passes `-W`, or is not read whole: the `SyntaxWarning` of
+`x is "text"` may then fail every test. `None`, `True` and `False` are not
+read here.
+
 A changed relational predicate (`<`, `<=`, `>`, `>=`) additionally follows the
 Rust activation boundary rule. When a strong related test calls the owner with
 at least one literal argument, `exposed` requires one of those calls to bind
@@ -1963,7 +2231,25 @@ of the test mentions, and a call inside a weaker assertion
 (`assertIsNotNone(cache.expire(3, 3))`) place the boundary input without
 observing what the owner returns there. Only statements of the test body
 itself are read this way: a call nested in a `with pytest.raises(...)`, a
-loop or another block, and any other statement shape, keeps the call. Literal owner arguments, and the
+loop or another block, and any other statement shape, keeps the call.
+A bound name whose every other line only repeats what all results of the owner
+have in common is not read either (#20311). `assert r is not None` (or
+`!= None`) says nothing once every `return` holds a literal, an f-string or a
+display; `assert r` once each of those is also true
+whatever its operands hold; `assert isinstance(r, T)` once all of them have one
+builtin type; and the `assertIsNotNone`, `assertTrue` and `assertIsInstance`
+forms likewise. The owner must return at its end, carry no decorator other
+than `staticmethod` or `classmethod`, and hold no `yield`. From its first `if`
+on it may hold only `if`, `pass` and `return` over names, constants, displays,
+comparisons and plain f-strings: a branch that may raise (a `raise`, an
+`assert`, a call, a subscript, an attribute or arithmetic) is noticed by every
+one of these reads, and by a `print`, so it keeps them. A `return` of
+a name, a call or `None` keeps the read, since the check may then tell the two
+branches apart. `print(...)` of the result is not a read unless the test takes
+a fixture or names a capture of the output. An autouse fixture that captures
+it is not looked for. An assertion with a failure
+message, and a boundary call written inside such a message, keep the call.
+Literal owner arguments, and the
 boundary equality when observed, are recorded in `observed_values`. Otherwise
 the finding fails closed to `weakly_exposed` and the infection stage reads
 `weak`. A rewrite that keeps the predicate true on exactly the same integers
@@ -1988,7 +2274,8 @@ Otherwise the finding is `weakly_exposed` and names a separating value: the
 old or the new constant when one separates, else the midpoint (`score > 70`
 -> `score >= 71` differs only strictly between them). Literals of more than
 15 digits, and operands that are not plain decimal literals, keep the
-equality rule. When every relevant strong call can be placed and
+equality rule. A strict comparison in an arm the change inserts is the other
+exception (#21929, below). When every relevant strong call can be placed and
 none witnesses the boundary, the boundary is named as the missing discriminator
 (`amount == threshold`, with the observed
 operand values in its reason). A resolved boundary witness remains valid even
@@ -2038,10 +2325,25 @@ single-name list/tuple argnames takes tuple rows, as pytest unpacks them.
 Another decorator named `parametrize` (a plugin or project helper) records
 no cases; the mark is read through imports and module names as
 RIPR-SPEC-0238 L8 describes, and a mark whose root that read cannot pin to
-pytest records none for the whole test (#10867). Argvalues named by a variable, `indirect=`, starred rows, a `pytest.param`
-with any keyword but `id=` (a `marks=` skip or xfail case may never run), a
-unittest method (pytest does not parametrize it), and an argname the test
-body may rebind leave the call unresolved. A test whose first statement after
+pytest records none for the whole test (#10867). Argvalues named by a variable,
+`indirect=`, starred rows, a unittest method (pytest does not parametrize it)
+and an argname the test body may rebind leave the call unresolved.
+A `pytest.param` row permits `id=` and recognized `marks=`. The reader omits
+unconditional skips and condition-free expected failures without a `raises=`
+constraint. If no rows remain, the table is unread (#17845).
+
+Pytest can ignore expected failures with `--runxfail`, and then runs an omitted
+row like any other. The rows that run are read either way: one that reaches the
+edit earns its credit, and without one the finding stays weak (#21977). When
+project options could enable the flag, or a `conftest.py` above the test may set
+it (`config.option.runxfail = True`, `args.append("--runxfail")`), a table that
+omitted such a row may have more inputs, so a boundary finding says so and names
+no missing input (#19032). A comment, a docstring or a read of the option does
+not count. The reader cannot see the invocation's command line,
+`PYTEST_ADDOPTS` or an external plugin's settings. If those enable the flag, a
+row that can fail the run may be absent from the reported inputs.
+
+A test whose first statement after
 a docstring unpacks one argname (`quantity, rate = case`, alone on its lines)
 reads as parametrized by the target names, each case's row split by arity,
 and the unpack is not a rebinding (#10832). Every row must be a tuple of
@@ -2054,10 +2356,18 @@ parsed test body: any assignment, tuple, loop, `with` or `except` target, an
 import or `del` of the argname drops it from the cases, and a nested `def` or
 `class`, a `match` or a star import drops all cases. Any `lambda` in the test,
 or a comprehension whose `for` target names the argname, also leaves the call
-unresolved. When no strong related call binds a literal
+unresolved. A call whose whole argument list is `*argname` (`f(*args)`) is one
+written-out call per case (#20516): the items of the case's list or tuple
+display bind in order as arguments. The items are module-scope text, so a test
+local gives them no value. The test body must name the argname only there; a
+case with a starred item or any other value leaves that call unread.
+Where such rows still leave the boundary unplaced (a parameter the owner
+changes first, an owner that calls itself), the finding fails closed like one
+with an unread input.
+When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
-a form the reader cannot read (a `*args` unpack, or a bare name it cannot bind
+a form the reader cannot read (another `*args` unpack, or a bare name it cannot bind
 such as a reassigned test local, a fixture, or a parametrize argname whose
 table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
@@ -2096,6 +2406,67 @@ the other operand is a literal below 2**53, which rounding can never reach),
 the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
+
+An `if` or `elif` the change inserts with its whole body, whose one comparison
+is `<` or `>`, is not witnessed at its boundary (#21929): with
+`if v < 0: return 0` inserted, `v == 0` runs the code it ran before. The arm is
+inserted whole when all of this holds:
+
+- the header is one line that holds only the condition, and it and every body
+  line are added without an old counterpart (a removed comment is none), in a
+  function that was there before;
+- no line of a following `elif` or `else` was added, or the rest of the chain
+  is all new and has no `else`;
+- the change removed no code where the arm stands, other than a line that
+  became another code line and that picks nothing by comparing (no `<`, `>`,
+  conditional expression, `min`, `max` or `abs`);
+- in that function, no removed line is repeated in the body, and no removed
+  `<` or `>` comparison over a name of the condition is gone.
+
+The comparison is the whole condition or an operand of its `and` / `or`. There
+`exposed` needs a strong call for which all of this holds:
+
+- the whole condition is true;
+- every condition decided before the header lets the call through. A check that
+  only raises (`if not isinstance(v, int): raise ...`, `assert`) is passed by a
+  call in a test that expects no exception. In a test that expects one, a
+  statement above the header that may raise leaves the call unread, unless
+  `match=` names text that the inserted body has and the rest of the function
+  lacks;
+- the result shows the body. The body returns, raises or yields, or it
+  changes a name, attribute or constant-key item that a later `return`, `raise`,
+  condition or loop reads, directly or through what is computed from it. A value
+  that is only printed or logged, or bound again before it is read, does not
+  show. A branch or handler that reads it counts whether or not the call takes
+  it. A handler starts from what held before any statement of the `try` body
+  that may fail, so not from before a constant it binds first. A `finally` that
+  changes an object already returned or an exception passes through on the way
+  to an outer handler is not followed, nor is what a nested function changes
+  through `nonlocal` or when it is called for no result. A `raise` in a `try`
+  body may pass its handlers. An `assert` that holds shows nothing, so an
+  added one shows only to a call in a block whose `match=` names its message, and
+  a later one that reads the value does not show. A `with` body is taken to finish. A
+  body that leaves an attribute changed (`self.total = 0`) shows in a test that
+  asserts on the call's result and, from the call on, on that attribute
+  (`assert cart.total == 0`);
+- the new and the old result are not computed to be equal. They are computed
+  when the body is one `return` or one assignment and a `return` stands right
+  below the arm, for numbers and strings. Two `return`s spelled alike are
+  equal, and so are `return []` and a `return items` that was passed no item. Results that are not computed (`return sum(items)`, a later
+  `if` that returns the same) are taken to differ, so a guard that repeats what
+  the old code did in such a way still earns `exposed`.
+
+Otherwise the finding is `weakly_exposed` and names the nearest integer past
+the bound for which the whole condition holds, that gets to the arm and is not
+computed to return the old value (`v == -1`), or the condition itself when
+neither operand is a number (`a < b`), when a part of it is not read, or when a
+call whose result is asserted already passes that value. An arm whose body the result does not show (a
+log line, a nested `if` that may do nothing), or a call that is not read, names
+no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
+comparison under `not`, a condition over several lines, a guard wrapped around
+old code, a guard in a loop, `except`, `finally` or `match` body, an
+`async def` owner, and an operand the owner rebinds above the guard or a call
+that passes no argument for it.
 
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`
@@ -2141,10 +2512,21 @@ yields is not read. On a changed line,
 whose old condition must have the same shape over the same name, a call is a
 witness when the two comparisons give its length different results. An added
 condition needs the length at the bound, unless an earlier arm takes it, and one
-that enters the new arm: the bound alone may never run it. The first length still
+that enters the new arm: the bound alone may never run it. A strict one inserted
+with its whole body, whose result shows that body, needs only an entering
+length whose new and old result are not computed to be equal (#21929). The first length still
 missing is named (`len(items) == 5`) unless a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
+
+A readable list display is not a placed input for a condition the reader cannot
+split into two simple operands (#20275): one side is computed (`len(items) >= 5`
+after `items.pop()`, `sum(items) >= 5`, `items[0] >= 5`), or it holds several
+relational comparisons. Where the reading above does not place such a condition,
+a list or tuple argument no longer counts as an input another rule judged: the
+finding keeps the limitation the same condition over a scalar has, and names no
+missing input. A length copied into a local first (`n = len(items)`) is not
+covered and keeps the existing reading.
 
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
@@ -2250,6 +2632,35 @@ return matches the asserted scalar and the other direct assertions in that
 test can pass on the same version. The reader supports bounded integers,
 booleans, printable ASCII strings and simple f-strings over those values. A row
 with an unreadable return or assertion cannot establish a witness (#18448).
+
+In any other function, a comparison whose operator alone changes (`n <= 1` to
+`n == 1`, `level == "minor"` to `level >= "minor"`) reads `weakly_exposed` when
+every related call gives both comparisons the same answer (#20411). The missing
+input is the side on which they differ, `n < 1` here. The comparison may be an
+`if`, `elif` or `while` condition or a returned value, alone or as one term of
+an `and`, `or` or `not`. Its operands are literals, module constants or
+parameters that the function never binds again, so a call decides the answer
+wherever the line runs. The rule only withholds credit. An input that tells the
+operators apart, an argument it cannot read, a decorated or recursive function
+and another caller of the function leave the finding to the other rules. A
+change that differs at equality alone (`<` to `<=`) stays with the boundary
+rule above. So does an edit that also changes the statement (`elif` to `if`), and
+a comparison with a constant that another module may write (`demo.LIMIT = 2`).
+
+The calls of the tests are taken for every call only when no file of the
+workspace uses the function in a way the caller walk does not follow. Such a use
+is the function as a value (`REG = {"f": f}`, `map(f, ns)`, `def run(n, fn=f)`), an
+import under another name, a call at import time, in a class body or one of its
+methods, in a decorated function, or in a nested function or `lambda`. In a test
+file it is the function as a value (`parametrize("g", [f])`, `G = f`), a test
+method that pytest does not collect in its own file, which a subclass elsewhere may
+inherit, and a call in a file that holds no test (`tests/util.py`), whose helpers
+the tests of other files call. In both it is the function fetched by its name as text
+(`getattr(core, "f")`, `globals()["f"]`) or from `import_module(...)`; a name put
+together from parts is not seen. An import counts only where it may give this
+function: not one from a module that defines or takes another function of the same
+name, nor one from outside the workspace. A test file that imports the function
+under another name is read under that name too.
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
@@ -2503,6 +2914,29 @@ can show:
   emit `decorator_indirection`, so a memoized owner with a direct exact test is
   credited and a twin whose test misses the change remains a gap, while `@retry`
   stays limited
+- a decorator that hands the function back does not emit
+  `decorator_indirection` (`returned_function.rs`, #21266). A module of the
+  workspace defines it once, `def mark(f)` without a decorator of its own,
+  and its body only sets attributes of `f` that do not start with `__`, puts
+  `f` or its name in a `list`, `dict` or `set` of that module, and returns
+  `f`. A forwarding wrapper is read the same way when it is imported or stands
+  on a method. The owner's file binds the bare name once in any scope, one
+  workspace module has the imported name, no other file writes to the
+  decorator, and nothing else in the owner's file binds the owner's name (a
+  later import, assignment, loop target or `global`). Any other form keeps
+  the limit. Two of these forms keep it as well (#21932): an attribute the
+  decorator sets is named in another workspace file, or in its own file beside
+  `setattr`, `wraps`, `__init_subclass__`, `__getattribute__` or `__new__`, so
+  other code may wrap the marked function; and a decorator that stores the function in a
+  `list`, `dict` or `set`, unless a related test's selected assertion is
+  strong, because `run("price", 3)` tests the function and names no call of it.
+- a changed line of an `@overload` stub yields no finding
+  (`overload_stub.rs`, #21265), like a line under `if TYPE_CHECKING:`
+  (#14156). `overload` is imported once from `typing` or
+  `typing_extensions`, the stub's body is a docstring, `...` or `pass`, its
+  defaults are constants, and the next definitions of the same name follow
+  directly. A test that reads the stubs through `typing.get_overloads` could
+  see the edit; the reading does not look for one.
 - a corpus row (`py-shapes-decorator-wrapped-return`) and unit tests proving a
   workspace-local forwarding decorator does not emit `decorator_indirection`
   (#9619). Accepted: a bare `@name` over a module-level `def name(fn)` bound
@@ -2512,8 +2946,9 @@ can show:
   plain `functools.wraps(fn)`, and ends with `return fn(*args[, **kwargs])`.
   Rejected, keeping the limit: called or grouped decorator spellings,
   transforming, swallowing or retrying wrappers, `yield`/`await`, a wrapper
-  name or parameter that shadows `fn`, rebound, imported or method-scoped
-  decorators, and repo-mode classification (no owner source)
+  name or parameter that shadows `fn`, rebound decorators, and
+  repo-mode classification (no owner source). An imported or method-scoped
+  one needs the workspace reading above (#21266)
 - fixtures proving the first repair classes carry activation-level missing
   discriminators for predicate boundaries, return values, exception paths,
   field/object values, and output/log/call effects
@@ -2699,6 +3134,11 @@ can show:
      registration.
 
 ## Test Mapping
+
+Wrapped statement checks in `crates/ripr/tests/python_wrapped_statement.rs`
+cover whole and partial changes, adjacent statements, mixed readings and
+the rendered range. `wrapped_statement::tests::different_evidence_blocks_an_equal_verdict`
+checks equal-class evidence and scope changes.
 
 Finding-specific exception-variant credit (#12952) is covered by the eight
 `specific_exception_variant_*` tests in
@@ -3139,6 +3579,11 @@ import alias or a module receiver), the edit reads `weakly_exposed` and the
 missing discriminator names that keyword call. A call
 whose arguments the reader cannot account for (`**options`) does not count as
 such a call.
+The same holds for a bare `*` and a `/` that change places, as in
+`def load(fp, *, kind=float)` to `def load(fp, /, kind=float)` (#20977), when
+nothing else in the header differs. A strong related call that passes a
+keyword-only parameter by position also keeps the line's reading there, since
+only the header with `/` accepts it.
 
 Tests: `positional_only_marker_tests.rs::positional_calls_do_not_expose_a_marker_only_edit`,
 `positional_only_marker_tests.rs::a_keyword_call_on_a_moved_parameter_keeps_exposed`,
@@ -3446,9 +3891,9 @@ Applicability uses the native For iterator's line span, so changed interior
 lines of multiline headers and wrapped iterators fail closed rather than
 bypassing the model. Only bare single-line range replacements are evaluated.
 
-In a multi-line production diff, a changed For/AsyncFor header also withholds
-credit from every other changed finding on that same qualified owner,
-including removed-only evidence. A sibling accumulator or return edit can
+In a multi-line production diff, a For/AsyncFor header that becomes a
+different header also withholds credit from every other changed finding on
+that same qualified owner, including removed-only evidence. A sibling accumulator or return edit can
 cancel the apparent range difference; the generic owner-name exact oracle
 cannot establish the combined old/new result. Header ownership comes from
 the narrowest native source owner before quiet-line filtering. Old headers
@@ -3456,6 +3901,18 @@ use reconstructed old-source coordinates and retained qualified symbols,
 never a deletion insertion point that may belong to the next function.
 Independent and enclosing owners do not inherit a nested helper's limit;
 ambiguous repeated qualified definitions conservatively share it.
+
+Headers that a multi-line diff only adds, removes or moves (the same header
+text on both sides, at any depth) change no iteration in place (#21212). The
+other changed lines of that owner are read as if no header had changed, and
+the reading is used only when it is `exposed`. Any other class stays
+`static_unknown`, because the added iteration leaves a claimed gap undecided.
+The header lines keep their own limit. A partly changed multi-line header, and
+a diff without the old source, count as a replaced header.
+
+A strong test that passes a local bound once to an empty list, tuple, dict or
+set, and used nowhere else, passes the empty display itself, so a line inside
+a loop over that parameter earns no credit from it.
 
 Without that witness, the change carries `unsupported_syntax`, unknown
 infection and a non-exposed classification. Missing old text, unreadable
@@ -3694,6 +4151,67 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
 
+## Module-Level Route-Client Amendment (#20397)
+
+A test module that builds its client at module level
+(`client = TestClient(app)`, the layout of FastAPI's documentation)
+identifies the application the same way a client built in the test or in a
+fixture does: the same pair of the client's application name and its import
+is read against the route's decorator receiver, the factory and router
+inclusion aliases included, so a client over another application stays a
+rival. The reading applies only when all of the following hold:
+
+- the statement is a top-level `NAME = TestClient(APP)` (or an annotated
+  assignment) whose class is `TestClient` imported under that name from
+  `fastapi.testclient` or `starlette.testclient`, or `AsyncClient` from
+  `httpx` over an application, by an absolute import (a relative
+  `from .fastapi.testclient import TestClient` is a package-local module);
+- `NAME`, the class and `APP` (or its no-argument factory) are each bound
+  once in the module, the class by a top-level `from` import and `APP` by the
+  import the pair is read against;
+- every other spelling of `NAME` in the file is `NAME.<request method>(`, so
+  a second or conditional binding, `global` write, `del`, attribute write,
+  parameter, local shadow, alias or argument refuses it;
+- every other spelling of `APP` in the file is a client construction's
+  argument or `APP.dependency_overrides`;
+- the class is not spelled with an attribute (`TestClient.get = fake`);
+- the module's bindings are enumerable (no star import or dynamic namespace
+  writer such as `setattr` or `patch`) and no attribute named `NAME` or
+  `APP` is assigned by the file or onto it by another workspace file;
+- no replacement field of an f-string in the file names `NAME`, the class or
+  `APP` (a field is code the spelling scan does not read);
+- `APP`'s import is not repeated under a second name;
+- no other workspace file imports the test module, at top level, inside a
+  function or block, or by text (`import_module("...")`, `__import__`; a
+  name that is not a literal counts as any module): such a file holds the
+  client object and can change it without naming an attribute. A star import
+  counts for its source module only;
+- no fixture the test names as a parameter, and no autouse fixture in its
+  module, its conftest chain or a module they import, may patch the client or
+  the application (the route-client fixture rule of #19385), and every
+  conftest on the chain was read.
+
+The context-manager form (`with TestClient(app) as client:`) at module level
+is not read, and a client imported from another module is not followed. A
+write to the application made outside the test module and its fixtures (a
+statement of a conftest or another module) is not seen, as for a client built
+in the test body. A fixture reached only through `usefixtures` or through
+another fixture's request is not read either, the same as for a
+fixture-built client. The repository scan attaches no fixture definitions,
+so it reads no module-level client.
+
+Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_application`,
+`route_identity_tests.rs::a_replaceable_module_level_client_stays_unidentified`,
+`route_identity_tests.rs::a_test_that_shadows_the_module_client_stays_unidentified`,
+`route_identity_tests.rs::a_fixture_that_can_patch_the_module_client_withholds_it`,
+`route_identity_tests.rs::a_module_level_client_does_not_widen_the_path_or_verb`,
+`route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`,
+`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`,
+`route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified`,
+`route_identity_tests.rs::a_relative_import_of_the_client_class_stays_unidentified`
+and
+`repo_module_identity_tests.rs::given_module_level_route_client_when_repo_mode_then_not_exposed`.
+
 ## String Method Chain Amendment (#17798)
 
 A strong exact-value assertion on an owner does not establish that a changed
@@ -3863,6 +4381,13 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
 
+When the workspace holds no Python test at all, there is nothing to check
+first (#20297). The Missing line then reads "ripr found no Python tests in the
+analyzed workspace." and the Next step asks for a first test. This holds only
+after a complete walk and read with no parse failure, when no file sits under a
+test name or directory and no source names a test library; otherwise the
+wording above stays. Class, confidence and routing are unchanged.
+
 ## Module-Level Table Reader Reach (2026-12-09, #16975)
 
 An edit inside the one module-scope `NAME = <list, tuple, set or dict literal>`
@@ -3899,6 +4424,67 @@ shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
+
+## Module-Level Owner Stand-In Amendment (#21626)
+
+A test module that imports the owner and then replaces the name for good at
+module level (`def fee(*args, **kwargs): return 30` after
+`from shop import fee`) hands every later call of that bare name to the
+substitute. An assertion that spells the call already reads `orthogonal`
+(#8247). The same holds when the assertion reads the call another way: a
+local bound from it (`result = fee(10)`), a `pytest.raises` block around it,
+or captured output after it. No assertion of such a test observes the
+imported owner when the substitute is inert, so the finding is
+`weakly_exposed`.
+
+A name is replaced for good only when all of this is shown: every binding
+of the name in the module is a top-level import, `def`, `class` or one-name
+assignment; the last of them is a `def`, `class` or assignment written
+after a `from ... import` of the name; that statement names the name only
+as what it binds; no other top-level statement besides an import, `def`
+or `class` names it; the replacement is inert; and the module assigns no
+attribute of that name and spells it in no string. A replacement is inert
+when its whole text (decorators, defaults, bases and body) spells no other
+name the module binds and no run-time lookup (`globals`, `getattr`,
+`__import__`, `eval` and their kin); a `Mock` or `MagicMock` imported from
+`unittest.mock` is the one module name it may spell, and it holds no
+`import` of its own and no name a `global` statement of the module binds. So a redefinition
+before the import, a binding under `if` or `try`, a
+`global` declaration, a `setup_module` that assigns the attribute back, and
+a replacement that can run the owner (`fee = logged(fee)`, a saved copy, a
+second import name such as `from shop import fee as real`, a helper, a
+decorator, the owner's module or another production function) all keep the
+existing reading.
+
+Nothing else in the module may rewire the replacement. A `def` or lambda
+whose defaults are plain literals keeps no state, so other code may call it;
+any other use of the name (`fee.configure_mock(side_effect=core.fee)`,
+`wire(fee)`), and any use at all of a class, a mock or a stand-in with a
+mutable default outside the tests read below, keeps the existing reading. So
+does a module whose setup or teardown functions, `pytest_*` functions, autouse
+fixtures, decorated functions or running top-level statements spell a name the
+module binds other than `pytest`, a plain mock and the replaced names, and one
+that spells `usefixtures` or `pytest_plugins`. An autouse fixture, a hook or a
+project import in a `conftest.py` above the test, or another file that assigns
+the name on the test module, may put the owner back and keeps the reading too.
+
+The test itself must be closed: every name its body reads is a replaced name
+being called, a local the body binds, `pytest.raises` or `pytest.approx`,
+`readouterr` of `capsys` or `capfd`, a plain builtin, a builtin exception or a
+parameter whose own `pytest.mark.parametrize` rows spell no module name. Any
+other parameter is a value from elsewhere whatever it is called, since `@pytest.mark.parametrize("value",
+[core.fee(10)])` gives the test the owner's result; so are a module name, an
+expression inside an f-string and a member of `self`, also one that shares the
+name of a local. The test may carry only `pytest.mark` decorators that spell
+no module name, and its class no base but `object` or `unittest.TestCase`. A
+test that is not closed keeps its reading, and the same tests without the
+module-level replacement keep `exposed`.
+
+Known limits, kept as the existing reading: a stand-in whose docstring or
+body names itself, a module that lists the name in `__all__`, and a
+replacement under `if True:` still read `exposed`. A fixture that a plugin
+installs around every test, or an autouse fixture a test module imports by
+name, is not read and gets the stand-in reading.
 
 ## Missing branch input guidance (#10705)
 

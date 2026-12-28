@@ -180,6 +180,19 @@ family, such as a return value beside a changed `raise`, also carries
 and leaves `oracle_strength` at `unknown`: the assertion is not graded against
 the change.
 
+A weak Python finding must not contradict its rows (#22151). When its reason
+would say that a strong assertion does not observe the changed owner's output,
+but a strong row whose assertion stands in the test itself carries
+`observation_unconfirmed`, the finding's `missing` line
+says that ripr cannot tell, names the first such test with its location, and
+asks the reader to break the line and run that test before adding an assertion.
+The human `Why weak` line then says ripr could not tell. Where a finding without
+a repair card would ask to add or strengthen a test by hand, it asks to check the
+existing tests first, as for TypeScript (#20570), and the gap ledger uses the
+same words; a more specific step stays. `Next step` does not change: it is what
+to add when the test still passes. The agent format still counts the finding
+under `unconfirmed_gaps=`, because some of these lines are real gaps.
+
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
 and per-row predicate activation (#5527). `weak_assertion` is a row whose own selected oracle is weak or smoke (a medium
@@ -604,6 +617,11 @@ written and must not copy these gaps.
 - `ripr explain` adds a "Why this verdict" section: every retained examined
   test with its verdict and checked assertion, what a test would need to change
   the verdict (gap classes only), and the meaning of each stop reason.
+  Tests whose every row is already in the Evidence list are counted by verdict
+  when two or more share one (`5 tests listed under Evidence above: misses`),
+  and named otherwise. In `explain` only, an Evidence row whose reason is the
+  one the row directly above states prints `<label>: same reason as above`, and
+  source values print one row per kind of value and test file (#20589).
   A refused assertion contributes the always-run assertion recipe only when its
   row records `assertion_inert`. Rows with `assertion_admission_unproven` or
   legacy `assertion_not_credited` leave the recipe to independently established

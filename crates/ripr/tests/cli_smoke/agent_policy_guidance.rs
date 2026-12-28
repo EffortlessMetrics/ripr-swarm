@@ -288,8 +288,12 @@ fn policy_omitted_repair_before_is_a_typed_refusal() -> Result<(), Box<dyn std::
                 );
             }
         }
-        assert!(
-            !root.join("target/ripr/workflow").exists(),
+        // `agent brief`, which finds the seam above, creates this directory
+        // empty so that its redirected commands paste as printed (#20656).
+        // The refused repair must add nothing to it.
+        assert_eq!(
+            std::fs::read_dir(root.join("target/ripr/workflow"))?.count(),
+            0,
             "policy omission must not prepare a workflow"
         );
         assert_policy_guidance(&String::from_utf8_lossy(&repair.stderr), &route);

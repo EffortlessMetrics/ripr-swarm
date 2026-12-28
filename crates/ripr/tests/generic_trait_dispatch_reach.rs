@@ -299,6 +299,28 @@ fn u128_argument_reaches_the_u128_impl_through_the_generic_entry() -> Result<(),
     assert_dispatch_reach(&fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?)
 }
 
+/// A test that also carries the owner's name was already listed for that name.
+/// The dispatch replaces that row, so the test is listed once, as a reach.
+#[test]
+fn a_test_named_after_the_owner_is_listed_once_for_its_dispatch() -> Result<(), String> {
+    let lib = lib(SOURCE_IMPLS);
+    let listed = |argument: &str| -> Result<Vec<_>, String> {
+        let source = test_file(argument).replace("formats_zero", "fmt_zero");
+        let finding =
+            Fixture::with_test(&lib, &source)?.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?;
+        Ok(finding
+            .related_tests
+            .iter()
+            .map(|test| (test.name.clone(), test.relation_reason))
+            .collect())
+    };
+    let row = |reason| vec![("fmt_zero".to_string(), Some(reason))];
+    // The premise: without the dispatch only the name relates the test.
+    assert_eq!(listed("0u64")?, row(RelationReason::OwnerNamedTest));
+    assert_eq!(listed("0u128")?, row(RelationReason::HelperOwnerCall));
+    Ok(())
+}
+
 #[test]
 fn u128_argument_reaches_the_private_helper_the_impl_calls() -> Result<(), String> {
     let lib = lib(SOURCE_IMPLS);

@@ -27,7 +27,8 @@
 //!
 //! - a function outside a class: its bare name followed by `(`;
 //! - a method: `Class.name(` anywhere, or `self.name(` / `cls.name(` in a
-//!   method of the same class;
+//!   method of the same class, also through the class of the instance
+//!   (`type(self).name(`, `self.__class__.name(`);
 //! - `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
 //!
 //! `super().name(`, a call on any other receiver (`self._items.get(`), a bare
@@ -246,7 +247,9 @@ pub(super) fn runs_again_in_its_file(
             let Some(text) = line.checked_sub(1).and_then(|index| lines.get(index)) else {
                 return false;
             };
-            let text = without_lambda_bodies(text);
+            let text = without_lambda_bodies(text)
+                .replace("type(self).", "self.")
+                .replace("self.__class__.", "self.");
             let text = text.as_str();
             call_forms(text, &callee.name)
                 .iter()

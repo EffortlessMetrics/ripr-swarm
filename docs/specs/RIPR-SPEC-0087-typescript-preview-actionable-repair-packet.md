@@ -214,7 +214,11 @@ that ineligibility and remains the sole packet-readiness authority.
   it routes to `missing_target_shape`, which stays preview.
   Two error-path exceptions apply to a bare `toThrow()` / `toThrowError()`
   test, which carries no expected value. When the missing discriminator names
-  a specific thrown class (#12953), the target is `toThrow(<Class>)`. When it
+  a specific thrown class (#12953), the target is `toThrow(<Class>)`. A bare
+  `.rejects.toThrow()` / `.rejects.toThrowError()` test waits for a promise
+  rejection, so its emitted target keeps that form as
+  `await expect(<call>).rejects.toThrow(<Class>)`; a synchronous bare throw
+  control keeps `expect(<thunk>).toThrow(<Class>)` (#20219). When it
   names the generic `Error` with a literal message (#13827), the target is
   `toThrow('<message>')`, but only when all of these hold:
   - the changed line is exactly `throw new Error('<message>')`, with that one
@@ -257,6 +261,18 @@ that ineligibility and remains the sole packet-readiness authority.
   plain reads). Then the shape is the observed call with that argument set to
   the boundary value, the observed call stays as stop-condition context, and
   the shared validator decides as for any other packet.
+  A keyword boundary (`value == null`, #21888) is judged only through
+  `typescript_boundary_keyword` evidence: an observed `null`, `true`, `false`,
+  decimal integer or fraction, quoted string without an escape, `{}` or `[]` at
+  that position that is strictly equal to neither the keyword nor the literal it
+  replaced fails the packet closed with a boundary placeholder. The call is the
+  one the shape would repeat, so `!ser("c")`, `ser("c") === false`, `ser("c")!`
+  and `ser("c") as T` are judged by `ser("c")`. Not decided: `undefined`, which a
+  default may replace, an argument that is left out, any other spelling of a
+  value (`NaN`, `1.0`, a template, `[1]`), an argument behind one that is no plain literal and holds
+  `/`, `<` or a backtick (its commas may hide the position), a call with type
+  arguments, a result
+  held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,
@@ -269,6 +285,10 @@ that ineligibility and remains the sole packet-readiness authority.
   projection never resolves, so it fails closed with the same placeholder. A
   member path opposite a literal or constant is the receiver, not the
   boundary, and keeps its previous verdict.
+  A compared local the owner computes itself (`typescript_boundary_local`
+  evidence, #20482) also fails closed with the placeholder: an argument equal
+  to the boundary literal is not shown to reach the comparison
+  (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is

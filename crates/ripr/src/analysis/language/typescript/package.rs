@@ -20,6 +20,9 @@
 
 use super::*;
 
+mod workspace_vitest;
+pub(crate) use workspace_vitest::{WorkspaceVitest, direct_vitest_lines, file_has_direct_vitest};
+
 // ─── Public types ─────────────────────────────────────────────────────────────
 
 /// Manifest-backed discovery facts for one TypeScript test file.
@@ -137,6 +140,10 @@ pub(crate) enum TsFramework {
     NodeTest,
     /// Ava test runner (<https://github.com/avajs/ava>).
     Ava,
+    /// Vitest behind the `vp test` command of Vite+
+    /// (<https://github.com/voidzero-dev/vite-plus>). A package that also
+    /// installs `vitest` itself reads as [`Self::Vitest`].
+    VitePlus,
 }
 
 impl TsFramework {
@@ -148,6 +155,7 @@ impl TsFramework {
             Self::Mocha => "mocha",
             Self::NodeTest => "node_test",
             Self::Ava => "ava",
+            Self::VitePlus => "vite-plus",
         }
     }
 }
@@ -449,6 +457,8 @@ fn own_framework_from_dependencies(dep_names: &[String]) -> Option<TsFramework> 
         Some(TsFramework::Mocha)
     } else if has("ava") {
         Some(TsFramework::Ava)
+    } else if has("vite-plus") {
+        Some(TsFramework::VitePlus)
     } else {
         None
     }
@@ -1280,7 +1290,7 @@ fn parse_manifest_facts(pkg_json: &str) -> Option<ManifestFacts> {
 
 /// Detect the test framework from `package.json` content.
 ///
-/// Priority (first match wins): jest > vitest > bun-types > ava > mocha > @types/node.
+/// Priority (first match wins): jest > vitest > bun-types > ava > mocha > vite-plus > @types/node.
 ///
 /// Two complementary signals are checked:
 /// 1. `devDependencies` / `dependencies` keys — evidence-backed dep names.
@@ -1330,6 +1340,10 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     }
     if has_dep("mocha") || has_dep("@types/mocha") {
         push_framework_signal(&mut signals, TsFramework::Mocha);
+    }
+    // Vite+ builds as well as tests, so another runner in the manifest wins.
+    if signals.is_empty() && has_dep("vite-plus") {
+        push_framework_signal(&mut signals, TsFramework::VitePlus);
     }
     // `@types/node` is typings, not a runner: nearly every jest/vitest/mocha
     // project carries it, so it counts only when no runner dependency does.
@@ -1687,6 +1701,7 @@ fn path_is_inside(file: &Path, package_root: &Path, root: &Path) -> bool {
 /// ```text
 /// framework Bun      -> bun test <file>
 /// framework Vitest   -> <launch> vitest run <file>
+/// framework VitePlus -> <launch> vp test run <file>
 /// framework Jest     -> <launch> jest --coverage=false <file>
 /// framework Ava      -> <launch> ava <file>
 /// framework Mocha    -> <launch> mocha <file>
@@ -1714,6 +1729,8 @@ fn path_is_inside(file: &Path, package_root: &Path, root: &Path) -> bool {
 ///
 /// `<file>` is the test file path normalized (`\` → `/`) and expressed
 /// relative to `package_root` so the command is runnable from there.
+/// For Jest, `--runTestsByPath` precedes a path that reads differently as a
+/// pattern (#20657).
 ///
 /// Fail-closed: when neither a framework nor a runner resolves, returns
 /// `None`. The caller emits `typescript_test_runner_unresolved` only in
@@ -1743,13 +1760,26 @@ fn verify_command_for_discovery_on(
             let launch = local_binary_launcher(discovery.runner_hint);
             format!("{launch} vitest run {file_str}")
         }
+        Some(TsFramework::VitePlus) => {
+            let launch = local_binary_launcher(discovery.runner_hint);
+            format!("{launch} vp test run {file_str}")
+        }
         Some(TsFramework::Jest) => {
             // A single-file run cannot meet a global `coverageThreshold`, so
             // with `collectCoverage: true` Jest exits 1 after every test
             // passes. `--coverage=false` overrides it from any config form
             // (#17346).
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} jest --coverage=false {file_str}")
+            // Jest reads a positional argument as a regular expression, so a
+            // route directory such as `pages/[id]` or `app/(auth)` selects
+            // another file or none. `--runTestsByPath` takes it literally
+            // (#20657).
+            let by_path = if jest_pattern_misreads_path(&file_str) {
+                " --runTestsByPath"
+            } else {
+                ""
+            };
+            format!("{launch} jest --coverage=false{by_path} {file_str}")
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {
@@ -1847,6 +1877,13 @@ pub(crate) fn node_test_extension_blocks_verify(
     test_file: &Path,
 ) -> bool {
     node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
+}
+
+/// Whether Jest's `testPathPattern` reading of `path` differs from the literal
+/// path. `.` is left out: as a pattern it still matches the file itself, so
+/// ordinary paths keep the plain command.
+fn jest_pattern_misreads_path(path: &str) -> bool {
+    path.contains(['(', ')', '[', ']', '{', '}', '+', '*', '?', '^', '$', '|'])
 }
 
 /// The test file's path relative to the package root, quoted for the host

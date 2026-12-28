@@ -568,3 +568,12 @@ fn a_test_body_that_can_rebind_the_owner_keeps_the_limit() {
         Some(StaticLimitKind::MockedModule)
     );
 }
+
+/// #17514: a longer name that ends in the callee does not end the search,
+/// also when the callee's first letter is wider than one byte.
+#[test]
+fn a_callee_with_a_wide_first_letter_is_replaced_after_a_longer_name() {
+    let calls = ["étage()".to_string()];
+    let line = super::literal_patch::without_calls("xétage() + étage()", &calls);
+    assert_eq!(line, "xétage() + 0");
+}

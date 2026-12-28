@@ -5725,7 +5725,13 @@ fn python_runtime_deadline_reaps_primary_and_stops_descendant() -> Result<(), St
                     .and_then(|(_, tail)| tail.split_whitespace().next());
                 Ok(matches!(state, Some("Z" | "X")))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            // ENOENT: reaped before open. ESRCH: reaped between open and read.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+            {
+                Ok(true)
+            }
             Err(error) => Err(format!("inspect owned descendant: {error}")),
         }
     };

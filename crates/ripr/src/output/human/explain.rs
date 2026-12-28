@@ -9,7 +9,8 @@
 //! the explain context triple-rendering each related test's assertion and
 //! repeating the observation hedge once per mention): rows inside the Evidence
 //! window keep their assertion and miss sentence in the Evidence row, and the
-//! verdict block below references that row instead of re-listing either. Rows
+//! verdict block below references that row instead of re-listing either, and
+//! counts those tests by verdict when several share one (#20589). Rows
 //! beyond the window have no Evidence row, so their full verdict and checked
 //! assertion stay here — they are the only copy.
 
@@ -63,14 +64,32 @@ pub(crate) fn render_verdict_explanation(
             finding.related_tests.len(),
             total,
         ));
+        // #20589: tests the Evidence rows already cover in full are counted by
+        // verdict instead of being named a second time.
+        let mut covered: Vec<(String, usize)> = Vec::new();
+        for rows in &groups {
+            if let Some(label) = fully_covered_label(rows, finding) {
+                match covered.iter_mut().find(|(known, _)| *known == label) {
+                    Some((_, count)) => *count += 1,
+                    None => covered.push((label, 1)),
+                }
+            }
+        }
+        covered.retain(|(_, count)| *count > 1);
+        for (label, count) in &covered {
+            out.push_str(&format!(
+                "  - {count} tests listed under Evidence above: {label}\n"
+            ));
+        }
         for rows in groups {
+            if fully_covered_label(&rows, finding)
+                .is_some_and(|label| covered.iter().any(|(known, _)| *known == label))
+            {
+                continue;
+            }
             // The test is judged by its strongest assertion; a weaker row's
             // reason must not speak for a test that also asserts exactly.
-            let (lead_index, lead) = rows
-                .iter()
-                .copied()
-                .min_by_key(|(index, row)| (strength_order(&row.oracle_strength), *index))
-                .unwrap_or(rows[0]);
+            let (lead_index, lead) = lead_row(&rows);
             let lead_verdict = row_verdict(lead, finding);
             // #8746: when the lead row's assertion text was not recorded but
             // another row of the same test printed one below, the bare
@@ -246,6 +265,23 @@ fn group_rows_by_test(rows: &[RelatedTest]) -> Vec<Vec<(usize, &RelatedTest)>> {
         }
     }
     groups
+}
+
+/// The row a test is judged by: its strongest assertion, first seen on a tie.
+fn lead_row<'a>(rows: &[(usize, &'a RelatedTest)]) -> (usize, &'a RelatedTest) {
+    rows.iter()
+        .copied()
+        .min_by_key(|(index, row)| (strength_order(&row.oracle_strength), *index))
+        .unwrap_or(rows[0])
+}
+
+/// The verdict label of a test whose every row the Evidence window shows, so
+/// naming the test again adds no fact.
+fn fully_covered_label(rows: &[(usize, &RelatedTest)], finding: &Finding) -> Option<String> {
+    let (_, lead) = lead_row(rows);
+    rows.iter()
+        .all(|(index, row)| evidence_window_covers(*index, row, finding))
+        .then(|| lead_verdict_label(lead, finding))
 }
 
 /// Whether the Evidence window renders this row: the window shows the leading

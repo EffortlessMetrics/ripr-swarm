@@ -151,6 +151,10 @@ decision. The rename is established only when all of these hold:
   is byte-identical after the respelling;
 - the old name no longer appears in the new file's code and the new name
   did not appear in the old file's code;
+- no other indexed file of the workspace spells either name outside comments
+  and strings (#20288): a glob import there can turn a constant pattern into
+  a catch-all, or send a call to the prelude's `drop`, with the build still
+  green;
 - every attribute directly above the declaration, across blank lines, is
   name-blind (`inline`, `cfg`, `allow`, doc, ...);
 - neither name is spelled after `.` or `::`, as a field, inside any macro
@@ -248,6 +252,47 @@ and reads both files with the syntax parser:
 `MAX_REWRAP_LINES` does not bound this rule: a longer statement whose tokens
 all match is a pure re-wrap.
 
+### Rule 8: a Rust line that was only re-indented has no finding (#21334)
+
+Wrapping Rust code in a block (`if ready {`, `for item in items {`, a new
+`match` arm) re-indents its lines, and git reports each of them as removed and
+added again. The wrapper is the change, so a line inside it whose text is
+otherwise unchanged gets no finding, neither on the new side nor on the old
+side. Unwrapping code is the same change in reverse. This is the Rust form of
+the TypeScript rule of #21326.
+
+`crates/ripr/src/analysis/probes/reindented_lines.rs` drops such a probe only
+when all of these hold:
+
+- within its replaced block the line pairs with an old line of the same trimmed
+  text, and the pairs keep their order (a longest common subsequence);
+- every bracket that encloses it on one side only was opened by a changed line
+  that has a probe of its own. A header wrapped over several lines counts as
+  one: a probe on any of its lines answers for its body;
+- such blocks are on one side only: the line was wrapped or unwrapped. A line
+  that left one block and entered another, or whose blocks did not change,
+  keeps its probe;
+- the line before it is the same on both sides, or does not decide whether the
+  next line runs (an `else` or `Some(x) =>` without braces does), or has a
+  probe of its own;
+- neither line is inside a multi-line string literal or opens one, where
+  indentation is content, and neither holds a position macro (`column!`), a
+  token macro (`stringify!`) or a workspace macro invocation;
+- the line's findings on the two sides share a family, when both sides have one.
+  Equal text can be different code: a struct literal's field `T: Clone,` and a
+  `where` bound `T: Clone,` both keep their findings;
+- the whole statement around the line is the same code: each of its lines pairs
+  with a line of the old statement, and no line of either is left over. A
+  finding stands on one line and can cover more, so an argument, a closing `?`
+  or a `macro_rules!` body that changed further down keeps it. The body of an
+  `if`, a loop or a `match` that is a statement of its own is not counted,
+  because its lines have findings of their own;
+- the line is code on both sides. Text that was inside a block comment is not;
+- both files parse, and the old file can be rebuilt from the diff.
+
+A line that moved into a block ripr reports nothing about, such as a bare `{`
+block, therefore keeps its finding.
+
 ## Required Evidence
 
 - Unit: `is_behavior_neutral_rewrap` accepts `["let a = b;"]` against
@@ -328,6 +373,10 @@ all match is a pure re-wrap.
   `the_same_use_site_edit_without_a_proven_rename_is_probed` and
   `a_rename_that_may_not_mean_the_same_item_stays_probed` (example 7),
   `renaming_an_entry_point_is_never_proven`.
+- `crates/ripr/tests/rust_rename_used_in_other_file.rs` (Rule 4, #20288):
+  `a_constant_the_child_still_matches_on_keeps_its_probe`,
+  `a_function_the_child_still_calls_keeps_its_probe` and the control
+  `a_rename_no_other_file_spells_still_seeds_no_probe`.
 - `crates/ripr/tests/self_type_respelling.rs` (Rule 5,
   real Git fixtures):
   `self_for_the_implementing_type_seeds_no_probe_in_either_direction` and
@@ -350,6 +399,11 @@ all match is a pure re-wrap.
 - `crates/ripr/tests/rewrapped_statement.rs` (Rule 6, real Git fixtures):
   `a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports` (example
   10) and `a_rewrapped_edit_keeps_a_finding` (example 11).
+- `crates/ripr/tests/rust_reindented_lines.rs` (Rule 8, real Git fixtures):
+  the wrapped and unwrapped body, an edited line inside the body, a line moved
+  into a bare block, a line moved between blocks, a re-indented string, a call
+  over several lines that is only wrapped or also changes further down, and a
+  call that was a comment.
 
 ## Implementation Mapping
 
@@ -368,6 +422,10 @@ all match is a pure re-wrap.
 - `crates/ripr/src/analysis/probes/rewrapped_statement.rs`:
   `unchanged_statement_lines` (Rule 6), applied in
   `probes_for_file_with_relations` after the block re-wrap filter.
+- `crates/ripr/src/analysis/probes/reindented_lines.rs`:
+  `drop_reindented_line_probes` (Rule 8), applied at the end of
+  `probes_for_file_with_relations`, once a changed file's new-side and
+  old-side probes are known.
 
 ## Metrics
 
