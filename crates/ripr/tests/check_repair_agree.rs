@@ -245,8 +245,11 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
     assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
     assert!(check.contains(possible), "{check}");
+    let heading = "\nIf no existing test covers it, start one:\n";
+    assert!(check.contains(heading), "{check}");
+    assert!(!check.contains("Write a test for it:"), "{check}");
     let command = check
-        .split_once("ripr can start a repair for another gap in this change:\n  ")
+        .split_once("ripr can start a repair for another gap in this change (./src/lib.rs:2):\n  ")
         .and_then(|(_, rest)| rest.lines().next())
         .ok_or_else(|| format!("no start for the other gap: {check}"))?;
     let seam = command
@@ -285,7 +288,7 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
     assert!(check.contains("no repair start offered: "), "{check}");
     assert!(
-        check.contains("ripr can start a repair for another gap in this change:\n  ripr repair "),
+        check.contains("ripr can start a repair for another gap in this change (./src/lib.rs:2):\n  ripr repair "),
         "{check}"
     );
     assert!(!check.contains("ripr has no repair route"), "{check}");
@@ -294,7 +297,7 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     let repo = Repo::create_uncommitted(&source(">"), &source(">="), test)?;
     let check = repo.ripr(&["check", "--worktree"])?;
     let (_, start) = check
-        .split_once("ripr can start a repair for another gap in this change:\n")
+        .split_once("ripr can start a repair for another gap in this change (./src/lib.rs:2):\n")
         .ok_or_else(|| format!("no start for the other gap: {check}"))?;
     assert!(
         start.starts_with("  Commit your production change first"),
@@ -318,6 +321,7 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
     assert!(check.contains("analysis incomplete"), "{check}");
     assert!(!check.contains(possible), "{check}");
+    assert!(check.contains(heading), "{check}");
     Ok(())
 }
 

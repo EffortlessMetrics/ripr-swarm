@@ -662,17 +662,17 @@ state. Classification is unchanged; only the selection order moves
 
 A Rust `no_static_path` finding that is candidate-current and carries no
 `static_limit_kind` is an unexplained missing path: ripr sees no test reach the
-line and names no reason it might have missed one. It leads the other findings
-of its file role in `Start here`; the JSON budget and the hidden rows have no file
-role (#21212, `output::gap_order::is_unexplained_no_path`) in
-`Start here`, the editor's shared lead, the findings kept under the JSON byte
-budget, the rows kept when the hidden list is cut, and the canonical next action.
+line and names no reason it might have missed one
+(#21212, `output::gap_order::is_unexplained_no_path`). It leads the other findings
+of its file role in `Start here`, the editor's shared lead and the canonical next
+action. It also leads the findings kept under the JSON byte budget and the rows
+kept when the hidden list is cut, which have no file role.
 
 The rule does not take a repair start away. When the selected line has no start
 and the gap it leads ahead of has one, `Start here` prints that start under "ripr
-can start a repair for another gap in this change", beside the selected line's own
-refusal, the JSON keeps it on that finding's
-route, and `ripr repair` without an id takes it. When the selected line has a start of its
+can start a repair for another gap in this change (<file>:<line>)", beside the
+selected line's own refusal, the JSON keeps it on that finding's route while the
+byte budget keeps the finding, and `ripr repair` without an id takes it. When the selected line has a start of its
 own (a function nothing calls), that start is the one offered and taken. `ripr pilot`, the agent brief and
 the pull request comments keep their own order (RIPR-SPEC-0237): they rank the
 gaps a repair can start from, so they can name a different line. `--format agent` still lists such a line under `limits=`, not as a gap,
@@ -700,8 +700,8 @@ line; longer guidance wraps onto four-space continuation lines.
 After the drill-in commands, a selected Rust finding that is not `exposed` and
 whose probe family is `predicate`, `return_value`, `error_path`, or
 `match_arm` gets one more block, `Write a test for it:` (or `If no existing
-test covers it, start one:` when the state is `static_limited` or no test's
-reach is confirmed, because the text above then says to look at the existing
+test covers it, start one:` when the state is `static_limited`, when an
+unexplained missing path leads, or when no test's reach is confirmed, because the text above then says to look at the existing
 tests first, #21212; not when ripr found no tests at all), naming
 `ripr agent stub --root <root> --at <file>:<line> --kind <family>` (#5355,
 #5471), where `<family>` is the finding's probe family. That command

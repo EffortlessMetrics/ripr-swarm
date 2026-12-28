@@ -1171,7 +1171,26 @@ pub(crate) fn render_human_triage(
                     // id takes the same one.
                     if let Some(route) = navigation.displaced_repair_route() {
                         let command = navigation.repair_command(&route.seam_id);
-                        out.push_str("  ripr can start a repair for another gap in this change:\n");
+                        // The possible-gap rows can leave that gap out, so
+                        // name its place here.
+                        let place = output
+                            .findings
+                            .iter()
+                            .find(|other| other.id == route.finding_id)
+                            .map(|other| {
+                                format!(
+                                    " ({}:{})",
+                                    crate::output::path::human_location_text(
+                                        &output.root,
+                                        &other.probe.location.file
+                                    ),
+                                    finding_line_text(other)
+                                )
+                            })
+                            .unwrap_or_default();
+                        out.push_str(&format!(
+                            "  ripr can start a repair for another gap in this change{place}:\n"
+                        ));
                         if let Some(commit) = navigation.repair_prerequisite(route) {
                             out.push_str(&format!(
                                 "  Commit your {} first (the repair start refuses to begin while it is uncommitted):\n  {commit}\n  Then start the repair:\n",
@@ -1197,6 +1216,7 @@ pub(crate) fn render_human_triage(
                 // existing tests first; the heading must not contradict it.
                 let look_first = first_test_owner.is_none()
                     && (triage.state == HumanTriageState::StaticLimited
+                        || selected_no_path_gap(triage)
                         || super::sections::reach_claim_is_unsupported(
                             &finding.class,
                             &finding.ripr,
