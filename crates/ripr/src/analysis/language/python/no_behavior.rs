@@ -160,6 +160,14 @@ impl BracketEvidence {
         self.old.as_ref().map_or(&[], |ranges| &ranges.wrapped)
     }
 
+    pub(super) fn new_shared_statement(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        self.new.as_ref()?.shared_at(at)
+    }
+
+    pub(super) fn old_shared_statement(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        self.old.as_ref()?.shared_at(at)
+    }
+
     /// The old-side ranges for the deleted-line path: none to check when the
     /// old file did not lex, and an empty set when there is no old file.
     pub(super) fn old_ranges_for_deleted(&self) -> Option<&[std::ops::RangeInclusive<usize>]> {
@@ -174,6 +182,9 @@ impl BracketEvidence {
 #[derive(Default)]
 struct ContinuationRanges {
     wrapped: Vec<(usize, usize)>,
+    /// Multiline expressions that share a line with another statement.
+    /// Their exact bytes can be compared without joining whole lines.
+    shared: Vec<std::ops::Range<usize>>,
     /// Byte spans of plain string statements, excluding other code on
     /// a shared line. Each is a logical statement, so they are disjoint.
     standalone: Vec<std::ops::Range<usize>>,
@@ -186,6 +197,12 @@ struct ContinuationRanges {
 }
 
 impl ContinuationRanges {
+    fn shared_at(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        // An insertion can be exactly at the end of the last token.
+        let index = self.shared.partition_point(|span| span.end < at);
+        self.shared.get(index).filter(|span| span.start <= at)
+    }
+
     fn standalone_at(&self, at: usize) -> bool {
         let index = self.standalone.partition_point(|span| span.end <= at);
         self.standalone
@@ -235,10 +252,7 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
             }
             // The outer brackets need not span the whole statement, e.g.
             // f(…) + g(…). Only a logical boundary can end the finding.
-            // Decline both sides of a shared line, including an inline suite.
             if has_expression
-                && !shared_start
-                && !matches!(token, Tok::Semi)
                 && let Some(start) = statement_start
                 && source.get(start..previous_end)?.contains('\n')
             {
@@ -248,7 +262,13 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
                     previous_end
                 };
                 let rest = source.get(end..)?.split('\n').next()?.trim_start();
-                if rest.is_empty() || rest.starts_with('#') {
+                // Only the whole-line case is eligible for grouping findings.
+                // Keep the suite or semicolon neighbor out of the comparison.
+                let shared_end =
+                    matches!(token, Tok::Semi) || (!rest.is_empty() && !rest.starts_with('#'));
+                if shared_start || shared_end {
+                    ranges.shared.push(start..end);
+                } else {
                     ranges
                         .wrapped
                         .push((indexed.line_for_offset(start), indexed.line_for_offset(end)));

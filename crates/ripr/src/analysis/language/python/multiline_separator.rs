@@ -65,8 +65,16 @@ pub(super) fn refine(
         } else if let (Some(a), Some(b)) = (&after, &before)
             && a.kind != Kind::Text
             && b.kind != Kind::Text
-            && a.unchanged(brackets.wrapped_statements(), &mut remaining) == Some(true)
-            && b.unchanged(brackets.old_wrapped_statements(), &mut remaining) == Some(true)
+            && a.unchanged(
+                brackets.wrapped_statements(),
+                brackets.new_shared_statement(a.at),
+                &mut remaining,
+            ) == Some(true)
+            && b.unchanged(
+                brackets.old_wrapped_statements(),
+                brackets.old_shared_statement(b.at),
+                &mut remaining,
+            ) == Some(true)
         {
             separators.insert(pair);
             continue;
@@ -185,11 +193,7 @@ impl Site<'_> {
     fn changed_data(&self, remaining: &mut usize) -> bool {
         match self.kind {
             Kind::Text => true,
-            Kind::Formatted { start, end } => {
-                let first = self.context.lines.partition_point(|&(at, _)| at <= start);
-                self.line.saturating_sub(first) <= SEPARATOR_MAX_LINES_BACK
-                    && self.same_tree(start, end, remaining) == Some(false)
-            }
+            Kind::Formatted { start, end } => self.same_tree(start, end, remaining) == Some(false),
             _ => false,
         }
     }
@@ -206,18 +210,28 @@ impl Site<'_> {
     /// Toggle just this comma on each side independently. A debug field
     /// prints its source, so its tree changes even if the value does not.
     /// A comma after closing quotes can form a tuple.
-    fn unchanged(&self, statements: &[(usize, usize)], remaining: &mut usize) -> Option<bool> {
+    fn unchanged(
+        &self,
+        statements: &[(usize, usize)],
+        shared: Option<&std::ops::Range<usize>>,
+        remaining: &mut usize,
+    ) -> Option<bool> {
+        if let Some(span) = shared {
+            return self.same_tree(span.start, span.end, remaining);
+        }
         let index = statements.partition_point(|&(_, last)| last < self.line);
         let &(first, last) = statements.get(index)?;
-        if self.line.checked_sub(first)? > SEPARATOR_MAX_LINES_BACK {
-            return None;
-        }
         let start = self.context.lines.get(first.checked_sub(1)?)?.0;
         let end = self.context.lines.get(last.checked_sub(1)?)?.1;
         self.same_tree(start, end, remaining)
     }
 
     fn same_tree(&self, start: usize, end: usize, remaining: &mut usize) -> Option<bool> {
+        // Apply the same limits to a field, a shared line and a whole statement.
+        let first = self.context.lines.partition_point(|&(at, _)| at <= start);
+        if self.line.checked_sub(first)? > SEPARATOR_MAX_LINES_BACK {
+            return None;
+        }
         let text = self.context.source.get(start..end)?;
         *remaining = remaining.checked_sub(text.len())?;
         let (prefix, tail) = text.split_at_checked(self.at.checked_sub(start)?)?;

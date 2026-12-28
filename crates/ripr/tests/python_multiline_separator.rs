@@ -318,6 +318,30 @@ fn a_separator_after_closing_quotes_must_not_change_the_expression() -> TestResu
 }
 
 #[test]
+fn an_inline_suite_compares_only_its_own_statement() -> TestResult {
+    let item = "\"\"\"data\n    #color\"\"\"~\n    ";
+    let value = r"'data\n    #color'";
+    for (start, end) in [
+        ("if True: return ", ""),
+        ("result = ", "; return result"),
+        ("unused = 0; return ", ""),
+        ("if True: result = ", "; return result"),
+    ] {
+        let prefix = format!("def load():\n    {start}");
+        let list = format!("{prefix}[{item}]{end}\n");
+        check_marked_commas(&list, &format!("[{value}]"), &[])?;
+        let group = format!("{prefix}({item}){end}\n");
+        check_marked_commas(&group, value, &[3])?;
+        let split = format!("{prefix}[{item}\"tail\"]{end}\n");
+        check_marked_commas(&split, r"['data\n    #colortail']", &[3])?;
+    }
+    let header = format!("def load():\n    if [{item}]: return 1\n    return 0\n");
+    check_marked_commas(&header, "1", &[])?;
+    let pair = format!("def load():\n    xs = [{item}]; y = ({item})\n    return xs, y\n");
+    check_marked_commas(&pair, &format!("([{value}], {value})"), &[5])
+}
+
+#[test]
 fn a_hash_before_closing_quotes_does_not_start_a_comment() -> TestResult {
     for prefix in ["", "r", "f", "Fr"] {
         let token = format!("{prefix}\"\"\"\n        #cyan\"\"\"");

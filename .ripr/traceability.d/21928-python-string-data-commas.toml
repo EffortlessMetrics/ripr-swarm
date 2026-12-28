@@ -13,6 +13,7 @@ tests = [
   "crates/ripr/tests/python_multiline_separator.rs::a_comment_shaped_data_row_keeps_its_comma",
   "crates/ripr/tests/python_multiline_separator.rs::a_closing_bracket_in_json_keeps_its_row_next_to_a_changed_value",
   "crates/ripr/tests/python_multiline_separator.rs::a_separator_after_closing_quotes_must_not_change_the_expression",
+  "crates/ripr/tests/python_multiline_separator.rs::an_inline_suite_compares_only_its_own_statement",
   "crates/ripr/tests/python_multiline_separator.rs::a_hash_before_closing_quotes_does_not_start_a_comment",
   "crates/ripr/tests/python_multiline_separator.rs::a_real_comment_cannot_carry_a_rewritten_string_assignment",
   "crates/ripr/tests/python_multiline_separator.rs::a_hash_in_an_unused_string_keeps_its_original_reading",
