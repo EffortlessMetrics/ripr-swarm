@@ -691,6 +691,18 @@ fn a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit() -> 
             r#"new HttpError(user !== null ? user.name : "?")"#,
             r#"new HttpError(user ? user.name : "none")"#,
         ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user && "name" in user ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError("?")"#,
+            r#"new HttpError(typeof user === "object" && user !== null && "name" in user ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError("?")"#,
+            r#"new HttpError(user instanceof Error && "code" in user ? user.name : "?")"#,
+        ),
         // The new guard still asks for `user`.
         (
             r#"new HttpError(user?.role === "admin" ? user.name : "?")"#,
@@ -757,6 +769,19 @@ fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String
         (
             r#"new HttpError(user != null ? user.name : "?")"#,
             r#"new HttpError(user == null ? user.name : "?")"#,
+        ),
+        // `in` throws by itself for a missing value or a text.
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError("name" in user ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user && "name" in user ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(typeof user === "object" && "name" in user ? "no " + user.name : "no user")"#,
         ),
         // `null !== undefined` holds, and so does `undefined !== null`.
         (

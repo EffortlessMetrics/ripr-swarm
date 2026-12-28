@@ -18,21 +18,40 @@ use std::ops::BitAnd;
 pub(super) struct Known {
     not_null: bool,
     not_undefined: bool,
+    /// It has a type that `in` accepts, unless it is `null`.
+    object: bool,
 }
 
 impl Known {
     const PRESENT: Self = Self {
         not_null: true,
         not_undefined: true,
+        object: false,
+    };
+    const OBJECT: Self = Self {
+        not_null: true,
+        not_undefined: true,
+        object: true,
     };
     const NOT_NULL: Self = Self {
         not_null: true,
         not_undefined: false,
+        object: false,
     };
     const NOT_UNDEFINED: Self = Self {
         not_null: false,
         not_undefined: true,
+        object: false,
     };
+    const NULL_OR_OBJECT: Self = Self {
+        not_null: false,
+        not_undefined: true,
+        object: true,
+    };
+
+    fn is_present(self) -> bool {
+        self.not_null && self.not_undefined
+    }
 
     fn is_nothing(self) -> bool {
         self == Self::default()
@@ -42,6 +61,7 @@ impl Known {
         Self {
             not_null: self.not_null || other.not_null,
             not_undefined: self.not_undefined || other.not_undefined,
+            object: self.object || other.object,
         }
     }
 }
@@ -53,6 +73,7 @@ impl BitAnd for Known {
         Self {
             not_null: self.not_null && other.not_null,
             not_undefined: self.not_undefined && other.not_undefined,
+            object: self.object && other.object,
         }
     }
 }
@@ -76,7 +97,7 @@ impl Condition {
                 .fold(Known::default(), |known, part| known.or(part.about(value))),
             Self::Any(parts) => parts
                 .iter()
-                .fold(Known::PRESENT, |known, part| known & part.about(value)),
+                .fold(Known::OBJECT, |known, part| known & part.about(value)),
             Self::Value(text, known) if text == value => *known,
             Self::Value(..) | Self::Missing(_) => Known::default(),
         }
@@ -127,11 +148,19 @@ struct MemberRead<'t> {
     deferred: bool,
 }
 
+/// The right side of an `in`, which throws for anything but an object.
+struct InOperand {
+    value: String,
+    known: Known,
+    always: bool,
+}
+
 /// What can make an argument throw an error of its own: a call, or a member
 /// read of a missing value.
 pub(super) struct Reads<'t> {
     text: &'t str,
     members: Vec<MemberRead<'t>>,
+    in_operands: Vec<InOperand>,
     guards: Vec<Condition>,
     functions: usize,
     /// How many optional chains hold the current place, and in how many of
@@ -146,6 +175,7 @@ impl<'t> Reads<'t> {
         let mut reads = Self {
             text,
             members: Vec::new(),
+            in_operands: Vec::new(),
             guards: Vec::new(),
             functions: 0,
             chains: 0,
@@ -159,21 +189,55 @@ impl<'t> Reads<'t> {
     /// The values that are there once this expression has been read without an
     /// error.
     pub(super) fn values_read(self) -> impl Iterator<Item = Condition> {
-        self.members
+        let members = self
+            .members
             .into_iter()
             .filter(|read| read.always && !read.safe)
-            .map(|read| Condition::Value(read.object, Known::PRESENT))
+            .map(|read| Condition::Value(read.object, Known::PRESENT));
+        let operands = self
+            .in_operands
+            .into_iter()
+            .filter(|operand| operand.always)
+            .map(|operand| Condition::Value(operand.value, Known::OBJECT));
+        members.chain(operands)
     }
 
     /// Whether this argument calls nothing, and no member it reads is one of a
     /// value that may be missing where the `old` argument did not throw.
     pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
-        !self.calls && self.members.iter().all(|read| old.shows_safe(read, proof))
+        !self.calls
+            && self.members.iter().all(|read| {
+                if old.reads(read) {
+                    old.shows_safe(read, proof)
+                } else {
+                    !self.asks_new_in(&read.object, old) && old.shows_safe(read, proof)
+                }
+            })
+    }
+
+    fn reads(&self, read: &MemberRead<'_>) -> bool {
+        self.members.iter().any(|known| known.text == read.text)
+    }
+
+    /// Whether this argument has a `"name" in value` that can throw and that
+    /// the `old` one did not have.
+    fn asks_new_in(&self, value: &str, old: &Self) -> bool {
+        let of_value = |operand: &&InOperand| operand.value == value;
+        self.in_operands
+            .iter()
+            .filter(of_value)
+            .any(|operand| !(operand.known.is_present() && operand.known.object))
+            && !old.in_operands.iter().any(|operand| operand.value == value)
+    }
+
+    /// Whether the code always gets here when the argument is read.
+    fn always_here(&self) -> bool {
+        self.guards.is_empty() && self.functions == 0 && self.skippable == 0
     }
 
     fn shows_safe(&self, read: &MemberRead<'_>, proof: &Proof) -> bool {
         let known = read.known.or(about(&proof.beside, &read.object));
-        if read.safe || known == Known::PRESENT {
+        if read.safe || known.is_present() {
             return true;
         }
         let mut same_object = self
@@ -181,7 +245,7 @@ impl<'t> Reads<'t> {
             .iter()
             .filter(|known| !known.safe && known.object == read.object)
             .peekable();
-        if !self.members.iter().any(|known| known.text == read.text) {
+        if !self.reads(read) {
             // A read the old argument did not have. The tests around the
             // throw do not vouch for it: `user.session` can be cleared
             // between `if (user.session.expired)` and the throw.
@@ -190,7 +254,7 @@ impl<'t> Reads<'t> {
         let known = known.or(about(&proof.around, &read.object));
         // `user ? user.name : team.name` to `team ? team.name : user.name`:
         // the old argument already needed one of the two.
-        if known == Known::PRESENT
+        if known.is_present()
             || self.members.iter().any(|other| {
                 read.missing.contains(&other.object) && other.missing.contains(&read.object)
             })
@@ -318,9 +382,8 @@ impl<'t> Reads<'t> {
             BinaryOperator::Inequality => (!holds, false),
             BinaryOperator::StrictInequality => (!holds, true),
             BinaryOperator::Instanceof if holds => {
-                return self.defined(&pair.left, Known::PRESENT);
+                return self.defined(&pair.left, Known::OBJECT);
             }
-            BinaryOperator::In if holds => return self.value(&pair.right, Known::PRESENT),
             // `undefined > 1` is false, but `null >= 0` is true.
             BinaryOperator::GreaterThan
             | BinaryOperator::GreaterEqualThan
@@ -353,9 +416,8 @@ impl<'t> Reads<'t> {
             };
             return match (equal, name) {
                 (true, "undefined") => nothing,
-                (true, "object") | (false, "undefined") => {
-                    self.defined(&kind.argument, Known::NOT_UNDEFINED)
-                }
+                (true, "object") => self.defined(&kind.argument, Known::NULL_OR_OBJECT),
+                (false, "undefined") => self.defined(&kind.argument, Known::NOT_UNDEFINED),
                 (true, _) => self.defined(&kind.argument, Known::PRESENT),
                 (false, _) => nothing,
             };
@@ -504,16 +566,25 @@ impl<'a> Visit<'a> for Reads<'_> {
                 || matches!(unwrapped(member.object()), Expression::ThisExpression(_)),
             // The rest of an optional chain is skipped when its start is
             // missing.
-            always: self.guards.is_empty()
-                && self.functions == 0
-                && self.skippable == 0
-                && !self.written(member.object().span()).contains("?."),
+            always: self.always_here() && !self.written(member.object().span()).contains("?."),
             deferred: self.functions > 0,
         });
         self.visit_expression(member.object());
         if let MemberExpression::ComputedMemberExpression(computed) = member {
             self.maybe_skipped(|reads| reads.visit_expression(&computed.expression));
         }
+    }
+
+    fn visit_binary_expression(&mut self, pair: &BinaryExpression<'a>) {
+        if pair.operator == BinaryOperator::In {
+            let value = self.value_text(&pair.right);
+            self.in_operands.push(InOperand {
+                known: about(&self.guards, &value),
+                always: self.always_here(),
+                value,
+            });
+        }
+        walk::walk_binary_expression(self, pair);
     }
 
     fn visit_chain_expression(&mut self, chain: &oxc_ast::ast::ChainExpression<'a>) {
