@@ -1405,13 +1405,18 @@ fn parse_porcelain_z(bytes: &[u8], selected_prefix: &str) -> Result<StatusRecord
                 }
             } else {
                 if routed(path) || cargo_authority_input(path) {
-                    if non_utf8_routed_may_skip(path, b'!', selected_prefix) {
-                        continue;
+                    match utf8_path(path) {
+                        Ok(named) => out.ignored_files.push(named),
+                        Err(_error) if non_utf8_routed_may_skip(path, b'!', selected_prefix) => {}
+                        Err(error) => return Err(error),
                     }
-                    out.ignored_files.push(utf8_path(path)?);
                 }
                 if snapshot_input(path) {
-                    out.snapshot_inputs.push(utf8_path(path)?);
+                    match utf8_path(path) {
+                        Ok(named) => out.snapshot_inputs.push(named),
+                        Err(_error) if non_utf8_routed_may_skip(path, b'!', selected_prefix) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
             }
             continue;

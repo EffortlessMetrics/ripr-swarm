@@ -158,7 +158,7 @@ fn vitest_describe_import_alias_empty_each_is_not_a_dropped_registration() {
 #[test]
 fn vitest_describe_import_alias_shadowed_by_local_does_not_use_empty_each_fence() {
     let file = Path::new("tests/shadow-alias-suite.test.ts");
-    let source = "import { describe as cases, it as vIt } from 'vitest';\nconst cases = { each: (_rows: unknown[]) => (_title: string, fn: () => void) => fn() };\ncases.each([])('unused', () => { vIt('inner', () => {}); });\n";
+    let source = "import { describe as cases, it as vIt } from 'vitest';\n{ const cases = { each: (_rows: unknown[]) => (_title: string, fn: () => void) => fn() }; cases.each([])('unused', () => { vIt('inner', () => {}); }); }\n";
     let tests = extract_tests(file, source);
     assert!(tests.is_empty());
     assert!(

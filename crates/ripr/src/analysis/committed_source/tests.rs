@@ -950,6 +950,12 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
         outside.ignored_files.is_empty(),
         "outside-root ignored non-UTF-8 is skipped explicitly"
     );
+    let outside_utf8 = parse_porcelain_z(b"!! apps/jest.config.js\0", "apps/nested")?;
+    assert_eq!(
+        outside_utf8.ignored_files,
+        vec!["apps/jest.config.js"],
+        "outside-root valid UTF-8 ignored routed files are still recorded"
+    );
     Ok(())
 }
 
