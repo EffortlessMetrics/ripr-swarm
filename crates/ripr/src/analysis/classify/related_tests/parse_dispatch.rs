@@ -139,10 +139,11 @@ fn parse_assertion_prep(
     impl_type: &str,
 ) -> Arc<ParseAssertionPrep> {
     let key = format!(
-        "parse_assert:{}:{}:{}:{}",
+        "parse_assert:{}:{}:{}:{}:{}",
         owner.id.0,
         test.file.display(),
         test.start_line,
+        test.name,
         impl_type
     );
     index

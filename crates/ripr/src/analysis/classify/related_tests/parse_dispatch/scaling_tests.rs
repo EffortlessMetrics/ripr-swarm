@@ -125,6 +125,87 @@ fn many_parse_assertions_reuse_one_prep_table() -> Result<(), String> {
     Ok(())
 }
 
+fn index_with_two_parse_tests(assertions: usize) -> Result<(RustIndex, FunctionSummary), String> {
+    let lib_path = PathBuf::from("src/lib.rs");
+    let test_path = PathBuf::from("tests/t.rs");
+    let lib_facts = summarize_file(lib_path.clone(), library_source(assertions));
+    let mut test_source = String::from("use demo::U;\n#[test]\nfn t_a() {\n");
+    for i in 0..assertions {
+        test_source.push_str(&format!(
+            "    assert_eq!(\"w{i}\".parse::<U>().unwrap(), U::V{i});\n"
+        ));
+    }
+    test_source.push_str("}\n#[test]\nfn t_b() {\n");
+    test_source.push_str("    assert_eq!(\"w1\".parse::<U>().unwrap(), U::V1);\n}\n");
+    let test_facts = summarize_file(test_path.clone(), test_source);
+    let owner = lib_facts
+        .functions
+        .iter()
+        .find(|function| function.name == "from_str")
+        .cloned()
+        .ok_or("fixture must index `from_str`")?;
+    let mut index = RustIndex::default();
+    index.insert_file_only(lib_path, lib_facts);
+    let tests = test_facts.tests.clone();
+    index.insert_file_only(test_path, test_facts);
+    if tests.len() < 2 {
+        return Err("fixture must index two tests".to_string());
+    }
+    index.extend_tests(tests);
+    Ok((index, owner))
+}
+
+/// Distinct related tests that share a start line must not share one prep table (#9567).
+#[test]
+fn same_start_line_tests_keep_separate_prep() -> Result<(), String> {
+    let (index, owner) = index_with_two_parse_tests(1)?;
+    let test_a = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "t_a")
+        .ok_or("missing t_a")?
+        .clone();
+    let mut test_b = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "t_b")
+        .ok_or("missing t_b")?
+        .clone();
+    // Extraction can record different start lines; force the shared-line collision
+    // that related-test dedup still keeps as two tests (#9567).
+    test_b.start_line = test_a.start_line;
+    let changed = "\"w0\" => Ok(Self::V0),";
+    let line_a = test_a.start_line + 1;
+    let line_b = test_b.start_line + 1;
+    if assertion_misses_parse_result(
+        &index,
+        &owner,
+        &test_a,
+        line_a,
+        "assert_eq!(\"w0\".parse::<U>().unwrap(), U::V0);",
+        changed,
+    ) {
+        return Err("test_a must observe its parse result".to_string());
+    }
+    if assertion_misses_parse_result(
+        &index,
+        &owner,
+        &test_b,
+        line_b,
+        "assert_eq!(\"w1\".parse::<U>().unwrap(), U::V1);",
+        changed,
+    ) {
+        return Err("test_b must observe its parse result".to_string());
+    }
+    let builds = index.call_identity_memos.parse_assertion_prep_build_count();
+    if builds != 2 {
+        return Err(format!(
+            "expected two prep builds for distinct same-line tests, saw {builds}"
+        ));
+    }
+    Ok(())
+}
+
 /// Growing assertion count should scale roughly linearly, not quadratically.
 #[test]
 fn parse_assertion_admission_scales_linearly() -> Result<(), String> {
