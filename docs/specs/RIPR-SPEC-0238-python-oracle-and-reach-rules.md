@@ -2001,22 +2001,28 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `for each in [prices]:`, `self.prices = prices`), or a parameter of a function
    of the file when a call hands the module to a function of the file
    (`def swap(module): module.price = fake`, `swap(prices)`; a computed name
-   counts as every name). Only what the called function, and those it names,
-   write counts, or what any function of the file writes when the call cannot be
+   counts as every name). Only what the called function, and the functions,
+   methods and constructors it names, write counts, on whichever argument, or what any function of the file writes when the call cannot be
    followed to one. Handing the module to a function of another test file
    (`install(prices)`) withholds for everything in it, a string
    (`load("prices.json")`) does not. A write on the imported name itself
-   (`prices.price = fake`) or its dotted path in a string (`patch("src.prices.price")`) counts in a
+   (`prices.price = fake`) or its dotted path in a string, or in a name bound to one
+   (`patch("src.prices.price")`, `patch(TARGET)`), counts in a
    helper, one named `setup_prices` too, and in a class body; at module level, in
    a setup hook of pytest or unittest and in a fixture it is left to the fixture rules, which
-   know the tests it runs for. Writes in a teardown hook do not count.
+   know the tests it runs for, unless the file imports the module under a second
+   name (`import src.prices as other`). Writes in a teardown hook, and in a
+   helper only such a hook calls, do not count.
    Credit is withheld also when the test calls a name it imported from the
    module before the write. Not read: a module reached as
    `importlib.import_module(...)`, through a call or a subscript
    (`current().price = fake`), a fixture's value, or an object built from it
    (`Swapper(prices).start()`); a write of `vars(prices)` at module level or in a hook, or through
    `monkeypatch.setitem`; `functools.partial(swap, prices)()`; `vars(prices)` handed
-   to `patch.dict`; a string handed to another function (`install("src.prices")`);
+   to `patch.dict`; a string handed to another function (`install("src.prices")`); a path put
+   together from parts (`patch(f"{MODULE}.price")`); a module one helper keeps on
+   an object or in a `global` name and another writes on;
+   `prices.__setattr__("price", fake)` at module level or in a hook;
    a class under a computed name when it comes from a call or `Stats.__mro__`; `f = prices.price; f.__code__ = ...`; a helper that is
    named like an assertion; a helper the test body itself hands the module to;
    and a module name bound to a stand-in (`prices = Fake()`). Other fixture replacements are decided

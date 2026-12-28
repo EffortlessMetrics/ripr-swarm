@@ -1202,6 +1202,12 @@ struct Write {
     name: Option<String>,
     /// Made on an imported name by code `fixture_substitution.rs` reads.
     in_fixture_rules: bool,
+    /// Made by code `fixture_substitution.rs` reads: it knows the strings the
+    /// names of the module spell.
+    in_fixture_code: bool,
+    /// The imported name it is made on, when the file imports that module
+    /// under another name too: those rules follow the name the test calls by.
+    second_name: Option<String>,
 }
 
 impl Replaced {
@@ -1236,6 +1242,8 @@ impl Replaced {
                 is_path,
                 name: name.map(str::to_string),
                 in_fixture_rules: false,
+                in_fixture_code: false,
+                second_name: None,
             });
         };
         let path = object.and_then(|object| match object {

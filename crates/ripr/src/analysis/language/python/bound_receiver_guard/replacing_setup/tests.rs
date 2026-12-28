@@ -283,6 +283,12 @@ fn a_function_replaced_on_its_module_withholds() -> Result<(), String> {
         // In a string.
         "from unittest import mock\n\n\ndef swap():\n    mock.patch(\"src.prices.price\", fake).start()\n\n\nswap()\n",
         "from unittest import mock\n\n\ndef swap():\n    mock.patch.multiple(\"src.prices\", price=fake).start()\n\n\nswap()\n",
+        "from unittest import mock\n\nTARGET = \"src.prices.price\"\n\n\ndef swap():\n    mock.patch(TARGET, fake).start()\n\n\nswap()\n",
+        // Under a second name of the module.
+        "import src.prices as second\n\nsecond.price = fake\n",
+        // By a helper that hands the module to a method or a constructor.
+        "class Kit:\n    def setup_method(self):\n        self.install(prices)\n\n    def install(self, module):\n        self.swap(module)\n\n    def swap(self, module):\n        module.price = fake\n",
+        "class Kit:\n    def __init__(self, module):\n        module.price = fake\n\n\ndef swap(module):\n    Kit(module)\n\n\nswap(prices)\n",
         // By a function of another test file.
         "install(prices)\n",
         "install(src.prices, price=fake)\n",
@@ -313,6 +319,13 @@ fn a_write_on_another_object_leaves_the_function_alone() -> Result<(), String> {
         // One helper writes on what it is handed, another is handed the module.
         "def fill(order):\n    order.price = 3\n\n\ndef log(module):\n    return module.__name__\n\n\nlog(prices)\n",
         "def swap():\n    pytest.MonkeyPatch().setattr(\"src.orders.price\", fake)\n\n\nswap()\n",
+        // Two helpers use one name for different objects.
+        "def fill():\n    module = make()\n    module.price = 3\n\n\ndef log():\n    module = prices\n    return module.__name__\n\n\nfill()\nlog()\n",
+        "def fill(order):\n    order.price = 3\n\n\nlabel = str(prices)\n",
+        "for item in build(prices):\n    item.price = 3\n",
+        // Put back after the test.
+        "def restore():\n    prices.price = kept\n\n\nclass Kit:\n    def teardown_method(self):\n        restore()\n",
+        "TARGET = \"src.prices.price\"\n\n\nclass TestOther:\n    @pytest.fixture(autouse=True)\n    def swapped(self):\n        pytest.MonkeyPatch().setattr(TARGET, fake)\n\n    def test_other(self):\n        assert prices.price(1) == 5\n",
         // A file named like the module.
         "@pytest.fixture(autouse=True)\ndef rows():\n    install(\"prices.json\")\n",
         // Another function of the module, and another module.

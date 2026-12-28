@@ -21,7 +21,11 @@ pub(super) struct CodeFacts {
     /// The names the code spells, its parameters and the words of its strings:
     /// each may name a fixture or a helper.
     pub(super) words: BTreeSet<String>,
+    /// The attributes the code spells: `self.swap(module)` may run a method.
+    pub(super) attributes: BTreeSet<String>,
     parameters: BTreeSet<String>,
+    /// The names a `global` statement declares.
+    globals: BTreeSet<String>,
 }
 
 pub(super) struct Call {
@@ -77,23 +81,28 @@ impl Call {
     /// not a method no class of the file has (`session.query(Stats)`), and not
     /// a builtin that only reads. `defined` holds the names the file defines.
     pub(super) fn may_run_this_file(&self, modules: &Modules, defined: &BTreeSet<String>) -> bool {
-        const READING_BUILTINS: [&str; 16] = [
+        const READING_BUILTINS: [&str; 21] = [
+            "bool",
             "callable",
             "dict",
             "dir",
+            "enumerate",
             "getattr",
             "hasattr",
             "id",
             "isinstance",
             "issubclass",
+            "iter",
             "len",
             "list",
             "print",
             "repr",
             "set",
+            "str",
             "tuple",
             "type",
             "vars",
+            "zip",
         ];
         !modules.contains_key(self.root())
             && !READING_BUILTINS.contains(&self.callee.as_str())
@@ -155,6 +164,16 @@ impl CodeFacts {
         }
     }
 
+    /// Take over the dotted names `other` binds.
+    pub(super) fn bind_as(&mut self, other: &Self) {
+        for (name, values) in &other.bound {
+            self.bound
+                .entry(name.clone())
+                .or_default()
+                .extend(values.iter().cloned());
+        }
+    }
+
     pub(super) fn merge(&mut self, other: Self) {
         self.replaced.merge(&other.replaced);
         self.calls.extend(other.calls);
@@ -165,7 +184,51 @@ impl CodeFacts {
             self.bound.entry(name).or_default().extend(values);
         }
         self.words.extend(other.words);
+        self.attributes.extend(other.attributes);
         self.parameters.extend(other.parameters);
+    }
+
+    /// Give the names this function binds a spelling of their own (`module@7`
+    /// for function 7), so that the `module` of another function is not taken
+    /// for this one. Names it imports or declares `global` keep theirs.
+    pub(super) fn keep_names_apart(&mut self, function: usize, modules: &Modules) {
+        let own: BTreeSet<String> = self
+            .bound
+            .keys()
+            .filter(|name| !name.starts_with('.'))
+            .chain(&self.parameters)
+            .filter(|name| !modules.contains_key(*name) && !self.globals.contains(*name))
+            .cloned()
+            .collect();
+        let apart = |object: &str| {
+            let root = object.split('.').next().unwrap_or(object);
+            if own.contains(root) {
+                format!("{root}@{function}{}", &object[root.len()..])
+            } else {
+                object.to_string()
+            }
+        };
+        self.bound = std::mem::take(&mut self.bound)
+            .into_iter()
+            .map(|(name, values)| {
+                let values = values.iter().map(|value| apart(value)).collect();
+                (apart(&name), values)
+            })
+            .collect();
+        for call in &mut self.calls {
+            for object in &mut call.objects {
+                *object = apart(object);
+            }
+        }
+        self.replaced.on = std::mem::take(&mut self.replaced.on)
+            .into_iter()
+            .map(|mut write| {
+                if !write.is_path {
+                    write.object = write.object.as_deref().map(apart);
+                }
+                write
+            })
+            .collect();
     }
 
     pub(super) fn bind_name(&mut self, alias: &str, value: String) {
@@ -177,6 +240,19 @@ impl CodeFacts {
 
     /// Bind a loop's target to the names its iterable may hold as elements.
     fn bind_elements(&mut self, target: &Expr, iterable: &Expr) {
+        const HOLDING_THE_SAME: [&str; 11] = [
+            "chain",
+            "cycle",
+            "enumerate",
+            "filter",
+            "iter",
+            "list",
+            "product",
+            "reversed",
+            "set",
+            "tuple",
+            "zip",
+        ];
         match iterable {
             // `zip(names, [prices])`, and `MODULES.values()`.
             Expr::Call(call) => {
@@ -185,8 +261,13 @@ impl CodeFacts {
                 {
                     self.bind_elements(target, &method.value);
                 }
-                for argument in &call.args {
-                    self.bind_elements(target, argument);
+                // `build(prices)` makes other objects.
+                if callee_text(&call.func).is_some_and(|callee| {
+                    HOLDING_THE_SAME.contains(&callee.rsplit('.').next().unwrap_or(&callee))
+                }) {
+                    for argument in &call.args {
+                        self.bind_elements(target, argument);
+                    }
                 }
             }
             Expr::Tuple(ast::ExprTuple { elts, .. })
@@ -217,7 +298,7 @@ impl CodeFacts {
         self.bound
             .entry(key)
             .or_default()
-            .extend(dotted_names_in(value));
+            .extend(dotted_names_in(value).into_iter().chain(path_in(value)));
     }
 
     /// Whether a parameter, under any alias, is handed to a function that may
@@ -298,6 +379,15 @@ impl CodeFacts {
         found
     }
 
+    /// The import paths that strings `object` may be spell.
+    pub(super) fn spelled_as(&self, object: &str, shared: &Self) -> BTreeSet<String> {
+        self.stands_for(object, shared)
+            .iter()
+            .filter_map(|object| object.strip_prefix(PATH_MARK))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The attributes the code writes on a parameter or on what it holds.
     pub(super) fn written_on_parameters(&self) -> BTreeSet<ParameterWrite> {
         let mut found = BTreeSet::new();
@@ -325,21 +415,32 @@ impl CodeFacts {
         self.replaced.on = std::mem::take(&mut self.replaced.on)
             .into_iter()
             .map(|mut write| {
-                write.in_fixture_rules = write.is_path
-                    || write
-                        .object
-                        .as_deref()
-                        .and_then(|object| object.split('.').next())
-                        .is_some_and(|root| modules.contains_key(root));
+                write.in_fixture_code = true;
+                let imported = write
+                    .object
+                    .as_deref()
+                    .filter(|_| !write.is_path)
+                    .and_then(|object| object.split('.').next())
+                    .and_then(|root| modules.get_key_value(root));
+                write.in_fixture_rules = write.is_path || imported.is_some();
+                write.second_name = imported
+                    .filter(|(_, paths)| {
+                        modules.values().filter(|other| other == paths).count() > 1
+                    })
+                    .map(|(root, _)| root.clone());
                 write
             })
             .collect();
     }
 
-    /// Drop the writes on named objects: this code runs after the test, and
-    /// puts back what other code replaced.
+    /// Drop the writes on named objects and the helpers it names: this code
+    /// runs after the test, and puts back what other code replaced.
     pub(super) fn runs_after_the_test(&mut self) {
         self.replaced.on.clear();
+        self.words.clear();
+        for call in &mut self.calls {
+            call.objects.clear();
+        }
     }
 
     /// Whether `call` runs a function of another test file, which may replace
@@ -392,6 +493,10 @@ impl CodeFacts {
                     self.read_effect(&item.context_expr);
                 }
             }
+            Stmt::Global(stmt) => {
+                self.globals
+                    .extend(stmt.names.iter().map(ToString::to_string));
+            }
             Stmt::ClassDef(class) => {
                 for decorator in &class.decorator_list {
                     self.read_effect(decorator);
@@ -418,6 +523,9 @@ impl CodeFacts {
         match expr {
             Expr::Name(name) => {
                 self.words.insert(name.id.to_string());
+            }
+            Expr::Attribute(attribute) => {
+                self.attributes.insert(attribute.attr.to_string());
             }
             // `CLIENT = Client(Stats)` builds an object from the class, and
             // `assert_registered(Stats)` checks it.
@@ -634,6 +742,27 @@ fn dotted_names_in(expr: &Expr) -> Vec<String> {
         .into_iter()
         .filter_map(dotted_name)
         .collect()
+}
+
+/// Before an import path that a string spells, where dotted names stand.
+const PATH_MARK: char = '\'';
+
+/// The import path `expr`, a string, spells: `TARGET = "src.prices.price"`.
+fn path_in(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text)
+                if text.contains('.')
+                    && text.split('.').all(|part| {
+                        !part.is_empty() && part.chars().all(is_python_identifier_char)
+                    }) =>
+            {
+                Some(format!("{PATH_MARK}{text}"))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn objects_in(expr: &Expr) -> Vec<&Expr> {

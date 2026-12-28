@@ -65,6 +65,8 @@ struct ImportWrite {
     name: Option<String>,
     /// As [`super::Write::in_fixture_rules`].
     in_fixture_rules: bool,
+    /// As [`super::Write::second_name`].
+    second_name: Option<String>,
 }
 
 impl SetupReplacements {
@@ -76,7 +78,7 @@ impl SetupReplacements {
     /// fields under computed names (`for key in data: setattr(user, key, ..)`)
     /// next to such tests, so a write of a name ripr cannot read counts then
     /// only when it may be made on the class (#22236).
-    fn may_replace(&self, owner: &PythonOwner, stores: bool) -> bool {
+    fn may_replace(&self, test: &PythonTest, owner: &PythonOwner, stores: bool) -> bool {
         let names: Vec<&str> = owner.qualified_name.split('.').collect();
         let written = names.iter().skip(1);
         let holders = names.iter().rev().skip(1);
@@ -96,7 +98,10 @@ impl SetupReplacements {
                     })))
                 || holders.clone().any(|name| part.handed.contains(*name))
                 || part.on_imports.iter().any(|write| {
-                    !write.in_fixture_rules
+                    (!write.in_fixture_rules
+                        || write.second_name.as_deref().is_some_and(|root| {
+                            identifiers(&test.body_text).all(|word| word != root)
+                        }))
                         && write
                             .name
                             .as_deref()
@@ -125,7 +130,7 @@ fn holds_the_owner(object: &str, owner: &PythonOwner) -> bool {
 pub(in super::super) fn setup_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     test.constant_rebinding
         .setup_replacements
-        .may_replace(owner, false)
+        .may_replace(test, owner, false)
 }
 
 /// The same for a test that reads a field `owner` stores.
@@ -135,7 +140,7 @@ pub(in super::super) fn setup_replaces_storing_owner(
 ) -> bool {
     test.constant_rebinding
         .setup_replacements
-        .may_replace(owner, true)
+        .may_replace(test, owner, true)
 }
 
 /// Record on each test what the code around it may replace.
@@ -159,6 +164,7 @@ pub(in super::super) fn attach_setup_replacements(
         on_request: Vec::new(),
         own: BTreeMap::new(),
         functions: BTreeMap::new(),
+        read_functions: 0,
     };
     super::super::module_constants::visit_statements(module, &mut |stmt| {
         outside.read_name(stmt);
@@ -172,6 +178,17 @@ struct OnRequest {
     /// The names it answers to.
     names: Vec<String>,
     facts: CodeFacts,
+}
+
+/// What a call may run.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Runs<'a> {
+    /// A function that may write any name.
+    OutOfSight,
+    /// A function of the file ripr cannot follow it to.
+    AnyFunction,
+    /// These functions of the file.
+    Functions(BTreeSet<&'a str>),
 }
 
 struct Outside<'a> {
@@ -189,8 +206,11 @@ struct Outside<'a> {
     /// The decorators of each test, with their text.
     own: BTreeMap<String, (CodeFacts, String)>,
     /// What each function and method of the file writes on the objects it
-    /// receives, with the names it spells: one may hand its object on.
+    /// receives, with the names and attributes it spells: one may hand its
+    /// object on. A class stands for its constructor.
     functions: BTreeMap<String, (BTreeSet<ParameterWrite>, BTreeSet<String>)>,
+    /// How many functions were read.
+    read_functions: usize,
 }
 
 /// The functions the runner calls around tests. `setup_prices` is a helper.
@@ -376,14 +396,26 @@ impl Outside<'_> {
         let mut facts = CodeFacts::default();
         facts.read_parameters(args);
         facts.read(stmt, receiver);
-        let (writes, words) = self.functions.entry(name.to_string()).or_default();
-        writes.extend(facts.written_on_parameters());
-        words.extend(facts.words.iter().cloned());
+        let written = facts.written_on_parameters();
+        let class = qualified.rsplit('.').nth(1).filter(|_| {
+            is_member
+                && matches!(
+                    name,
+                    "__init__" | "__post_init__" | "__enter__" | "__call__"
+                )
+        });
+        for name in std::iter::once(name).chain(class) {
+            let (writes, words) = self.functions.entry(name.to_string()).or_default();
+            writes.extend(written.iter().cloned());
+            words.extend(facts.words.union(&facts.attributes).cloned());
+        }
         if TEARDOWN_HOOKS.contains(&name) {
             facts.runs_after_the_test();
         } else if fixture.is_some() || SETUP_HOOKS.contains(&name) {
             facts.leave_to_fixture_rules(&self.modules);
         }
+        self.read_functions += 1;
+        facts.keep_names_apart(self.read_functions, &self.modules);
         // The runner calls a hook, and a decorator may call what it wraps. A
         // `teardown_module` runs after the tests.
         let is_helper = !is_member
@@ -472,18 +504,27 @@ impl Outside<'_> {
         }
     }
 
-    /// What the function `call` runs, and those it names, write on an object
-    /// they receive. A call ripr cannot follow to a function of the file, as of
-    /// a class, may run any of them.
-    fn written_by(&self, call: &Call, facts: &CodeFacts) -> BTreeSet<ParameterWrite> {
-        let mut pending: Vec<&str> = call
+    /// What `call` runs, when it runs a function of the file.
+    fn run_by(&self, call: &Call, facts: &CodeFacts) -> Runs<'_> {
+        let named: BTreeSet<&str> = call
             .may_name(&[facts, &self.shared])
             .into_iter()
-            .filter(|name| self.functions.contains_key(*name))
+            .filter_map(|name| self.functions.get_key_value(name))
+            .map(|(name, _)| name.as_str())
             .collect();
-        if pending.is_empty() {
-            pending.extend(self.functions.keys().map(String::as_str));
+        if named.is_empty() {
+            Runs::AnyFunction
+        } else {
+            Runs::Functions(named)
         }
+    }
+
+    /// What `functions`, and those they name, write on an object they receive.
+    fn written_by<'b>(
+        &'b self,
+        functions: impl IntoIterator<Item = &'b str>,
+    ) -> BTreeSet<ParameterWrite> {
+        let mut pending: Vec<&str> = functions.into_iter().collect();
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut found = BTreeSet::new();
         while let Some(name) = pending.pop() {
@@ -504,6 +545,8 @@ impl Outside<'_> {
         let mut answer = Part::default();
         for facts in code {
             answer.replaced.merge(&facts.replaced);
+            // What each callee is handed.
+            let mut received: BTreeMap<Runs<'_>, BTreeSet<&str>> = BTreeMap::new();
             for call in &facts.calls {
                 let runs_this_file = call.may_run_this_file(&self.modules, &self.defined);
                 let any_name = (hands_on && runs_this_file)
@@ -516,21 +559,33 @@ impl Outside<'_> {
                 if !any_name && !runs_this_file {
                     continue;
                 }
-                let paths: BTreeSet<String> = call
-                    .objects
-                    .iter()
+                if !call.objects.is_empty() {
+                    let runs = if any_name {
+                        Runs::OutOfSight
+                    } else {
+                        self.run_by(call, facts)
+                    };
+                    received
+                        .entry(runs)
+                        .or_default()
+                        .extend(call.objects.iter().map(String::as_str));
+                }
+            }
+            for (runs, objects) in received {
+                let paths: BTreeSet<String> = objects
+                    .into_iter()
                     .flat_map(|object| facts.imported_as(object, &self.modules, &self.shared))
                     .collect();
                 if paths.is_empty() {
                     continue;
                 }
-                let writes = if any_name {
-                    BTreeSet::from([ParameterWrite {
+                let writes = match runs {
+                    Runs::OutOfSight => BTreeSet::from([ParameterWrite {
                         below: String::new(),
                         name: None,
-                    }])
-                } else {
-                    self.written_by(call, facts)
+                    }]),
+                    Runs::AnyFunction => self.written_by(self.functions.keys().map(String::as_str)),
+                    Runs::Functions(functions) => self.written_by(functions),
                 };
                 for path in &paths {
                     answer
@@ -539,27 +594,49 @@ impl Outside<'_> {
                             path: format!("{path}{}", write.below),
                             name: write.name.clone(),
                             in_fixture_rules: false,
+                            second_name: None,
                         }));
                 }
             }
+        }
+        // One piece of code can bind the attribute another writes on.
+        let mut together = CodeFacts::default();
+        for facts in code {
+            together.bind_as(facts);
         }
         for write in std::mem::take(&mut answer.replaced.on) {
             let Some(object) = &write.object else {
                 answer.on_unknown |= write.name.is_none();
                 continue;
             };
+            // `patch(TARGET)`, and `patch.object(TARGET, name)`.
+            if !write.is_path {
+                for path in together.spelled_as(object, &self.shared) {
+                    let whole = (path.as_str(), write.name.as_deref());
+                    let split = path.rsplit_once('.').filter(|_| write.name.is_none());
+                    for (path, name) in std::iter::once(whole)
+                        .chain(split.map(|(object, name)| (object, Some(name))))
+                    {
+                        answer.on_imports.insert(ImportWrite {
+                            path: path.to_string(),
+                            name: name.map(str::to_string),
+                            in_fixture_rules: write.in_fixture_code,
+                            second_name: None,
+                        });
+                    }
+                }
+            }
             let paths: BTreeSet<String> = if write.is_path {
                 BTreeSet::from([object.clone()])
             } else {
-                code.iter()
-                    .flat_map(|facts| facts.imported_as(object, &self.modules, &self.shared))
-                    .collect()
+                together.imported_as(object, &self.modules, &self.shared)
             };
             for path in paths {
                 answer.on_imports.insert(ImportWrite {
                     path,
                     name: write.name.clone(),
                     in_fixture_rules: write.in_fixture_rules,
+                    second_name: write.second_name.clone(),
                 });
             }
         }
