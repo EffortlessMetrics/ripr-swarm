@@ -319,19 +319,11 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
     let namespace = "import { expect, test } from 'vitest';\nimport * as lib from '../src/lib';\ntest('case', async () => {\n  const p = lib.load(50);\n  expect(p).toBe('ok');\n});\n";
     let method = "import { expect, test } from 'vitest';\nimport { Store } from '../src/lib';\ntest('case', async () => {\n  const store = new Store();\n  const p = store.load(50);\n  expect(p).toBe('ok');\n});\n";
     let named = vitest("const p = load(50); expect(p).toBe('ok');");
-    let through_resolves = vitest("const p = load(49); await expect(p).resolves.toBe('ok');");
     let store = "export class Store { async load(n: number) {";
     for (label, open, close, test, wanted) in [
         ("named", ASYNC, "}", named.as_str(), "expect(await p)"),
         ("namespace", ASYNC, "}", namespace, "expect(await p)"),
         ("method", store, "} }", method, "expect(await p)"),
-        (
-            "resolves",
-            ASYNC,
-            "}",
-            through_resolves.as_str(),
-            "expect(await p)",
-        ),
     ] {
         let (class, ready, shape) = reading(&Case {
             open,
@@ -342,6 +334,14 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
         let wanted = format!("{wanted}.toBe(expected)");
         assert_eq!(shape.as_deref(), Some(wanted.as_str()), "{label}");
     }
+    // Off the boundary, awaiting the same promise once more shows nothing (#22152).
+    let through_resolves = vitest("const p = load(49); await expect(p).resolves.toBe('ok');");
+    let (class, ready, shape) = reading(&vitest_case(ASYNC, &through_resolves))?;
+    assert_eq!(
+        (class.as_str(), ready),
+        ("weakly_exposed", false),
+        "{shape:?}"
+    );
     Ok(())
 }
 
@@ -349,67 +349,50 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
 /// test spells the binding. One that may still hold the promise is not used.
 #[test]
 fn only_a_local_that_awaited_the_owner_is_compared_as_written() -> Result<(), String> {
-    for (body, ready) in [
-        ("const p = await load(49); expect(p).toBe('ok');", true),
-        (
-            "const p: string = await load(49); expect(p).toBe('ok');",
-            true,
-        ),
-        ("const p = (await load(49)); expect(p).toBe('ok');", true),
-        (
-            "const p = /* now */ await load(49); expect(p).toBe('ok');",
-            true,
-        ),
-        ("let p; p = await load(49); expect(p).toBe('ok');", true),
-        (
-            "const n = 49, p = await load(n); expect(p).toBe('ok');",
-            true,
-        ),
-        ("const [p] = [await load(49)]; expect(p).toBe('ok');", true),
-        (
-            "const q = await load(49); const p = q; expect(p).toBe('ok');",
-            true,
-        ),
-        (
-            "const r = await load(49); const p = r.trim(); expect(p).toBe('ok');",
-            true,
-        ),
+    for bind in [
+        "const p = await load(N);",
+        "const p = (await load(N));",
+        "const p = /* now */ await load(N);",
+    ] {
+        // At the boundary the local itself is compared. Off it, `expect(p)` is
+        // the check that the test already makes, so the call is made anew (#22152).
+        for (input, check, wanted) in [
+            (
+                "50",
+                "expect(p).toContain('b');",
+                "expect(p).toEqual(expected)",
+            ),
+            (
+                "49",
+                "expect(p).toBe('ok');",
+                "expect(await load(50)).toBe(expected)",
+            ),
+        ] {
+            let body = format!("{} {check}", bind.replace('N', input));
+            let (_, complete, shape) = reading(&vitest_case(ASYNC, &vitest(&body)))?;
+            assert_eq!((complete, shape.as_deref()), (true, Some(wanted)), "{body}");
+        }
+    }
+    for body in [
+        // The call behind the local is not read, and `expect(p)` is a repeat.
+        "let p; p = await load(49); expect(p).toBe('ok');",
+        "const p: string = await load(49); expect(p).toBe('ok');",
+        "const n = 49, p = await load(n); expect(p).toBe('ok');",
+        "const [p] = [await load(49)]; expect(p).toBe('ok');",
+        "const q = await load(49); const p = q; expect(p).toBe('ok');",
+        "const r = await load(49); const p = r.trim(); expect(p).toBe('ok');",
         // What a helper returns is not read, and a list can hold the promise.
-        (
-            "const f = { run: (n: number) => load(n) }; const p = f.run(49); await expect(p).resolves.toBe('ok');",
-            false,
-        ),
-        (
-            "class F { run(n: number) { return load(n); } } const p = new F().run(49); await expect(p).resolves.toBe('ok');",
-            false,
-        ),
-        (
-            "const c = await Promise.resolve({ get: (n: number) => load(n) }); const p = c.get(49); await expect(p).resolves.toBe('ok');",
-            false,
-        ),
-        (
-            "const p: any[] = []; p.push(load(49)); await expect(p[0]).resolves.toBe('ok');",
-            false,
-        ),
-        (
-            "const q = load(49); const p = q; await expect(p).resolves.toBe('ok');",
-            false,
-        ),
-        (
-            "let p; p = load(49); await expect(p).resolves.toBe('ok');",
-            false,
-        ),
-        (
-            "const f = async () => await load(49); const p = f(); await expect(p).resolves.toBe('ok');",
-            false,
-        ),
+        "const f = { run: (n: number) => load(n) }; const p = f.run(49); await expect(p).resolves.toBe('ok');",
+        "class F { run(n: number) { return load(n); } } const p = new F().run(49); await expect(p).resolves.toBe('ok');",
+        "const c = await Promise.resolve({ get: (n: number) => load(n) }); const p = c.get(49); await expect(p).resolves.toBe('ok');",
+        "const p: any[] = []; p.push(load(49)); await expect(p[0]).resolves.toBe('ok');",
+        "const q = load(49); const p = q; await expect(p).resolves.toBe('ok');",
+        "let p; p = load(49); await expect(p).resolves.toBe('ok');",
+        "const f = async () => await load(49); const p = f(); await expect(p).resolves.toBe('ok');",
     ] {
         let test = vitest(body);
         let (_, complete, shape) = reading(&vitest_case(ASYNC, &test))?;
-        assert_eq!(complete, ready, "{body}: {shape:?}");
-        if ready {
-            assert_eq!(shape.as_deref(), Some("expect(p).toBe(expected)"), "{body}");
-        }
+        assert!(!complete, "{body}: {shape:?}");
     }
     Ok(())
 }
@@ -478,14 +461,18 @@ fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
             assert_eq!(shape, None, "{open} {old} -> {new} {action}");
         }
     }
-    // A check before the changed line does not depend on it.
+    // A check before the changed line does not decide this boundary.
     let validated = with("if (n < 0) { throw new RangeError('low'); }");
-    let test = vitest("const p = await load(49); expect(p).toBe('ok');");
-    let (_, complete, shape) = reading(&vitest_case(&validated, &test))?;
-    assert_eq!(
-        (complete, shape.as_deref()),
-        (true, Some("expect(p).toBe(expected)"))
-    );
+    assert!(!check(&vitest_case(&validated, &test), "human")?.contains("may reject"));
+    // It may stop a new input though, so none is derived for the packet, and
+    // the check that the test already makes is not repeated (#22152).
+    for body in [
+        "const p = await load(49); expect(p).toBe('ok');",
+        "expect(await load(49)).toBe('ok');",
+    ] {
+        let (_, complete, shape) = reading(&vitest_case(&validated, &vitest(body)))?;
+        assert!(!complete, "{body}: {shape:?}");
+    }
     Ok(())
 }
 
