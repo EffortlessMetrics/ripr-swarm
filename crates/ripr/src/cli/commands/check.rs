@@ -1866,6 +1866,8 @@ fn check_inner(
                     &report.classified,
                     report.limit_info.as_ref(),
                     &config,
+                    None,
+                    input.perl_facts_path.as_deref(),
                 );
                 let artifact_context =
                     crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(

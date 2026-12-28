@@ -3014,22 +3014,40 @@ pub(crate) fn classified_seams_beside<'a>(
 
 /// Seam ids whose repair start `ripr check` would refuse for having no test
 /// path, using the same comparison the start makes (#22168).
+///
+/// When `precomputed_findings` is `Some`, reuse those findings instead of
+/// re-running check (inventory JSON arms already paid for a diff analysis).
+/// Otherwise run the default diff check; pass `perl_facts_path` when the
+/// operator selected `--perl-facts` so managed exporters stay off.
 pub(crate) fn refused_repair_starts_for_inventory(
     root: &Path,
     classified: &[crate::analysis::ClassifiedSeam],
     limit_info: Option<&crate::analysis::SeamLimitInfo>,
     config: &crate::config::RiprConfig,
+    precomputed_findings: Option<&[crate::app::Finding]>,
+    perl_facts_path: Option<&Path>,
 ) -> std::collections::BTreeSet<String> {
     use crate::output::pilot::offers_unreached_start;
 
     if !classified.iter().any(offers_unreached_start) {
         return std::collections::BTreeSet::new();
     }
-    let Some(output) = super::gap_bound_repair::default_check_output(root, None, config).ok()
-    else {
-        return std::collections::BTreeSet::new();
+    let owned_output;
+    let findings = if let Some(findings) = precomputed_findings {
+        findings
+    } else {
+        let Some(output) = super::gap_bound_repair::default_check_output_with_perl_facts(
+            root,
+            None,
+            config,
+            perl_facts_path,
+        )
+        .ok() else {
+            return std::collections::BTreeSet::new();
+        };
+        owned_output = output;
+        &owned_output.findings
     };
-    let findings = &output.findings;
     let refused =
         seams_check_refuses_to_start(classified, offers_unreached_start, findings, classified);
     if refused.is_empty() || !limit_info.is_some_and(|info| info.is_truncated()) {

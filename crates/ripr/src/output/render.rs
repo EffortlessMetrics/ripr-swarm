@@ -242,11 +242,15 @@ pub(crate) fn render_check_with_config_and_progress(
                     report.naming_only_skips,
                     report.declined_rust_files,
                 );
+                let diff_findings =
+                    (!output.findings.is_empty()).then_some(output.findings.as_slice());
                 let refused = crate::app::task_first::refused_repair_starts_for_inventory(
                     &output.root,
                     &report.classified,
                     report.limit_info.as_ref(),
                     config,
+                    diff_findings,
+                    None,
                 );
                 let artifact_context =
                     crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
@@ -377,11 +381,15 @@ pub(crate) fn render_check_with_config_and_progress(
             progress,
             || analysis::inventory_classified_seams_at_with_config(&output.root, config),
             |(classified, limit_info)| {
+                let diff_findings =
+                    (!output.findings.is_empty()).then_some(output.findings.as_slice());
                 let refused = crate::app::task_first::refused_repair_starts_for_inventory(
                     &output.root,
                     &classified,
                     limit_info.as_ref(),
                     config,
+                    diff_findings,
+                    None,
                 );
                 let repair_start_gate = crate::output::evidence_record::RepairStartVeto::new(
                     Some(config),
