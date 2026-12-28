@@ -729,17 +729,22 @@ finding only when all of these hold:
 
 - the missing check is `raises <type> matching "<text>"`, where the text is
   plain, at least four characters long and part of a text literal that the
-  raise hands its exception, and the class shows it to a caller (a builtin
-  that keeps its message, or a project class whose body is empty);
+  raise hands its exception, directly or through a local that the statement
+  just before it sets in the same block, an f-string only when it formats plain
+  names, and the class shows it to
+  a caller (a builtin that keeps its message, or a project class whose body is
+  empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
   function of a module that takes an argument, and the statement is not in a
   `with`, a `try` body or a `finally`. A method refuses: a library may call it
   where no Python file names the call, as `csv.writer(value)` calls
   `value.write`;
 - the check fails on the code before the edit. In production Python the
-  edit changes only an existing `raise`, a text it reads from a local and an
-  added import, so an input that reaches
-  it now reached the old one. The old exception was an untouched builtin that
+  edit changes only raises of this function that leave it, with such a local,
+  and adds module imports: without those, the old and the new file are the same
+  Python code, token by token. Another changed production file is so without
+  any exception. So an input that reaches it now reached
+  the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
   stands in no other place in the workspace's Python files, also not spelled
   with an f-string, an escape or a sum of literals. An added `raise`,
@@ -770,19 +775,21 @@ The gap ledger does not start this repair on Windows for a project below the
 workspace root: the command stays at the root there (#14230), and the new
 test has no node that the project-local form could name.
 
-Five things stay outside this rule. A check in a file that is not Python (a
+Six things stay outside this rule. A check in a file that is not Python (a
 doctest in a README), or a call from one (a `_target_` in YAML), is not seen.
 Neither is a module handed to a template when it exports the function only
 through `import *`, nor code in a dot directory, `node_modules` or an installed
 environment. Another error whose text only a run spells the same way is not
 seen, for example a value in an f-string or a sum, a `%`, `format` or `join`
 argument, a text added to a variable, decoded bytes, or a literal split in the
-default of a `lambda` or the guard of a `case`. A file that cannot be parsed is
-searched for the longest word of the message only. A module the edit deletes,
-or a name an added import replaces, is not compared with the old code. And ripr
-refuses a raise that visibly cannot run (after a statement that always leaves
-or an `assert`, under a constant, version or platform test, or under a test
-that already left), but does not prove that some input reaches it.
+default of a `lambda` or the guard of a `case`. An old raise whose own
+arguments failed, as `"a" + 1` does, is read as the error it names. A file that
+cannot be parsed is searched for the longest word of the message only. A module
+the edit deletes, adds without code or renames, a data file it changes, or a
+name an added import replaces, is not compared with the old code. And ripr refuses a raise that visibly cannot run (after a statement
+that always leaves or an `assert`, under a constant, version or platform test,
+or under a test that already left), but does not prove that some input reaches
+it.
 
 Any shape the adapter cannot read keeps the ordinary placement and stays
 refused.

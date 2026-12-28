@@ -52,9 +52,10 @@ pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
 
 /// Whether a `weakly_exposed` TypeScript or Python finding is weak because ripr could
 /// not follow an existing check, not because it read the check as too weak:
-/// a strong oracle it could not tie to the changed line, or an assertion whose
-/// expected value it could not resolve, or a Python assertion it could not
-/// confirm (#22151). Wording only: the class, counts and
+/// a strong oracle it could not tie to the changed line, an assertion whose
+/// expected value it could not resolve, an exact check on a value the owner
+/// computes itself (#22023), or a Python assertion it could not confirm
+/// (#22151). Wording only: the class, counts and
 /// repair readiness never read this.
 pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
     existing_check_not_followed(finding)
@@ -67,7 +68,12 @@ pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
 /// unconfirmed gap for agents (#22151).
 fn existing_check_not_followed(finding: &Finding) -> bool {
     finding.class == ExposureClass::WeaklyExposed
-        && (is_untied_strong_oracle(finding) || unresolved_expected_value_site(finding).is_some())
+        && (is_untied_strong_oracle(finding)
+            || unresolved_expected_value_site(finding).is_some()
+            || finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("typescript_boundary_local_checks: ")))
 }
 
 /// The manual step of a Python finding without a repair card: the generic one,
