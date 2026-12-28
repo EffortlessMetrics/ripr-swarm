@@ -27,7 +27,7 @@ struct Row {
     owner: &'static str,
     /// Source after the `impl` block, in the notation of `owner`.
     beside: &'static str,
-    test: &'static str,
+    test: String,
 }
 
 struct TempRepo {
@@ -135,18 +135,13 @@ impl Drop for TempRepo {
     }
 }
 
-fn row(
-    name: &'static str,
-    implementor: &'static str,
-    owner: &'static str,
-    test: &'static str,
-) -> Row {
+fn row(name: &'static str, implementor: &'static str, owner: &'static str, test: &str) -> Row {
     Row {
         name,
         implementor,
         owner,
         beside: "",
-        test,
+        test: test.to_string(),
     }
 }
 
@@ -298,7 +293,8 @@ fn a_test_that_does_not_pin_the_whole_result_is_not_credited() -> Result<(), Str
                 test: "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
     let _ = item.name();
     let other = other::Item { label: \"ab\".to_string() };
-    assert_eq!(other.name(), \"ab\");",
+    assert_eq!(other.name(), \"ab\");"
+                    .to_string(),
             },
         ],
         false,
@@ -319,7 +315,8 @@ fn a_name_that_answered_before_the_diff_is_not_credited() -> Result<(), String> 
 -        self.cap - 3
 -    }
 -}",
-                test: "assert_eq!(Item { size: 2, cap: 5, name: String::new() }.r(), 2);",
+                test: "assert_eq!(Item { size: 2, cap: 5, name: String::new() }.r(), 2);"
+                    .to_string(),
             },
             row(
                 "changed getter whose fields agree",
@@ -338,7 +335,7 @@ fn a_name_that_answered_before_the_diff_is_not_credited() -> Result<(), String> 
     }
 }
 impl Read for Item {}",
-                test: ITEM_SIZE,
+                test: ITEM_SIZE.to_string(),
             },
             Row {
                 name: "method moved from another block",
@@ -349,7 +346,7 @@ impl Read for Item {}",
 -        self.cap - 3
 -    }
 -}",
-                test: ITEM_SIZE,
+                test: ITEM_SIZE.to_string(),
             },
             Row {
                 name: "method of the type behind a removed Deref",
@@ -366,7 +363,7 @@ impl Read for Item {}",
 -        &Tag(2, 2)
 -    }
 -}",
-                test: ITEM_SIZE,
+                test: ITEM_SIZE.to_string(),
             },
             Row {
                 name: "method of the type behind Deref",
@@ -383,7 +380,160 @@ impl std::ops::Deref for Item {
         &Tag(2, 2)
     }
 }",
-                test: ITEM_SIZE,
+                test: ITEM_SIZE.to_string(),
+            },
+        ],
+        false,
+    )
+}
+
+const SIZE_NAMESAKE: &str = "+    pub fn size(&self) -> u64 {\n+        self.size\n+    }";
+const NAME_NAMESAKE: &str = "+    pub fn name(&self) -> &str {\n+        &self.name\n+    }";
+
+fn item_v() -> String {
+    "let v = Item { size: 2, cap: 5, name: \"ab\".to_string() };".to_string()
+}
+
+/// #22217: ordinary `assert_eq!` spellings on a getter that shares its field name.
+#[test]
+fn ordinary_correct_test_spellings_expose_a_namesake_field_getter() -> Result<(), String> {
+    let v = item_v();
+    check(
+        &[
+            row(
+                "local binds the call result",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} let size = v.size(); assert_eq!(size, 2);"),
+            ),
+            row(
+                "local binds the expected literal",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} let size = 2; assert_eq!(v.size(), size);"),
+            ),
+            row(
+                "getter compared with the field",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert_eq!(v.size(), v.size);"),
+            ),
+            row(
+                "UFCS call",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert_eq!(Item::size(&v), 2);"),
+            ),
+            row(
+                "Some wrapper",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert_eq!(Some(v.size()), Some(2));"),
+            ),
+            row(
+                "tuple wrapper",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert_eq!((v.size(), v.cap), (2, 5));"),
+            ),
+            Row {
+                name: "receiver from a test helper",
+                implementor: "Item",
+                owner: SIZE_NAMESAKE,
+                beside: "pub fn make_v() -> Item {
+    Item { size: 2, cap: 5, name: String::new() }
+}",
+                test: "let v = make_v();
+assert_eq!(v.size(), 2);"
+                    .to_string(),
+            },
+            row(
+                "deref on the result",
+                "Item",
+                NAME_NAMESAKE,
+                &format!("{v} assert_eq!(*v.name(), *\"ab\");"),
+            ),
+        ],
+        true,
+    )
+}
+
+/// #22217: partial checks and homonym spellings must stay uncredited.
+#[test]
+fn namesake_getter_partial_and_homonym_spellings_stay_not_credited() -> Result<(), String> {
+    let v = item_v();
+    check(
+        &[
+            row(
+                "length only",
+                "Item",
+                NAME_NAMESAKE,
+                &format!("{v} assert_eq!(v.name().len(), 2);"),
+            ),
+            row(
+                "compared with itself",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert_eq!(v.size(), v.size());"),
+            ),
+            row(
+                "UFCS compared with a method call",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert_eq!(Item::size(&v), v.size());"),
+            ),
+            row(
+                "mut local rebound before assert",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} let mut size = v.size(); size = 2; assert_eq!(size, 2);"),
+            ),
+            row(
+                "expected local is not a plain literal",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} let size = 0 + v.size(); assert_eq!(v.size(), size);"),
+            ),
+            Row {
+                name: "shadowed crate helper",
+                implementor: "Item",
+                owner: SIZE_NAMESAKE,
+                beside: "pub fn make_v() -> Item {
+    Item { size: 2, cap: 5, name: String::new() }
+}",
+                test: format!(
+                    "{v} let make_v = || Item {{ size: 2, cap: 5, name: String::new() }}; let v = make_v(); assert_eq!(v.size(), 2);"
+                ),
+            },
+            Row {
+                name: "custom deref unrelated to string peel",
+                implementor: "Item",
+                owner: SIZE_NAMESAKE,
+                beside: "impl std::ops::Deref for Item {
+    type Target = u64;
+    fn deref(&self) -> &u64 {
+        &self.size
+    }
+}",
+                test: format!("{v} assert_eq!(*v, 2);"),
+            },
+            Row {
+                name: "another type's method of the same name",
+                implementor: "Item",
+                owner: NAME_NAMESAKE,
+                beside: "pub mod other {
+    pub struct Item { pub label: String }
+    impl Item {
+        pub fn name(&self) -> &str {
+            &self.label
+        }
+    }
+}",
+                test: "let v = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    let _ = v.name();
+    let other = other::Item { label: \"ab\".to_string() };
+    assert_eq!(other.name(), \"ab\");"
+                    .to_string(),
             },
         ],
         false,

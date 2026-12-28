@@ -4571,14 +4571,17 @@ Only that edge is settled. Whether a test tells the value apart stays with the
 existing readers of its assertion, so a dropped result, `assert_ne!` and a
 comparison of the call with itself keep the reading they had.
 
-The pin does not read every spelling, so a correct test can still leave the
-method a gap. Among those it does not read are a receiver written in the
-assertion whose fields hold a method call
-(`Item { name: "ab".to_string() }.name()`), a receiver a test helper returns,
-a dereferenced result (`*item.name()`), a call by path (`Item::name(&item)`) or
-through a local (`let f = Item::name;`), a result wrapped in `Some(..)` or a
-tuple, and, for a method named after its field, a local of that name
-(`let size = item.size();`) or the field as the expected value.
+#22217 extends the owner pin for these added getters: a same-named local
+binding of the call result or of the expected literal; a comparison with the
+receiver's field; UFCS; `Some(..)` or tuple wrappers; a receiver a test-local
+`fn` returns; and a dereferenced string result (`*item.name()` beside `*"ab"`).
+Still not read: a receiver literal whose fields hold a method call
+(`Item { name: "ab".to_string() }.name()`, #22029), a function item
+(`let f = Item::name;`), partial checks such as `.len()` on the result, a
+comparison of the call with itself, UFCS compared with a method call, a
+homonym method on another type, a `mut` or reassigned namesake local, an
+expected local that is not a plain literal, a shadowed crate helper, and
+deref peeling on owners that do not declare `-> &str`.
 
 A name that something else answered before the diff is not always seen: a trait
 of a dependency, or in draft mode of another workspace package; a function a
