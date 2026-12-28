@@ -924,6 +924,14 @@ fn a_constructor_unwrapped_in_the_assertion_pins_the_method() -> Result<(), Stri
             "",
             "assert_eq!(\n        factory_receiver::Version::parse(\"1.0.0-a\")\n            .unwrap()\n            .is_prerelease(),\n        true\n    );",
         ),
+        (
+            "extern crate factory_receiver;\n",
+            "assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
+        (
+            "use factory_receiver::{self, version_of};\n",
+            "let _ = version_of(\"\");\n    assert_eq!(factory_receiver::Version::parse(\"1.0.0-a\").unwrap().is_prerelease(), true);",
+        ),
         // Attributes and derives that write no item with a name.
         (
             "#[derive(Debug, Clone)]\n#[doc(hidden)]\nstruct Row;\n\n#[test]\n#[ignore]\nfn later() {}\n",
@@ -1052,6 +1060,24 @@ fn a_crate_name_another_item_may_supply_is_not_credited() -> Result<(), String> 
             "",
         ),
         ("body glob", mounted, "use rv::deep::*;\n    ", ""),
+        (
+            "body import of the module itself",
+            mounted,
+            "use rv::deep::factory_receiver::{self};\n    ",
+            "",
+        ),
+        (
+            "import of the module itself",
+            "mod rv;\nuse rv::deep::factory_receiver::{self};\n",
+            "",
+            "",
+        ),
+        (
+            "body macro that writes a module",
+            "mod rv;\nmacro_rules! k {\n    () => {\n        mod factory_receiver {\n            pub use crate::rv::rival::*;\n        }\n    };\n}\n",
+            "k!();\n    ",
+            "",
+        ),
         (
             "body macro",
             mounted,

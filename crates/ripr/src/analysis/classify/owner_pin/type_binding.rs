@@ -492,8 +492,8 @@ impl NameWalk<'_> {
             }
             if let Some(item) = ast::Use::cast(node.clone()) {
                 let paths = flattened_use_paths(&node.text().to_string());
-                let (bindings, globs) = partition_name_uses(&paths, name);
-                return !bindings.is_empty()
+                let (_, globs) = partition_name_uses(&paths, name);
+                return binds_module(&paths, name)
                     || !globs.is_empty()
                     || may_be_rewritten(&item)
                     || import_is_unread(&ast::Item::Use(item));
@@ -576,8 +576,10 @@ impl NameWalk<'_> {
                 |item: Option<ast::Name>| item.is_some_and(|it| strip_raw(it.text()) == name);
             let direct = items.iter().any(|item| match item {
                 _ if self.item_may_write(item, place.file) => true,
+                // `extern crate name;` names the crate that is linked as `name`.
                 ast::Item::ExternCrate(item) => {
-                    contains_as_whole_word(&item.syntax().text().to_string(), name)
+                    item.rename().is_some()
+                        && contains_as_whole_word(&item.syntax().text().to_string(), name)
                 }
                 ast::Item::Module(item) => named(item.name()) || may_be_rewritten(item),
                 ast::Item::Struct(item) => named(item.name()),
@@ -590,7 +592,7 @@ impl NameWalk<'_> {
             });
             let scopes = self.syntax.file_scopes(self.index, place.file)?;
             let scope = scopes.scope_with_stack(place.modules)?;
-            let (bindings, globs) = partition_name_uses(&scope.uses, name);
+            let (_, globs) = partition_name_uses(&scope.uses, name);
             let context = ScopeContext {
                 file: place.file,
                 source: self.index.files().get(place.file)?.data().source.as_ref(),
@@ -617,7 +619,7 @@ impl NameWalk<'_> {
                     })
                 })
             };
-            Some(direct || !bindings.is_empty() || by_glob())
+            Some(direct || binds_module(&scope.uses, name) || by_glob())
         };
         supplies().unwrap_or(true)
     }
@@ -1107,6 +1109,21 @@ fn is_test_only(item: &impl HasAttrs) -> bool {
     item.attrs().all(|attr| {
         let text = attr.syntax().text().to_string();
         attribute_is_plain_test_gate(&text) || attribute_preserves_source_items(&text)
+    })
+}
+
+/// Whether an import of `uses` binds `name` to something else than the crate of
+/// that name: `use a::name;` and `use a::name::{self};` do, `use name::{self};`
+/// does not.
+fn binds_module(uses: &[UsePath], name: &str) -> bool {
+    uses.iter().any(|import| {
+        let path = import.path.strip_suffix("::self").unwrap_or(&import.path);
+        let bound = import
+            .alias
+            .as_deref()
+            .or_else(|| path.rsplit("::").next())
+            .unwrap_or(path);
+        strip_raw(bound.trim()) == name && strip_raw(path.trim()) != name
     })
 }
 
