@@ -202,7 +202,7 @@ fn carries_macro_visibility_attributes(kind: SyntaxKind) -> bool {
 fn macro_visibility_attributes_are_doc_blind(owner: &SyntaxNode) -> bool {
     owner
         .ancestors()
-        .filter(|node| carries_macro_visibility_attributes(node.kind()))
+        .filter(|node| *node == *owner || carries_macro_visibility_attributes(node.kind()))
         .all(|node| attributes_are_doc_blind(&node))
 }
 
@@ -396,6 +396,13 @@ mod tests {
         let nested =
             "/// read two levels down\n#[cfg_attr(a, cfg_attr(b, derive(Schema)))]\nstruct D;\n";
         assert_eq!(blanked(nested)?, nested);
+        Ok(())
+    }
+
+    #[test]
+    fn documentation_on_private_field_with_non_doc_blind_attribute_is_kept() -> Result<(), String> {
+        let source = "struct Plain {\n    /// Macro reads this through cfg_attr.\n    #[cfg_attr(any(), describe)]\n    field: u8,\n}\n";
+        assert_eq!(blanked(source)?, source);
         Ok(())
     }
 
