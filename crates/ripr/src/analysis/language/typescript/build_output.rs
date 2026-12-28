@@ -178,6 +178,8 @@ struct InferredOutDir {
     /// walks the project's files.
     roots: OnceLock<Result<Vec<String>, UnmappedCause>>,
     config: serde_json::Value,
+    /// Which tsconfig file `config` came from, relative to the workspace.
+    config_path: String,
     /// Whether the compiler takes JavaScript sources too, when that is known.
     javascript: Option<bool>,
 }
@@ -192,25 +194,46 @@ impl BuildOutputLayouts {
     /// The layouts of the project in the workspace-relative `directory`.
     pub(super) fn load(workspace: &Path, directory: &str) -> Self {
         let json = |name: &str| read_json(workspace, &join(directory, name));
-        let config = json("tsconfig.json");
         let package = json("package.json");
-        let scripts = package
+        let scripts_map = package
             .as_ref()
             .and_then(|package| package.get("scripts")?.as_object());
+        let scripts = scripts_map.map_or_else(BuildScripts::default, |scripts| {
+            BuildScripts::read(workspace, directory, scripts)
+        });
+        let config_path = scripts.layout_config_path();
+        let config = json(config_path).or_else(|| json("tsconfig.json"));
+        let config = if scripts.layout_refused() {
+            None
+        } else {
+            config
+        };
         let bases = config
             .as_ref()
-            .map(|config| LocalBases::read(workspace, directory, config));
+            .map(|config| LocalBases::read(workspace, directory, config, config_path));
+        let merged = config
+            .as_ref()
+            .zip(bases.as_ref())
+            .filter(|_| config_path != "tsconfig.json")
+            .map(|(config, bases)| merged_project_config(config, bases));
+        let inferred = match (&config, &merged) {
+            (_, Some(merged)) => InferredOutDir::read(merged.clone(), config_path.to_string()),
+            (Some(config), None) => InferredOutDir::read(config.clone(), config_path.to_string()),
+            (None, None) => None,
+        };
         Self {
             tshy: package.as_ref().and_then(TshyLayout::read),
-            explicit: config.as_ref().and_then(TsOutDirMap::from_config),
+            explicit: match (&config, &merged) {
+                (Some(config), None) => TsOutDirMap::from_config(config),
+                (_, Some(merged)) => TsOutDirMap::from_config(merged),
+                _ => None,
+            },
             no_javascript: config
                 .as_ref()
                 .zip(bases.as_ref())
-                .and_then(|(config, bases)| writes_no_javascript(config, bases, scripts)),
-            inferred: config.and_then(InferredOutDir::read),
-            scripts: scripts.map_or_else(BuildScripts::default, |scripts| {
-                BuildScripts::read(workspace, directory, scripts)
-            }),
+                .and_then(|(config, bases)| writes_no_javascript(config, bases, scripts_map)),
+            inferred,
+            scripts,
         }
     }
 
@@ -220,12 +243,27 @@ impl BuildOutputLayouts {
     pub(super) fn locate(&self, workspace: &Path, directory: &str, joined: &str) -> BuildOutput {
         let root = workspace.join(directory);
         let refused = BuildOutput::Unmapped;
+        if self.scripts.layout_refused()
+            && joined
+                .split('/')
+                .next()
+                .is_some_and(|first| BUILD_DIRS.contains(&first))
+        {
+            return refused(
+                self.scripts
+                    .writer_refusal(workspace, directory, joined)
+                    .unwrap_or(UnmappedCause::OtherBuild {
+                        script: "build".to_string(),
+                        tool: "tsc with unreadable project configuration".to_string(),
+                    }),
+            );
+        }
         // tshy overrides the project's own `outDir` and `rootDir`.
         if let Some(tshy) = &self.tshy
             && let Some(rest) = joined.strip_prefix("dist/")
             && tshy.builds(rest)
         {
-            return match self.scripts.refusal(joined, true) {
+            return match self.scripts.refusal(workspace, directory, joined, true) {
                 Some(cause) => refused(cause),
                 None => in_project(directory, tshy.locate(&root, rest)),
             };
@@ -241,11 +279,19 @@ impl BuildOutputLayouts {
             // At the workspace root the stated layout was always taken at its
             // word; there only a bundler in a project that never runs `tsc`
             // stands against it.
-            let cause = if directory.is_empty() {
-                self.scripts.bundled(joined)
+            let mut cause = if directory.is_empty() {
+                self.scripts
+                    .writer_refusal_stated(workspace, directory, joined)
             } else {
-                self.scripts.refusal(joined, false)
+                self.scripts.writer_refusal(workspace, directory, joined)
             };
+            if cause.is_none() {
+                cause = if directory.is_empty() {
+                    self.scripts.bundled(joined)
+                } else {
+                    self.scripts.refusal(workspace, directory, joined, false)
+                };
+            }
             if let Some(cause) = cause {
                 return refused(cause);
             }
@@ -262,7 +308,7 @@ impl BuildOutputLayouts {
             if let Some(option) = self.no_javascript {
                 return refused(UnmappedCause::NoJavaScript { option });
             }
-            if let Some(cause) = self.scripts.refusal(joined, false) {
+            if let Some(cause) = self.scripts.refusal(workspace, directory, joined, false) {
                 return refused(cause);
             }
             return match inferred.roots(workspace, directory) {
@@ -276,7 +322,7 @@ impl BuildOutputLayouts {
         match joined.split('/').next() {
             Some(first) if BUILD_DIRS.contains(&first) => refused(
                 self.scripts
-                    .other(joined)
+                    .writer_refusal(workspace, directory, joined)
                     .unwrap_or_else(|| UnmappedCause::NoLayout {
                         directory: first.to_string(),
                     }),
@@ -334,7 +380,7 @@ fn writes_no_javascript(
 }
 
 impl InferredOutDir {
-    fn read(config: serde_json::Value) -> Option<Self> {
+    fn read(config: serde_json::Value, config_path: String) -> Option<Self> {
         let options = config.get("compilerOptions")?;
         let on = |name: &str| options.get(name).and_then(serde_json::Value::as_bool);
         let out_dir = normalize_config_dir(options.get("outDir")?.as_str()?)?;
@@ -352,6 +398,7 @@ impl InferredOutDir {
             roots: OnceLock::new(),
             javascript,
             config,
+            config_path,
         })
     }
 
@@ -363,7 +410,7 @@ impl InferredOutDir {
 
     fn read_roots(&self, workspace: &Path, directory: &str) -> Result<Vec<String>, UnmappedCause> {
         let options = &self.config["compilerOptions"];
-        let bases = LocalBases::read(workspace, directory, &self.config);
+        let bases = LocalBases::read(workspace, directory, &self.config, &self.config_path);
         // A `rootDir` read as explicit never gets here.
         if options.get("rootDir").is_some() || !bases.leave_layout_unset(options) {
             return Err(UnmappedCause::InputsUnknown);
@@ -403,6 +450,172 @@ fn join(directory: &str, name: &str) -> String {
     } else {
         format!("{directory}/{name}")
     }
+}
+
+/// `compilerOptions` from local `extends` bases, then the project file.
+fn merged_compiler_options(
+    config: &serde_json::Value,
+    bases: &LocalBases,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut merged = serde_json::Map::new();
+    for base in bases.found.iter().rev() {
+        let Some(options) = base
+            .get("compilerOptions")
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        for (name, value) in options {
+            merged.insert(name.clone(), value.clone());
+        }
+    }
+    if let Some(options) = config
+        .get("compilerOptions")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (name, value) in options {
+            merged.insert(name.clone(), value.clone());
+        }
+    }
+    merged
+}
+
+/// Include/exclude/files as the project file and its readable local bases merge
+/// them for layout, without package `extends`.
+fn merged_list(
+    config: &serde_json::Value,
+    bases: &LocalBases,
+    name: &str,
+) -> Option<Option<Vec<String>>> {
+    if config.get(name).is_some() {
+        return string_list(config, name);
+    }
+    if !bases.complete {
+        return None;
+    }
+    for base in &bases.found {
+        if base.get(name).is_some() {
+            return string_list(base, name);
+        }
+    }
+    Some(None)
+}
+
+fn merged_project_config(config: &serde_json::Value, bases: &LocalBases) -> serde_json::Value {
+    let mut merged = config.clone();
+    if let Some(options) = merged.get_mut("compilerOptions") {
+        *options = serde_json::Value::Object(merged_compiler_options(config, bases));
+    } else if let Some(object) = merged.as_object_mut() {
+        object.insert(
+            "compilerOptions".to_string(),
+            serde_json::Value::Object(merged_compiler_options(config, bases)),
+        );
+    }
+    for name in ["include", "exclude", "files"] {
+        if let Some(Some(list)) = merged_list(config, bases, name)
+            && let Some(object) = merged.as_object_mut()
+        {
+            object.insert(
+                name.to_string(),
+                serde_json::Value::Array(
+                    list.into_iter()
+                        .map(serde_json::Value::String)
+                        .collect::<Vec<_>>(),
+                ),
+            );
+        }
+    }
+    merged
+}
+
+/// Workspace-relative path of a `-p` / `-b` project argument.
+pub(super) fn normalize_project_file(argument: &str) -> String {
+    let argument = argument.strip_prefix("./").unwrap_or(argument);
+    if argument.is_empty() || argument == "." {
+        "tsconfig.json".to_string()
+    } else if argument.ends_with(".json") {
+        argument.to_string()
+    } else {
+        join(argument, "tsconfig.json")
+    }
+}
+
+/// Merged `compilerOptions.outDir` for a project file, when readable.
+pub(super) fn project_out_dir(
+    workspace: &Path,
+    directory: &str,
+    project: &str,
+) -> Option<Option<String>> {
+    let config = read_json(workspace, &join(directory, project))?;
+    let bases = LocalBases::read(workspace, directory, &config, project);
+    if !bases.complete {
+        return Some(None);
+    }
+    let merged = merged_compiler_options(&config, &bases);
+    Some(
+        merged
+            .get("outDir")
+            .and_then(serde_json::Value::as_str)
+            .and_then(normalize_config_dir),
+    )
+}
+
+/// Whether `extends` names a package config ripr cannot read for layout.
+pub(super) fn project_layout_unreadable(workspace: &Path, directory: &str, project: &str) -> bool {
+    let Some(config) = read_json(workspace, &join(directory, project)) else {
+        return true;
+    };
+    let Some(extends) = config.get("extends") else {
+        return false;
+    };
+    if extends
+        .as_str()
+        .is_some_and(|base| !is_file_reference(base))
+        || extends.as_array().is_some_and(|bases| {
+            bases
+                .iter()
+                .any(|base| base.as_str().is_some_and(|base| !is_file_reference(base)))
+        })
+    {
+        return true;
+    }
+    !LocalBases::read(workspace, directory, &config, project).complete
+}
+
+pub(super) fn project_emits_javascript(
+    workspace: &Path,
+    directory: &str,
+    project: &str,
+) -> Option<bool> {
+    let config = read_json(workspace, &join(directory, project))?;
+    let bases = LocalBases::read(workspace, directory, &config, project);
+    let on = |name: &str| {
+        std::iter::once(&config)
+            .chain(bases.found.iter())
+            .find_map(|config| config.get("compilerOptions")?.get(name))
+            == Some(&serde_json::Value::Bool(true))
+    };
+    Some(!(on("noEmit") || on("emitDeclarationOnly")))
+}
+
+/// Merged `compilerOptions.rootDir` for a project file, when readable.
+pub(super) fn project_root_dir(
+    workspace: &Path,
+    directory: &str,
+    project: &str,
+) -> Option<Option<String>> {
+    let config = read_json(workspace, &join(directory, project))?;
+    let bases = LocalBases::read(workspace, directory, &config, project);
+    if !bases.complete {
+        return Some(None);
+    }
+    let merged = merged_compiler_options(&config, &bases);
+    Some(
+        merged
+            .get("rootDir")
+            .and_then(serde_json::Value::as_str)
+            .and_then(normalize_config_dir),
+    )
 }
 
 /// `directory` and every directory above it, up to the workspace root.
@@ -559,16 +772,28 @@ struct LocalBases {
 }
 
 impl LocalBases {
-    fn read(workspace: &Path, directory: &str, config: &serde_json::Value) -> Self {
+    fn read(
+        workspace: &Path,
+        directory: &str,
+        config: &serde_json::Value,
+        config_path: &str,
+    ) -> Self {
         let mut bases = Self {
             found: Vec::new(),
             complete: true,
         };
-        bases.add(workspace, directory, config, 0);
+        bases.add(workspace, directory, config, config_path, 0);
         bases
     }
 
-    fn add(&mut self, workspace: &Path, directory: &str, config: &serde_json::Value, depth: usize) {
+    fn add(
+        &mut self,
+        workspace: &Path,
+        directory: &str,
+        config: &serde_json::Value,
+        config_path: &str,
+        depth: usize,
+    ) {
         let named: Vec<&serde_json::Value> = match config.get("extends") {
             None => return,
             Some(serde_json::Value::Array(bases)) => bases.iter().collect(),
@@ -584,7 +809,7 @@ impl LocalBases {
                 continue;
             }
             let extension = if base.ends_with(".json") { "" } else { ".json" };
-            let importer = Path::new(directory).join("tsconfig.json");
+            let importer = Path::new(directory).join(config_path);
             let read = relative_import_base(&importer, &format!("{base}{extension}"))
                 .map(|path| normalized_path(&path))
                 .and_then(|path| Some((read_json(workspace, &path)?, path)));
@@ -593,8 +818,11 @@ impl LocalBases {
                 continue;
             };
             let directory = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            let base_path = path
+                .rsplit_once('/')
+                .map_or(path.as_str(), |(_, file)| file);
             self.found.push(base.clone());
-            self.add(workspace, directory, &base, depth + 1);
+            self.add(workspace, directory, &base, base_path, depth + 1);
         }
     }
 

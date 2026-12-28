@@ -7,6 +7,8 @@ use crate::analysis::language::typescript::tests::{ts_unique_tempdir, ts_write_f
 
 const EXPLICIT: &str = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src"}}"#;
 const INFERRED: &str = r#"{"include":["src"],"compilerOptions":{"outDir":"dist"}}"#;
+const BASE: &str = r#"{"include":["src"],"compilerOptions":{"strict":true,"rootDir":"src"}}"#;
+const BUILD: &str = r#"{"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist"},"exclude":["**/*.test.ts"]}"#;
 
 /// Check a table with one case per line: `import | answer | file ; file`. The
 /// answer is the source module, the candidates, or the cause's name with the
@@ -24,6 +26,8 @@ fn check(table: &str) -> Result<(), String> {
             let text = match text {
                 "EXPLICIT" => EXPLICIT,
                 "INFERRED" => INFERRED,
+                "BASE" => BASE,
+                "BUILD" => BUILD,
                 text => text,
             };
             ts_write_file(&root.join(path), text)?;
@@ -311,6 +315,25 @@ fn loaded_paths_marks_pieced_paths_and_skips_types() {
         let read: Vec<_> = loads.iter().map(|l| (l.path.as_str(), l.pieced)).collect();
         assert_eq!(read, Vec::from_iter(expected), "{text}");
     }
+}
+
+/// `tsc -p` / `tsc -b` / matching CLI `outDir` use that project file (#22095).
+#[test]
+fn alternate_project_files_tie_build_output() -> Result<(), String> {
+    check(
+        r#"
+        dist/index.js | src/index | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; test/app.test.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json"}}
+        dist/index.js | src/index | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b tsconfig.build.json"}}
+        dist/index.js | src/index | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir dist"}}
+        dist/index.js | src/index | tsconfig.json = EXPLICIT ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir dist --rootDir src"}}
+        dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir build"}}
+        dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; other.json = {"compilerOptions":{"outDir":"dist"}} ; package.json = {"scripts":{"build":"tsc && tsc -p other.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; tsconfig.release.json = {"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && tsc -p tsconfig.release.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && cp hand/index.js dist"}}
+        dist/index.js | OtherBuild build | tsconfig.json = BASE ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p missing.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = {"extends":"@org/config","include":["src"],"compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.json"}}
+        "#,
+    )
 }
 
 #[test]
