@@ -3,6 +3,26 @@ use super::is_file_mock_binding;
 use std::path::Path;
 
 #[test]
+fn typed_arrow_mock_factory_counts() {
+    let source = "const setPositionMock = vi.fn<() => void>();";
+    assert!(is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
+fn nested_generic_mock_factory_counts() {
+    let source = "const setPositionMock = vi.fn<Array<string>>();";
+    assert!(is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
 fn direct_file_mock_still_counts() {
     let source = "const setPositionMock = vi.fn();\nexpect(setPositionMock);";
     assert!(is_file_mock_binding(

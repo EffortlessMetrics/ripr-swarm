@@ -224,14 +224,37 @@ fn direct_mock_factory(text: &str) -> bool {
 }
 
 fn mock_factory_call_suffix(rest: &str) -> Option<usize> {
-    let mut index = 0;
+    let mut index = 0usize;
     if rest.starts_with('<') {
-        let close = rest.find('>')?;
-        index = close + 1;
+        index = generic_angle_group_end(rest)? + 1;
     }
     if rest[index..].starts_with('(') {
         let close = paren_group_end(&rest[index..])?;
         return Some(index + close + 1);
+    }
+    None
+}
+
+fn generic_angle_group_end(text: &str) -> Option<usize> {
+    if !text.starts_with('<') {
+        return None;
+    }
+    let mut depth = 0u32;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 => {
+                let arrow_close = text[..index].ends_with('=');
+                if arrow_close {
+                    continue;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
     }
     None
 }
