@@ -1851,13 +1851,16 @@ lodash (`assign`, `set`, `merge`), whatever object it is called on, any call on 
 lodash, Sinon or testdouble object, ts-mockito's `spy(users)`,
 `spyOnAllFunctions(users)`, and `spyOn(users, name)`. A write to one named member, or
 a spy on one, withholds only the tests of that member, also when the any-name marker
-hides the file's names. So does a call of any other function that is handed the
-receiver and the member's name (`s(users, 'save')`, `patch(users, { save: fake })`),
-unless it is `expect`, `get` or `has`. A bracket write whose object has no name
-(`vi.mocked(users)['save'] = fake`) counts for every receiver of the file. A written
-member is not reached through another method of the class either.
-A function that replaces methods on an object it is handed, with no name in the
-call, is not read, the same as for a receiver built in the test body.
+hides the file's names. So does a call or `new` of any other function whose first
+argument is the receiver and whose second is the member's name as a plain string
+(`s(users, 'save')`) or an object literal that gives the member a value other than a
+literal (`patch(users, { save: fake })`), unless it is one that only reads, such as
+`expect`, `get`, `hasOwn` or `toHaveBeenCalledWith`. These withhold only the tests
+that mention the receiver. A bracket write whose object has no name
+(`vi.mocked(users)['save'] = fake`) counts for every receiver that the test mentions.
+A written member is not reached through another method of the class either.
+A function that replaces methods on an object it is handed in any other form is not
+read, the same as for a receiver built in the test body.
 
 Candidates come from the first non-empty tier:
 

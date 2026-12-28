@@ -376,6 +376,7 @@ fn a_hook_that_only_reads_its_receiver_keeps_the_relation() -> Result<(), String
             "let make: (c: Cart) => void;",
             "watch(c, 'save'); start(c, { save: () => 1, apply: true });",
             "expect(c, 'apply').toBeDefined(); Reflect.get(c, 'apply');",
+            "expect(log).toHaveBeenCalledWith(c, 'apply'); emit(c, 'apply');",
         ],
         "m-hook-read",
         true,
@@ -438,10 +439,41 @@ fn a_hook_that_may_change_its_receiver_withholds() -> Result<(), String> {
             "(vi.mocked(c) as any)['apply'] = () => 90;",
             "(c ?? other)['apply'] = () => 90;",
             "delete [c][0]['apply'];",
+            "patch(c, `apply`);",
+            "new Stub(c, 'apply');",
+            "stubber()(c, 'apply');",
         ],
         "m-hook-change",
         false,
     )
+}
+
+/// What one test does to its receiver leaves a test that builds its own alone
+/// (#22386).
+#[test]
+fn a_replaced_member_withholds_only_the_tests_that_use_its_receiver() -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (index, change) in [
+        "c['apply'] = () => 90;",
+        "patch(c, 'apply');",
+        "make()['apply'] = 1;",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let preamble = format!(
+            "describe('events', () => {{\n  let c: Cart;\n  beforeEach(() => {{ c = new Cart(); }});\n  it('wires', () => {{ {change} }});\n}});\n"
+        );
+        let own = "    const d = new Cart();\n    expect(d.apply(100, 100)).toBe(90);";
+        if !related(&format!("m-hook-own-{index}"), Owner::Apply, &preamble, own)? {
+            misses.push(change);
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
 }
 
 /// `load` calls the changed `parse`, which the hook may have replaced (#22386).

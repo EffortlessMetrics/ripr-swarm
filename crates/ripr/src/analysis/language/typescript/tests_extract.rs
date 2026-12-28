@@ -661,17 +661,7 @@ fn extract_tests_expanding_suite_factories(
                 test.written_locals_in_file = rewritten.clone();
             }
         }
-        let mut replacements = member_replacement_names(source);
-        // Also in a file whose any-name marker hides the names (#22386).
-        if !replaced_on_receivers.is_empty() {
-            replacements.extend(
-                replaced_on_receivers
-                    .iter()
-                    .map(|replaced| replaced.member.clone()),
-            );
-            replacements.sort();
-            replacements.dedup();
-        }
+        let replacements = member_replacement_names(source);
         if !replacements.is_empty() {
             let replacements: Shared<_> = replacements.into();
             for test in &mut tests {
@@ -684,27 +674,16 @@ fn extract_tests_expanding_suite_factories(
         } else {
             Default::default()
         };
-        let mut function_replacements =
+        let function_replacements =
             super::function_replacement::replaced_function_member_names(source, &table_keys);
-        // `users['save'] = fake` also stops `users.load()` from running `save`.
-        let written = replaced_on_receivers.iter().filter(|one| one.written);
-        let written: Vec<String> = written
-            .map(|one| match &one.receiver {
-                Some(name) => format!("{name}.{}", one.member),
-                None => one.member.clone(),
-            })
-            .collect();
-        if !written.is_empty() {
-            function_replacements.extend(written);
-            function_replacements.sort();
-            function_replacements.dedup();
-        }
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        // Also in a file whose any-name marker hides the names (#22386).
+        replaced_on_receivers.add_replaced_members_to(&mut tests);
         if super::inline_require::file_binds_require(&ret.program) {
             for test in &mut tests {
                 test.require_rebound_in_file = true;
@@ -2767,7 +2746,7 @@ fn withhold_rebound_scope_receivers(
     masked: &[std::ops::Range<usize>],
     sites: &[usize],
     tests: &mut [TypeScriptTest],
-) -> Vec<receiver_changes::ReplacedMember> {
+) -> receiver_changes::ReplacedMembers {
     let code = blank_ranges(source, masked);
     let opaque = identifier_occurrences(&code, "eval").next().is_some() || code.contains("\\u");
     let rebound: std::collections::HashSet<String> = identifier_writes(&code)
@@ -2776,8 +2755,8 @@ fn withhold_rebound_scope_receivers(
         .chain(declared_names(&code))
         .collect();
     let sites: std::collections::HashSet<usize> = sites.iter().copied().collect();
-    let changes = receiver_changes::ReceiverChanges::of(program);
-    let mut receivers: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let changes = receiver_changes::ReceiverChanges::of_test_program(program);
+    let mut receivers = std::collections::HashSet::new();
     // Both verdicts depend on the file and the name alone, not on the test,
     // so each is computed once. A file-level binding is listed on every test,
     // and rescanning the file for it per test was cubic (#10017).
@@ -2835,14 +2814,7 @@ fn withhold_rebound_scope_receivers(
         withheld.insert(identity, rewritten.clone());
         test.scope_bindings = rewritten;
     }
-    changes
-        .members
-        .into_iter()
-        .filter(|replaced| match &replaced.receiver {
-            Some(name) => receivers.contains(name),
-            None => !receivers.is_empty(),
-        })
-        .collect()
+    changes.replaced_on_receivers(receivers)
 }
 
 /// RIPR-SPEC-0249 / RIPR-SPEC-0250 (amended 2026-10-15): the test-local
