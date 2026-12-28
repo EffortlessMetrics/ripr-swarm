@@ -5631,6 +5631,10 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// literal (at which the old and new code agree). `None` reads the
     /// comparison's literals.
     pub(crate) witness_literals: Option<&'a [String]>,
+    /// #20481: the edit only makes the equality strict or loose. The call then
+    /// witnesses it by one of the few inputs the two versions answer
+    /// differently, at a call that reaches the comparison and lets it decide.
+    pub(crate) strictness: Option<&'a super::strictness_edit::StrictnessEdit>,
 }
 
 /// One related test's activation of the changed predicate boundary (#5527).
@@ -5713,6 +5717,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         equality_negation,
         reexport_index,
         witness_literals,
+        strictness,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -5934,7 +5939,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             } else {
                 arguments
             };
-            let witnessed = if let Some(operand) = left.strip_prefix("typeof ") {
+            let witnessed = if let Some(strictness) = strictness {
+                strictness.input_decides(owner, &arguments, &candidate.test.file)
+            } else if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
                 // #12281: when the edit only negates the guard's operator, an
@@ -5987,14 +5994,17 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
-            if !super::clause_witness::other_clauses_permit(
-                source_line,
-                left,
-                right,
-                &arguments,
-                &owner.params,
-                owner.source_text.as_deref(),
-            ) {
+            // A strictness edit has read the other clauses already (#20481).
+            if strictness.is_none()
+                && !super::clause_witness::other_clauses_permit(
+                    source_line,
+                    left,
+                    right,
+                    &arguments,
+                    &owner.params,
+                    owner.source_text.as_deref(),
+                )
+            {
                 continue;
             }
             // #16458: a wrapper call around the owner (`Math.max(owner(100),
@@ -8873,7 +8883,7 @@ pub(crate) fn ts_predicate_boundary_limitation(
     }
 }
 
-fn is_boundary_literal(operand: &str) -> bool {
+pub(crate) fn is_boundary_literal(operand: &str) -> bool {
     let operand = operand.trim();
     super::boundary_input::integer_literal(operand).is_some()
         || numeric_literal_value(operand).is_some()
@@ -10167,7 +10177,7 @@ fn comparison_requires_strict_numeric_kind(line_text: &str) -> bool {
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
 /// operand).
-fn argument_stands_alone_as_literal(
+pub(crate) fn argument_stands_alone_as_literal(
     argument: &str,
     literal: &str,
     strict_numeric_kind: bool,
@@ -10217,7 +10227,7 @@ fn object_argument_pins_literal(
 /// computed key can overwrite the field, and a later member of the same name
 /// does. `{ ...defaults, total: 50 }` still pins `total`;
 /// `{ total: 50, ...overrides }` does not.
-fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
+pub(crate) fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
     let body = argument
         .trim()
         .strip_prefix('{')
@@ -13001,6 +13011,25 @@ fn classify_resolved_owner_once(
             TsChangedConstant::Underived
         }
     });
+    // #20481: an edit from `==` to `===` is told apart only by a value that is
+    // loosely but not strictly equal to the constant.
+    let strictness = changed_constant
+        .as_ref()
+        .and_then(|change| change.strictness_inputs())
+        .and_then(|inputs| {
+            super::strictness_edit::StrictnessEdit::read(
+                owner,
+                line,
+                line_text,
+                boundary_text,
+                inputs,
+            )
+        });
+    let changed_constant = changed_constant.map(|change| match &strictness {
+        Some(edit) => change.with_strictness_inputs(edit.inputs()),
+        None if change.strictness_inputs().is_some() => TsChangedConstant::Underived,
+        None => change,
+    });
     let label_text = changed_constant
         .as_ref()
         .map_or(boundary_text, TsChangedConstant::boundary_text);
@@ -13045,6 +13074,7 @@ fn classify_resolved_owner_once(
             equality_negation: boundary_is_equality_negation,
             reexport_index: Some(reexport_index),
             witness_literals,
+            strictness: strictness.as_ref(),
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
@@ -15354,6 +15384,13 @@ fn classify_resolved_owner_once(
         )
     {
         evidence.push(keyword);
+    }
+    if !missing_discriminators.is_empty()
+        && let Some(strictness) = changed_constant
+            .as_ref()
+            .and_then(|change| change.strictness_evidence())
+    {
+        evidence.push(strictness);
     }
     if let Some(oracle) = &mock_payload_oracle {
         evidence.push(format!("mock_payload_evidence: {oracle}"));

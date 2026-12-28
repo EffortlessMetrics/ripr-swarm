@@ -249,6 +249,36 @@ fn typescript_boundary_parameters_fact(
         .and_then(TypeScriptBoundaryParametersFact::parse)
 }
 
+/// #20481: for an edit of `==` to `===`, a complete packet would repeat
+/// `isBlank("a")` where the missing check is `value == undefined`, a call that
+/// both versions answer alike. Even a call that passes `undefined` may leave
+/// before the comparison, so no observed call is repeated for such an edit.
+fn refuse_repeat_for_strictness_edit(
+    finding: &Finding,
+    shape: TargetAssertionShape,
+    observed: &str,
+    missing_discriminator: Option<&str>,
+    callable: Option<&str>,
+) -> TargetAssertionShape {
+    let (Some(_), Some(discriminator), Some(callable)) = (
+        evidence_value(finding, "typescript_boundary_strictness: "),
+        missing_discriminator,
+        callable,
+    ) else {
+        return shape;
+    };
+    if shape.packet_ineligibility_reason().is_some() {
+        return shape;
+    }
+    TargetAssertionShape::Unreachable {
+        shape: format!(
+            "expect({callable}(/* boundary input for {discriminator} */)).toBe(expected)"
+        ),
+        observed_call: observed.to_string(),
+        discriminator: discriminator.to_string(),
+    }
+}
+
 /// #20482: the owner computes the compared value itself, so a call argument
 /// that equals the boundary literal is not shown to hit it. A shape that would
 /// be ready becomes an unbound operand; a shape already refused keeps its own
@@ -1908,6 +1938,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
     let target_shape = refuse_boundary_on_local(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+    );
+    let target_shape = refuse_repeat_for_strictness_edit(
         finding,
         target_shape,
         observed,

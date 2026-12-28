@@ -327,6 +327,10 @@ that ineligibility and remains the sole packet-readiness authority.
   `/`, `<` or a backtick (its commas may hide the position), a call with type
   arguments, a result
   held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
+  An edit that only makes an equality strict or loose (#20481) carries
+  `typescript_boundary_strictness` evidence. The packet then fails closed with a
+  boundary placeholder: no observed call is repeated, because even one that
+  passes the named input may leave before the comparison.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,

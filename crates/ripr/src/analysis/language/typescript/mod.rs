@@ -166,6 +166,7 @@ mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
+mod strictness_edit;
 mod tap;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
