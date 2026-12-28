@@ -3318,7 +3318,7 @@ fn result_error_text(text: &str) -> String {
 /// kept intact (#21935).
 pub(in crate::analysis) fn strip_trailing_line_comments(text: &str) -> String {
     text.lines()
-        .map(|line| without_trailing_comment(line))
+        .map(without_trailing_comment)
         .collect::<Vec<_>>()
         .join("\n")
 }
