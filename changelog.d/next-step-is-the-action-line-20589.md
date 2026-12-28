@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr check` (human): when a test gap is selected, `Start here` now gives the instruction itself directly under `State:` (`Next step: Add boundary tests ...`) instead of `Safe next action: follow the Next step below; this is static advisory evidence only`, and does not print the same instruction again further down. The block is one line and 86 bytes shorter, with the same information. JSON, agent and `human-full` output are unchanged (#20589).
