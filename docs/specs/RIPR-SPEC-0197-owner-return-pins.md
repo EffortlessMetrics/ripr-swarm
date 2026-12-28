@@ -2345,19 +2345,24 @@ type, because a one-exit tail need not spell a constructor
    `compile_error!` and the like, while nothing in the workspace may define
    or rename a macro of that name), and (#21901):
 
-   - the call is `include!`, under any name, of a file the index does not
-     hold, or of an indexed file that spells the name or has such a macro
-     call itself; or
-   - its arguments spell the name outside a plain type position, or anywhere
-     when the macro may be the workspace's and some workspace macro places a
-     metavariable where a declaration takes its name (`struct $n`); or
-   - some workspace macro text spells the name outside a plain type
-     position, or includes a file.
+   - the call is `include!`, under any name, of a file outside the index
+     named by a literal path, or of an indexed file that rebinds the name or
+     has such a macro call itself; or
+   - its arguments may declare the name, spell `include`, or spell the name
+     anywhere while the macro may be the workspace's and some workspace macro
+     places a metavariable where a declaration takes its name (`struct $n`,
+     also through a repetition or after a fragment that may be the keyword);
+     or
+   - some workspace macro text may declare the name or spells `include`.
 
-   A plain type position is `Option<..>` or `Option::..` not after an item
-   keyword, `as`, a metavariable or the end of a repetition, or the name
-   after `::` (`fmt::Result`), in text with no `use` or `extern`, outside
-   the arguments of another macro that is not a standard expression macro.
+   Text may declare the name when it holds a glob import other than
+   `super::*` / `self::*`, or spells the name outside a plain type position.
+   A plain type position is `Option<..>`, `Option::..` or a path ending in
+   the name, outside an import, where nothing that can stand before it in an
+   expansion (followed back through repetitions and metavariables; a
+   fragment bound as `ident` or `tt` may be any word) is an item keyword;
+   inside the arguments of another macro it counts only while no workspace
+   macro places a metavariable as a declared name.
 
    A macro call inside a function body or an `impl` keeps the reading. Not
    read: a macro whose definition the run did not index (another crate, a
@@ -2365,8 +2370,10 @@ type, because a one-exit tail need not spell a constructor
    that declares the name without being handed it; an attribute or derive
    macro; and a macro call in another file whose items the owner's file
    imports. Accepted lost credit: a workspace macro handed `Option<..>` as a
-   type where another workspace macro declares from a metavariable, and an
-   `include!` of a file outside the index that declares nothing of the name.
+   type where another workspace macro declares from a metavariable, a bare
+   `Option` such as an enum variant in macro text, a glob import in any
+   workspace macro, and an `include!` by literal path of a file outside the
+   index.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside

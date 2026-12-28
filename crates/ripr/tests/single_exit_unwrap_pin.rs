@@ -137,6 +137,38 @@ const NESTED_HARMLESS_MACRO: Owner = Owner {
     new_tail: "    Some(n + 2)",
 };
 
+/// The item keyword handed over, the name written in the definition.
+const MACRO_KEYWORD_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($k:tt) => {\n        pub $k Option<T>(pub T);\n    };\n}\nmk!(struct);\nimpl<T> Option<T> {\n    pub fn unwrap(self) -> i32 {\n        7\n    }\n}\n\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// The name placed through a repetition.
+const MACRO_REPEATED_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($($n:ident)* < $g:ident >) => {\n        pub struct $($n)*<$g>(pub $g);\n        impl<$g> $($n)*<$g> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmk!(Option<T>);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// A local macro handed the type in a plain type position, with no macro that declares from a metavariable.
+const MACRO_TYPE_ARGUMENT: Owner = Owner {
+    top: "pub trait Marker {}\nmacro_rules! marker {\n    ($t:ty) => {\n        impl Marker for $t {}\n    };\n}\nmarker!(Option<u8>);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
+/// A local macro whose body returns the standard type.
+const MACRO_BODY_TYPE: Owner = Owner {
+    top: "pub struct Meters;\nmacro_rules! getter {\n    ($s:ident) => {\n        impl $s {\n            pub fn get(&self) -> Option<u32> {\n                None\n            }\n        }\n    };\n}\ngetter!(Meters);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
 /// A module-level macro call that never meets the standard name.
 const UNRELATED_MACRO: Owner = Owner {
     top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmk!(Maybe);\nmacro_rules! nothing {\n    () => {};\n}\nnothing!();\n",
@@ -382,6 +414,8 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
         ("macro_wrapped_option", &MACRO_WRAPPED_OPTION),
         ("macro_renamed_option", &MACRO_RENAMED_OPTION),
         ("macro_generated_option", &MACRO_GENERATED_OPTION),
+        ("macro_keyword_option", &MACRO_KEYWORD_OPTION),
+        ("macro_repeated_option", &MACRO_REPEATED_OPTION),
     ] {
         assert_ne!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 7);")?,
@@ -397,6 +431,8 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
         ("body_macro", &BODY_MACRO),
         ("thread_local_option", &THREAD_LOCAL_OPTION),
         ("nested_harmless_macro", &NESTED_HARMLESS_MACRO),
+        ("macro_type_argument", &MACRO_TYPE_ARGUMENT),
+        ("macro_body_type", &MACRO_BODY_TYPE),
     ] {
         assert_eq!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 4);")?,

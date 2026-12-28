@@ -19,15 +19,15 @@
 //! owner's file has a module-level macro call, other than a standard macro
 //! that writes no type, and:
 //!
-//! - that call is `include!` (under any name) of a file the index does not
-//!   hold, or
-//! - its arguments spell the name outside a plain type position, or
-//!   anywhere when the macro may be the workspace's and some workspace
-//!   macro places a metavariable where a declaration takes its name
-//!   (`struct $n`), or they spell `include`; or
-//! - some workspace macro text spells the name outside a plain type
-//!   position (see [`may_declare`]), or a file outside the index is
-//!   included by a literal path.
+//! - that call is `include!` (under any name) of a file outside the index
+//!   named by a literal path, or of an indexed file that rebinds the name
+//!   or has such a macro call itself; or
+//! - its arguments may declare the name (see [`may_declare`]), spell
+//!   `include`, or spell the name anywhere while the macro may be the
+//!   workspace's and some workspace macro places a metavariable where a
+//!   declaration takes its name (`struct $n`); or
+//! - some workspace macro text may declare the name, spells `include`, or
+//!   a file outside the index is included by a literal path.
 //!
 //! A macro call inside a function body or an `impl` writes no item of the
 //! owner's module and is not read. A literal `struct Option` outside macro
@@ -197,7 +197,9 @@ fn may_bind_in(
             // The included file's items land in this module: it may not
             // spell the name, and its own macro calls are read the same way.
             let Some(included) = included_file(file, &arguments, index) else {
-                return true;
+                // A path built by another macro names a file written at
+                // build time, which is not read.
+                return !spells_bang(&arguments);
             };
             return depth >= MAX_INCLUDES
                 || super::file_rebinds_prelude_name(&included.source, std_type)
@@ -553,12 +555,14 @@ impl<'a> Text<'a> {
 }
 
 /// Whether macro text spells `std_type` where an expansion could declare or
-/// import it. An occurrence is a plain type position, and so harmless, only
-/// when all of these hold:
+/// import it, or holds a glob import that could bring it in. An occurrence
+/// of the name is a plain type position, and so harmless, only when all of
+/// these hold:
 ///
 /// - it is not inside an import (`use ..;`, `extern crate ..;`);
 /// - it is not inside a group that may be the arguments of another macro
-///   (see [`Text::handed`]);
+///   (see [`Text::handed`]) while some workspace macro places a
+///   metavariable as a declared name;
 /// - nothing that may stand before it, or before the path it ends, in an
 ///   expansion is an item keyword or a fragment that may be one: the text
 ///   is followed back through repetitions and metavariables;
