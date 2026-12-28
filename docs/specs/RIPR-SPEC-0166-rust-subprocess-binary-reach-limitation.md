@@ -49,7 +49,8 @@ these hold:
   Cargo must build the file: `tests/a.rs`, `tests/a/main.rs`, a file below a
   directory with such a `main.rs`, or a file below `tests/a/` when a test beside
   it declares `mod a`. A file whose module only a `cfg` build declares does not
-  count. Both files must have one known
+  count, when a plain `mod` item under the file's or directory's name shows it;
+  a declaration ripr cannot read, such as `automod::dir!`, does not exclude it. Both files must have one known
   manifest in common.
 
 The finding keeps its class, and no test is credited or related. Its next step
