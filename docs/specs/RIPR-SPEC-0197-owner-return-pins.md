@@ -2342,10 +2342,12 @@ type, because a one-exit tail need not spell a constructor
    import, an included file). So the reading refuses whenever a scope the
    owner sits in (the file, an inline module, a block) holds a macro call in
    item or statement position that is not a standard macro known to write no
-   type (`thread_local!`, `compile_error!` and the like, bare or under `std`
-   / `core`, while no workspace `macro_rules!` takes that name or defines
-   macros, no `#[macro_use] extern crate` brings a dependency's macros in,
-   and no import of the file binds that name, `std` or `core`)
+   type (`thread_local!`, `compile_error!` and the like, written bare,
+   while no workspace `macro_rules!` takes that name or defines macros, no
+   workspace file holds an `include!` call, no `#[macro_use] extern crate`
+   brings a dependency's macros in, and no import of the file binds that
+   name; a qualified call such as `core::vec!` is not taken for the standard
+   one, because a manifest can rename a dependency to `core`)
    (#21901). The file's imports are read again on the syntax tree, so a
    spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
    refuses as well.

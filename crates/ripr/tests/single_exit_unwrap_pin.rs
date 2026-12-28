@@ -129,6 +129,15 @@ const THREAD_LOCAL_OPTION: Owner = Owner {
     new_tail: "    Some(n + 2)",
 };
 
+/// The same standard macro called through `core::`: a manifest can rename a
+/// dependency to `core`, so a qualified call is not taken for the standard one.
+const QUALIFIED_THREAD_LOCAL: Owner = Owner {
+    top: "core::thread_local! {\n    static LAST: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };\n}\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
 /// A local macro whose body calls another harmless local macro.
 const NESTED_HARMLESS_MACRO: Owner = Owner {
     top: "macro_rules! inner {\n    () => {\n        const _: () = ();\n    };\n}\nmacro_rules! outer {\n    () => {\n        inner!();\n    };\n}\nouter!();\n",
@@ -457,6 +466,7 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
         ("nested_harmless_macro", &NESTED_HARMLESS_MACRO),
         ("macro_type_argument", &MACRO_TYPE_ARGUMENT),
         ("macro_body_type", &MACRO_BODY_TYPE),
+        ("qualified_thread_local", &QUALIFIED_THREAD_LOCAL),
     ] {
         assert_ne!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 4);")?,

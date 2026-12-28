@@ -36,8 +36,8 @@ use std::path::Path;
 
 /// Standard macros that expand to an expression or to nothing, so a call of
 /// one writes no item. With `thread_local!`, which declares statics only,
-/// these are the calls that keep the reading, each only while nothing in
-/// the workspace may define or rename a macro of its name.
+/// these are the calls that keep the reading, each only when written bare
+/// and while nothing in the workspace may define or rename a macro of its name.
 const EXPRESSION_MACROS: [&str; 31] = [
     "assert",
     "assert_eq",
@@ -153,19 +153,6 @@ fn may_bind(
                     .filter(|node| is_scope(node.kind()))
                     .collect()
             });
-        let standard_roots_rebound = imports
-            .iter()
-            .any(|import| matches!(import.bound.as_str(), "std" | "core"))
-            || root.descendants().any(|node| {
-                ast::Module::cast(node.clone())
-                    .and_then(|module| module.name())
-                    .or_else(|| {
-                        ast::ExternCrate::cast(node)
-                            .and_then(|item| item.rename())
-                            .and_then(|rename| rename.name())
-                    })
-                    .is_some_and(|name| matches!(raw(name.text()), "std" | "core"))
-            });
         root.descendants()
             .filter_map(ast::MacroCall::cast)
             .filter(|call| {
@@ -183,7 +170,7 @@ fn may_bind(
                             && around.as_ref().is_none_or(|around| around.contains(&scope))
                     })
             })
-            .any(|call| !writes_no_type(&call, &imports, standard_roots_rebound, index))
+            .any(|call| !writes_no_type(&call, &imports, index))
     })
 }
 
@@ -273,15 +260,11 @@ fn owner_node(root: &SyntaxNode, source: &str, line: usize, name: &str) -> Optio
 }
 
 /// Whether `call` is a standard macro that writes no type: a listed name,
-/// bare or under `std` / `core`, that no workspace `macro_rules!`, no
+/// written bare, that no workspace `macro_rules!`, no included file, no
 /// `#[macro_use] extern crate` and no import of the file can have put
-/// another macro under.
-fn writes_no_type(
-    call: &ast::MacroCall,
-    imports: &[Import],
-    standard_roots_rebound: bool,
-    index: &RustIndex,
-) -> bool {
+/// another macro under. A qualified call (`core::vec!`) is not taken for
+/// the standard one: a dependency can be renamed to `core` in the manifest.
+fn writes_no_type(call: &ast::MacroCall, imports: &[Import], index: &RustIndex) -> bool {
     let Some(path) = call.path() else {
         return false;
     };
@@ -292,32 +275,16 @@ fn writes_no_type(
     else {
         return false;
     };
-    let qualifier = path.qualifier().map(|qualifier| {
-        qualifier
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| !token.kind().is_trivia())
-            .map(|token| token.text().to_string())
-            .collect::<String>()
-    });
     let workspace = workspace_macro_names(index);
     (EXPRESSION_MACROS.contains(&name.as_str()) || name == "thread_local")
-        && qualifier
-            .as_deref()
-            .is_none_or(|text| {
-                matches!(text, "std" | "::std" | "core" | "::core") && !standard_roots_rebound
-            })
+        && path.syntax().text().to_string().trim() == name
         && !workspace.defines_macros
         && !workspace.macro_use_crate
         && !workspace.defined.contains(&name)
-        // An import of the name counts unless it names the standard one. A
-        // glob that could bring a macro in already refuses the file
+        // Any import of the name counts, whatever root it names. A glob
+        // that could bring a macro in already refuses the file
         // (`file_rebinds_prelude_name`).
-        && !imports.iter().any(|import| {
-            import.bound == name
-                && !matches!(import.path.split("::").next(), Some("std" | "core"))
-        })
+        && !imports.iter().any(|import| import.bound == name)
 }
 
 /// The macro names the workspace defines, read once per index.
@@ -327,7 +294,8 @@ fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
         for facts in index.files().values() {
             let source = &facts.source;
             let brings_macros = source.contains("macro_use") && source.contains("extern");
-            if !source.contains("macro_rules") && !brings_macros {
+            let includes = source.contains("include");
+            if !source.contains("macro_rules") && !brings_macros && !includes {
                 continue;
             }
             for edition in EDITIONS {
@@ -344,6 +312,18 @@ fn workspace_macro_names(index: &RustIndex) -> &MacroDefinitions {
                                 && !item.name_ref().is_some_and(|name| {
                                     matches!(raw(name.text()), "std" | "core" | "alloc")
                                 })
+                        });
+                // An included file is not indexed: it may define a macro of
+                // any name, and textual scope carries it into later files.
+                found.defines_macros |= includes
+                    && root
+                        .descendants()
+                        .filter_map(ast::MacroCall::cast)
+                        .any(|call| {
+                            call.path()
+                                .and_then(|path| path.segment())
+                                .and_then(|segment| segment.name_ref())
+                                .is_some_and(|name| raw(name.text()) == "include")
                         });
                 let mut listed = 0usize;
                 for rule in root.descendants().filter_map(ast::MacroRules::cast) {
