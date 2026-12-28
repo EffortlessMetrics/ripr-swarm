@@ -802,6 +802,42 @@ or observation tier cannot win on a diff stamp. The Python adapter writes no
 changed-file marks when the ranked anchor is already in a changed file; a
 changed first row that ranks below the anchor does not suppress them (#14083).
 
+### First test of a new Python function
+
+A function the change adds and no test calls has no related test, so its
+finding is `no_static_path`. One such finding starts a repair (#21206): a new
+test put beside a test of another function of the same module, which shows how
+the module is imported and stays as it is. The finding keeps its class and its
+empty related tests. The adapter adds `new_function_without_test: <function>`,
+the placement lines of a new test (`suggested_new_test_beside`), and the
+`(unreferenced in workspace)` marker of RIPR-SPEC-0219. It does so only when
+all of these hold:
+
+- the changed line is the `return` of a value that ends the function and that a
+  call can get to. An exact check of a call that gets there is what the
+  classifier credits for that line, and a test that leaves earlier does not
+  close it. A function has at most one such line, so it gets at most one start;
+- the change adds every line of the function, and removes no line anywhere that
+  names it. A moved function may keep tests under its old place;
+- the function is a plain function of a production module: undecorated, not a
+  generator or coroutine, bound once, with an argument a caller must give and
+  no `>>>` example of its own;
+- nothing uses it. Python code names it only in its own definition and where a
+  module exports it (an import under the same name, `__all__`); no test file
+  names it at all, also not in a comment; no code finds functions by a computed
+  name or hands the module over, as for a changed `raise` above; and no other
+  file names it that a program or a test runner reads (settings, templates,
+  notebooks, tables, scripts, prose with a `>>>` example). ripr's own reports
+  do not count;
+- a pytest function, the only one of its name in its file, calls another
+  function of the module. That function's name is defined once in production,
+  and the test file imports the module or a package around it.
+
+Files that are neither read nor small enough to search (16 MiB together) refuse
+the start. Limits: the workspace is the checkout, so a test in another
+repository is not seen; and a test that calls every export of a package through
+a tool that names neither the function nor the module is not seen either.
+
 ### Family-relevant assertion selection (TypeScript)
 
 TypeScript classification already judges assertions one at a time through

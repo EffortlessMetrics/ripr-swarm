@@ -414,6 +414,7 @@ mod module_constants;
 mod module_parse;
 mod nested_result;
 mod new_error_test;
+mod new_function_test;
 mod no_behavior;
 mod operand_activation;
 mod oracles;
@@ -3302,6 +3303,21 @@ impl PythonAdapter {
                             old_text: counterparts.get(&line).map(|removed| removed.text.as_str()),
                             changed: changed_files,
                             owner,
+                            tests: &all_tests,
+                            sources: &workspace_read.sources,
+                            root: &options.root,
+                            unnamed_uses: &unnamed_uses,
+                            workspace_incomplete,
+                        },
+                    );
+                    new_function_test::place(
+                        &mut finding,
+                        &new_function_test::AddedLine {
+                            line,
+                            changed_file: changed,
+                            changed: changed_files,
+                            owner,
+                            owners: &all_owners,
                             tests: &all_tests,
                             sources: &workspace_read.sources,
                             root: &options.root,
