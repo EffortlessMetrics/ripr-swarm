@@ -1,0 +1,7 @@
+# A `for` loop in a function the diff adds, and lines that only begin with `for`.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/range_activation_tests.rs::a_loop_in_an_added_function_limits_only_its_header",
+  "crates/ripr/src/analysis/language/python/range_activation_tests.rs::a_line_that_only_begins_with_for_is_no_loop_header",
+]

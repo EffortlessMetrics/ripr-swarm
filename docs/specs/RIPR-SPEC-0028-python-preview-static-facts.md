@@ -4050,6 +4050,16 @@ the reading is used only when it is `exposed`. Any other class stays
 The header lines keep their own limit. A partly changed multi-line header, and
 a diff without the old source, count as a replaced header.
 
+A function the diff adds has no old result that one edit could cancel in
+another, so its other lines are read as in any new function, gaps included
+(#21869). Its header lines keep a limit that says so. A function is new when
+the old file parses and defines no function or class of that dotted name in
+any block, `if` and `try` included; module-level lines are new when the old
+file holds no statement.
+
+Only a `for` or `async for` statement is a loop header. A wrapped comprehension
+line or a string line that begins with `for` limits nothing (#21869).
+
 A strong test that passes a local bound once to an empty list, tuple, dict or
 set, and used nowhere else, passes the empty display itself, so a line inside
 a loop over that parameter earns no credit from it.

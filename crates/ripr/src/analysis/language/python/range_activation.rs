@@ -428,7 +428,7 @@ pub(super) fn loop_context_limit(
     sole_line_replacement: bool,
     loop_edit: LoopEdit,
 ) -> Option<PythonStaticLimit> {
-    if loop_edit != LoopEdit::None {
+    if matches!(loop_edit, LoopEdit::AddedOrMoved | LoopEdit::Replaced) {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: combined loop-header and owner edits lack an old-body witness".to_string(),
@@ -439,7 +439,7 @@ pub(super) fn loop_context_limit(
         && old_line
             .and_then(|old| replaced_line(source, line, new_line, old))
             .is_some_and(|old_source| owner_header_at_line(owner, &old_source, line));
-    let applies = starts_loop_header(new_line)
+    let applies = (source.is_empty() && starts_loop_header(new_line))
         || old_line.is_some_and(starts_loop_header)
         || owner_header_at_line(owner, source, line)
         || old_header;
@@ -449,6 +449,14 @@ pub(super) fn loop_context_limit(
             && old_line.and_then(range_header).is_some())
     {
         return None;
+    }
+    if loop_edit == LoopEdit::NewOwner {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: "static_limit unsupported_syntax: loop header of a newly added function"
+                .to_string(),
+            missing: "Static limit `unsupported_syntax`: this loop header is in a newly added function. The preview adapter does not work out which items the loop visits, so it cannot tell whether a test would notice a wrong header. The other lines of the function are read as usual.".to_string(),
+        });
     }
     Some(PythonStaticLimit {
         kind: StaticLimitKind::UnsupportedSyntax,
@@ -463,6 +471,9 @@ pub(super) enum LoopEdit {
     /// No changed header shares the owner with other changed lines.
     #[default]
     None,
+    /// The diff adds the whole owner. It has no old result that a sibling
+    /// edit could cancel, so only the header lines keep a limit (#21869).
+    NewOwner,
     /// Headers were added, removed or moved, and none became another header.
     /// Strong oracle credit stands; a claimed gap does not (#21212).
     AddedOrMoved,
@@ -525,7 +536,7 @@ pub(super) fn compound_loop_owners(
     }
     for added in &changed.added_lines {
         if let Some(owner) = super::owner_for_changed_line(&changed.path, added.line, owners)
-            && (starts_loop_header(&added.text) || owner_header_at_line(owner, source, added.line))
+            && owner_header_at_line(owner, source, added.line)
         {
             let texts = affected.entry(owner.symbol_id()).or_default();
             HeaderTexts::push(&mut texts.added, &mut texts.partial, &added.text);
@@ -538,9 +549,7 @@ pub(super) fn compound_loop_owners(
             else {
                 continue;
             };
-            if !starts_loop_header(&removed.text)
-                && !owner_header_at_line(old_owner, old_source, removed.line)
-            {
+            if !owner_header_at_line(old_owner, old_source, removed.line) {
                 continue;
             }
             // A retained qualified symbol supplies the association; moving or
@@ -566,22 +575,117 @@ pub(super) fn compound_loop_owners(
             }
         }
     }
+    let old_names = (!affected.is_empty())
+        .then_some(old_source)
+        .flatten()
+        .and_then(|old| defined_names(&changed.path, old));
+    let is_new = |id: &crate::domain::SymbolId| {
+        old_names.as_ref().is_some_and(|names| {
+            owners
+                .iter()
+                .filter(|owner| owner.symbol_id() == *id)
+                .all(|owner| !names.contains(&owner.qualified_name))
+        })
+    };
     affected
         .into_iter()
-        .map(|(owner, texts)| (owner, texts.edit()))
+        .map(|(owner, texts)| {
+            let edit = if is_new(&owner) {
+                LoopEdit::NewOwner
+            } else {
+                texts.edit()
+            };
+            (owner, edit)
+        })
         .collect()
 }
 
+/// Every function and class a file defines, in any block (`if`, `try`), by
+/// dotted name, and `<module>` when the file holds a statement. None when the
+/// file does not parse: that proves no name absent.
+fn defined_names(
+    file: &std::path::Path,
+    source: &str,
+) -> Option<std::collections::BTreeSet<String>> {
+    use rustpython_parser::ast::{Fold, Mod};
+    let module = super::source_facts::parse_module_result(file, source).ok()?;
+    let mut names = DefinedNames::default();
+    if matches!(&module, Mod::Module(module) if !module.body.is_empty()) {
+        names.found.insert("<module>".to_string());
+    }
+    let Ok(_) = names.fold_mod(module);
+    Some(names.found)
+}
+
+#[derive(Default)]
+struct DefinedNames {
+    scope: Vec<String>,
+    found: std::collections::BTreeSet<String>,
+}
+
+impl rustpython_parser::ast::Fold<rustpython_parser::text_size::TextRange> for DefinedNames {
+    type TargetU = rustpython_parser::text_size::TextRange;
+    type Error = std::convert::Infallible;
+    type UserContext = ();
+    fn will_map_user(&mut self, _: &rustpython_parser::text_size::TextRange) {}
+    fn map_user(
+        &mut self,
+        range: rustpython_parser::text_size::TextRange,
+        _: (),
+    ) -> Result<Self::TargetU, Self::Error> {
+        Ok(range)
+    }
+    fn fold_stmt(
+        &mut self,
+        node: rustpython_parser::ast::Stmt,
+    ) -> Result<rustpython_parser::ast::Stmt, Self::Error> {
+        use rustpython_parser::ast::Stmt;
+        let name = match &node {
+            Stmt::FunctionDef(function) => Some(function.name.to_string()),
+            Stmt::AsyncFunctionDef(function) => Some(function.name.to_string()),
+            Stmt::ClassDef(class) => Some(class.name.to_string()),
+            _ => None,
+        };
+        let defines = name.is_some();
+        if let Some(name) = name {
+            self.scope.push(name);
+            self.found.insert(self.scope.join("."));
+        }
+        let folded = rustpython_parser::ast::fold::fold_stmt(self, node);
+        if defines {
+            self.scope.pop();
+        }
+        folded
+    }
+}
+
+/// Whether one line of text opens a `for` statement. A line of a wrapped
+/// comprehension (`for item in rows]`, `for item in rows`) does not: it has no
+/// colon of its own, and may close a bracket it never opened.
 fn starts_loop_header(line: &str) -> bool {
     use rustpython_parser::{Mode, Tok, lexer::lex};
-    let mut tokens = lex(line.trim_start(), Mode::Module)
-        .filter_map(Result::ok)
-        .map(|(token, _)| token);
+    let mut tokens = lex(line.trim_start(), Mode::Module).map(|token| token.map(|(tok, _)| tok));
     match tokens.next() {
-        Some(Tok::For) => true,
-        Some(Tok::Async) => matches!(tokens.next(), Some(Tok::For)),
-        _ => false,
+        Some(Ok(Tok::For)) => {}
+        Some(Ok(Tok::Async)) if matches!(tokens.next(), Some(Ok(Tok::For))) => {}
+        _ => return false,
     }
+    let mut depth = 0usize;
+    for token in tokens {
+        match token {
+            Ok(Tok::Lpar | Tok::Lsqb | Tok::Lbrace) => depth += 1,
+            Ok(Tok::Rpar | Tok::Rsqb | Tok::Rbrace) => match depth.checked_sub(1) {
+                Some(outer) => depth = outer,
+                None => return false,
+            },
+            Ok(Tok::Colon) if depth == 0 => return true,
+            Ok(_) => {}
+            // An open bracket, a trailing backslash or a cut string: the
+            // header goes on after this line.
+            Err(_) => return true,
+        }
+    }
+    depth > 0
 }
 
 fn replaced_line(source: &str, line: usize, new: &str, old: &str) -> Option<String> {

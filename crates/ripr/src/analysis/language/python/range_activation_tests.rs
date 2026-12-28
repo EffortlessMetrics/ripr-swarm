@@ -204,6 +204,133 @@ fn an_added_or_moved_loop_leaves_oracle_credit_on_its_siblings() -> Result<(), S
     Ok(())
 }
 
+/// A function the diff adds has no old result a sibling edit could cancel, so
+/// a gap in it is as good as credit (#21869). The header keeps its own limit.
+#[test]
+fn a_loop_in_an_added_function_limits_only_its_header() -> Result<(), String> {
+    use ExposureClass::{Exposed, NoStaticPath, StaticUnknown, WeaklyExposed};
+    let total = "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n";
+    let exact =
+        "from src.subject import total\n\ndef test_total():\n    assert total([1, 2]) == 3\n";
+    let weak = "from src.subject import total\n\ndef test_total():\n    assert total([1, 2]) is not None\n";
+    let added = |source: &str| {
+        let lines: String = source.lines().map(|line| format!("+{line}\n")).collect();
+        format!("@@ -0,0 +1,{} @@\n{lines}", source.lines().count())
+    };
+    let kept = format!("LIMIT = 3\n{total}");
+    let beside = format!("@@ -1,1 +1,6 @@\n LIMIT = 3\n{}", {
+        let lines: String = total.lines().map(|line| format!("+{line}\n")).collect();
+        lines
+    });
+    // The old function stands in an `if` block, where no owner is read.
+    let was_nested = "@@ -1,6 +1,5 @@\n-if FAST:\n-    def total(items):\n-        acc = 1\n-        for item in items[1:]:\n-            acc += item\n-        return acc\n+def total(items):\n+    acc = 0\n+    for item in items:\n+        acc += item\n+    return acc\n";
+    let rows = [
+        (
+            "exact test, new file",
+            total,
+            exact,
+            added(total),
+            vec![(2, Exposed), (4, Exposed), (5, Exposed)],
+        ),
+        (
+            "weak test, new file",
+            total,
+            weak,
+            added(total),
+            vec![(2, WeaklyExposed), (4, WeaklyExposed), (5, WeaklyExposed)],
+        ),
+        (
+            "weak test, new function in an old file",
+            kept.as_str(),
+            weak,
+            beside,
+            vec![(3, WeaklyExposed), (5, WeaklyExposed), (6, WeaklyExposed)],
+        ),
+        (
+            "no test at all",
+            total,
+            "def test_other():\n    assert 1 + 1 == 2\n",
+            added(total),
+            vec![(2, NoStaticPath), (4, NoStaticPath), (5, NoStaticPath)],
+        ),
+        (
+            "an old definition in an `if` block",
+            total,
+            weak,
+            was_nested.to_string(),
+            vec![(2, StaticUnknown), (4, StaticUnknown), (5, StaticUnknown)],
+        ),
+    ];
+    for (name, source, test, patch, mut wanted) in rows {
+        let findings = analyze(source, test, &patch)?;
+        let header = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("for "))
+            .ok_or("header")?
+            + 1;
+        wanted.push((header, StaticUnknown));
+        wanted.sort_by_key(|(line, _)| *line);
+        let mut read: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.source_currentness.permits_candidate_action())
+            .filter(|finding| {
+                !source
+                    .lines()
+                    .nth(finding.probe.location.line - 1)
+                    .is_some_and(|line| line.starts_with("def ") || line.starts_with("LIMIT"))
+            })
+            .map(|finding| (finding.probe.location.line, finding.class.clone()))
+            .collect();
+        read.sort_by_key(|(line, _)| *line);
+        assert_eq!(read, wanted, "{name}");
+        let reason = findings
+            .iter()
+            .find(|finding| finding.probe.location.line == header)
+            .map(|finding| finding.missing.join(" "))
+            .unwrap_or_default();
+        assert_eq!(
+            reason.contains("newly added function"),
+            name != "an old definition in an `if` block",
+            "{name}: {reason}"
+        );
+    }
+    Ok(())
+}
+
+/// A wrapped comprehension and a text line that begin with `for` are no loop
+/// header, so the lines beside them keep their reading (#21869).
+#[test]
+fn a_line_that_only_begins_with_for_is_no_loop_header() -> Result<(), String> {
+    use ExposureClass::{Exposed, WeaklyExposed};
+    let comprehension = "def total(items):\n    extra = 1\n    return sum([\n        item\n        for item in items]) + extra\n";
+    let comprehension_patch = "@@ -1,5 +1,5 @@\n def total(items):\n-    extra = 2\n+    extra = 1\n     return sum([\n         item\n-        for item in items[1:]]) + extra\n+        for item in items]) + extra\n";
+    let text = "def total(items):\n    \"\"\"Add up\n    for all items: the sum.\n    \"\"\"\n    return sum(items)\n";
+    let text_patch = "@@ -1,5 +1,5 @@\n def total(items):\n     \"\"\"Add up\n-    for some items: the sum.\n+    for all items: the sum.\n     \"\"\"\n-    return sum(items) + 1\n+    return sum(items)\n";
+    for (source, patch, line) in [
+        (comprehension, comprehension_patch, 2),
+        (text, text_patch, 5),
+    ] {
+        for (check, class) in [("== 4", Exposed), ("is not None", WeaklyExposed)] {
+            let test = format!(
+                "from src.subject import total\n\ndef test_total():\n    assert total([1, 2]) {check}\n"
+            );
+            let findings = analyze(source, &test, patch)?;
+            let read = findings
+                .iter()
+                .find(|finding| finding.probe.location.line == line)
+                .map(|finding| finding.class.clone());
+            assert_eq!(read, Some(class), "{check}: {source}");
+            assert!(
+                findings
+                    .iter()
+                    .all(|finding| !finding.missing.join(" ").contains("loop header")),
+                "{findings:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_range_compound_ownership_uses_source_coordinates() -> Result<(), String> {
     use super::owners_tests::extract_owners;
