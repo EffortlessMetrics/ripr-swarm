@@ -46,6 +46,7 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
         "assert!(Some(f(Mode::Fast)) == g(5));",
         "assert!(decode(input) == expected_for(Mode::Fast));",
         "assert!(ready || { debug_assert!(score() == 7); fallback() });",
+        "assert!((a == 1 || b == 2));",
     ] {
         require_classification(text, weak.0.clone(), weak.1.clone())?;
     }
