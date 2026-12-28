@@ -27,12 +27,14 @@
 
 use super::type_binding::{
     CrateAliases, Declaration, call_names_function, crate_aliases, crate_path_names_type,
-    declaration_bound_in_scope, workspace_type_declaration,
+    declaration_bound_in_scope, gate_holds_in_tests, test_build_holds_file,
+    workspace_type_declaration,
 };
+use super::unseen_rebinding::first_line_hides_file;
 use super::{
-    ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
-    free_call_reaches_definition, is_plain_identifier, matching_close, next_call_dot,
-    same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
+    OwnerPinSyntax, ReceiverType, binds_outside_let, bound_by_macro, composed_root,
+    contains_as_whole_word, free_call_reaches_definition, is_plain_identifier, matching_close,
+    next_call_dot, same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
 };
 use crate::analysis::classify::call_identity::entry_prelude_macros_are_std;
 use crate::analysis::classify::related_tests::{
@@ -67,6 +69,8 @@ pub(super) struct FactoryMemo {
     /// Each name an `extern crate .. as name` gives, with its file and whether
     /// it renames `self`.
     crate_aliases: Option<Arc<CrateAliases>>,
+    /// Whether the unit tests of its crate compile a file.
+    test_build: BTreeMap<PathBuf, bool>,
     /// Whether a type name means that declaration in a module of a file.
     bound: BTreeMap<(PathBuf, Vec<String>, String), bool>,
 }
@@ -153,7 +157,9 @@ fn called_function<'i>(
     }
     let mut elsewhere = free().filter(|function| function.file != test.file);
     if let (Some(only), None) = (elsewhere.next(), free().nth(1))
-        && free_call_reaches_definition(test, only, None, index, syntax, false)
+        && (free_call_reaches_definition(test, only, None, index, syntax, false)
+            || (in_the_test_build(only, test, index, syntax)
+                && free_call_reaches_definition(test, only, None, index, syntax, true)))
         && call_names_function(test, only, index, syntax)
     {
         return Some(only);
@@ -163,6 +169,38 @@ fn called_function<'i>(
         .find(|function| {
             !body_may_bind(test, name) && test_root_binds_module_function(test, function, index)
         })
+}
+
+/// Whether the test's own build compiles the file of `function`, a function
+/// that some other build may leave out: `#[cfg(test)] mod test_util;` (#20447).
+fn in_the_test_build(
+    function: &FunctionSummary,
+    test: &TestSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    composed_root(&function.file, index) == composed_root(&test.file, index)
+        && known_test_build_file(index, syntax, &function.file)
+        && index.files().get(&test.file).is_some_and(|facts| {
+            !first_line_hides_file(index, syntax, &test.file, &facts.data().source)
+        })
+}
+
+/// Whether the unit tests of its crate compile `file` whatever else is set.
+pub(super) fn known_test_build_file(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    file: &Path,
+) -> bool {
+    let memo = &syntax.factory_memo;
+    if let Some(known) = memo.borrow().test_build.get(file) {
+        return *known;
+    }
+    let answer = test_build_holds_file(index, syntax, file);
+    memo.borrow_mut()
+        .test_build
+        .insert(file.to_path_buf(), answer);
+    answer
 }
 
 /// Whether the test's body declares `name` with a `let` that sets no value
@@ -238,7 +276,10 @@ fn declared_workspace_type(function: &FunctionSummary, index: &RustIndex) -> Opt
         .split('#')
         .skip(1)
         .any(|rest| rest.trim_start().starts_with('!'));
-    if inner || !function.attrs.iter().all(|attr| attribute_is_inert(attr)) {
+    // A `cfg` that holds in the test's build only leaves it there; the caller
+    // settles that the test is of that build.
+    let kept = |attr: &String| attribute_is_inert(attr) || gate_holds_in_tests(attr);
+    if inner || !function.attrs.iter().all(kept) {
         return None;
     }
     let returned = declared_return_type(function, index, "")?

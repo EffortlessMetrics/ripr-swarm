@@ -26,21 +26,27 @@
 //! a glob or a macro supplies are not followed.
 //!
 //! Anything else refuses: a module declared twice or behind a `cfg` the
-//! function does not share, and, for a glob, whatever may take the name first
+//! function does not share (one that holds in the test's own build, such as
+//! `#[cfg(test)]`, is shared by the function a test calls), and, for a glob, whatever may take the name first
 //! (an item of the module, an `include!`, a macro whose text spells the name).
 //! A type or import that an attribute or a dependency's macro emits stays
 //! unseen, except on a path `krate::Type`, where either one refuses.
 
-use super::factory_receiver::{derives_are_std, known_crate_aliases, known_crate_path};
+use super::factory_receiver::{
+    derives_are_std, known_crate_aliases, known_crate_path, known_test_build_file,
+};
+use super::unseen_rebinding::first_line_hides_attribute;
 use super::{
-    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, composed_root, contains_as_whole_word,
-    has_cfg_that_may_drop, partition_name_uses, pop_super_across_files, recognized_target_root,
-    split_binding_use, split_glob_prefix, strip_raw, workspace_type_name_count,
+    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, attribute_may_drop, composed_root,
+    contains_as_whole_word, has_cfg_that_may_drop, module_declaration_is, partition_name_uses,
+    pop_super_across_files, recognized_target_root, split_binding_use, split_glob_prefix,
+    strip_raw, workspace_type_name_count,
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{
-    attribute_is_plain_test_gate, attribute_preserves_entry_items, attribute_preserves_source_items,
+    attribute_preserves_entry_items, attribute_preserves_source_items,
+    attribute_test_build_availability,
 };
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
@@ -658,14 +664,15 @@ impl NameWalk<'_> {
     }
 
     /// Whether nothing drops an import of the called name that a module of
-    /// `file` holds, but `#[cfg(test)]` in the test's own crate.
+    /// `file` holds, but a `cfg` that holds in the test's own build.
     fn imports_hold_for_the_test(self, items: &[ast::Item], file: &Path) -> bool {
         self.declaration.kind == Kind::Function
             && items.iter().all(|item| match item {
                 ast::Item::Use(item) if has_cfg_that_may_drop(item) => {
                     let paths = flattened_use_paths(&item.syntax().text().to_string());
                     let (bindings, _) = partition_name_uses(&paths, &self.declaration.name);
-                    bindings.is_empty() || (self.shares_the_test_build(file) && is_test_only(item))
+                    bindings.is_empty()
+                        || (self.shares_the_test_build(file) && is_kept_in_tests(item))
                 }
                 _ => true,
             })
@@ -923,7 +930,11 @@ impl NameWalk<'_> {
             if may_be_rewritten(module) || self.mounted_elsewhere(parent.file, segment, &file) {
                 return None;
             }
-            if has_cfg_that_may_drop(module) && !self.is_above(&file) && file != self.from.file {
+            if has_cfg_that_may_drop(module)
+                && !self.is_above(&file)
+                && file != self.from.file
+                && !(self.shares_the_test_build(&file) && is_kept_in_tests(module))
+            {
                 return None;
             }
             return Some(Some((file, Vec::new())));
@@ -1014,6 +1025,8 @@ impl NameWalk<'_> {
         if !same_file
             && !self.is_above(place.file)
             && self.syntax.file_cfg_gated(self.index, place.file)
+            && !(self.shares_the_test_build(place.file)
+                && known_test_build_file(self.index, self.syntax, place.file))
         {
             return None;
         }
@@ -1042,7 +1055,7 @@ impl NameWalk<'_> {
             if !shared
                 && (has_cfg_that_may_drop(&module) || has_cfg_that_may_drop(&list))
                 && !(self.shares_the_test_build(place.file)
-                    && is_test_only(&module)
+                    && is_kept_in_tests(&module)
                     && !has_cfg_that_may_drop(&list))
             {
                 return None;
@@ -1105,12 +1118,69 @@ impl NameWalk<'_> {
     }
 }
 
-/// Whether every attribute of an item that may drop it is `#[cfg(test)]`,
-/// which holds wherever a test is compiled.
-fn is_test_only(item: &impl HasAttrs) -> bool {
+/// Whether every attribute of an item that may drop it holds wherever the
+/// item's own crate compiles its tests: `#[cfg(test)]`, or
+/// `#[cfg(any(test, feature = "x"))]`.
+fn is_kept_in_tests(item: &impl HasAttrs) -> bool {
     item.attrs().all(|attr| {
         let text = attr.syntax().text().to_string();
-        attribute_is_plain_test_gate(&text) || attribute_preserves_source_items(&text)
+        gate_holds_in_tests(&text) || attribute_preserves_source_items(&text)
+    })
+}
+
+/// Whether the attribute is a `cfg` that a test build satisfies whatever its
+/// features and target are.
+pub(super) fn gate_holds_in_tests(attribute: &str) -> bool {
+    let spelled = attribute.trim_start_matches(['#', '!', '[', ' ']);
+    spelled
+        .strip_prefix("cfg")
+        .is_some_and(|rest| rest.trim_start().starts_with('('))
+        && attribute_test_build_availability(attribute) == Some(true)
+}
+
+/// Whether the tests of its crate compile `file` whatever else is set: each
+/// `cfg` on it, on a file above it or on the `mod` that mounts either holds in
+/// a test build. An include, a file no chain of modules mounts, and a file that
+/// does not parse refuse.
+pub(super) fn test_build_holds_file(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    file: &Path,
+) -> bool {
+    let file_is_kept = |path: &Path| {
+        index.files().get(path).is_some_and(|facts| {
+            !first_line_hides_attribute(&facts.data().source)
+                && index
+                    .source_syntax
+                    .get(index, path)
+                    .and_then(|syntax| syntax.tree())
+                    .is_some_and(|tree| drops_only_outside_tests(&tree))
+        })
+    };
+    let Some(context) = index.execution_context(file) else {
+        return false;
+    };
+    let mounted = !context.edges.is_empty() || {
+        let roots = syntax.target_roots(index);
+        recognized_target_root(file, &roots.src_dirs)
+    };
+    mounted
+        && file_is_kept(file)
+        && context.edges.iter().all(|edge| {
+            file_is_kept(&edge.parent)
+                && !module_declaration_is(
+                    index,
+                    &edge.parent,
+                    &edge.declaration,
+                    edge.line,
+                    |module| !drops_only_outside_tests(module),
+                )
+        })
+}
+
+fn drops_only_outside_tests(item: &impl HasAttrs) -> bool {
+    item.attrs().all(|attr| {
+        !attribute_may_drop(&attr) || gate_holds_in_tests(&attr.syntax().text().to_string())
     })
 }
 
