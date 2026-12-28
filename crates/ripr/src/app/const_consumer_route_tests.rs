@@ -1,0 +1,193 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
+
+use super::*;
+use crate::app::CheckInput;
+use crate::app::check_workspace;
+use crate::config::RiprConfig;
+use std::path::{Path, PathBuf};
+
+fn scratch_stub_crate(label: &str, source: &str) -> Result<PathBuf, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-const-consumer-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        format!("[package]\nname = \"{label}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+    Ok(root)
+}
+
+fn const_diff(old_line: &str, new_line: &str) -> String {
+    format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-{old_line}\n+{new_line}\n"
+    )
+}
+
+fn selected_route(root: &Path, diff_text: &str) -> Result<StubRouteDecision, String> {
+    let diff_path = root.join("change.patch");
+    std::fs::write(&diff_path, diff_text).map_err(|error| error.to_string())?;
+    let config = RiprConfig::default();
+    let output = check_workspace(CheckInput {
+        root: root.to_path_buf(),
+        diff_file: Some(diff_path),
+        ..Default::default()
+    })?;
+    let mut index = None;
+    let routes = check_stub_routes(root, &config, &output, &mut index);
+    let route = routes
+        .first()
+        .ok_or_else(|| format!("expected one stub route, got {routes:?}"))?;
+    Ok(route.decision.clone())
+}
+
+fn expect_predicate_with_was(decision: &StubRouteDecision, was: &str) -> Result<(), String> {
+    match decision {
+        StubRouteDecision::Stub {
+            kind, was: named, ..
+        } => {
+            if *kind != "predicate" {
+                return Err(format!("expected predicate stub, got {kind}"));
+            }
+            let named = named
+                .as_deref()
+                .ok_or_else(|| format!("expected --was {was:?}, route had none: {decision:?}"))?;
+            if named != was {
+                return Err(format!("expected was {was:?}, got {named:?}"));
+            }
+            Ok(())
+        }
+        other => Err(format!("expected stub route, got {other:?}")),
+    }
+}
+
+fn expect_return_value(decision: &StubRouteDecision) -> Result<(), String> {
+    match decision {
+        StubRouteDecision::Stub { kind, .. } if *kind == "return_value" => Ok(()),
+        other => Err(format!("expected return_value route, got {other:?}")),
+    }
+}
+
+#[test]
+fn comparison_operand_detection_ignores_arithmetic() {
+    assert!(constant_is_direct_comparison_operand(
+        "if v >= MAX {",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "return v >= MAX;",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "let hit = v < MAX;",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "if MAX <= v {",
+        "MAX"
+    ));
+    assert!(constant_is_direct_comparison_operand(
+        "_ if v >= MAX => 1,",
+        "MAX"
+    ));
+    assert!(!constant_is_direct_comparison_operand("return MAX;", "MAX"));
+    assert!(!constant_is_direct_comparison_operand("v + MAX", "MAX"));
+    assert!(!constant_is_direct_comparison_operand("MAX + 1", "MAX"));
+}
+
+#[test]
+fn consumer_kinds_prefer_predicate_on_comparison_lines() {
+    assert_eq!(
+        consumer_kinds_for_const_use("if v >= MAX {", "MAX"),
+        &CONSUMER_KINDS_COMPARISON_LIMIT
+    );
+    assert_eq!(
+        consumer_kinds_for_const_use("return MAX;", "MAX"),
+        &CONSUMER_KINDS
+    );
+}
+
+#[test]
+fn if_ge_constant_tail_expression_routes_to_predicate_with_was() -> Result<(), String> {
+    let source = "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v >= MAX {\n        return 1;\n    }\n    2\n}\n";
+    let root = scratch_stub_crate("if-ge-tail", source)?;
+    let decision = selected_route(
+        &root,
+        &const_diff("const MAX: i64 = 10;", "const MAX: i64 = 11;"),
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    expect_predicate_with_was(&decision, "v >= 10")
+}
+
+#[test]
+fn common_comparison_shapes_route_to_predicate_with_was() -> Result<(), String> {
+    let diff = const_diff("const MAX: i64 = 10;", "const MAX: i64 = 11;");
+    let cases = [
+        (
+            "lt",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v < MAX {\n        return 1;\n    }\n    2\n}\n",
+            "v < 10",
+        ),
+        (
+            "reversed",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if MAX <= v {\n        return 1;\n    }\n    2\n}\n",
+            "10 <= v",
+        ),
+        (
+            "returned-comparison",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> bool {\n    v >= MAX\n}\n",
+            "v >= 10",
+        ),
+        (
+            "let-binding",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> bool {\n    let hit = v >= MAX;\n    hit\n}\n",
+            "v >= 10",
+        ),
+        (
+            "if-else-values",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n",
+            "v >= 10",
+        ),
+        (
+            "match-guard",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    match v {\n        _ if v >= MAX => 1,\n        _ => 2,\n    }\n}\n",
+            "v >= 10",
+        ),
+    ];
+    for (label, source, was) in cases {
+        let root = scratch_stub_crate(label, source)?;
+        let decision = selected_route(&root, &diff)?;
+        let _ = std::fs::remove_dir_all(&root);
+        expect_predicate_with_was(&decision, was).map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn non_comparison_constant_uses_still_route_to_return_value() -> Result<(), String> {
+    let diff = const_diff("const MAX: i64 = 10;", "const MAX: i64 = 11;");
+    let cases = [
+        (
+            "return-const",
+            "const MAX: i64 = 11;\npub fn f() -> i64 {\n    return MAX;\n}\n",
+        ),
+        (
+            "arithmetic",
+            "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    v + MAX\n}\n",
+        ),
+    ];
+    for (label, source) in cases {
+        let root = scratch_stub_crate(label, source)?;
+        let decision = selected_route(&root, &diff)?;
+        let _ = std::fs::remove_dir_all(&root);
+        expect_return_value(&decision).map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}

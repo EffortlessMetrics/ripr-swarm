@@ -1206,6 +1206,10 @@ fn verified_seam_line(
 /// Seam kinds a constant's consumer is tried as, most common first.
 const CONSUMER_KINDS: [&str; 4] = ["return_value", "predicate", "error_path", "match_arm"];
 
+/// When the constant is a comparison limit on the use line, skip
+/// `return_value` on that line (#22282).
+const CONSUMER_KINDS_COMPARISON_LIMIT: [&str; 3] = ["predicate", "error_path", "match_arm"];
+
 /// The most consuming functions of a changed constant tried for a stub.
 const CONSUMER_FN_LIMIT: usize = 6;
 
@@ -1273,7 +1277,8 @@ fn const_consumer_route(
         if tried > CONSUMER_FN_LIMIT {
             break;
         }
-        for kind in CONSUMER_KINDS {
+        let code_line = code.get(index).map(String::as_str).unwrap_or("");
+        for kind in consumer_kinds_for_const_use(code_line, name) {
             let Ok(resolution) =
                 resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
             else {
@@ -1315,6 +1320,63 @@ fn const_consumer_route(
         }
     }
     first_refusal
+}
+
+/// Kind order for one line that names a changed constant in a consumer.
+fn consumer_kinds_for_const_use(code_line: &str, name: &str) -> &'static [&'static str] {
+    if constant_is_direct_comparison_operand(code_line, name) {
+        &CONSUMER_KINDS_COMPARISON_LIMIT
+    } else {
+        &CONSUMER_KINDS
+    }
+}
+
+/// Whether `name` is a direct operand of a comparison on `text`, not merely
+/// mentioned (for example in `v + MAX`).
+fn constant_is_direct_comparison_operand(text: &str, name: &str) -> bool {
+    for op in [">=", "<=", "==", "!=", ">", "<"] {
+        let Some((left, right)) = text.split_once(op) else {
+            continue;
+        };
+        let left = trim_comparison_operand(left);
+        let right = trim_comparison_operand(right);
+        if direct_comparison_operand(&left, name) || direct_comparison_operand(&right, name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn trim_comparison_operand(operand: &str) -> String {
+    let mut cleaned = operand.trim();
+    while let Some(rest) = cleaned
+        .strip_prefix("if ")
+        .or_else(|| cleaned.strip_prefix("else if "))
+    {
+        cleaned = rest.trim();
+    }
+    let cleaned = cleaned
+        .trim_start_matches('(')
+        .trim_end_matches('{')
+        .trim_end_matches(')')
+        .trim_end_matches(';')
+        .trim()
+        .split('{')
+        .next()
+        .unwrap_or(cleaned)
+        .trim();
+    cleaned
+        .split("=>")
+        .next()
+        .unwrap_or(cleaned)
+        .trim()
+        .trim_end_matches(',')
+        .to_string()
+}
+
+fn direct_comparison_operand(operand: &str, name: &str) -> bool {
+    let operand = operand.strip_prefix("Self::").unwrap_or(operand).trim();
+    operand == name
 }
 
 /// `source` with string, char and raw-string literals and comments blanked,
@@ -2830,3 +2892,7 @@ mod tests;
 #[cfg(all(test, feature = "lang-rust"))]
 #[path = "test_stub_inventory_tests.rs"]
 mod inventory_lookup_tests;
+
+#[cfg(all(test, feature = "lang-rust"))]
+#[path = "const_consumer_route_tests.rs"]
+mod const_consumer_route_tests;
