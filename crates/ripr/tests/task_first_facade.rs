@@ -3736,8 +3736,8 @@ fn check_drill_down_omits_repair_for_a_static_limited_finding() -> Result<(), St
     let check = run_ripr(root, &["check", "--root", &root_arg, "--base", "HEAD~1"])?;
     let stdout = stdout_text(&check);
     assert!(
-        stdout.contains("ripr cannot tell from reading the code whether tests would notice this"),
-        "the finding must be static-limited:\n{stdout}"
+        stdout.contains("State: a possible test gap (no test path found)"),
+        "the finding must be an ordinary no-path one:\n{stdout}"
     );
     assert!(
         stdout.contains("Next: drill into the top finding:") && stdout.contains("ripr explain"),

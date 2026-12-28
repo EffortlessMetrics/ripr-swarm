@@ -106,16 +106,22 @@ fn with_candidates<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
+        old_owner: context.old_owner.clone(),
         math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
+        changes: context.changes.clone(),
+        removed_lines_keep_names: context.removed_lines_keep_names,
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
+        caller_reach: context.caller_reach.clone(),
+        untied_build_output: context.untied_build_output.clone(),
         changed_paths: context.changed_paths.clone(),
         changed_module: context.changed_module.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
+        ref_write: context.ref_write.clone(),
     }
 }
 

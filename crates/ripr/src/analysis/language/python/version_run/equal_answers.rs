@@ -61,36 +61,10 @@ pub(in super::super) fn equal_answers(
         return None;
     }
     let (seen, telling) = with_versions(owner, site, |old, new| {
-        let mut reader = Reader {
-            owner,
-            old,
-            new,
-            read: BTreeSet::new(),
-            seen: Vec::new(),
-            given: Vec::new(),
-        };
-        for test in &tests {
-            reader.test(test)?;
-        }
-        // Another test, or another module (`demo.LIMIT = 3`), may give a name
-        // the runs read another value.
-        let module = owners
-            .iter()
-            .find(|module| module.is_module_owner() && module.file == owner.file)?;
-        let replaced = |name: &String| {
-            module.foreign_writes.may_rebind(name, &owner.file)
-                || tests.iter().any(|test| may_replace(test, name))
-        };
-        if reader.seen.is_empty() || reader.read.iter().any(replaced) {
-            return None;
-        }
-        let telling = telling_input(
-            owner,
-            (old, new),
-            &reader.given,
-            &[site.old_line_text, new_line],
-        )?;
-        Some((reader.seen, telling))
+        let calls = tests.iter().map(|test| (*test, owner));
+        let (seen, given) = answers_alike(owner, (old, new), calls, owners)?;
+        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
+        Some((seen, telling))
     })?;
     // The calls read are all there are.
     if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
@@ -115,8 +89,65 @@ pub(in super::super) fn equal_answers(
     })
 }
 
+/// Whether each call the tests make of a function that only hands its
+/// arguments on to `owner` (#21491) can be run and gets one answer from both
+/// versions. Such calls tell nothing about the changed line.
+pub(in super::super) fn forwarded_answers_alike(
+    owner: &PythonOwner,
+    site: WitnessSite<'_>,
+    forwarded: &[PythonRelatedCandidate<'_>],
+    owners: &[PythonOwner],
+) -> bool {
+    with_versions(owner, site, |old, new| {
+        let calls = forwarded
+            .iter()
+            .filter_map(|candidate| Some((candidate.test, candidate.forwarder?.owner)));
+        answers_alike(owner, (old, new), calls, owners)
+    })
+    .is_some()
+}
+
+/// The calls each test makes of the function beside it, which runs `owner`
+/// with its arguments, when every one gets one answer from both versions.
+fn answers_alike<'t>(
+    owner: &PythonOwner,
+    (old, new): (&Module<'_>, &Module<'_>),
+    calls: impl Iterator<Item = (&'t PythonTest, &'t PythonOwner)> + Clone,
+    owners: &[PythonOwner],
+) -> Option<(Vec<ValueFact>, Vec<Arguments>)> {
+    let mut reader = Reader {
+        owner,
+        called: owner,
+        old,
+        new,
+        read: BTreeSet::new(),
+        seen: Vec::new(),
+        given: Vec::new(),
+    };
+    for (test, called) in calls.clone() {
+        reader.called = called;
+        reader.test(test)?;
+    }
+    // Another test, or another module (`demo.LIMIT = 3`), may give a name
+    // the runs read another value.
+    let module = owners
+        .iter()
+        .find(|module| module.is_module_owner() && module.file == owner.file)?;
+    let replaced = |name: &String| {
+        module.foreign_writes.may_rebind(name, &owner.file)
+            || calls.clone().any(|(test, _)| may_replace(test, name))
+    };
+    if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+        return None;
+    }
+    Some((reader.seen, reader.given))
+}
+
 struct Reader<'r, 'a> {
     owner: &'r PythonOwner,
+    /// The function the tests call: the owner, or one that hands its
+    /// arguments on to it.
+    called: &'r PythonOwner,
     old: &'r Module<'a>,
     new: &'r Module<'a>,
     /// The names of either module, and of the tests, the runs read.
@@ -146,15 +177,15 @@ impl Reader<'_, '_> {
         // A doctest or an unreadable test keeps the credit only when it may
         // call the owner.
         let named = |name: &str| super::super::admission::mentions_word(&text, name);
-        if !named(&self.owner.name)
+        if !named(&self.called.name)
             && !test
                 .imports
                 .iter()
-                .any(|import| import.imported == self.owner.name && named(&import.alias))
+                .any(|import| import.imported == self.called.name && named(&import.alias))
         {
             return Some(());
         }
-        let spelled = spellings(self.owner, test)?;
+        let spelled = spellings(self.called, test)?;
         let parsed = parse_module_shared(&test.file, &text).ok()?;
         let Mod::Module(module) = parsed.as_ref() else {
             return None;
@@ -174,7 +205,7 @@ impl Reader<'_, '_> {
             test,
             text: &text,
             spelled: &spelled,
-            only_compares: only_compares(&function.body, self.owner, &spelled),
+            only_compares: only_compares(&function.body, self.called, &spelled),
             compared: compared(&function.body),
             calls: 0,
         };
@@ -235,10 +266,10 @@ impl Reader<'_, '_> {
     fn names_owner(&self, call: &ast::ExprCall, spelled: &Spellings) -> bool {
         match call.func.as_ref() {
             Expr::Name(name) => {
-                name.id.as_str() == self.owner.name
+                name.id.as_str() == self.called.name
                     || spelled.names.iter().any(|known| known == name.id.as_str())
             }
-            Expr::Attribute(method) => method.attr.as_str() == self.owner.name,
+            Expr::Attribute(method) => method.attr.as_str() == self.called.name,
             _ => false,
         }
     }
@@ -367,7 +398,11 @@ impl Reader<'_, '_> {
             within.spelled.subject(self.owner, self.old),
             within.spelled.subject(self.owner, self.new),
         );
-        if !old.is_called(call, row) {
+        if !within
+            .spelled
+            .subject(self.called, self.old)
+            .is_called(call, row)
+        {
             return None;
         }
         let mut positional = Vec::new();
@@ -397,6 +432,13 @@ impl Reader<'_, '_> {
                     return None;
                 };
                 keywords.push((name, value));
+            }
+        }
+        // A forwarder may name the parameters it hands on otherwise.
+        for (name, _) in &mut keywords {
+            let at = |parameter: &super::super::PythonParameter| parameter.name == *name;
+            if let Some(at) = self.called.parameters.iter().position(at) {
+                name.clone_from(&self.owner.parameters.get(at)?.name);
             }
         }
         let mut answer = |subject: Subject<'_, '_>| {

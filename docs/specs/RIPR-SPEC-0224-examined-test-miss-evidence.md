@@ -729,17 +729,22 @@ finding only when all of these hold:
 
 - the missing check is `raises <type> matching "<text>"`, where the text is
   plain, at least four characters long and part of a text literal that the
-  raise hands its exception, and the class shows it to a caller (a builtin
-  that keeps its message, or a project class whose body is empty);
+  raise hands its exception, directly or through a local that the statement
+  just before it sets in the same block, an f-string only when it formats plain
+  names, and the class shows it to
+  a caller (a builtin that keeps its message, or a project class whose body is
+  empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
   function of a module that takes an argument, and the statement is not in a
   `with`, a `try` body or a `finally`. A method refuses: a library may call it
   where no Python file names the call, as `csv.writer(value)` calls
   `value.write`;
 - the check fails on the code before the edit. In production Python the
-  edit changes only an existing `raise`, a text it reads from a local and an
-  added import, so an input that reaches
-  it now reached the old one. The old exception was an untouched builtin that
+  edit changes only raises of this function that leave it, with such a local,
+  and adds module imports: without those, the old and the new file are the same
+  Python code, token by token. Another changed production file is so without
+  any exception. So an input that reaches it now reached
+  the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
   stands in no other place in the workspace's Python files, also not spelled
   with an f-string, an escape or a sum of literals. An added `raise`,
@@ -770,19 +775,21 @@ The gap ledger does not start this repair on Windows for a project below the
 workspace root: the command stays at the root there (#14230), and the new
 test has no node that the project-local form could name.
 
-Five things stay outside this rule. A check in a file that is not Python (a
+Six things stay outside this rule. A check in a file that is not Python (a
 doctest in a README), or a call from one (a `_target_` in YAML), is not seen.
 Neither is a module handed to a template when it exports the function only
 through `import *`, nor code in a dot directory, `node_modules` or an installed
 environment. Another error whose text only a run spells the same way is not
 seen, for example a value in an f-string or a sum, a `%`, `format` or `join`
 argument, a text added to a variable, decoded bytes, or a literal split in the
-default of a `lambda` or the guard of a `case`. A file that cannot be parsed is
-searched for the longest word of the message only. A module the edit deletes,
-or a name an added import replaces, is not compared with the old code. And ripr
-refuses a raise that visibly cannot run (after a statement that always leaves
-or an `assert`, under a constant, version or platform test, or under a test
-that already left), but does not prove that some input reaches it.
+default of a `lambda` or the guard of a `case`. An old raise whose own
+arguments failed, as `"a" + 1` does, is read as the error it names. A file that
+cannot be parsed is searched for the longest word of the message only. A module
+the edit deletes, adds without code or renames, a data file it changes, or a
+name an added import replaces, is not compared with the old code. And ripr refuses a raise that visibly cannot run (after a statement
+that always leaves or an `assert`, under a constant, version or platform test,
+or under a test that already left), but does not prove that some input reaches
+it.
 
 Any shape the adapter cannot read keeps the ordinary placement and stays
 refused.
@@ -794,6 +801,60 @@ first key is the observation tier (#14483). A test with a different strength
 or observation tier cannot win on a diff stamp. The Python adapter writes no
 changed-file marks when the ranked anchor is already in a changed file; a
 changed first row that ranks below the anchor does not suppress them (#14083).
+
+### First test of a new Python function
+
+A function the change adds and no test calls has no related test, so its
+finding is `no_static_path`. One such finding starts a repair (#21206): a new
+test put beside a test of another function of the same module, which shows how
+the module is imported and stays as it is. The finding keeps its class and its
+empty related tests. The adapter adds `new_function_without_test: <function>`,
+the placement lines of a new test (`suggested_new_test_beside`), and the
+`(unreferenced in workspace)` marker of RIPR-SPEC-0219. It does so only when
+all of these hold:
+
+- the changed line is the `return` of a value that ends the function, and no
+  statement before it plainly stops every call (`sys.exit()`, `assert False`,
+  an `if` whose branches all leave). A `try` that may leave, or a `match` with
+  a case that plainly leaves, directly in the function's body, gets no start
+  either: a correct test of a call that gets past it may not close the finding. An exact check of a call that gets there
+  is what the classifier credits for that line. A function has at most one such
+  line, so it gets at most one start;
+- the change adds every line of the function, and removes no line anywhere that
+  names it. A moved function may keep tests under its old place;
+- the function is a plain function of a production module: undecorated, not a
+  generator or coroutine, bound once, with an argument a caller must give and
+  no code example of its own;
+- nothing uses it. Production code names it only in its own definition, in
+  comments and where a module exports it (an import under the same name,
+  `__all__`), not in the docstring of a module or class; no test file names it
+  at all, also not in a comment; no code looks functions up with a
+  tool ripr knows (`globals()`, `locals()`, `getattr` with a computed name,
+  `getmembers`, `sys.modules` and the like), hands the module over, or holds
+  the start of the name as a text (`"cmd_"`); and no other file names it that a
+  program or a test runner reads (settings, templates, notebooks, tables,
+  scripts, text files whose path holds `test`, `fixtures`, `data` or `cases`,
+  other prose that holds code: `>>>`, a fence
+  or an rst directive). ripr's own reports do not count;
+- the analysis root is the top of the repository, so no test beside it is
+  missed;
+- a pytest function, the only one of its name in its file, calls another
+  function of the module. That function's name is defined once in production,
+  and the test file imports the module or a package around it.
+
+No start is given while two findings of the run share a gap, as two early
+returns of the same value do: the after phase refuses such a report.
+
+Files that are neither read nor small enough to search (16 MiB together) refuse
+the start. A last line that has a family of its own instead of a returned value
+(a comparison, for example) gets no start either. Limits: a test in another
+repository, a lookup through a tool that is not in the list, and a tool that
+spells the name in another way than `pct_of` or `pct-of` (Robot Framework's
+`Pct Of`) are not seen. The check asks for a result other than
+None, because the classifier does not credit `is None` as exact. As for every
+Python finding, it cannot always tell which `return` a call takes: a test whose
+arguments it cannot read, or a guard it cannot evaluate, can close the line
+without reaching it.
 
 ### Family-relevant assertion selection (TypeScript)
 
@@ -822,6 +883,12 @@ differs from the strength-only pick the finding adds
 `typescript_assertion_selection: no_<family>_relevant_assertion (<test>)` or
 `typescript_assertion_selection: other_behavior_assertion_passed_over
 (<test>)`, and `typescript_gap_record_for` emits no repair packet for it.
+One case is excepted (#22006): the finding carries
+`typescript_error_class_pin` (RIPR-SPEC-0087 G-C) and every line reads
+`no_error_path_relevant_assertion`. With that fact, the target row and the
+verify command both follow `typescript_oracle_evidence_ref`. The passed-over
+tests then check only a returned value, and the target row is the one that
+already checks the changed `throw`.
 
 ### Owner-path disposition (TypeScript)
 

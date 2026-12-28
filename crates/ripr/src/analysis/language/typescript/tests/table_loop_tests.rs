@@ -34,11 +34,7 @@ fn tier_class(label: &str, source: &str) -> Result<ExposureClass, String> {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[replaced_line(
-            "src/tier.ts",
-            "  if (1000 < points) {",
-            TIER_LINE,
-        )],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?

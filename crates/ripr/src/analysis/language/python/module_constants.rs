@@ -842,6 +842,10 @@ pub(super) struct PythonTestRebinding {
     /// The module's bindings cannot be enumerated (a star import, a dynamic
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
+    /// Names the code of the test's own file outside its tests may replace
+    /// (#22176, `bound_receiver_guard/replacing_setup.rs`).
+    #[serde(default)]
+    pub(super) setup_replacements: Arc<super::bound_receiver_guard::SetupReplacements>,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
     /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
@@ -871,6 +875,12 @@ pub(super) struct PythonTestRebinding {
     /// before the test's own lines.
     #[serde(default)]
     pub(super) setup_reach: bool,
+    /// The helper half of `implicit_reach` is set for helper calls alone that
+    /// this test now holds as statements: as rewritten, it names no definition
+    /// of its own file, or that file defines no other helper (`helper_inline`,
+    /// #22204).
+    #[serde(default)]
+    pub(super) helper_reach_inlined: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -910,6 +920,17 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// The same without the bodies of helpers whose every call in this file
+    /// was written into its tests (`helper_inline`, #22204). `None` when there
+    /// is no such helper. Another file may still call one.
+    #[serde(default)]
+    pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// Every part of a module or name that an import statement of the file
+    /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
+    /// `verify` for `from .test_core import verify` in `tests/` (#22204).
+    /// Shared by every test of the module.
+    #[serde(default)]
+    pub(super) import_parts: Arc<Vec<String>>,
     /// The module's own instance globals (`SUBJECT = Target()`), bound once
     /// and never rebound (#18811). Shared by every test of the module.
     #[serde(default)]
@@ -1026,10 +1047,12 @@ pub(super) fn python_test_rebinding(
         module_bound: Arc::default(),
         noncallable_literals: Arc::default(),
         module_opaque: false,
+        setup_replacements: Arc::default(),
         attributes: Arc::default(),
         edited_in_diff: false,
         implicit_reach: false,
         setup_reach: false,
+        helper_reach_inlined: false,
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
@@ -1039,6 +1062,8 @@ pub(super) fn python_test_rebinding(
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        names_outside_read_helpers: None,
+        import_parts: Arc::default(),
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),

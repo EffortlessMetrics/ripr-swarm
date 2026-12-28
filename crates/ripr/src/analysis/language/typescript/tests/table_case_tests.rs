@@ -6,7 +6,6 @@
 use super::*;
 
 const TIER: &str = "export function loyaltyTier(points: number): string {\n  if (1000 <= points) {\n    return \"gold\";\n  }\n  return \"silver\";\n}\n";
-const OLD_TIER_LINE: &str = "  if (1000 < points) {";
 const TIER_LINE: (usize, &str) = (2, "  if (1000 <= points) {");
 
 fn table_test(rows: &str) -> String {

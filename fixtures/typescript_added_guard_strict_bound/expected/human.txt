@@ -35,6 +35,7 @@ Start here:
   Missing check (1 of 2): No exact assertion on `f` is shown to separate the added guard from the
     previous return. For example, `v == 101` enters the guard and gives different results
   Related test: test/f.test.ts:3 checks the result (the preview adapter could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `v == 101`; the repair packet is complete (advisory: `ripr context --at <finding-id>`
     prints it; `ripr repair` covers Rust files only)
