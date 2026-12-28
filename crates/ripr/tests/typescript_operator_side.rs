@@ -39,6 +39,18 @@ const OPERATORS: [(&str, Answer); 6] = [
 /// The one finding for `x <old> 10` becoming `x <new> 10`, where `before` runs
 /// ahead of the comparison and the only test calls `f(<input>)`.
 fn finding(before: &str, [old, new]: [&str; 2], input: i64, answer: i64) -> Result<Value, String> {
+    let source = |operator: &str| {
+        format!(
+            "export function f(x: number): number {{\n  {before}\n  if (x {operator} 10) {{\n    return 1;\n  }}\n  return 2;\n}}\n"
+        )
+    };
+    check(&source(old), &source(new), &format!("f({input})"), answer)
+}
+
+/// The one finding for a change of line 3 of `src/f.ts`, whose only test
+/// expects `call` to return `answer`.
+fn check(old: &str, new: &str, call: &str, answer: i64) -> Result<Value, String> {
+    let line = |source: &str| source.lines().nth(2).unwrap_or_default().to_string();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-operator-side-{}-{}",
@@ -54,25 +66,21 @@ fn finding(before: &str, [old, new]: [&str; 2], input: i64, answer: i64) -> Resu
         "package.json",
         "{\"scripts\":{\"test\":\"vitest run\"},\"devDependencies\":{\"vitest\":\"*\"}}\n",
     )?;
-    write_file(
-        root,
-        "src/f.ts",
-        &format!(
-            "export function f(x: number): number {{\n  {before}\n  if (x {new} 10) {{\n    return 1;\n  }}\n  return 2;\n}}\n"
-        ),
-    )?;
+    write_file(root, "src/f.ts", new)?;
     write_file(
         root,
         "tests/f.test.ts",
         &format!(
-            "import {{ expect, it }} from 'vitest';\nimport {{ f }} from '../src/f';\n\nit('answers', () => {{\n  expect(f({input})).toBe({answer});\n}});\n"
+            "import {{ expect, it }} from 'vitest';\nimport {{ f }} from '../src/f';\n\nit('answers', () => {{\n  expect({call}).toBe({answer});\n}});\n"
         ),
     )?;
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/f.ts b/src/f.ts\n--- a/src/f.ts\n+++ b/src/f.ts\n@@ -3 +3 @@\n-  if (x {old} 10) {{\n+  if (x {new} 10) {{\n"
+            "diff --git a/src/f.ts b/src/f.ts\n--- a/src/f.ts\n+++ b/src/f.ts\n@@ -3 +3 @@\n-{}\n+{}\n",
+            line(old),
+            line(new)
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -162,5 +170,44 @@ fn an_input_that_passes_an_earlier_guard_is_credited() -> Result<(), String> {
     let before = "if (x > 10) return 2;";
     let finding = finding(before, ["<", ">"], 9, 2)?;
     assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn a_call_with_several_arguments_is_judged_as_written() -> Result<(), String> {
+    let source = |operator: &str| {
+        format!(
+            "export function f(x: number, limit: number, on = true): number {{\n  // The bound.\n  if (on && x {operator} limit) {{\n    return 1;\n  }}\n  return 2;\n}}\n"
+        )
+    };
+    for (call, answer, class) in [
+        ("f(6, 5)", 1, "exposed"),
+        ("f(5, 5)", 1, "weakly_exposed"),
+        ("f(4, 5)", 2, "weakly_exposed"),
+        ("f(6, 5, false)", 2, "weakly_exposed"),
+    ] {
+        let finding = check(&source("==="), &source(">="), call, answer)?;
+        assert_eq!(finding["classification"], class, "{call}: {finding}");
+    }
+    let source = |operator: &str| {
+        format!(
+            "export function f(x: number, on: boolean): number {{\n  // The bound.\n  if (x {operator} 10) {{\n    return on ? 1 : 2;\n  }}\n  return 2;\n}}\n"
+        )
+    };
+    // 11 changes the result beside `true` and changes nothing beside `false`.
+    for (call, shape) in [
+        (
+            "f(3, true)",
+            Value::from("expect(f(11, true)).toBe(expected)"),
+        ),
+        ("f(3, false)", Value::Null),
+    ] {
+        let finding = check(&source("==="), &source(">="), call, 2)?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{call}");
+        assert_eq!(
+            finding["typescript_repair_packet"]["assertion_shape"], shape,
+            "{call}: {finding}"
+        );
+    }
     Ok(())
 }
