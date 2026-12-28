@@ -27,20 +27,28 @@ const SOURCE: &str = "export function load(read: () => string): Promise<string> 
 fn next_step(imports: &str, body: &str) -> Result<(ExposureClass, String), String> {
     advice(
         SOURCE,
+        "load",
         "    return Promise.resolve('')",
         "    return Promise.reject(error)",
         imports,
         body,
+        None,
     )
+    .map(|(family, class, step)| {
+        assert_eq!(family, ripr::domain::ProbeFamily::ErrorPath);
+        (class, step)
+    })
 }
 
 fn advice(
     source: &str,
+    export_name: &str,
     before: &str,
     after: &str,
     imports: &str,
     body: &str,
-) -> Result<(ExposureClass, String), String> {
+    expected_family: Option<ripr::domain::ProbeFamily>,
+) -> Result<(ripr::domain::ProbeFamily, ExposureClass, String), String> {
     let line = source
         .lines()
         .position(|text| text == after)
@@ -62,7 +70,7 @@ fn advice(
             .map_err(|error| format!("create {directory} failed: {error}"))?;
     }
     let test = format!(
-        "{imports}\nimport {{ load }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}})\n"
+        "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}})\n"
     );
     for (path, text) in [
         ("package.json", "{\"name\":\"w\"}\n"),
@@ -89,10 +97,17 @@ fn advice(
     )?;
     match output.findings.as_slice() {
         [finding] => {
-            assert_eq!(finding.probe.family, ripr::domain::ProbeFamily::ErrorPath);
+            let family = finding.probe.family.clone();
+            let is_return_probe = expected_family == Some(ripr::domain::ProbeFamily::ReturnValue);
+            if let Some(expected) = expected_family {
+                assert_eq!(family, expected);
+            }
             assert_eq!(finding.probe.location.line, line);
-            assert!(finding.activation.missing_discriminators.is_empty());
+            if !is_return_probe {
+                assert!(finding.activation.missing_discriminators.is_empty());
+            }
             Ok((
+                family,
                 finding.class.clone(),
                 finding.recommended_next_step.clone().unwrap_or_default(),
             ))
@@ -102,6 +117,9 @@ fn advice(
 }
 
 const VITEST: &str = "import { expect, test } from 'vitest'";
+const JEST: &str = "import { expect, test } from '@jest/globals'";
+const NODE_ASSERT: &str = "import test from 'node:test'\nimport assert from 'node:assert'";
+const AVA: &str = "import test from 'ava'";
 
 #[test]
 fn a_changed_rejection_with_no_error_assertion_asks_for_one() -> Result<(), String> {
@@ -123,7 +141,7 @@ fn a_related_error_assertion_is_checked_before_another_test_is_asked_for() -> Re
             "toThrow('<message>')",
         ),
         (
-            "import test from 'node:test'\nimport assert from 'node:assert'",
+            NODE_ASSERT,
             format!("await assert.rejects(load({boom}))"),
             "assert.rejects",
         ),
@@ -138,6 +156,58 @@ fn a_related_error_assertion_is_checked_before_another_test_is_asked_for() -> Re
         assert!(step.contains(form), "{body}: {step}");
         assert!(!step.contains("toEqual"), "{body}: {step}");
     }
+    Ok(())
+}
+
+#[test]
+fn changed_rejection_without_error_assertions_name_jest_node_and_ava() -> Result<(), String> {
+    let ok_reader = "() => 'ok'";
+    for (imports, body, form) in [
+        (
+            JEST,
+            format!("expect(await load({ok_reader})).toBeTruthy()"),
+            "`rejects`",
+        ),
+        (
+            NODE_ASSERT,
+            format!("assert.ok(await load({ok_reader}))"),
+            "assert.rejects",
+        ),
+        (
+            AVA,
+            format!("t.true((await load({ok_reader})) !== '')"),
+            "t.throwsAsync",
+        ),
+    ] {
+        let (class, step) = next_step(imports, &body)?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{imports}");
+        assert!(step.contains("asserts the exact error"), "{step}");
+        assert!(step.contains(form), "{imports}: {step}");
+        assert!(
+            !step.contains("toBe / toEqual") && !step.contains("toStrictEqual"),
+            "{step}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_return_value_change_still_asks_for_an_exact_value_assertion() -> Result<(), String> {
+    let source = "export function load(x: number): number {\n  return x + 2\n}\n";
+    let (_, class, step) = advice(
+        source,
+        "load",
+        "  return x + 1",
+        "  return x + 2",
+        VITEST,
+        "expect(load(1)).toBeTruthy()",
+        Some(ripr::domain::ProbeFamily::ReturnValue),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    assert!(
+        step.contains("toBe / toEqual") || step.contains("exact-value assertion"),
+        "{step}"
+    );
     Ok(())
 }
 
@@ -168,8 +238,9 @@ export {modifier}function load(x: number) {{
 }}
 "#
         );
-        let (class, step) = advice(
+        let (_, class, step) = advice(
             &source,
+            "load",
             &after.replace("new", "old"),
             &after,
             VITEST,
@@ -178,6 +249,7 @@ export {modifier}function load(x: number) {{
             } else {
                 "try { await load(-1) } catch (e) { expect(e).toBeTruthy() }"
             },
+            None,
         )?;
         assert_eq!(class, ExposureClass::WeaklyExposed);
         assert_eq!(step.contains("return value"), local, "{edit}: {step}");
@@ -219,12 +291,14 @@ export function load(x: number) {{
             "try { await load(-1) } catch (e) { expect(e).toBeTruthy() }",
             "expect(() => load(-1)).toThrow()",
         ] {
-            let (class, step) = advice(
+            let (_, class, step) = advice(
                 &source,
+                "load",
                 &format!("    throw mk({old})"),
                 &format!("    throw mk({new})"),
                 VITEST,
                 body,
+                None,
             )?;
             assert_eq!(class, ExposureClass::WeaklyExposed);
             assert!(
@@ -301,8 +375,9 @@ export async function load() {{
 }}
 "#
         );
-        let (class, step) = advice(
+        let (_, class, step) = advice(
             &source,
+            "load",
             r#"    throw mk("old")"#,
             r#"    throw mk("new")"#,
             VITEST,
@@ -311,6 +386,7 @@ export async function load() {{
             } else {
                 "try { await load() } catch (e) { expect(e).toBeTruthy() }"
             },
+            None,
         )?;
         assert_eq!(class, ExposureClass::WeaklyExposed);
         assert_eq!(step.contains("return value"), handled, "{source}: {step}");

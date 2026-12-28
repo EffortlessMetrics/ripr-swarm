@@ -70,13 +70,39 @@ fn assertion_form(
     })
 }
 
-/// The one family every related error assertion shares; `Jest` when the
-/// related tests hold none, and `Other` when they mix families.
+fn runner_form_from_imports(tests: &[&TypeScriptTest]) -> ThrowsAdviceForm {
+    let mut ava = false;
+    let mut node = false;
+    let mut jest = false;
+    for test in tests {
+        for import in &test.imports_in_file {
+            match import.source.as_str() {
+                "ava" => ava = true,
+                "vitest" | "@jest/globals" => jest = true,
+                "node:test" => node = true,
+                source if NODE_ASSERT_MODULES.contains(&source) => node = true,
+                _ => {}
+            }
+        }
+    }
+    let kinds = u8::from(ava) + u8::from(node) + u8::from(jest);
+    match kinds {
+        0 => ThrowsAdviceForm::Jest,
+        1 if ava => ThrowsAdviceForm::Ava,
+        1 if node => ThrowsAdviceForm::NodeAssert,
+        1 => ThrowsAdviceForm::Jest,
+        _ => ThrowsAdviceForm::Other,
+    }
+}
+
+/// The one family every related error assertion shares. When the related tests
+/// hold no error assertion, fall back to the runner those files import (#21337).
 pub(crate) fn throws_advice_form<'a>(
     tests: impl IntoIterator<Item = &'a TypeScriptTest>,
 ) -> ThrowsAdviceForm {
+    let tests: Vec<_> = tests.into_iter().collect();
     let mut found = None;
-    for test in tests {
+    for test in &tests {
         for form in test
             .assertions
             .iter()
@@ -89,7 +115,7 @@ pub(crate) fn throws_advice_form<'a>(
             }
         }
     }
-    found.unwrap_or(ThrowsAdviceForm::Jest)
+    found.unwrap_or_else(|| runner_form_from_imports(&tests))
 }
 
 /// Next step when the payload pins the change but its callback runs another
@@ -346,9 +372,10 @@ impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'a> {
 pub(crate) fn error_path_recommendation(
     owner: &TypeScriptOwner,
     line: usize,
-    checked: Option<ThrowsAdviceForm>,
+    runner: ThrowsAdviceForm,
+    related_checks_error: bool,
 ) -> String {
-    let review = if checked.is_some() {
+    let review = if related_checks_error {
         "a related test checks for an error, but ripr cannot tie it to this line. First check by hand whether that test already notices this change. If needed, "
     } else {
         ""
@@ -359,19 +386,16 @@ pub(crate) fn error_path_recommendation(
             "",
         )
     } else {
-        let form = match checked {
-            Some(ThrowsAdviceForm::NodeAssert) => {
+        let form = match runner {
+            ThrowsAdviceForm::NodeAssert => {
                 " Use a validation function with `assert.throws` or awaited `assert.rejects`."
             }
-            Some(ThrowsAdviceForm::Ava) => {
+            ThrowsAdviceForm::Ava => {
                 " Inspect the error returned by `t.throws` or awaited `t.throwsAsync`."
             }
-            Some(ThrowsAdviceForm::Other) => " Use the related test's assertion library.",
-            Some(ThrowsAdviceForm::Jest) => {
+            ThrowsAdviceForm::Other => " Use the related test's assertion library.",
+            ThrowsAdviceForm::Jest => {
                 " In Jest or Vitest, `toThrow('<message>')` matches a substring. Await `rejects` for a promise."
-            }
-            None => {
-                " A string matcher can match a substring. In Jest or Vitest, await `rejects` for a promise."
             }
         };
         (

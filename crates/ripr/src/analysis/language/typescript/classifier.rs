@@ -15870,7 +15870,8 @@ fn classify_resolved_owner_once(
             super::oracle::throws_advice::error_path_recommendation(
                 owner,
                 line,
-                matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
+                error_advice_form,
+                matches!(strongest_kind, OracleKind::BroadError),
             )
         }
         _ => {
