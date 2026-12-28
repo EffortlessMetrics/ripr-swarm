@@ -36,6 +36,16 @@ const OBJECT: &str = "{
 
 /// The one finding for `<=` becoming `<` in `module`, tested by `test`.
 fn finding_of(module: &str, test: &str) -> Result<Value, String> {
+    let at = module
+        .lines()
+        .position(|line| line.contains("<="))
+        .ok_or("the module has no `<=`")?;
+    let old = module.lines().nth(at).ok_or("no edited line")?;
+    finding_of_edit(module, old, &old.replace("<=", "<"), test)
+}
+
+/// The one finding for the line `old` of `module` becoming `new`.
+fn finding_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-object-methods-{}-{}",
@@ -47,12 +57,10 @@ fn finding_of(module: &str, test: &str) -> Result<Value, String> {
     let root = &workspace.0;
     let at = module
         .lines()
-        .position(|line| line.contains("<="))
-        .ok_or("the module has no `<=`")?;
-    let old = module.lines().nth(at).ok_or("no edited line")?;
-    let new = old.replace("<=", "<");
+        .position(|line| line == old)
+        .ok_or("the module has no such line")?;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
-    write_file(root, "src/m.ts", &module.replacen(old, &new, 1))?;
+    write_file(root, "src/m.ts", &module.replacen(old, new, 1))?;
     write_file(
         root,
         "src/m.test.ts",
@@ -90,7 +98,14 @@ fn finding_of(module: &str, test: &str) -> Result<Value, String> {
 }
 
 fn class_of(module: &str, test: &str) -> Result<String, String> {
-    let finding = finding_of(module, test)?;
+    class_in(&finding_of(module, test)?)
+}
+
+fn class_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<String, String> {
+    class_in(&finding_of_edit(module, old, new, test)?)
+}
+
+fn class_in(finding: &Value) -> Result<String, String> {
     finding["classification"]
         .as_str()
         .map(str::to_string)
@@ -231,5 +246,63 @@ fn a_method_no_test_calls_keeps_its_object_as_owner() -> Result<(), String> {
     )?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
     assert!(finding.to_string().contains("owner `def`"), "{finding}");
+    Ok(())
+}
+
+/// The class for one edited line of `module`, written `old§new`.
+fn edited_class(module: &str, test: &str) -> Result<String, String> {
+    let marked = module.lines().find(|line| line.contains('§'));
+    let (old, new) = marked
+        .and_then(|line| line.split_once('§'))
+        .ok_or("the module has no edited line")?;
+    class_of_edit(&module.replacen(&format!("§{new}"), "", 1), old, new, test)
+}
+
+#[test]
+fn a_method_never_lowers_what_its_object_earns() -> Result<(), String> {
+    let outer = "export const def = {
+  code(d: number) {
+    return `${d} of x`;§    return `${d} in x`;
+  },
+  outer(d: number) { return this.code(d); },
+};";
+    let state = "export const def = {
+  count: 0,
+  code(d: number) {
+    this.count = d + 1;§    this.count = d + 2;
+  },
+};";
+    for (module, body) in [
+        (state, "def.code(1); expect(def.count).toBe(2);"),
+        (
+            outer,
+            "expect(def.outer(1)).toBe('1 of x'); }); it('weak', () => { expect(def.code(1)).toContain('1');",
+        ),
+    ] {
+        let class = edited_class(module, &test_file(NAMED, body))?;
+        assert_eq!(class, "exposed", "{module}\n{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn another_function_of_the_same_name_lends_no_credit() -> Result<(), String> {
+    let module = format!("export const def: any = {OBJECT};");
+    for body in [
+        "const code = (a: number, b: number) => a >= b; expect(code(3, 3)).toBe(true); expect(def.code(1, 3)).toBe(true);",
+        "const key = 'code'; vi.spyOn(def, key).mockReturnValue(true); expect(def.code(3, 3)).toBe(true);",
+        "const key = 'code'; def[key] = () => true; expect(def.code(3, 3)).toBe(true);",
+        "[def.code] = [() => true]; expect(def.code(3, 3)).toBe(true);",
+    ] {
+        let class = class_of(&module, &test_file(NAMED, body))?;
+        assert_ne!(class, "exposed", "{body}");
+    }
+    let text = "export const def = {
+  code(d: number) {
+    return `${d} of x`;§    return `${d} in x`;
+  },
+};";
+    let body = "const x = { code: (d: number) => '1 of x' }; expect(x.code(1)).toBe('1 of x'); expect(def.code(1)).toContain('1');";
+    assert_ne!(edited_class(text, &test_file(NAMED, body))?, "exposed");
     Ok(())
 }

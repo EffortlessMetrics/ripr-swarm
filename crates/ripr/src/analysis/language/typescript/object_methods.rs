@@ -16,13 +16,14 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 
+use super::classifier::ts_mask_literals_and_comments;
 use super::owners::{
     default_exported_locals, extract_imports_from_statements, member_root_name,
     module_export_name_text, owner_from_function,
 };
 use super::paths::SourceText;
-use super::types::TypeScriptOwner;
-use crate::domain::OwnerKind;
+use super::types::{TypeScriptOwner, TypeScriptTest};
+use crate::domain::{Finding, OwnerKind};
 
 /// The methods of every top-level `const` object literal of the file that
 /// nothing in the file can replace.
@@ -152,6 +153,93 @@ pub(crate) fn method_at<'o>(
         && container.start_line < method.start_line
         && method.end_line <= container.end_line;
     (inside && held.next().is_none()).then_some((at, method))
+}
+
+/// Whether the related tests of `finding` use the object for nothing but member
+/// reads and calls of the method, and call no other function of its name.
+///
+/// The classifier matches a call by the name of the method, so `code(3, 3)` or
+/// `other.code(3, 3)` beside `def.code(1, 3)` could lend it an input or an
+/// assertion, and `vi.spyOn(def, key)` or `def[key] = ..` could replace it.
+pub(crate) fn only_calls_the_method(
+    method: &TypeScriptOwner,
+    finding: &Finding,
+    tests: &[TypeScriptTest],
+) -> bool {
+    finding.related_tests.iter().all(|related| {
+        tests
+            .iter()
+            .filter(|test| test.line == related.line && test.file == related.file)
+            .all(|test| body_only_calls(&test.body_text, &method.name))
+    })
+}
+
+fn body_only_calls(body: &str, method: &str) -> bool {
+    let code = ts_mask_literals_and_comments(body);
+    let mut receiver: Option<Vec<&str>> = None;
+    for (start, end) in mentions(&code, method) {
+        let Some(chain) = receiver_chain(&code[..start]) else {
+            return false;
+        };
+        let called = after_optional(&code[end..]).starts_with(['(', '<']);
+        if !called || receiver.as_ref().is_some_and(|first| *first != chain) {
+            return false;
+        }
+        receiver = Some(chain);
+    }
+    receiver.is_some_and(|chain| {
+        chain.iter().all(|name| {
+            mentions(&code, name).all(|(_, end)| {
+                let rest = code[end..].trim_start();
+                let rest = rest.strip_prefix(['?', '!']).unwrap_or(rest);
+                rest.starts_with('.') && !after_optional(rest).starts_with('[')
+            })
+        })
+    })
+}
+
+/// `rest` behind the `?.` or `!` of an optional or asserted call.
+fn after_optional(rest: &str) -> &str {
+    let rest = rest.trim_start();
+    let rest = rest
+        .strip_prefix("?.")
+        .or_else(|| rest.strip_prefix('!'))
+        .unwrap_or(rest);
+    rest.trim_start()
+}
+
+/// The names of `a.b` in a text that ends with `a.b.`, last one first.
+fn receiver_chain(before: &str) -> Option<Vec<&str>> {
+    let mut names = Vec::new();
+    let mut rest = before;
+    while let Some(object) = rest.trim_end().strip_suffix('.') {
+        let object = object.trim_end().trim_end_matches(['?', '!']).trim_end();
+        let start = object
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| in_name(*c))
+            .last()
+            .map_or(object.len(), |(at, _)| at);
+        if start == object.len() {
+            break;
+        }
+        names.push(&object[start..]);
+        rest = &object[..start];
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Where `name` stands as a whole name in `code`.
+fn mentions<'c>(code: &'c str, name: &'c str) -> impl Iterator<Item = (usize, usize)> + 'c {
+    code.match_indices(name).filter_map(move |(start, _)| {
+        let end = start + name.len();
+        let apart = !code[..start].ends_with(in_name) && !code[end..].starts_with(in_name);
+        apart.then_some((start, end))
+    })
+}
+
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
 fn top_level_constants<'p, 'a>(

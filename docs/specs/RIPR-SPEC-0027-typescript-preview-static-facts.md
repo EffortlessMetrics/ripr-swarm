@@ -110,8 +110,11 @@ Owners the adapter must recognise:
   export. The literal has no spread, computed or repeated key, and the file
   only reads members of the constant and exports it. A write to a member, also
   through `this`, or any other use of the constant or of `this` could replace
-  the method. A method that no test calls this way keeps the constant as its
-  owner
+  the method. An object exported both by name and as the default relates by
+  name only. A method that no test calls this way keeps the constant as its
+  owner. So does one whose own finding is not `exposed` where the constant's
+  is, and one with a related test that uses the object for anything but member
+  reads and calls, or that also calls another function of the method's name
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
 - module-scope `const` initializers that participate in changed behavior

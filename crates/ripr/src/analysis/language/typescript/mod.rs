@@ -2164,7 +2164,7 @@ impl TypeScriptAdapter {
                     }
                 }
                 let line_owner = owner_plan.owner_index_and_ref_for_line(added.line);
-                // A method of the owner's object literal comes first, when a
+                // A method of the owner's object literal is read first, when a
                 // test calls it through the object (#21708).
                 let method = line_owner
                     .zip(ast_probe_facts.as_ref())
@@ -2176,108 +2176,122 @@ impl TypeScriptAdapter {
                         )
                     })
                     .map(|(at, method)| (owner_plan.owners().len() + at, method));
-                let resolved_finding =
-                    method
-                        .into_iter()
-                        .chain(line_owner)
-                        .find_map(|(owner_idx, owner)| {
-                            // Memoize per-owner line context by the owner's plan
-                            // index: unique within this changed file, so the key
-                            // needs no cloned Strings.
-                            let context = owner_contexts.entry(owner_idx).or_insert_with(|| {
-                            let mut context = changed_owner_line_context(
-                                owner,
-                                &all_tests,
-                                &options.root,
-                                &reexport_index,
-                                &relation_index,
-                                OwnerReachLimits {
-                                    fan_in_limited: &cross_module_fan_in_limited,
-                                    computed_load_reach: &computed_load_reach,
-                                    math_patched_elsewhere,
-                                },
-                                &module_graph,
-                            );
-                            context.single_line_replacement = matches!(
-                                (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
-                                ([added], [removed]) if added.line == removed.new_side_line
-                            );
-                            context.versions.clone_from(&versions);
-                            context.single_owner_replacement = replacements_only
-                                && owner.start_line <= owner.end_line
-                                && counterparts
-                                    .range(owner.start_line..=owner.end_line)
-                                    .take(2)
-                                    .count()
-                                    == 1;
-                            context.several_owner_lines_changed = rewritten_owner::rewritten_body(
-                                owner,
-                                changed
-                                    .added_lines
-                                    .iter()
-                                    .filter(|added| {
-                                        !added.text.trim().is_empty()
-                                            && !added_without_code.contains(&added.line)
-                                    })
-                                    .map(|added| added.line),
-                            );
-                            context.named_object_sites = named_object_calls::sites_for(
-                                &named_object_sites,
-                                owner,
-                                &all_tests,
-                            );
-                            context
-                                .removed_throw_candidates
-                                .clone_from(&removed_throw_candidates);
-                            context.changed_module = changed_module
-                                .get_or_insert_with(|| {
-                                    added_guard_witness::ChangedModule::with_added_guard(
-                                        source_by_normalized.get(&changed_norm)?,
-                                        changed,
-                                    )
-                                    .map(std::sync::Arc::new)
-                                })
-                                .clone();
-                            context.collection_member_scan.workspace_read_complete =
-                                workspace_read_complete;
-                            context.changed_paths = changed_files
+                let mut classify = |(owner_idx, owner): (usize, &TypeScriptOwner)| {
+                    // Memoize per-owner line context by the owner's plan
+                    // index: unique within this changed file, so the key
+                    // needs no cloned Strings.
+                    let context = owner_contexts.entry(owner_idx).or_insert_with(|| {
+                        let mut context = changed_owner_line_context(
+                            owner,
+                            &all_tests,
+                            &options.root,
+                            &reexport_index,
+                            &relation_index,
+                            OwnerReachLimits {
+                                fan_in_limited: &cross_module_fan_in_limited,
+                                computed_load_reach: &computed_load_reach,
+                                math_patched_elsewhere,
+                            },
+                            &module_graph,
+                        );
+                        context.single_line_replacement = matches!(
+                            (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
+                            ([added], [removed]) if added.line == removed.new_side_line
+                        );
+                        context.versions.clone_from(&versions);
+                        context.single_owner_replacement = replacements_only
+                            && owner.start_line <= owner.end_line
+                            && counterparts
+                                .range(owner.start_line..=owner.end_line)
+                                .take(2)
+                                .count()
+                                == 1;
+                        context.several_owner_lines_changed = rewritten_owner::rewritten_body(
+                            owner,
+                            changed
+                                .added_lines
                                 .iter()
-                                .map(|changed| changed.path.clone())
-                                .collect();
-                            context
-                        });
-                            classify_resolved_owner(
-                                &changed.path,
-                                added.line,
-                                &added.text,
-                                old_line_text,
-                                owner,
-                                owner_plan.owners(),
-                                context,
-                                &all_tests,
-                                Some(&source_cache),
-                                Some(&options.root),
-                                &reexport_index,
-                                alias_map_ref,
-                                alias_load_gap.as_ref(),
-                                // #11250: an AST fact describes the source
-                                // line at this number; when the changed text
-                                // is not that line (a pre-change workspace, a
-                                // stale diff coordinate), the fact is absent
-                                // and the classifier keeps its line-text shape.
-                                ast_probe_facts.as_ref().and_then(|(lines, facts)| {
-                                    let disk_line = lines.get(added.line.checked_sub(1)?)?;
-                                    if disk_line.trim() != added.text.trim() {
-                                        return None;
-                                    }
-                                    facts.phase_two.probe_shape_for_line(added.line).cloned()
-                                }),
-                            )
-                            .filter(|finding| {
-                                owner_idx < owner_plan.owners().len()
-                                    || !finding.related_tests.is_empty()
+                                .filter(|added| {
+                                    !added.text.trim().is_empty()
+                                        && !added_without_code.contains(&added.line)
+                                })
+                                .map(|added| added.line),
+                        );
+                        context.named_object_sites =
+                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
+                        context
+                            .removed_throw_candidates
+                            .clone_from(&removed_throw_candidates);
+                        context.changed_module = changed_module
+                            .get_or_insert_with(|| {
+                                added_guard_witness::ChangedModule::with_added_guard(
+                                    source_by_normalized.get(&changed_norm)?,
+                                    changed,
+                                )
+                                .map(std::sync::Arc::new)
                             })
-                        });
+                            .clone();
+                        context.collection_member_scan.workspace_read_complete =
+                            workspace_read_complete;
+                        context.changed_paths = changed_files
+                            .iter()
+                            .map(|changed| changed.path.clone())
+                            .collect();
+                        context
+                    });
+                    classify_resolved_owner(
+                        &changed.path,
+                        added.line,
+                        &added.text,
+                        old_line_text,
+                        owner,
+                        owner_plan.owners(),
+                        context,
+                        &all_tests,
+                        Some(&source_cache),
+                        Some(&options.root),
+                        &reexport_index,
+                        alias_map_ref,
+                        alias_load_gap.as_ref(),
+                        // #11250: an AST fact describes the source
+                        // line at this number; when the changed text
+                        // is not that line (a pre-change workspace, a
+                        // stale diff coordinate), the fact is absent
+                        // and the classifier keeps its line-text shape.
+                        ast_probe_facts.as_ref().and_then(|(lines, facts)| {
+                            let disk_line = lines.get(added.line.checked_sub(1)?)?;
+                            if disk_line.trim() != added.text.trim() {
+                                return None;
+                            }
+                            facts.phase_two.probe_shape_for_line(added.line).cloned()
+                        }),
+                    )
+                };
+                let of_method = method
+                    .and_then(&mut classify)
+                    .filter(|finding| !finding.related_tests.is_empty());
+                let exposed = |finding: &Finding| finding.class == ExposureClass::Exposed;
+                // A test of the object's state, or one that reaches the method
+                // through another member, relates to the constant alone: the
+                // method never lowers what the constant earns.
+                let credited = of_method.as_ref().is_some_and(|finding| {
+                    exposed(finding)
+                        && method.is_some_and(|(_, method)| {
+                            object_methods::only_calls_the_method(method, finding, &all_tests)
+                        })
+                });
+                let resolved_finding = if credited {
+                    of_method
+                } else {
+                    let of_constant = line_owner.and_then(&mut classify);
+                    if of_constant.as_ref().is_some_and(exposed) {
+                        of_constant
+                    } else {
+                        of_method
+                            .filter(|finding| !exposed(finding))
+                            .or(of_constant)
+                    }
+                };
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
                     let best_test = crate::domain::typescript_script_preview_related_test(&finding)
