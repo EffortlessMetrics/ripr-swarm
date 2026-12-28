@@ -337,6 +337,19 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
     let shadowed = stub(shadowed, "v < 0", "false")?;
     assert!(shadowed.derived_inputs.is_empty());
     // Only the text inside the string changed.
+    // The condition reads the local value, so the parameter is not told to.
+    let rebound = "pub fn owner(v: i64) -> bool {\n    let v = v.abs();\n    v >= 11\n}\n";
+    let rebound = stub(rebound, "v >= 11", "v >= 10")?;
+    assert!(rebound.derived_inputs.is_empty(), "{}", rebound.text);
+    assert!(!rebound.text.contains("so that"), "{}", rebound.text);
+    // Only one of the two compared values is the caller's.
+    for local in ["let v = 3;", "let v = v + 1;"] {
+        let half =
+            format!("pub fn owner(v: i64, a: i64) -> bool {{\n    {local}\n    a >= v\n}}\n");
+        let half = stub(&half, "a >= v", "a > v")?;
+        assert!(half.derived_inputs.is_empty(), "{}", half.text);
+        assert!(half.text.contains("so that a == v"), "{}", half.text);
+    }
     let spaces = "pub fn owner(v: &str) -> bool {\n    v == \"a,b\"\n}\n";
     stub(spaces, "v == \"a,b\"", "v == \"a, b\"")?;
     // A length is never negative, so these two are the same condition.
@@ -361,14 +374,20 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
     }
     let own = "pub struct Bag(Vec<u8>);\nimpl Bag {\n    pub fn is_empty(&self) -> bool {\n        self.0.iter().all(|slot| *slot == 0)\n    }\n}\npub fn owner(v: &Bag) -> bool {\n    v.is_empty()\n}\n";
     stub(own, "v.is_empty()\n", "v.len() == 0")?;
-    let vec = |path: &str| {
+    let vec = |import: &str, after: &str| {
         let source = format!(
-            "use {path}::Vec;\npub fn owner(v: &Vec<u8>) -> bool {{\n    v.len() == 0\n}}\n"
+            "{import}\npub fn owner(v: &Vec<u8>) -> bool {{\n    v.len() == 0\n}}\n{after}"
         );
         stub(&source, "v.len() == 0", "v.is_empty()").err()
     };
-    assert_eq!(vec("crate::custom"), None);
-    assert_eq!(vec("std::vec").as_deref(), Some("same_condition"));
+    let same = Some("same_condition");
+    assert_eq!(vec("use crate::custom::Vec;", ""), None);
+    assert_eq!(vec("use crate::custom::*;", ""), None);
+    assert_eq!(vec("use std::vec::Vec;", "").as_deref(), same);
+    assert_eq!(vec("use std::collections::*;", "").as_deref(), same);
+    // The function is not in the module that has this glob.
+    let tests = "mod inner {\n    use super::*;\n}\n";
+    assert_eq!(vec("", tests).as_deref(), same);
     // Nothing is above `u8::MAX`.
     let bound = "const CAP: u8 = u8::MAX;\npub fn owner(v: u8) -> bool {\n    v == CAP\n}\n";
     assert_eq!(
@@ -490,6 +509,12 @@ fn an_input_that_another_operand_decides_or_reads_is_not_suggested() -> Result<(
         let stub = stub(&source, changed, was)?;
         assert_eq!(stub.derived_inputs.join(", "), input, "{condition}");
     }
+    // The old limit was a number. 100 and 100 separate these, unless another
+    // operand decides both versions there.
+    let limit = stub(&source("i64", "a > v"), "a > v", "a > 10")?;
+    assert_eq!(limit.derived_inputs, ["v = 100", "a = 100"]);
+    let decided = stub(&source("i64", "a > v && a < 50"), "a > v", "a > 10")?;
+    assert_eq!(decided.derived_inputs, ["v = 8", "a = 9"]);
     // `a = b = 1` separates these, though 100 and 100 do not.
     let pair = stub(&source("i64", "a > v && a < 50"), "a > v", "a >= v")?;
     assert!(pair.derived_inputs.is_empty(), "{:?}", pair.derived_inputs);

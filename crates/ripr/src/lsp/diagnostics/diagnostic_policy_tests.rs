@@ -1462,20 +1462,22 @@ fn withheld_marker_lead_line(findings: &[Finding]) -> Result<usize, String> {
 /// the count and the `full` escape hatch and no finding identity.
 #[test]
 fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<(), String> {
-    let late = static_policy_finding("src/lib.rs", 40, "probe:late", ExposureClass::NoStaticPath);
+    // #21212: the marker sits on the finding `Start here` leads with, which is
+    // the line no test path reaches, not the first line of the file.
+    let lead = static_policy_finding("src/lib.rs", 40, "probe:lead", ExposureClass::NoStaticPath);
     let first = static_policy_finding("src/lib.rs", 7, "probe:first", ExposureClass::WeaklyExposed);
-    for finding in [&late, &first] {
+    for finding in [&lead, &first] {
         if finding_is_visible_in_profile(LspDiagnosticProfile::Actionable, finding) {
             return Err("fixture must be withheld".to_string());
         }
     }
-    let grouped = withheld_markers(LspDiagnosticProfile::Actionable, &[late, first]);
+    let grouped = withheld_markers(LspDiagnosticProfile::Actionable, &[lead, first]);
     let all = grouped.values().flatten().collect::<Vec<_>>();
     let [marker] = all.as_slice() else {
         return Err(format!("exactly one marker expected: {all:?}"));
     };
     if marker.severity != Some(DiagnosticSeverity::HINT)
-        || marker.range.start.line != 6
+        || marker.range.start.line != 39
         || marker.code
             != Some(NumberOrString::String(
                 super::super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE.to_string(),

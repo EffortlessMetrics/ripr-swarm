@@ -34,6 +34,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+pub(in crate::analysis::classify) mod assoc_entry_name;
+pub(in crate::analysis) use assoc_entry_name::enters_chain_by_name_alone;
 mod callback_closure;
 mod dependent_test_hosts;
 mod dispatch_target;
@@ -591,6 +593,13 @@ impl RelatedTestCandidateIndex {
         withheld: super::WithheldMacroBindings,
     ) -> Self {
         self.owner_pin_syntax = std::mem::take(&mut self.owner_pin_syntax).with_withheld(withheld);
+        self
+    }
+
+    /// Record what the diff edits for the followed owner names (#21350).
+    pub(in crate::analysis) fn with_edited_files(mut self, edited: super::EditedFiles) -> Self {
+        self.owner_pin_syntax =
+            std::mem::take(&mut self.owner_pin_syntax).with_edited_files(edited);
         self
     }
 
@@ -1194,7 +1203,9 @@ struct MethodEntryHop<'a> {
 /// as the spelled path `Type::name(..)`.
 struct AssocEntryHop<'a> {
     caller: &'a FunctionSummary,
-    identity: super::call_identity::OwnerCallIdentity,
+    /// `None` when the type's declaration does not settle by its path; the
+    /// entry is then read by its type's name alone (#21301).
+    identity: Option<super::call_identity::OwnerCallIdentity>,
 }
 
 /// #18589: a helper-chain hop whose caller is a trait impl method taking
@@ -1644,10 +1655,16 @@ fn find_related_tests_with_candidates<'a>(
                             .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
                 })
                 .filter_map(|caller| {
-                    Some(AssocEntryHop {
-                        caller,
-                        identity: assoc_entry_identity(index, caller)?,
-                    })
+                    let identity = assoc_entry_identity(index, caller);
+                    // #21301: an inherent entry whose type does not settle by
+                    // its path is still read by its type's name.
+                    let by_name = || {
+                        matches!(caller.item.container, FunctionContainer::Inherent { .. })
+                            && super::helper_transfer::inherent_entry_type_is_unambiguous(
+                                index, caller,
+                            )
+                    };
+                    (identity.is_some() || by_name()).then_some(AssocEntryHop { caller, identity })
                 })
                 .collect()
         })
@@ -3933,6 +3950,18 @@ fn masked_call_line_for(
     line: usize,
     text: &str,
 ) -> String {
+    // #21286: a macro-written test is pinned to its invocation line, which
+    // spells no call. Its call fact holds the expanded line. An expansion with
+    // items of its own may rebind the name and reads as before.
+    if super::helper_transfer::LinkReading::follows_added_links()
+        && test
+            .generated
+            .as_ref()
+            .is_some_and(|origin| !origin.body_declares_items)
+    {
+        super::helper_transfer::LinkReading::note_added_link();
+        return mask_comments_and_strings(text);
+    }
     match candidates {
         RelatedTestCandidates::Indexed(candidate_index) => {
             candidate_index.masked_call_line(index, test, line, text)
@@ -4062,6 +4091,24 @@ fn imported_own_crate_prefix_is_bound_to_the_library(
     let uses_prefix = super::reveal::flattened_use_paths(&facts.source)
         .iter()
         .any(|import| {
+            // #21285: `use crate::other;` in the entry's own library says
+            // nothing about the entry. Only an import that binds its name, or
+            // a glob that may, needs the proof.
+            if in_src_unit_test
+                && super::helper_transfer::LinkReading::follows_added_links()
+                && import.path.starts_with("crate::")
+                && !import.path.ends_with('*')
+                && import
+                    .alias
+                    .as_deref()
+                    .or_else(|| import.path.rsplit("::").next())
+                    .map(unraw)
+                    .as_deref()
+                    != Some(caller.name.as_str())
+            {
+                super::helper_transfer::LinkReading::note_added_link();
+                return false;
+            }
             // An absolute `::lib::..` import names the extern crate; it goes
             // through the same proof as the bare-name prefix.
             import
@@ -8091,12 +8138,20 @@ fn test_calls_assoc_entry(
     entry: &AssocEntryHop<'_>,
     index: &RustIndex,
 ) -> bool {
+    // Both readings below need a call of the name; asked first, since the
+    // checks after it read syntax and run for every test of the workspace.
+    if !test.calls.iter().any(|call| call.name == entry.caller.name) {
+        return false;
+    }
     if super::call_identity::is_plain_integration_test(index, test)
         && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
     {
         return false;
     }
-    spelled_assoc_call_binds_entry_type(test, entry.caller, &entry.identity, index)
+    assoc_entry_name::test_calls_entry_by_type_name(test, entry.caller, index)
+        || entry.identity.as_ref().is_some_and(|identity| {
+            spelled_assoc_call_binds_entry_type(test, entry.caller, identity, index)
+        })
 }
 
 /// #5334: `test` (or a helper read as one) holds a call fact of `entry` whose
@@ -8527,6 +8582,12 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             // `Result<Self, _>` types the receiver, when the test file binds
             // `Ty` to nothing else.
             if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
+                if let Some((krate, ty)) = ty.split_once("::") {
+                    return unwrapped_constructor::returns_wrapped_own_type(index, ty, name)
+                        && super::owner_pin::factory_receiver::test_path_names_type(
+                            krate, ty, test, index,
+                        );
+                }
                 return !root_rebinding::file_respells_type(index, &test.file, ty, test)
                     && unwrapped_constructor::returns_wrapped_own_type(index, ty, name);
             }
@@ -8584,6 +8645,10 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                         || name != CRATE_QUALIFIED_STRUCT_LITERAL
                             && member_qualifier::member_test_names_owner_type(
                                 index, test, owner, krate, ty,
+                            )
+                        || name != CRATE_QUALIFIED_STRUCT_LITERAL
+                            && super::owner_pin::factory_receiver::test_path_names_type(
+                                krate, ty, test, index,
                             ))
                         && if name == CRATE_QUALIFIED_STRUCT_LITERAL {
                             // The literal checks no constructor, so the crate
@@ -9503,7 +9568,7 @@ fn unwrapped_constructor_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
     unwrapped_constructor::unwrapped_constructor_call(expression).is_some_and(|(ty, name)| {
-        ty == impl_type
+        ty.rsplit("::").next() == Some(impl_type)
             && !enclosing_fn_rebinds_type_name(call, impl_type)
             && factory(
                 &format!("{}{ty}", unwrapped_constructor::REQUEST_PREFIX),
@@ -10601,7 +10666,7 @@ enum TraitScope {
 }
 
 /// Whether `node` carries a `cfg` or `cfg_attr` attribute.
-fn has_cfg_attribute(node: &SyntaxNode) -> bool {
+pub(in crate::analysis::classify) fn has_cfg_attribute(node: &SyntaxNode) -> bool {
     ast::AnyHasAttrs::cast(node.clone()).is_some_and(|owner| {
         ast::HasAttrs::attrs(&owner).any(|attr| {
             let text: String = attr
