@@ -2844,6 +2844,6 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod dynamic_module_import_tests;
+#[cfg(test)]
 mod tests;
