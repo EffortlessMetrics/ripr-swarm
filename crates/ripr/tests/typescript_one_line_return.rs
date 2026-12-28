@@ -312,10 +312,10 @@ fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), St
             "2",
         ),
         (
-            "return value + 1 >= min && value !== 30;",
-            "return value + 1 > min && value !== 40;",
-            "30, 9",
-            "true",
+            "if (value + 1 >= min && value !== 3) return 1; return 2;",
+            "if (value + 1 > min && value !== 4) return 1; return 2;",
+            "4, 1",
+            "2",
         ),
     ] {
         let source = |line: &str| {
