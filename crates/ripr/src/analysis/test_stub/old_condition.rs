@@ -14,6 +14,7 @@
 //! constant leaves the old side [`OldSide::Unknown`], and the caller shows no
 //! input value.
 
+use super::super::facts::cfg_predicates::attribute_is_plain_test_gate;
 use super::super::facts::rust_source_text;
 use super::super::seams::{RepoSeam, SeamKind};
 use super::super::syntax::parse_clean_source_file;
@@ -267,15 +268,15 @@ fn places(file: &SourceFile) -> BTreeMap<Option<Vec<String>>, usize> {
     places
 }
 
-/// Whether `node` is marked `#[cfg(test)]` or as a test, such as `#[test]` or
-/// `#[tokio::test]`. An attribute that only mentions `test`, such as
+/// Whether `node` is gated on `cfg(test)` or marked as a test, such as
+/// `#[test]` or `#[tokio::test]`. An attribute that only mentions `test`, such as
 /// `#[cfg_attr(test, ...)]`, sits on code that ships.
 fn is_test(node: &SyntaxNode) -> bool {
     node.children().filter_map(ast::Attr::cast).any(|attr| {
         let text = attr.syntax().text().to_string();
-        let text = text.split_whitespace().collect::<String>();
         let path = text.trim_start_matches("#[").split(['(', ']']).next();
-        text == "#[cfg(test)]" || path.is_some_and(|path| path.rsplit(':').next() == Some("test"))
+        attribute_is_plain_test_gate(&text)
+            || path.is_some_and(|path| path.rsplit(':').next().map(str::trim) == Some("test"))
     })
 }
 
