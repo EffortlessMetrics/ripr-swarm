@@ -1274,10 +1274,13 @@ call of the owner. A name the file binds itself (`import { SyntaxError } from
 "./errors"`) is no built-in class. An edited argument that reads a member which
 the old one read only behind a guard (`user ? user.name : "?"` to `user.name`)
 can throw an error of its own, and the payload keeps the ladder's reading too.
-A guard that says as much in other words or says more (`!user ? "?" :
-user.name`, `user && user.ok ? user.name : "?"`) leaves the read as safe as it
-was; so does the same comparison with another literal, because ripr cannot tell
-what the literal protects (amended 2026-12-28, #22004).
+The guard must be about the value the member is read of: a truthy value, a
+comparison with `null`, `undefined` or a literal, `typeof` or `instanceof`. A
+dropped guard about something else (`debug ? user.name : "?"`), a guard that
+still asks for the value in other words, and a value the old argument also read
+without asking for it leave the read as safe as it was. A member the old
+argument did not read is safe only of a value that is known to be neither
+`null` nor `undefined`, or that the old argument always read (amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual

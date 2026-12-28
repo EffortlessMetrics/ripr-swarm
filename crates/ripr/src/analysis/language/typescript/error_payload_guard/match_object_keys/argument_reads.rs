@@ -1,116 +1,98 @@
 //! #22004: whether an edited argument of a thrown error can throw an error of
 //! its own where the old argument did not.
 //!
-//! A read such as `user.name` throws when `user` is missing. The edited
-//! argument may keep a read of the old one when it stands behind guards that
-//! say at least as much as the old guards did: `user && user.ok ? user.name`
-//! for `user ? user.name`, but not `user.name` alone. A read of a value that the
-//! edited argument itself finds to be there is safe too.
+//! A read such as `user.name` throws when `user` is missing. The old argument
+//! shows whether that can happen: `user ? user.name : "?"` protects `user`,
+//! and an edit to `user.name` drops the protection. An argument that read
+//! `user` without asking for it, or behind a condition that says nothing about
+//! `user`, gives no such sign, and the same read stays as safe as it was.
 
 use super::*;
-use oxc_ast::ast::{ConditionalExpression, LogicalExpression, MemberExpression};
+use oxc_ast::ast::{BinaryExpression, ConditionalExpression, LogicalExpression, MemberExpression};
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
+use std::ops::BitAnd;
 
-/// A guard with more alternatives than this counts as saying nothing, so that
-/// a long condition cannot make the comparison slow.
-const MAX_ALTERNATIVES: usize = 8;
+/// What is known about a value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Known {
+    not_null: bool,
+    not_undefined: bool,
+}
 
-/// What a guard says about the values it reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Known {
+    const PRESENT: Self = Self {
+        not_null: true,
+        not_undefined: true,
+    };
+    const NOT_NULL: Self = Self {
+        not_null: true,
+        not_undefined: false,
+    };
+    const NOT_UNDEFINED: Self = Self {
+        not_null: false,
+        not_undefined: true,
+    };
+
+    fn is_nothing(self) -> bool {
+        self == Self::default()
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self {
+            not_null: self.not_null || other.not_null,
+            not_undefined: self.not_undefined || other.not_undefined,
+        }
+    }
+}
+
+impl BitAnd for Known {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self {
+            not_null: self.not_null && other.not_null,
+            not_undefined: self.not_undefined && other.not_undefined,
+        }
+    }
+}
+
+/// What a guard says about the values it asks for. A guard that says nothing
+/// about any value is an empty `All`.
 enum Condition {
     All(Vec<Condition>),
     Any(Vec<Condition>),
-    Fact(Fact, String),
+    /// The value written as this text.
+    Value(String, Known),
 }
 
-/// One statement about an expression, kept as its text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fact {
-    /// It is truthy or not nullish. `user` and `user != null` say the same
-    /// about a value that a member is read of.
-    Present,
-    Absent,
-    /// Compared with a literal. Another literal counts as the same guard:
-    /// ripr cannot tell what `n > 100` says about an object that `n > 10`
-    /// protected.
-    Above,
-    Below,
-    Equal,
-    Unequal,
-    /// Inside a function that may not run.
-    Called,
-}
-
-impl Fact {
-    fn opposite(self) -> Self {
+impl Condition {
+    fn about(&self, value: &str) -> Known {
         match self {
-            Self::Present => Self::Absent,
-            Self::Absent => Self::Present,
-            Self::Above => Self::Below,
-            Self::Below => Self::Above,
-            Self::Equal => Self::Unequal,
-            Self::Unequal => Self::Equal,
-            Self::Called => Self::Called,
-        }
-    }
-
-    /// The fact with its two sides exchanged: `1 < n` is `n > 1`.
-    fn mirrored(self) -> Self {
-        match self {
-            Self::Above => Self::Below,
-            Self::Below => Self::Above,
-            other => other,
+            Self::All(parts) => parts
+                .iter()
+                .fold(Known::default(), |known, part| known.or(part.about(value))),
+            Self::Any(parts) => parts
+                .iter()
+                .fold(Known::PRESENT, |known, part| known & part.about(value)),
+            Self::Value(text, known) if text == value => *known,
+            Self::Value(..) => Known::default(),
         }
     }
 }
 
-/// Whether `goal` holds wherever all of `known` do.
-fn follows(goal: &Condition, known: &[Condition]) -> bool {
-    let mut facts = Vec::new();
-    let mut choices = Vec::new();
-    let mut open: Vec<&Condition> = known.iter().collect();
-    while let Some(next) = open.pop() {
-        match next {
-            Condition::All(parts) => open.extend(parts),
-            Condition::Any(parts) => choices.push(parts),
-            Condition::Fact(fact, text) => facts.push((*fact, text.as_str())),
-        }
-    }
-    let alternatives: usize = choices.iter().map(|parts| parts.len()).sum();
-    if alternatives > MAX_ALTERNATIVES {
-        choices.clear();
-    }
-    let Some(choice) = choices.pop() else {
-        return holds(goal, &facts);
-    };
-    choice.iter().all(|part| {
-        let mut rest: Vec<Condition> = facts
-            .iter()
-            .map(|(fact, text)| Condition::Fact(*fact, (*text).to_string()))
-            .collect();
-        rest.extend(choices.iter().map(|parts| Condition::Any((*parts).clone())));
-        rest.push(part.clone());
-        follows(goal, &rest)
-    })
-}
-
-fn holds(goal: &Condition, facts: &[(Fact, &str)]) -> bool {
-    match goal {
-        Condition::All(parts) => parts.iter().all(|part| holds(part, facts)),
-        Condition::Any(parts) => parts.iter().any(|part| holds(part, facts)),
-        Condition::Fact(fact, text) => facts.contains(&(*fact, text.as_str())),
-    }
-}
-
-/// A member an argument reads, and what must hold for it to get there: `user`
-/// for the read in `user ? user.name : "?"`.
+/// A member an argument reads.
 struct MemberRead<'t> {
     text: &'t str,
-    /// `user?.name` gives `undefined` for a missing `user`.
-    optional: bool,
-    /// The value the member is read of is there.
-    object_is_present: Condition,
-    guards: Vec<Condition>,
+    /// The value the member is read of, as [`Reads::value_text`] writes it.
+    object: String,
+    /// What the guards before the read say about that value.
+    known: Known,
+    /// A missing object does not throw here: `user?.name`, `this.name`.
+    safe: bool,
+    /// The argument always gets to this read, so its object is there.
+    always: bool,
+    /// Inside a function that may not run.
+    deferred: bool,
 }
 
 /// What can make an argument throw an error of its own: a call, or a member
@@ -119,6 +101,7 @@ pub(super) struct Reads<'t> {
     text: &'t str,
     members: Vec<MemberRead<'t>>,
     guards: Vec<Condition>,
+    functions: usize,
     calls: bool,
 }
 
@@ -128,29 +111,44 @@ impl<'t> Reads<'t> {
             text,
             members: Vec::new(),
             guards: Vec::new(),
+            functions: 0,
             calls: false,
         };
         reads.visit_expression(expression);
         reads
     }
 
-    /// Whether this argument calls nothing and reads each member only of a
-    /// value that is there, or where the `old` one read it too.
+    /// Whether this argument calls nothing, and no member it reads is one of a
+    /// value that may be missing where the `old` argument did not throw.
     pub(super) fn throws_only_as(&self, old: &Self) -> bool {
-        !self.calls
-            && self.members.iter().all(|read| {
-                read.optional || follows(&read.object_is_present, &read.guards) || old.covers(read)
-            })
+        !self.calls && self.members.iter().all(|read| old.shows_safe(read))
     }
 
-    fn covers(&self, read: &MemberRead<'_>) -> bool {
-        self.members.iter().any(|known| {
-            known.text == read.text
-                && known
-                    .guards
-                    .iter()
-                    .all(|guard| follows(guard, &read.guards))
-        })
+    fn shows_safe(&self, read: &MemberRead<'_>) -> bool {
+        if read.safe || read.known == Known::PRESENT {
+            return true;
+        }
+        let mut same_object = self
+            .members
+            .iter()
+            .filter(|known| !known.safe && known.object == read.object)
+            .peekable();
+        if !self.members.iter().any(|known| known.text == read.text) {
+            // A read the old argument did not have.
+            return same_object.any(|known| known.always);
+        }
+        if read.deferred || same_object.peek().is_none() {
+            return true;
+        }
+        // What the old argument asked for before each read of this object.
+        let asked = same_object.fold(Known::PRESENT, |asked, known| {
+            if known.deferred {
+                asked
+            } else {
+                asked & known.known
+            }
+        });
+        asked.is_nothing() || !(asked & read.known).is_nothing()
     }
 
     fn written(&self, span: oxc_span::Span) -> &'t str {
@@ -159,16 +157,35 @@ impl<'t> Reads<'t> {
             .unwrap_or_default()
     }
 
-    fn fact(&self, fact: Fact, expression: &Expression<'_>) -> Condition {
-        let mut text: String = self
-            .written(unwrapped(expression).span())
+    /// The text of a value without spaces, brackets and casts around it.
+    /// `user?.name` is there exactly when `user.name` is.
+    fn value_text(&self, value: &Expression<'_>) -> String {
+        self.written(unwrapped(value).span())
             .split_whitespace()
-            .collect();
-        if matches!(fact, Fact::Present | Fact::Absent) {
-            // `user?.name` is there exactly when `user.name` is.
-            text = text.replace("?.[", "[").replace("?.", ".");
+            .collect::<String>()
+            .replace("?.[", "[")
+            .replace("?.", ".")
+    }
+
+    fn value(&self, value: &Expression<'_>, known: Known) -> Condition {
+        Condition::Value(self.value_text(value), known)
+    }
+
+    /// `known` about a value that is not `undefined`, so every object of an
+    /// optional chain is there.
+    fn defined(&self, value: &Expression<'_>, known: Known) -> Condition {
+        let mut parts = vec![self.value(value, known)];
+        let mut member = match unwrapped(value) {
+            Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+            _ => None,
+        };
+        while let Some(read) = member {
+            if read.optional() {
+                parts.push(self.value(read.object(), Known::PRESENT));
+            }
+            member = unwrapped(read.object()).as_member_expression();
         }
-        Condition::Fact(fact, text)
+        Condition::All(parts)
     }
 
     /// What it says that `test` is truthy (`holds`) or falsy.
@@ -188,79 +205,63 @@ impl<'t> Reads<'t> {
                     Condition::Any(parts)
                 }
             }
-            Expression::BinaryExpression(pair) => self
-                .comparison(pair.operator, &pair.left, &pair.right, holds)
-                .unwrap_or_else(|| self.presence(test, holds)),
-            _ => self.presence(test, holds),
+            Expression::BinaryExpression(pair) => self.comparison(pair, holds),
+            _ if holds => self.defined(test, Known::PRESENT),
+            _ => Condition::All(Vec::new()),
         }
     }
 
-    fn presence(&self, value: &Expression<'_>, present: bool) -> Condition {
-        if present {
-            let mut parts = self.chain_objects(value);
-            parts.push(self.fact(Fact::Present, value));
-            Condition::All(parts)
-        } else {
-            self.fact(Fact::Absent, value)
-        }
-    }
-
-    /// The objects that must be there for an optional chain to have a value.
-    fn chain_objects(&self, value: &Expression<'_>) -> Vec<Condition> {
-        let mut objects = Vec::new();
-        let mut member = match unwrapped(value) {
-            Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
-            _ => None,
-        };
-        while let Some(read) = member {
-            if read.optional() {
-                objects.push(self.fact(Fact::Present, read.object()));
+    fn comparison(&self, pair: &BinaryExpression<'_>, holds: bool) -> Condition {
+        let nothing = Condition::All(Vec::new());
+        let (equal, strict) = match pair.operator {
+            BinaryOperator::Equality => (holds, false),
+            BinaryOperator::StrictEquality => (holds, true),
+            BinaryOperator::Inequality => (!holds, false),
+            BinaryOperator::StrictInequality => (!holds, true),
+            BinaryOperator::Instanceof if holds => {
+                return self.defined(&pair.left, Known::PRESENT);
             }
-            member = read.object().as_member_expression();
-        }
-        objects
-    }
-
-    /// A comparison of a value with a literal, `null` or `undefined`.
-    fn comparison(
-        &self,
-        operator: BinaryOperator,
-        left: &Expression<'_>,
-        right: &Expression<'_>,
-        holds: bool,
-    ) -> Option<Condition> {
-        let fact = match operator {
-            BinaryOperator::Equality | BinaryOperator::StrictEquality => Fact::Equal,
-            BinaryOperator::Inequality | BinaryOperator::StrictInequality => Fact::Unequal,
-            BinaryOperator::GreaterThan | BinaryOperator::GreaterEqualThan => Fact::Above,
-            BinaryOperator::LessThan | BinaryOperator::LessEqualThan => Fact::Below,
-            _ => return None,
+            // `undefined > 1` is false, but `null >= 0` is true.
+            BinaryOperator::GreaterThan
+            | BinaryOperator::GreaterEqualThan
+            | BinaryOperator::LessThan
+            | BinaryOperator::LessEqualThan
+                if holds =>
+            {
+                return Condition::All(vec![
+                    self.defined(&pair.left, Known::NOT_UNDEFINED),
+                    self.defined(&pair.right, Known::NOT_UNDEFINED),
+                ]);
+            }
+            _ => return nothing,
         };
-        let (value, literal, fact) = if is_constant(right) {
-            (left, right, fact)
-        } else if is_constant(left) {
-            (right, left, fact.mirrored())
-        } else {
-            return None;
+        let (value, constant) = match (constant(&pair.left), constant(&pair.right)) {
+            (_, Some(constant)) => (&pair.left, constant),
+            (Some(constant), None) => (&pair.right, constant),
+            (None, None) => return nothing,
         };
-        let fact = if holds { fact } else { fact.opposite() };
-        if is_nullish(literal) {
-            return match fact {
-                Fact::Equal => Some(self.presence(value, false)),
-                Fact::Unequal => Some(self.presence(value, true)),
-                _ => None,
+        if let Expression::UnaryExpression(kind) = unwrapped(value)
+            && kind.operator == UnaryOperator::Typeof
+        {
+            let Constant::Text(name) = constant else {
+                return nothing;
+            };
+            return match (equal, name) {
+                (true, "undefined") => nothing,
+                (true, "object") | (false, "undefined") => {
+                    self.defined(&kind.argument, Known::NOT_UNDEFINED)
+                }
+                (true, _) => self.defined(&kind.argument, Known::PRESENT),
+                (false, _) => nothing,
             };
         }
-        // A missing value equals no literal and is above and below none.
-        let mut parts = if fact == Fact::Equal {
-            vec![self.presence(value, true)]
-        } else if holds && matches!(fact, Fact::Above | Fact::Below) {
-            self.chain_objects(value)
-        } else {
-            Vec::new()
-        };
-        parts.push(self.fact(fact, value));
-        Some(Condition::All(parts))
+        match (equal, constant) {
+            (true, Constant::Text(_) | Constant::Other) => self.defined(value, Known::PRESENT),
+            (false, Constant::Null) if strict => self.value(value, Known::NOT_NULL),
+            (false, Constant::Undefined) if strict => self.defined(value, Known::NOT_UNDEFINED),
+            (false, Constant::Null | Constant::Undefined) => self.defined(value, Known::PRESENT),
+            _ => nothing,
+        }
     }
 
     fn behind(&mut self, guard: Condition, walk: impl FnOnce(&mut Self)) {
@@ -268,34 +269,46 @@ impl<'t> Reads<'t> {
         walk(self);
         self.guards.pop();
     }
+
+    fn deferred(&mut self, walk: impl FnOnce(&mut Self)) {
+        self.functions += 1;
+        walk(self);
+        self.functions -= 1;
+    }
 }
 
+/// An expression without the brackets and type casts around it.
 fn unwrapped<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
     match expression {
         Expression::ParenthesizedExpression(inner) => unwrapped(&inner.expression),
+        Expression::TSNonNullExpression(inner) => unwrapped(&inner.expression),
+        Expression::TSAsExpression(inner) => unwrapped(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => unwrapped(&inner.expression),
         other => other,
     }
 }
 
-fn is_nullish(expression: &Expression<'_>) -> bool {
-    match unwrapped(expression) {
-        Expression::NullLiteral(_) => true,
-        Expression::Identifier(name) => name.name == "undefined",
-        _ => false,
-    }
+#[derive(Clone, Copy)]
+enum Constant<'e> {
+    Null,
+    Undefined,
+    Text(&'e str),
+    /// A number or a boolean.
+    Other,
 }
 
-fn is_constant(expression: &Expression<'_>) -> bool {
+fn constant<'e>(expression: &'e Expression<'_>) -> Option<Constant<'e>> {
     match unwrapped(expression) {
-        Expression::StringLiteral(_)
-        | Expression::NumericLiteral(_)
+        Expression::NullLiteral(_) => Some(Constant::Null),
+        Expression::Identifier(name) if name.name == "undefined" => Some(Constant::Undefined),
+        Expression::StringLiteral(text) => Some(Constant::Text(text.value.as_str())),
+        Expression::NumericLiteral(_)
         | Expression::BigIntLiteral(_)
-        | Expression::BooleanLiteral(_) => true,
-        Expression::TemplateLiteral(text) => text.expressions.is_empty(),
-        Expression::UnaryExpression(minus) => {
-            minus.operator == UnaryOperator::UnaryNegation && is_constant(&minus.argument)
+        | Expression::BooleanLiteral(_) => Some(Constant::Other),
+        Expression::UnaryExpression(minus) if minus.operator == UnaryOperator::UnaryNegation => {
+            constant(&minus.argument).map(|_| Constant::Other)
         }
-        other => is_nullish(other),
+        _ => None,
     }
 }
 
@@ -318,11 +331,22 @@ impl<'a> Visit<'a> for Reads<'_> {
     }
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
+        let object = self.value_text(member.object());
+        let known = self.guards.iter().fold(Known::default(), |known, guard| {
+            known.or(guard.about(&object))
+        });
         self.members.push(MemberRead {
             text: self.written(member.span()),
-            optional: member.optional(),
-            object_is_present: self.fact(Fact::Present, member.object()),
-            guards: self.guards.clone(),
+            object,
+            known,
+            safe: member.optional()
+                || matches!(unwrapped(member.object()), Expression::ThisExpression(_)),
+            // The rest of an optional chain is skipped when its start is
+            // missing.
+            always: self.guards.is_empty()
+                && self.functions == 0
+                && !self.written(member.object().span()).contains("?."),
+            deferred: self.functions > 0,
         });
         walk::walk_member_expression(self, member);
     }
@@ -342,20 +366,16 @@ impl<'a> Visit<'a> for Reads<'_> {
         let guard = match choice.operator {
             LogicalOperator::And => self.condition(&choice.left, true),
             LogicalOperator::Or => self.condition(&choice.left, false),
-            LogicalOperator::Coalesce => self.presence(&choice.left, false),
+            LogicalOperator::Coalesce => Condition::All(Vec::new()),
         };
         self.behind(guard, |reads| reads.visit_expression(&choice.right));
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        self.behind(Condition::Fact(Fact::Called, String::new()), |reads| {
-            walk::walk_function(reads, function, flags);
-        });
+        self.deferred(|reads| walk::walk_function(reads, function, flags));
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.behind(Condition::Fact(Fact::Called, String::new()), |reads| {
-            walk::walk_arrow_function_expression(reads, arrow);
-        });
+        self.deferred(|reads| walk::walk_arrow_function_expression(reads, arrow));
     }
 }

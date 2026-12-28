@@ -13,6 +13,7 @@ tests = [
   "crates/ripr/tests/typescript_rejected_error_fields.rs::an_imported_class_named_like_a_built_in_error_keeps_its_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_built_in_error_named_elsewhere_earns_no_exact_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_rewrites_its_null_guard_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_message_that_weakens_its_null_guard_keeps_its_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_class_bound_by_a_var_in_a_block_keeps_its_credit",
 ]
@@ -23,6 +24,7 @@ fixtures = [
 code = [
   "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
   "crates/ripr/src/analysis/language/typescript/error_payload_guard/match_object_keys.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/match_object_keys/argument_reads.rs",
 ]
 
 [[extend]]

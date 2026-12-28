@@ -456,6 +456,11 @@ impl<'a> Visit<'a> for ClassFinder<'_> {
             walk::walk_class_body(self, &class.body);
             return;
         }
+        if class.is_expression() && !self.holds_throw(class.span) {
+            // `const P = class Error {}` names the class for its own body.
+            walk::walk_class_body(self, &class.body);
+            return;
+        }
         walk::walk_class(self, class);
     }
 }

@@ -650,6 +650,63 @@ fn a_message_that_rewrites_its_null_guard_earns_no_exact_credit() -> Result<(), 
     assert_class(&cases, "weakly_exposed")
 }
 
+/// Controls: the old argument never asked whether the value it reads is there.
+#[test]
+fn a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit() -> Result<(), String> {
+    let edits: Vec<Edit> = [
+        // The old argument always reads `user.nick`, so `user` is there.
+        (
+            r#"new HttpError(user.nick || user.name)"#,
+            r#"new HttpError(user.name || user.nick)"#,
+        ),
+        (
+            r#"new HttpError(user.nick ? user.nick + user.name : "?")"#,
+            r#"new HttpError("by " + user.name + user.tag)"#,
+        ),
+        (
+            r#"new HttpError(user instanceof TypeError ? user.name : String(user))"#,
+            r#"new HttpError(user instanceof Error ? user.name : String(user))"#,
+        ),
+        (
+            r#"new HttpError(user ? user.name : "?")"#,
+            r#"new HttpError(user instanceof Error ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError(typeof user === "string" ? user : user.name)"#,
+            r#"new HttpError(user instanceof Error ? user.name : String(user))"#,
+        ),
+        (
+            r#"new HttpError(LEVEL < 5 ? LIMITS.low : LIMITS.high)"#,
+            r#"new HttpError(LEVEL < 5 ? LIMITS.high : LIMITS.low)"#,
+        ),
+        (
+            r#"new HttpError(DEBUG ? "bad " + user.name : "bad")"#,
+            r#"new HttpError("bad " + user.name)"#,
+        ),
+        (
+            r#"new HttpError("bad")"#,
+            r#"new HttpError("bad " + this.name)"#,
+        ),
+        (
+            r#"new HttpError(user !== null ? user.name : "?")"#,
+            r#"new HttpError(user ? user.name : "none")"#,
+        ),
+        // Many alternatives before the same guard.
+        (
+            r#"new HttpError(K === 1 && M === 1 ? "a" : K === 2 && M === 2 ? "b" : K === 3 && M === 3 ? "c" : K === 4 && M === 4 ? "d" : K === 5 && M === 5 ? "e" : user && "no " + user.name)"#,
+            r#"new HttpError(K === 1 && M === 1 ? "a" : K === 2 && M === 2 ? "b" : K === 3 && M === 3 ? "c" : K === 4 && M === 4 ? "d" : K === 5 && M === 5 ? "e" : user && "none " + user.name)"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(old, new)| guarded(old, new))
+    .collect();
+    let cases: Vec<_> = edits
+        .iter()
+        .map(|edit| (edit.new, edit, file(REJECTS_NULL)))
+        .collect();
+    assert_class(&cases, "weakly_exposed")
+}
+
 /// Weaker guards let the read of a missing user through.
 #[test]
 fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String> {
@@ -669,6 +726,23 @@ fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String
         (
             r#"new HttpError(user != null ? user.name : "?")"#,
             r#"new HttpError(user == null ? user.name : "?")"#,
+        ),
+        // `null !== undefined` holds, and so does `undefined !== null`.
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user !== undefined ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user?.name !== null ? "no " + user.name : "no user")"#,
+        ),
+        (
+            r#"new HttpError(user !== null ? user.name : "?")"#,
+            r#"new HttpError(user !== undefined ? user.name : "?")"#,
+        ),
+        (
+            r#"new HttpError("no " + user?.address.city)"#,
+            r#"new HttpError("no " + user.address.city)"#,
         ),
     ]
     .into_iter()
@@ -740,6 +814,7 @@ export class Runner {
   }
   on!: (Error: unknown) => void;
 }
+export const Named = class Error {};
 namespace Codes {
   export const Error = "E";
 }
