@@ -2659,6 +2659,7 @@ type BoundArguments = (
     CaseArguments,
     BTreeMap<String, Vec<String>>,
     BTreeMap<String, Vec<String>>,
+    BTreeMap<String, String>,
     bool,
     LoopArguments,
     BTreeMap<String, usize>,
@@ -2673,6 +2674,7 @@ type LoopArguments = Vec<(String, Vec<String>)>;
 type ArgumentDisplays<'a> = (
     &'a BTreeMap<String, Vec<String>>,
     &'a BTreeMap<String, Vec<String>>,
+    &'a BTreeMap<String, String>,
     &'a BTreeMap<String, usize>,
 );
 
@@ -2710,6 +2712,9 @@ pub(super) struct CallRow {
     /// display (`d` in `score({"k": 2})`), for the `dict.get` fallback rule
     /// (#16203).
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// The source text of each dict display above, for `match` mapping patterns
+    /// (#21452).
+    pub(super) dict_displays: BTreeMap<String, String>,
     /// The item count of each owner parameter bound to a list or tuple
     /// display, whatever its items are (`length_boundary.rs`, #20255).
     pub(super) lengths: BTreeMap<String, usize>,
@@ -2730,6 +2735,7 @@ impl CallRow {
             rename(&mut self.bindings, from, to);
             rename(&mut self.elements, from, to);
             rename(&mut self.dict_keys, from, to);
+            rename(&mut self.dict_displays, from, to);
             rename(&mut self.lengths, from, to);
         }
     }
@@ -3028,8 +3034,16 @@ fn candidate_call_rows(
                                 false,
                             )
                         });
-                        let Some((bindings, _, elements, dict_keys, unread_name, _, lengths)) =
-                            bound.filter(|(_, items, ..)| items.is_empty())
+                        let Some((
+                            bindings,
+                            _,
+                            elements,
+                            dict_keys,
+                            dict_displays,
+                            unread_name,
+                            _,
+                            lengths,
+                        )) = bound.filter(|(_, items, ..)| items.is_empty())
                         else {
                             gaps = true;
                             unbound = true;
@@ -3048,6 +3062,7 @@ fn candidate_call_rows(
                             bindings,
                             elements,
                             dict_keys,
+                            dict_displays,
                             lengths,
                             call_start,
                         });
@@ -3059,6 +3074,7 @@ fn candidate_call_rows(
                     case_arguments,
                     elements,
                     dict_keys,
+                    dict_displays,
                     mut unread_name,
                     loop_arguments,
                     lengths,
@@ -3119,7 +3135,7 @@ fn candidate_call_rows(
                                     text: &text,
                                 },
                                 &bindings,
-                                (&elements, &dict_keys, &lengths),
+                                (&elements, &dict_keys, &dict_displays, &lengths),
                                 &case_arguments,
                                 (index, case),
                             );
@@ -3142,6 +3158,7 @@ fn candidate_call_rows(
                         bindings,
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
+                        dict_displays: dict_displays.clone(),
                         lengths: lengths.clone(),
                         call_start,
                     })),
@@ -3355,6 +3372,7 @@ fn bind_call_arguments(
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
+    let mut dict_displays = BTreeMap::new();
     let mut lengths = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
@@ -3400,6 +3418,7 @@ fn bind_call_arguments(
         bound_names.push(name.clone());
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
+            dict_displays.insert(name.clone(), value.trim().to_string());
         }
         if let Some(length) =
             length_boundary::display_length(value).or_else(|| empty_collection_length(value))
@@ -3444,10 +3463,13 @@ fn bind_call_arguments(
                 &name,
                 &constant_value,
                 argument_container_stable(test, value),
-                &mut bindings,
-                &mut elements,
-                &mut dict_keys,
-                &mut lengths,
+                LiteralBindTargets {
+                    bindings: &mut bindings,
+                    elements: &mut elements,
+                    dict_keys: &mut dict_keys,
+                    dict_displays: &mut dict_displays,
+                    lengths: &mut lengths,
+                },
             );
         } else if test
             .parametrize
@@ -3496,6 +3518,7 @@ fn bind_call_arguments(
         case_arguments,
         elements,
         dict_keys,
+        dict_displays,
         unread_name,
         loop_arguments,
         lengths,
@@ -3672,19 +3695,32 @@ pub(super) fn empty_collection_implicit_reach_safe(text: &str) -> bool {
     empty_collection_implicit_reach_safe(iter_text.trim())
 }
 
+struct LiteralBindTargets<'a> {
+    bindings: &'a mut BTreeMap<String, Binding>,
+    elements: &'a mut BTreeMap<String, Vec<String>>,
+    dict_keys: &'a mut BTreeMap<String, Vec<String>>,
+    dict_displays: &'a mut BTreeMap<String, String>,
+    lengths: &'a mut BTreeMap<String, usize>,
+}
+
 /// Bind literal argument displays into a call row's maps.
 fn bind_literal_argument_fields(
     parameter: &str,
     value: &str,
     container_stable: bool,
-    bindings: &mut BTreeMap<String, Binding>,
-    elements: &mut BTreeMap<String, Vec<String>>,
-    dict_keys: &mut BTreeMap<String, Vec<String>>,
-    lengths: &mut BTreeMap<String, usize>,
+    targets: LiteralBindTargets<'_>,
 ) {
+    let LiteralBindTargets {
+        bindings,
+        elements,
+        dict_keys,
+        dict_displays,
+        lengths,
+    } = targets;
     if container_stable {
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(parameter.to_string(), keys);
+            dict_displays.insert(parameter.to_string(), value.trim().to_string());
         }
         if let Some(length) =
             length_boundary::display_length(value).or_else(|| empty_collection_length(value))
@@ -3723,7 +3759,7 @@ struct ParametrizeCaseInputs<'a> {
 fn parametrize_case_row(
     inputs: ParametrizeCaseInputs<'_>,
     bindings: &BTreeMap<String, Binding>,
-    (elements, dict_keys, lengths): ArgumentDisplays<'_>,
+    (elements, dict_keys, dict_displays, lengths): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
@@ -3736,6 +3772,7 @@ fn parametrize_case_row(
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
     let mut dict_keys = dict_keys.clone();
+    let mut dict_displays = dict_displays.clone();
     let mut lengths = lengths.clone();
     let mut shown = Vec::new();
     for (parameter, argname) in case_arguments {
@@ -3747,10 +3784,13 @@ fn parametrize_case_row(
             parameter,
             value,
             parametrize_arg_container_stable(test, argname),
-            &mut bindings,
-            &mut elements,
-            &mut dict_keys,
-            &mut lengths,
+            LiteralBindTargets {
+                bindings: &mut bindings,
+                elements: &mut elements,
+                dict_keys: &mut dict_keys,
+                dict_displays: &mut dict_displays,
+                lengths: &mut lengths,
+            },
         );
     }
     CallRow {
@@ -3765,6 +3805,7 @@ fn parametrize_case_row(
         bindings,
         elements,
         dict_keys,
+        dict_displays,
         lengths: lengths.clone(),
         call_start: None,
     }

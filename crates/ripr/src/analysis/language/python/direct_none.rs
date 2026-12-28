@@ -276,6 +276,7 @@ pub(super) fn witnesses(
                 bindings,
                 elements: Default::default(),
                 dict_keys: Default::default(),
+                dict_displays: Default::default(),
                 lengths: Default::default(),
                 call_start: None,
             };

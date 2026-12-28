@@ -208,6 +208,49 @@ fn match_guard_with_literal_parametrize_row_credits() -> Result<(), String> {
 }
 
 #[test]
+fn match_mapping_extra_keys_take_the_leaving_case() -> Result<(), String> {
+    let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let tests = "from src.subject import read\n\ndef test_read():\n    assert read({\"a\": 1, \"b\": 2}) == 7\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "match mapping with extra keys",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_mapping_missing_required_key_credits_the_tail_return() -> Result<(), String> {
+    let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let tests =
+        "from src.subject import read\n\ndef test_read():\n    assert read({\"b\": 2}) == 7\n";
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            owner.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "match mapping missing key",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn match_mapping_pattern_with_empty_dict_row_credits() -> Result<(), String> {
     let owner = "def read(d):\n    match d:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
     let tests = "import pytest\nfrom src.subject import read\n\n@pytest.mark.parametrize(\"d, want\", [({}, 7), ({\"a\": 1}, 1)])\ndef test_read(d, want):\n    assert read(d) == want\n";

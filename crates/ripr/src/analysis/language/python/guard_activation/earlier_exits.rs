@@ -356,9 +356,6 @@ fn mapping_matches(
             None => unknown = true,
         }
     }
-    if mapping.rest.is_none() && keys.len() > mapping.keys.len() {
-        return Some(false);
-    }
     (!unknown).then_some(true)
 }
 

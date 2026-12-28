@@ -1029,6 +1029,7 @@ pub(in crate::analysis::language::python) fn asked_input(
         bindings: BTreeMap::new(),
         elements: BTreeMap::new(),
         dict_keys: BTreeMap::new(),
+        dict_displays: BTreeMap::new(),
         lengths: BTreeMap::new(),
         call_start: None,
     };

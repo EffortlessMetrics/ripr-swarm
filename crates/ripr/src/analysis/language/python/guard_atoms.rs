@@ -198,6 +198,11 @@ pub(super) fn row_subject(
     {
         return Some(RowSubject::Sequence(elements.clone()));
     }
+    if reader.stable(name)
+        && let Some(display) = row.dict_displays.get(name)
+    {
+        return Some(RowSubject::Scalar(display.clone()));
+    }
     reader.scalar(name).map(RowSubject::Scalar)
 }
 
