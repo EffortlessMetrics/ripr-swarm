@@ -1051,6 +1051,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_reexport_
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_arguments
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_count
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_untaken_arm_reachable_unrevealed
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_assigned_strictness_edit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unpinned_literal_arm_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unused_default_parameter
 case fixtures/evidence-quality-benchmark/corpus.json#ambiguous_runtime_join_stays_ambiguous
@@ -2534,6 +2535,7 @@ golden fixtures/typescript_typeof_kind_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_compound_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_other_kind_exposed/expected human.txt
 golden fixtures/typescript_untaken_arm_reachable_unrevealed/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_assigned_strictness_edit/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_awaited_async_owner_control/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unawaited_async_owner/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unpinned_literal_arm_return/expected human-full.txt human.txt

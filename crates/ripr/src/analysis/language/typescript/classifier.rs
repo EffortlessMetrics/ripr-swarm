@@ -13,8 +13,9 @@ use super::local_constant::{
 };
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
+pub(super) use changed_constant::is_strictness_pair;
 use changed_constant::{
-    TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
+    TsChangedConstant, array_argument_pins_length, changed_strictness, typescript_changed_constant,
 };
 pub(super) use owner_mentions::CallerText;
 
@@ -12976,8 +12977,29 @@ fn classify_resolved_owner_once(
     // the same value later feeds the boundary-input evidence line.
     // #10399: the boundary is the comparison the edit changed, never a
     // neighbouring one on the same line.
-    let (selected, column) =
-        boundary_selection::changed_boundary(file, &probe_shape.family, old_line_text, line_text);
+    // #22229: an edit between `==` and `===` in an assigned or returned value
+    // moves the same boundary as one in a condition.
+    let value_strictness = matches!(
+        probe_shape.family,
+        ProbeFamily::FieldConstruction | ProbeFamily::ReturnValue
+    )
+    .then_some(old_line_text)
+    .flatten()
+    .and_then(|old| super::strictness_edit::ValueEdit::read(owner, line, old, line_text));
+    let boundary_shape = if value_strictness.is_some() {
+        TypeScriptProbeShape::new(ProbeFamily::Predicate, probe_shape.delta.clone())
+    } else {
+        probe_shape.clone()
+    };
+    let (selected, column) = match &value_strictness {
+        Some(edit) => (std::borrow::Cow::Borrowed(edit.equality()), None),
+        None => boundary_selection::changed_boundary(
+            file,
+            &probe_shape.family,
+            old_line_text,
+            line_text,
+        ),
+    };
     let operand_on_line = column.is_none_or(|column| {
         boundary_selection::comparison_starts_at_column(owner, line, line_text, column)
     });
@@ -12987,7 +13009,7 @@ fn classify_resolved_owner_once(
         ""
     };
     // #20482: a comparison of a local no call argument can equal.
-    let boundary_on_local = probe_shape
+    let boundary_on_local = boundary_shape
         .specific
         .then(|| {
             super::local_boundary_operand::LocalComparison::read(
@@ -13003,13 +13025,16 @@ fn classify_resolved_owner_once(
     // comes from both constants, or the boundary is withheld.
     // Another edit in the file (a changed branch result) can make the input
     // between the constants answer alike: name it only for a lone edit.
-    let changed_constant = typescript_changed_constant(
-        file,
-        &probe_shape.family,
-        old_line_text,
-        line_text,
-        boundary_text,
-    )
+    let changed_constant = match &value_strictness {
+        Some(edit) => Some(changed_strictness(edit.old_equality(), edit.equality())),
+        None => typescript_changed_constant(
+            file,
+            &probe_shape.family,
+            old_line_text,
+            line_text,
+            boundary_text,
+        ),
+    }
     .map(|change| {
         if context.single_line_replacement {
             change
@@ -13048,7 +13073,7 @@ fn classify_resolved_owner_once(
     };
     let predicate_boundary = match &changed_constant {
         Some(TsChangedConstant::Underived) => TsPredicateBoundary::Unparsed,
-        _ => ts_predicate_boundary(&probe_shape, boundary_text),
+        _ => ts_predicate_boundary(&boundary_shape, boundary_text),
     };
     // #12281: the negation sends every input down the other branch only when
     // every call evaluates the guard, so it must also be the first statement
@@ -13113,7 +13138,7 @@ fn classify_resolved_owner_once(
         // so narrowed label text here would make every boundary-input and
         // parameters fact inert on compound lines (#10399 sweep review).
         let fact = adjust_fact(ts_boundary_fact_for_change(
-            &probe_shape,
+            &boundary_shape,
             line,
             line_text,
             owner,
@@ -13136,7 +13161,7 @@ fn classify_resolved_owner_once(
     // argument stands next to.
     let exact_return_observer = if strong_oracle_present
         && probe_shape.specific
-        && probe_shape.family == ProbeFamily::Predicate
+        && boundary_shape.family == ProbeFamily::Predicate
         && !ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         && lookup_change.is_none()
     {
@@ -13785,7 +13810,9 @@ fn classify_resolved_owner_once(
         } else {
             let limitation = match &boundary_on_local {
                 Some(comparison) => comparison.limitation(&owner.name),
-                None => ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name),
+                None => {
+                    ts_predicate_boundary_limitation(&boundary_shape, boundary_text, &owner.name)
+                }
             };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.
@@ -14537,7 +14564,7 @@ fn classify_resolved_owner_once(
         && !literal_already_expected
     {
         let mut facts = typescript_missing_discriminators(
-            &probe_shape,
+            &boundary_shape,
             line,
             boundary_text,
             flow_sink.as_ref(),
@@ -14553,7 +14580,7 @@ fn classify_resolved_owner_once(
         // first field (`tag == 'div'`); when the old and new lines tell which
         // single field changed, name that field instead.
         if let (ProbeFamily::FieldConstruction, Some(field), false) = (
-            &probe_shape.family,
+            &boundary_shape.family,
             changed_field.as_ref(),
             facts.is_empty(),
         ) {

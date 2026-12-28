@@ -9,7 +9,8 @@
 //! the call without credit.
 
 use super::classifier::{
-    argument_stands_alone_as_literal, is_boundary_literal, object_literal_field_value,
+    argument_stands_alone_as_literal, is_boundary_literal, is_strictness_pair,
+    object_literal_field_value,
 };
 use super::clause_witness::{HeldValue, condition_value, held_value};
 use super::guard_entry_guard::{
@@ -268,6 +269,187 @@ impl StrictnessEdit {
             test_file,
         }
     }
+}
+
+/// An edit that only makes equalities of an assigned or returned value strict
+/// or loose (`r = d == null ? 1 : 2` to `r = d === null ? 1 : 2`, #22229).
+pub(crate) struct ValueEdit {
+    /// The changed equality before and after the edit; empty when more than
+    /// one changed or the owner cannot be read.
+    old: String,
+    new: String,
+}
+
+impl ValueEdit {
+    /// `None` when the lines differ in anything else.
+    pub(crate) fn read(
+        owner: &TypeScriptOwner,
+        line: usize,
+        old_line: &str,
+        new_line: &str,
+    ) -> Option<Self> {
+        let changed = changed_strictness_operators(old_line.trim(), new_line.trim())?;
+        let places: Vec<usize> = changed.iter().map(|change| change.at).collect();
+        let withheld = Self {
+            old: String::new(),
+            new: String::new(),
+        };
+        let Some(equalities) = equalities_in_owner(owner, line, new_line.trim(), &places) else {
+            return Some(withheld);
+        };
+        // The text of a string or a comment changed, not an operator.
+        if equalities.is_empty() {
+            return None;
+        }
+        let ([change], [(new, at)]) = (changed.as_slice(), equalities.as_slice()) else {
+            return Some(withheld);
+        };
+        let Some((before, after)) = new.get(..*at).zip(
+            new.get(*at..)
+                .and_then(|rest| rest.strip_prefix(change.new)),
+        ) else {
+            return Some(withheld);
+        };
+        Some(Self {
+            old: format!("{before}{}{after}", change.old),
+            new: new.clone(),
+        })
+    }
+
+    pub(crate) fn old_equality(&self) -> &str {
+        &self.old
+    }
+
+    pub(crate) fn equality(&self) -> &str {
+        &self.new
+    }
+}
+
+/// Every place in `text` spelled like an equality operator, also inside a
+/// string or a template.
+fn equality_spellings(text: &str) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(rest) = text.get(at..) {
+        let Some(start) = rest.find(['=', '!', '<', '>']) else {
+            break;
+        };
+        let run = &rest[start..];
+        let length = run
+            .find(|letter| !matches!(letter, '=' | '!' | '<' | '>'))
+            .unwrap_or(run.len());
+        if matches!(&run[..length], "==" | "===" | "!=" | "!==") {
+            found.push((at + start, &run[..length]));
+        }
+        at += start + length;
+    }
+    found
+}
+
+/// One operator that the edit made strict or loose, at its place in the new
+/// line.
+struct OperatorChange<'t> {
+    at: usize,
+    old: &'t str,
+    new: &'t str,
+}
+
+/// `None` when the edit changed no equality's strictness, or anything else.
+fn changed_strictness_operators<'t>(
+    old_line: &'t str,
+    new_line: &'t str,
+) -> Option<Vec<OperatorChange<'t>>> {
+    let (old, new) = (equality_spellings(old_line), equality_spellings(new_line));
+    if old.len() != new.len() {
+        return None;
+    }
+    let (mut old_at, mut new_at) = (0, 0);
+    let mut changed = Vec::new();
+    for ((old_start, old), (new_start, new)) in old.into_iter().zip(new) {
+        if old_line.get(old_at..old_start) != new_line.get(new_at..new_start) {
+            return None;
+        }
+        (old_at, new_at) = (old_start + old.len(), new_start + new.len());
+        if is_strictness_pair(old, new) {
+            changed.push(OperatorChange {
+                at: new_start,
+                old,
+                new,
+            });
+        } else if old != new {
+            return None;
+        }
+    }
+    (!changed.is_empty() && old_line.get(old_at..) == new_line.get(new_at..)).then_some(changed)
+}
+
+/// The equalities whose operators stand at `places` of the trimmed `line_text`,
+/// read from the parsed owner: the text of each, and where its operator stands
+/// in it. `None` when the owner or the line in it cannot be read.
+fn equalities_in_owner(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    places: &[usize],
+) -> Option<Vec<(String, usize)>> {
+    struct Equalities<'s> {
+        source: &'s str,
+        targets: Vec<usize>,
+        found: Vec<(String, usize)>,
+    }
+    impl<'a> Visit<'a> for Equalities<'_> {
+        fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
+            let between = binary.left.span().end as usize..binary.right.span().start as usize;
+            if binary.operator.is_equality()
+                && let Some(target) = self.targets.iter().find(|at| between.contains(*at))
+            {
+                self.found.push((
+                    binary.span.source_text(self.source).to_string(),
+                    target - binary.span.start as usize,
+                ));
+            }
+            oxc_ast_visit::walk::walk_binary_expression(self, binary);
+        }
+    }
+    let source = owner.source_text.as_deref()?;
+    let index = line.checked_sub(owner.start_line)?;
+    let line_start = line_start_in(source, index);
+    let on_line = source.get(line_start..)?.lines().next()?;
+    let owned = on_line.trim();
+    // The owner's first line can start or end inside the file's line.
+    let skipped = if owned == line_text {
+        0
+    } else if index == 0 && !owned.is_empty() {
+        line_text.find(owned)?
+    } else {
+        return None;
+    };
+    let indent = on_line.len() - on_line.trim_start().len();
+    let targets: Vec<usize> = places
+        .iter()
+        .filter_map(|place| Some(line_start + indent + place.checked_sub(skipped)?))
+        .collect();
+    super::boundary_selection::OWNER_WRAPPERS
+        .into_iter()
+        .find_map(|(prefix, suffix)| {
+            let wrapped = format!("{prefix}{source}{suffix}");
+            let targets = targets.iter().map(|at| prefix.len() + at).collect();
+            parse_on_worker(&owner.file, &wrapped, move |file, text, allocator| {
+                let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+                if parsed.panicked || !parsed.errors.is_empty() {
+                    return None;
+                }
+                let mut equalities = Equalities {
+                    source: text,
+                    targets,
+                    found: Vec::new(),
+                };
+                equalities.visit_program(&parsed.program);
+                Some(equalities.found)
+            })
+            .ok()
+            .flatten()
+        })
 }
 
 fn is_empty_object(text: &str) -> bool {
@@ -555,7 +737,13 @@ fn path_to_comparison(
         return None;
     };
     let places = |text: &str| {
-        super::probe_shape::comparison_operators_in_code(text)
+        // The operators in code; a template's `${..}` is code too.
+        let operators = if text.contains('`') {
+            equality_spellings(text)
+        } else {
+            super::probe_shape::comparison_operators_in_code(text)
+        };
+        operators
             .into_iter()
             .filter(|(at, operator)| {
                 // The operands are read with `d?.kind` as `d.kind`.
@@ -572,7 +760,11 @@ fn path_to_comparison(
         return None;
     };
     let target = line_start + column;
-    if held(source.get(..target)?, subject) != HeldValue::Kept {
+    let before = source.get(..target)?;
+    if held(before, subject) != HeldValue::Kept
+        // Inside `${..}` the text so far leaves the template open.
+        && held(&format!("{before}}}`"), subject) != HeldValue::Kept
+    {
         return None;
     }
     // A function declared below the line can be called above it.
@@ -615,7 +807,8 @@ fn path_to_comparison(
 }
 
 /// Finds a comparison in an arm that another value of its statement chooses:
-/// `on ? d == null : false`, `cached ?? (d == null)`. The clauses of `&&` and
+/// `on ? d == null : false`, `cached ?? (d == null)`, or in the default of an
+/// inner function's parameter, which only some of its calls read. The clauses of `&&` and
 /// `||` are read elsewhere (#19510).
 struct SkippedArms {
     at: u32,
@@ -636,6 +829,11 @@ impl<'a> Visit<'a> for SkippedArms {
         self.found |= expression.operator == oxc_syntax::operator::LogicalOperator::Coalesce
             && holds(expression.right.span(), self.at);
         oxc_ast_visit::walk::walk_logical_expression(self, expression);
+    }
+
+    fn visit_formal_parameters(&mut self, parameters: &oxc_ast::ast::FormalParameters<'a>) {
+        self.found |= holds(parameters.span, self.at);
+        oxc_ast_visit::walk::walk_formal_parameters(self, parameters);
     }
 }
 

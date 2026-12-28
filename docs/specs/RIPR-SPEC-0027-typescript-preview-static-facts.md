@@ -770,12 +770,20 @@ A destructured parameter (`f({ d })`) is not read, so a test that passes the
 input through one still reads weak.
 The boundary is withheld, and the change reads weak, when no input is left, for
 a `.length`, for two values that both come from the call, and when another line
-of the file was also edited. A `typeof` comparison, a returned equality
-(`return a == null`), one inside a larger returned value
-(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
-value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
-the reading they have without this rule, so a test at the written constant can
-still earn credit there.
+of the file was also edited. A `typeof` comparison keeps the reading it has
+without this rule.
+
+The rule holds wherever the compared value goes (#22229): a condition, a
+returned value (`return d == null`, `` return `${d == null ? 1 : 2}` ``) and an
+assigned value or object property (`r = d == null ? 1 : 2`, also when the
+comparison stands on a line of its own). In an assigned or returned value these
+earn no credit, also when a test passes the input: a value joined with `&&` or
+`||` in an assignment, the default of an inner function's parameter (its call can
+replace it), a callback's own parameter (`rows.filter((r) => r.v == null)`), a
+local, and a line on which two equalities changed. An equality in the argument of
+a call that is only made for its effect (`log(d == null)`) keeps the reading it
+has without this rule.
+
 As for every other boundary, code after the comparison is not read: when it
 gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.

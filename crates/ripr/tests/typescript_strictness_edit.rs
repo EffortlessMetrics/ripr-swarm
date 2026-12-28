@@ -692,3 +692,162 @@ fn the_repair_never_repeats_a_call_both_versions_answer_alike() -> Result<(), St
     );
     Ok(())
 }
+
+/// #22229: an assigned or returned value holds the same boundary as an `if`.
+#[test]
+fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String> {
+    let both_agree = &[
+        "expect(isBlank(null)).toBe(1);",
+        "expect(isBlank(3)).toBe(2);",
+    ];
+    let told_apart = &["expect(isBlank(undefined)).toBe(2);"];
+    let head = "export function isBlank(d: any): any {\n  let r: any;\n  const o: any = {};\n";
+    for (before, line, after) in [
+        ("", "  r = d == null ? 1 : 2;\n", "  return r;\n}\n"),
+        ("", "  r = d == null;\n", "  return r ? 1 : 2;\n}\n"),
+        ("", "  o.k = d == null ? 1 : 2;\n", "  return o.k;\n}\n"),
+        ("  r =\n", "    d == null ? 1 : 2;\n", "  return r;\n}\n"),
+        (
+            "  if (d !== 3) {\n",
+            "    r = d == null ? 1 : 2;\n",
+            "  } else r = 2;\n  return r;\n}\n",
+        ),
+        ("", "  return (r = d == null ? 1 : 2);\n", "}\n"),
+        ("", "  return Number(d == null ? 1 : 2);\n", "}\n"),
+        ("", "  return Number(`${d == null ? 1 : 2}`);\n", "}\n"),
+        ("", "  r = 0; r = d == null ? 1 : 2; return r;\n", "}\n"),
+        ("  return {\n", "    k: d == null ? 1 : 2,\n", "  }.k;\n}\n"),
+    ] {
+        let before = format!("{head}{before}");
+        let edited = line.replace("==", "===");
+        let reading = read_edit(&before, line, &edited, after, both_agree)?;
+        assert_eq!(reading, weak(Some("d == undefined")), "{line}");
+        let reading = read_edit(&before, line, &edited, after, told_apart)?;
+        assert!(reading.exposed, "{line}: {reading:?}");
+    }
+    // The other way round, and with `!=`.
+    for (old, new, check, missing) in [
+        (
+            "  r = d === null ? 1 : 2;\n",
+            "  r = d == null ? 1 : 2;\n",
+            "expect(isBlank(null)).toBe(1);",
+            "d == undefined",
+        ),
+        (
+            "  r = d != 0 ? 1 : 2;\n",
+            "  r = d !== 0 ? 1 : 2;\n",
+            "expect(isBlank(0)).toBe(2);",
+            "d == \"0\"",
+        ),
+    ] {
+        let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
+        assert_eq!(reading, weak(Some(missing)), "{new}");
+    }
+    let expression_body = read_edit(
+        "",
+        "export const isBlank = (d: any) => d == null;\n",
+        "export const isBlank = (d: any) => d === null;\n",
+        "",
+        &["expect(isBlank(undefined)).toBe(false);"],
+    )?;
+    assert!(expression_body.exposed, "{expression_body:?}");
+    Ok(())
+}
+
+#[test]
+fn an_assigned_equality_the_input_may_not_reach_earns_nothing() -> Result<(), String> {
+    let head = "export function isBlank(d?: any, e?: any): any {\n  let r: any = 0;\n";
+    let edit = "  r = d == null ? 1 : 2;\n";
+    let tail = "  return r;\n}\n";
+    // Both versions pass each of these.
+    for (above, line, after, check) in [
+        (
+            "  d = 5;\n",
+            edit,
+            tail,
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "  (d as any) = 5;\n",
+            edit,
+            tail,
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "",
+            "  r = e || d == null ? 1 : 2;\n",
+            tail,
+            "expect(isBlank(undefined, 1)).toBe(1);",
+        ),
+        (
+            "",
+            "  r = e ? d == null : 3;\n",
+            tail,
+            "expect(isBlank(undefined, 0)).toBe(3);",
+        ),
+        // The inner function's default is replaced by its call.
+        (
+            "",
+            "  const g = (x = d == null ? 1 : 2) => x;\n",
+            "  return g(7);\n}\n",
+            "expect(isBlank(undefined)).toBe(7);",
+        ),
+        (
+            "",
+            "  return ((x = d == null ? 1 : 2) => x)(7);\n",
+            "}\n",
+            "expect(isBlank(undefined)).toBe(7);",
+        ),
+        // Two equalities changed, so no single input is named.
+        (
+            "",
+            "  r = d == null ? 1 : e == null ? 2 : 3;\n",
+            tail,
+            "expect(isBlank(null, 3)).toBe(1);",
+        ),
+    ] {
+        let edited = line.replace("==", "===");
+        let reading = read_edit(&format!("{head}{above}"), line, &edited, after, &[check])?;
+        assert!(!reading.exposed, "{above}{line}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above}{line}");
+    }
+    // A function on one line that writes the value first.
+    let line =
+        "export function isBlank(d?: any): any { d = 5; if (d == null) return 1; return 2; }\n";
+    let reading = read_edit(
+        "",
+        line,
+        &line.replace("==", "==="),
+        "",
+        &["expect(isBlank(undefined)).toBe(2);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    Ok(())
+}
+
+/// The rule is for an edit of the operator alone.
+#[test]
+fn another_edit_of_an_assigned_value_keeps_its_reading() -> Result<(), String> {
+    let head = "export function isBlank(d?: any): any {\n  let r: any = 0;\n";
+    for (old, new, check) in [
+        (
+            "  r = d == null ? 1 : 2;\n",
+            "  r = d === null ? 3 : 2;\n",
+            "expect(isBlank(null)).toBe(3);",
+        ),
+        (
+            "  r = \"a == b\";\n",
+            "  r = \"a === b\";\n",
+            "expect(isBlank(1)).toBe('a === b');",
+        ),
+        (
+            "  r = d > 3 ? 1 : 2;\n",
+            "  r = d >= 3 ? 1 : 2;\n",
+            "expect(isBlank(3)).toBe(1);",
+        ),
+    ] {
+        let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
+        assert!(reading.exposed, "{new}: {reading:?}");
+    }
+    Ok(())
+}

@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant.rs",
+  "crates/ripr/src/analysis/language/typescript/strictness_edit.rs",
+]
+tests = [
+  "crates/ripr/tests/typescript_strictness_edit.rs::an_assigned_or_returned_equality_needs_the_same_input",
+  "crates/ripr/tests/typescript_strictness_edit.rs::an_assigned_equality_the_input_may_not_reach_earns_nothing",
+  "crates/ripr/tests/typescript_strictness_edit.rs::another_edit_of_an_assigned_value_keeps_its_reading",
+  "fixtures/typescript_vitest_assigned_strictness_edit",
+]

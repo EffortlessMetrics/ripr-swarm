@@ -182,6 +182,23 @@ pub(crate) fn typescript_changed_constant(
     }
 }
 
+/// The operators of one equality, strict on one side and loose on the other.
+pub(crate) fn is_strictness_pair(old: &str, new: &str) -> bool {
+    matches!(
+        (old, new),
+        ("==", "===") | ("===", "==") | ("!=", "!==") | ("!==", "!=")
+    )
+}
+
+/// The change of an equality that is known to differ in strictness alone.
+/// Withheld when its operands cannot be read.
+pub(crate) fn changed_strictness(old_equality: &str, new_equality: &str) -> TsChangedConstant {
+    comparison_operands(old_equality)
+        .zip(comparison_operands(new_equality))
+        .and_then(|(old, new)| strictness_change(&old, &new))
+        .unwrap_or(TsChangedConstant::Underived)
+}
+
 /// An edit that only makes an equality strict or loose (`x == null` to
 /// `x === null`, #20481). Both versions agree at the written constant: only a
 /// value that is loosely but not strictly equal to it tells them apart.
@@ -190,11 +207,7 @@ fn strictness_change(
     old: &(String, &'static str, String),
     new: &(String, &'static str, String),
 ) -> Option<TsChangedConstant> {
-    let strictness_only = matches!(
-        (old.1, new.1),
-        ("==", "===") | ("===", "==") | ("!=", "!==") | ("!==", "!=")
-    );
-    if !strictness_only || old.0 != new.0 || old.2 != new.2 {
+    if !is_strictness_pair(old.1, new.1) || old.0 != new.0 || old.2 != new.2 {
         return None;
     }
     let (subject, constant) = match (is_constant_literal(&new.0), is_constant_literal(&new.2)) {
