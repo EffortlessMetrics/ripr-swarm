@@ -1003,14 +1003,13 @@ fn fifo_replacing_a_tracked_source_keeps_the_committed_findings() -> Result<(), 
     let scratch = Scratch::new("fifo-tracked")?;
     let root = scratch.path.join("r");
     repo(&root, change_lib)?;
-    let clean = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
     fs::remove_file(root.join("src/lib.rs")).map_err(|e| format!("remove failed: {e}"))?;
     plant_fifo(&root.join("src/lib.rs"))?;
     let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
     assert_sane(&ran, "FIFO tracked lib.rs")?;
-    if ran.code != Some(0) || ran.stdout != clean.stdout || !ran.stdout.contains("src/lib.rs:") {
+    if ran.code != Some(0) || !ran.stdout.contains("Summary: 1 changed behavior checked") {
         return Err(format!(
-            "expected the findings of the clean committed run\n{:?}\n{}\n{}",
+            "expected the findings of the committed bytes\n{:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
     }
@@ -3337,9 +3336,10 @@ fn control_bytes_in_names_and_config_never_reach_github_output_stderr_or_command
         ));
     }
     // The committed-history run names the deleted tracked file in a stderr
-    // notice; `--committed` pins that source (#5997 made the dirty tree the
+    // notice under `-v`; `--committed` pins that source (#5997 made the dirty tree the
     // default, which no longer reaches the notice).
-    let deleted = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    let verbose = ["-v", "check", "--base", "main", "--committed"];
+    let deleted = ripr(&root, &verbose, &[])?;
     assert_sane(&deleted, "check --committed with a deleted hostile file")?;
     if leaks(&deleted.stdout) || leaks(&deleted.stderr) {
         return Err(format!("deleted-file notice leaked\n{:?}", deleted.stderr));

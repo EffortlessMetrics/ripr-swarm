@@ -718,10 +718,7 @@ fn committed_refresh_with_deleted_consumed_rust_file_withholds() -> Result<(), S
     let fixture = install_fixture("deleted-consumed")?;
     std::fs::remove_file(fixture.root.join("src/lib.rs")).map_err(|e| e.to_string())?;
     let snapshot = committed_refresh(&fixture.root)?;
-    // The shared producer already refuses to discover a file deleted from the
-    // checkout (it discloses on stderr), so either no finding exists to carry
-    // a card, or custody names the path and withholds. A served card is the
-    // only failure.
+    // Custody names the path the inventory cannot read. A served card fails.
     match &snapshot.custody {
         SourceCustody::CommittedOverUncommitted { reason } if reason.contains("src/lib.rs") => {
             Ok(())

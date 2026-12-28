@@ -20,18 +20,17 @@ impl Drop for TempRepo {
 
 /// A path and the uncommitted text it holds, `None` for a deleted file.
 type Edit<'a> = (&'a str, Option<&'a str>);
+type Done = Result<(), String>;
+type Findings = Result<Vec<serde_json::Value>, String>;
 
 impl TempRepo {
     /// `files` committed, then `changed` committed on top.
     fn create(files: &[(&str, &str)], changed: (&str, &str)) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let repo = Self {
-            root: std::env::temp_dir().join(format!(
-                "ripr-committed-config-{}-{}",
-                std::process::id(),
-                SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            )),
-        };
+        let serial = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let name = format!("ripr-committed-config-{}-{serial}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let repo = Self { root };
         for (path, text) in files {
             repo.write(path, text)?;
         }
@@ -59,17 +58,12 @@ impl TempRepo {
     }
 
     /// The findings of one `ripr check` in `mode`, run from the root.
-    fn findings(&self, mode: &str) -> Result<Vec<serde_json::Value>, String> {
+    fn findings(&self, mode: &str) -> Findings {
         self.findings_from("", mode, ".")
     }
 
     /// The findings with `--root` spelled `root`, run from `directory`.
-    fn findings_from(
-        &self,
-        directory: &str,
-        mode: &str,
-        root: &str,
-    ) -> Result<Vec<serde_json::Value>, String> {
+    fn findings_from(&self, directory: &str, mode: &str, root: &str) -> Findings {
         let working = self.root.join(directory);
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .args(["check", mode, "--base", "HEAD~1", "--json", "--root", root])
@@ -87,11 +81,7 @@ impl TempRepo {
     }
 
     /// Run `check` with `path` holding `text`, or gone for `None`.
-    fn with_edit(
-        &self,
-        (path, text): Edit,
-        check: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+    fn with_edit(&self, (path, text): Edit, check: impl FnOnce() -> Done) -> Done {
         let full = self.root.join(path);
         let before = std::fs::read(&full).ok();
         match text {
@@ -112,7 +102,7 @@ impl TempRepo {
     }
 
     /// The committed reading of the clean tree, all of it in `class`.
-    fn clean(&self, class: &str) -> Result<Vec<serde_json::Value>, String> {
+    fn clean(&self, class: &str) -> Findings {
         let clean = self.findings("--committed")?;
         assert!(
             !clean.is_empty() && clean.iter().all(|found| found["classification"] == class),
