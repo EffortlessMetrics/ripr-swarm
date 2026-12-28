@@ -112,6 +112,7 @@ fn merge_workspace_reads(into: &mut CappedWorkspaceSources, extra: CappedWorkspa
     }
     into.limits.extend(extra.limits);
     into.io_failures.extend(extra.io_failures);
+    into.consumed.absorb(extra.consumed);
 }
 
 fn yarn_bundle_paths(workspace_files: &[PathBuf]) -> BTreeSet<String> {
@@ -144,13 +145,7 @@ fn yarn_paths_imported_by_tests(
         let Some(source) = sources.get(file) else {
             continue;
         };
-        let scan = if source.len() as u64 <= TEST_IMPORT_SCAN_MAX_BYTES {
-            source.as_str()
-        } else {
-            source
-                .get(..usize::try_from(TEST_IMPORT_SCAN_MAX_BYTES).unwrap_or(0))
-                .unwrap_or(source)
-        };
+        let scan = capped_test_import_scan_prefix(source, TEST_IMPORT_SCAN_MAX_BYTES);
         for specifier in import_specifiers(scan) {
             if let Some(path) = yarn_path_named_by_import(root, file, &specifier, yarn_paths) {
                 imported.insert(path);
@@ -179,6 +174,21 @@ fn yarn_path_named_by_import(
             .find(|path| path.ends_with(&format!("/{module}")) || **path == module)
             .cloned()
     })
+}
+
+fn capped_test_import_scan_prefix(source: &str, max_bytes: u64) -> &str {
+    if source.len() as u64 <= max_bytes {
+        return source;
+    }
+    let limit = match usize::try_from(max_bytes) {
+        Ok(limit) => limit.min(source.len()),
+        Err(_) => source.len(),
+    };
+    if limit >= source.len() {
+        source
+    } else {
+        &source[..source.floor_char_boundary(limit)]
+    }
 }
 
 fn lexical_resolve_specifier(importer: &Path, specifier: &str) -> Option<String> {

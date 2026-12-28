@@ -4,9 +4,14 @@ use super::super::bounded_read::{ts_file_read_limit, ts_workspace_read_budget};
 use super::super::parse::parse_job_sink;
 use super::super::tests::{ts_analysis_options, ts_unique_tempdir, ts_write_file};
 use super::super::{ChangedFile, LanguageDiffResult, TypeScriptAdapter};
-use super::{YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX, last_yarn_bundle_content_skipped_for_test};
+use super::{
+    YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX, last_yarn_bundle_content_skipped_for_test,
+    read_workspace_sources_with_yarn_bundle_skips,
+};
+use crate::analysis::consumed_source::ConsumedRustSources;
 use crate::analysis::diff::ChangedLine;
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 
 const RELEASE_BUNDLE: &str = ".yarn/releases/yarn-4.0.0.cjs";
 const NESTED_PLUGIN: &str = "packages/template/.yarn/plugins/plugin.cjs";
@@ -79,6 +84,18 @@ fn run_diff(label: &str, changed: &[ChangedFile]) -> Result<(LanguageDiffResult,
     let outcome = run_diff_in_root(&root, changed);
     let _ = std::fs::remove_dir_all(&root);
     outcome
+}
+
+fn preview_path_digest(consumed: ConsumedRustSources, path: &str) -> Option<String> {
+    let mut carrier = consumed;
+    carrier.take_preview_sources().digest(Path::new(path))
+}
+
+fn workspace_fixture_files() -> Vec<PathBuf> {
+    [PRODUCTION, PRODUCTION_TEST, RELEASE_BUNDLE, NESTED_PLUGIN]
+        .iter()
+        .map(|path| PathBuf::from(path))
+        .collect()
 }
 
 fn limitation_discloses_skip(limitations: &[crate::analysis_outcome::AnalysisLimitation]) -> bool {
@@ -188,6 +205,50 @@ fn test_importing_yarn_bundle_still_scanned() -> Result<(), String> {
         return Err(format!(
             "importing the plugin bundle should add parse work ({jobs_with_import} vs {jobs_without_import})"
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn second_pass_yarn_read_merges_consumed_preview_digest() -> Result<(), String> {
+    let root = ts_unique_tempdir("yarn-consumed-merge")?;
+    write_fixture(&root, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    let changed_paths = vec![RELEASE_BUNDLE.to_string()];
+    let (workspace_read, _) = read_workspace_sources_with_yarn_bundle_skips(
+        &root,
+        &workspace_fixture_files(),
+        &changed_paths,
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+    );
+    let digest = preview_path_digest(workspace_read.consumed, RELEASE_BUNDLE);
+    let bytes = std::fs::read(root.join(RELEASE_BUNDLE)).map_err(|err| err.to_string())?;
+    let expected = format!("{:x}", Sha256::digest(bytes));
+    let _ = std::fs::remove_dir_all(&root);
+    if digest.as_deref() != Some(expected.as_str()) {
+        return Err(format!(
+            "expected consumed preview digest for the changed release bundle, got {digest:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn capped_test_import_scan_respects_byte_cap_at_utf8_boundary() -> Result<(), String> {
+    const CAP: u64 = 8;
+    let source = format!("{}🙂import", "x".repeat(7));
+    if source.len() as u64 <= CAP {
+        return Err("fixture must exceed the import-scan byte cap".to_string());
+    }
+    let capped = super::capped_test_import_scan_prefix(&source, CAP);
+    if capped.len() as u64 > CAP {
+        return Err(format!(
+            "capped prefix must not exceed {CAP} bytes, got {}",
+            capped.len()
+        ));
+    }
+    if !source.is_char_boundary(capped.len()) {
+        return Err("capped prefix must end on a UTF-8 scalar boundary".to_string());
     }
     Ok(())
 }
