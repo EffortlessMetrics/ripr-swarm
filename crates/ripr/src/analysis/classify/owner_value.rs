@@ -1928,6 +1928,20 @@ impl ClosedChange {
             (Some(Outcome::SelectedErr(old)), Some(Outcome::SelectedErr(new))) if old == new)
     }
 
+    /// The two versions of `name` when the diff shows the whole old owner:
+    /// `old_definition` is the old text of `definition`, so neither version
+    /// borrows a line from the other.
+    pub(super) fn read_versions(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+    ) -> Option<Self> {
+        Some(Self {
+            after: ClosedOwner::read_current(definition, name)?,
+            before: ClosedOwner::read(old_definition, name)?,
+        })
+    }
+
     /// The text type an integer-guard or `&str` owner is declared to return,
     /// `String` or (integer guards only) `str`: a name the owner's file must
     /// leave to the standard library (#20724).
@@ -3146,7 +3160,7 @@ fn is_word_byte(byte: u8) -> bool {
 
 /// `text` with each `word` followed by `suffix` (and not part of a longer
 /// path or identifier) replaced by `replacement`.
-fn replace_word(text: &str, word: &str, suffix: &str, replacement: &str) -> String {
+pub(super) fn replace_word(text: &str, word: &str, suffix: &str, replacement: &str) -> String {
     let needle = format!("{word}{suffix}");
     let bytes = text.as_bytes();
     let mut out = String::new();

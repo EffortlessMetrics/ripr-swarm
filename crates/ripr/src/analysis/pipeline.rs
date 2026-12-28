@@ -465,16 +465,11 @@ fn committed_history_overlay(
     let Some(overlay) = committed_source::probe(&options.root, options.git_timeout)? else {
         return Ok(None);
     };
-    if crate::stderr_diagnostics() {
-        let dirty = overlay.dirty_paths().collect::<Vec<_>>();
-        eprintln!(
-            "{}",
-            terminal_safe(format!(
-                "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
-                dirty.len(),
-                dirty.join(", ")
-            ))
-        );
+    if crate::stderr_diagnostics()
+        && let Some(message) =
+            committed_dirty_disclosure(&overlay.dirty_paths().collect::<Vec<_>>())
+    {
+        eprintln!("{}", terminal_safe(message));
     }
     if let Some(message) =
         committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
@@ -482,6 +477,18 @@ fn committed_history_overlay(
         eprintln!("{}", terminal_safe(message));
     }
     Ok(Some(std::sync::Arc::new(overlay)))
+}
+
+/// An overlay can exist with no dirty path (ignored files, or an unverified
+/// superproject), and then there is nothing to name.
+fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
+    (!dirty.is_empty()).then(|| {
+        format!(
+            "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
+            dirty.len(),
+            dirty.join(", ")
+        )
+    })
 }
 
 /// Tracked files that exist at HEAD but were deleted from the working tree
@@ -1832,6 +1839,16 @@ fn run_pipeline_for_diff_text_with_language_config(
         && truncated_file_sections == 0
         && out_of_scope.count == 0
         && own_artifact_files.is_empty();
+    // #22006: a changed file that is not in `changed_files`, or that the diff
+    // names by one of its two sides only. Read here, where every limitation
+    // is about such a file.
+    let some_files_unread = !limitations.is_empty()
+        || !configured_exclusions.is_empty()
+        || out_of_scope.count > 0
+        || truncated_file_sections > 0
+        || symlink_file_count > 0
+        || submodule_file_count > 0
+        || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1877,6 +1894,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 &analysis_changed_files,
                 single_file_patch,
                 diff_is_whole,
+                &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
                 language_config,
@@ -2203,6 +2221,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     preview_fact_caches.push((adapter_language, result.preview_fact_cache.clone()));
                 }
                 value_origins.extend(result.value_origins);
+                rust_consumed_sources.absorb(result.rust_consumed_sources);
                 findings.extend(result.findings);
                 if vouches_evidence_only(&result.limitations) {
                     evidence_only_languages.push(*language);
@@ -2333,7 +2352,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     &scope_label,
                 ));
             }
-            let (adapter_name, files_name) = advisory.prose_names();
+            let (adapter_name, _) = advisory.prose_names();
             let recovery = match advisory.unavailable_adapter_recovery() {
                 Some(recovery) => recovery,
                 None if javascript_present => format!(
@@ -2345,17 +2364,6 @@ fn run_pipeline_for_diff_text_with_language_config(
                     advisory.language
                 ),
             };
-            let detail = if javascript_present {
-                format!(
-                    "{} changed {files_name} file(s), but the {adapter_name} preview adapter was not enabled or available",
-                    advisory.file_count
-                )
-            } else {
-                format!(
-                    "{} changed {} file(s), but the preview adapter was not enabled or available",
-                    advisory.language, advisory.file_count
-                )
-            };
             limitations.push(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageAdapterUnavailable,
@@ -2363,7 +2371,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     AnalysisRecovery::new(AnalysisRecoveryKind::EnableLanguage, recovery)?,
                 )
                 .with_affected_items(advisory.file_count as u64)?
-                .with_detail(detail)?,
+                .with_detail(advisory.unavailable_adapter_detail())?,
             );
         }
     }
@@ -2758,6 +2766,12 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    super::import_redirect::withhold_class_pins(
+        &mut findings,
+        &changed_files,
+        &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
+        some_files_unread,
+    );
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -3204,6 +3218,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                         typescript_repo_scope_excluded_files = result.file_accounting.skipped;
                     }
                     value_origins.extend(result.value_origins);
+                    rust_consumed_sources.absorb(result.rust_consumed_sources);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
                     // TS/JS family. With both ids selected it is attributed

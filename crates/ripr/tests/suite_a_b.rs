@@ -10,6 +10,10 @@
 
 #[path = "actix_async_test_attribute.rs"]
 mod actix_async_test_attribute;
+#[path = "added_field_read_owner.rs"]
+mod added_field_read_owner;
+#[path = "added_module_owner.rs"]
+mod added_module_owner;
 #[path = "agent_command_journey.rs"]
 mod agent_command_journey;
 #[path = "agent_compact_navigation.rs"]

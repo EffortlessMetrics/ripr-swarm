@@ -26,6 +26,8 @@ mod first_test;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod private_rename;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
@@ -42,13 +44,17 @@ mod typescript;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod unparsed_test_files;
 #[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
+#[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::{
     BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
     TypeScriptBunBridgeConfidence, TypeScriptBunBridgeHint,
     build_registered_edge_evidence_line_for_profile,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
+pub(crate) use typescript::{
+    NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+};
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
@@ -97,8 +103,9 @@ pub use rust::{
 pub(crate) use typescript::TypeScriptAdapter;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration,
-    file_names_node_test, is_test_file, resolve_package_discovery, verify_command_for_test_file,
+    TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,
+    file_has_node_test_registration, file_names_node_test, is_test_file, resolve_package_discovery,
+    verify_command_for_test_file,
 };
 
 #[cfg(test)]

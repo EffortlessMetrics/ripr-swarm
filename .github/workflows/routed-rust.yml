@@ -933,11 +933,14 @@ jobs:
     needs: [admission, detect-docs-only]
     # Hosted execution is the qualification route. H admission allocates no
     # product jobs; cancellation still revokes obsolete work (#6729, #14200).
+    # A partial retry can inherit an earlier admission. Only allocate merge-group
+    # products for the same run and attempt that Result will recheck (#8198).
     if: >-
       github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -984,6 +987,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -1254,8 +1258,8 @@ jobs:
 
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select]
-    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')
+    needs: [vscode-select, admission]
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
@@ -1265,7 +1269,7 @@ jobs:
   docs-gate:
     name: Ripr Docs Gate
     needs: [admission, detect-docs-only]
-    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true')
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true')
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
@@ -1277,6 +1281,10 @@ jobs:
     # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
     # docs-only entry with no source failure.
     timeout-minutes: 90
+    # Let Cargo reuse compatible dependencies across Markdown tests and precommit.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "symbols"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1561,7 +1569,12 @@ jobs:
             [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || return 1
             [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || return 1
             [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || return 1
-            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
+            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || {
+              local recovery="Remove and re-add merge-ready after the current run ends to request fresh admission"
+              [ "$EVENT_NAME" != merge_group ] || recovery="Re-queue the pull request after this entry ends to qualify a fresh group"
+              echo "::error::Admission does not match run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. $recovery (#8858)."
+              return 1
+            }
             read_pr() {
               local target_pr="$1" target_head="$2" response status_line headers http=unframed native=0
               pr=
@@ -1681,7 +1694,7 @@ jobs:
           # Name the refused stage in the job log. The step already fails closed;
           # without this the log shows only an exit code (#8858).
           why=before_check
-          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"; [ "$rc" -eq 0 ] || [ "$why" != admission_binding ] || [ "$GITHUB_RUN_ATTEMPT" -le 1 ] || { [ "$EVENT_NAME" = merge_group ] && echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Re-queue the pull request to qualify a new merge group (#8858)." || echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Remove and re-add merge-ready to start a fresh run (#8858)."; }' EXIT
+          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"' EXIT
           # Retry only a classified PR transport failure, within this admission.
           # Re-entering discards every prior PR, review page and pagination cursor.
           collection=0

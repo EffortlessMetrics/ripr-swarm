@@ -195,6 +195,20 @@ Test discovery:
     A single empty row `[[]]` remains active even when the callback has no parameters. This decision
     applies to the ordinary single-argument `.each(table)` form; extra arguments
     and nonliteral tables keep their existing unresolved behavior (#7596).
+  - A tagged table (`` it.each`n | want ..` ``) of a global, `vitest` or
+    `@jest/globals` runner is read as the array of row objects the runner builds
+    from it (#21890): a first line of plain names, then rows that each hold one
+    `${..}` per name, separated by `|`. A table of another shape (a missing
+    cell, a comment line, a repeated name, a tab after a name) stays unindexed and disclosed.
+  - An inline `describe.each` table is read as the `it.each` table of each test
+    in the suite that names a row value (#21890) when its rows are plain literals, or arrays or objects
+    of them, and only plain tests (`it("..", () => ..)`, also inside a nested
+    `describe`) name a row value. Another statement of the suite may stay when
+    it names none or is a skipped test. When a hook, a `const`, a helper or a
+    test with its own parameter names one, when the suite writes a row value or
+    declares its name again, uses `arguments`, or hands a row object on, the rows are not
+    read: one test could then change what another reads, or a name could mean
+    something other than the row.
 - `test(...)`, `it(...)`, and `describe(...)` registered inside a `for`,
   `for...of`, or `for...in` loop body or a `.forEach(...)` callback, at file
   or `describe` level. The body is extracted once and relates to owners
@@ -218,7 +232,10 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). The native boundary fixture at
+  per row (#10760). A direct renamed Vitest import such as `test as spec`
+  also owns `spec.for(rows)` when its binding is intact and unshadowed.
+  The same inactive-option, empty-table and row-reading rules apply.
+  The native boundary fixture at
   `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
   changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
   saved edit through each surface. Vitest passes each row whole as the
@@ -227,11 +244,16 @@ Test discovery:
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it or writes to it. A named context is accepted
-  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  `expect` unless the body re-declares it or writes to it. A named context
+  can go unused, or it can supply one synchronous assertion of the form
+  `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
+  The direct `toEqual` and `toStrictEqual` forms also use the existing row and
+  equality readers. A skip, a reassignment, an escaped receiver or a nested
+  callback withholds the test. Spreading the context into a copy also
+  withholds the test because the copy can still call the runner's `skip()`.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
-  `.each`-style `(a, b)` parameter list, a used named context) is not
+  `.each`-style `(a, b)` parameter list, another use of a named context) is not
   indexed, and an active, non-empty, non-skipped one is disclosed as the
   `test.for registration` shape of `typescript_test_extraction_partial`
   instead of being silently lost; an empty table, a skip option and an
@@ -297,6 +319,19 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412) are not test files, and a
+  change in one gets no finding because nothing runs it. They are sources under
+  tsd's default directory `test-d/` and the common variants (`test-dts/`,
+  `dts-test/`, `type-tests/`, `typetests/`, `__typetests__/`), and an
+  `errors.ts` or `errors.tsx` that holds a line starting with `// THROWS `, the
+  comment `check-dts` reads. A `test()` or `expect()` in one earns no credit,
+  since no runner is known to collect it. A file that any workspace file
+  outside this group may import stays a production file. An import that cannot
+  be resolved counts when its last segment names the file (`@/errors`), or when
+  it has no path (`#errors`, `@err`) and is neither a declared dependency nor a
+  Node built-in; a computed load counts for every such file in its package. A
+  pathless name and a package name count only where the parsed file imports
+  them, and a computed load inside a comment does not count. A workspace that was not read completely keeps every finding.
 
 Assertions / oracles the adapter must recognise:
 
@@ -325,8 +360,9 @@ Assertions / oracles the adapter must recognise:
   `==`) â†’ relational and chai `assert.deepEqual` (strict deep equality) â†’
   exact-value; `notStrictEqual` / `notDeepStrictEqual` / `notEqual` /
   `notDeepEqual` / `match`, `node:assert` `doesNotMatch`, and chai `notMatch`
-  / `include` / `notInclude` / `lengthOf` â†’ relational; `ok`, chai `isTrue` /
-  `isFalse` / `isOk` / `isNotOk` / `isNull` / `isUndefined` / `isDefined`,
+  / `include` / `notInclude` / `lengthOf` â†’ relational; chai
+  `isTrue` / `isFalse` / `isNull` / `isUndefined` â†’ exact-value of the value
+  they name; `ok`, chai `isOk` / `isNotOk` / `isDefined`,
   and the bare callable `assert(value)` â†’ smoke; `throws` / `doesNotThrow`
   and `node:assert` `rejects` / `doesNotReject` â†’ broad error-path oracle. A
   method the bound API does not have (a chai-only method on `node:assert`, or
@@ -338,7 +374,8 @@ Assertions / oracles the adapter must recognise:
   chai
   `expect(x).to.equal(y)` / `.to.eql(y)` /
   `.to.deep.equal(y)` â†’ exact-value (relational under `.not`);
-  `.to.be.true` / `.false` / `.ok` / `.null` / `.undefined` â†’ smoke;
+  `.to.be.true` / `.false` / `.null` / `.undefined` â†’ exact-value of the value
+  they name; `.ok` â†’ smoke;
   `.to.throw(...)` â†’ broad error; `.include` / `.contain` / `.match` /
   `.above` / `.below` / `.lengthOf` â†’ relational. The observed expression is
   the first (actual) argument. A same-named local helper and a Jest/Vitest
@@ -561,6 +598,13 @@ Predicates without a comparable boundary (such as
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
+A `function` opened and closed on the changed line is read by its body
+(#11487, #17361). So is a class or object method whose one-line body is a single
+`return` of a `<`, `<=`, `>` or `>=` comparison of two simple operands (#21726).
+Every other one-line method keeps its parsed shape, and so does one with a
+comment after its closing brace, a return type written with braces, or an arrow
+type among its type parameters.
+
 A changed return names the missing check `return value == <expression>`. An
 expression whose top-level operator binds no tighter than `==` (comparison,
 equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,
@@ -682,6 +726,60 @@ the other constant, when another line of the file was also edited
 (a changed branch result can make both versions return alike), and for a loose
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
+
+A strictness-only edit (#20481) makes the selected equality strict or loose
+(`==` to `===`, `!=` to `!==`, or back) and changes nothing else on the line.
+Both versions agree at the written constant, so a test there earns no credit.
+Only a value that is loosely but not strictly equal to it tells them apart, and
+the adapter looks for the plain ones: `undefined` for `null` and `null` for
+`undefined`; `"0"`, `""` or `false` for `0`; `"1"` or `true` for `1`; `"7"` for
+`7` and `7` for `"7"`; `1` or `"1"` for `true`; `0`, `""` or `"0"` for `false`;
+`0` or `false` for `""`. The first one that can decide is the named boundary
+(`value == undefined`). Other spellings (`"0.0"`, `" "`, an object) also tell
+some versions apart; they earn no credit here.
+
+A call witnesses the edit when all of these are read:
+
+- The compared parameter, or a field of an object literal passed for it, holds
+  one of the inputs. An argument left out is `undefined`, a default replaces
+  `undefined`, a field an object literal does not have is `undefined`, and a
+  cast (`undefined as any`) is looked through.
+- Nothing above the comparison writes that parameter. A write through
+  parentheses, a cast or `!` (`(d as any) = 5`, `(d.kind)++`) withholds credit
+  wherever it stands in the function, for that parameter and for one that a
+  condition on the way or another clause of the line reads. For a field, nothing
+  above it writes a field of the object or hands it on (`fill(o)`,
+  `o.init()`, `const p = o`). A field another condition reads is held to the
+  same rule.
+- The call reaches the comparison: each `if` above it that may leave the
+  function, and each `if` around it, has a test these arguments decide the
+  right way. A loop, `switch`, `try` or nested function around the comparison,
+  an arm of `?:` or the right side of `??` that holds it, and any other exit
+  above it, is not read. A call above the line that throws
+  is not seen, as for every other boundary.
+- In a joined condition, every other clause permits it (#19510).
+
+An input is dropped, neither named nor credited, when it cannot decide: the
+declared primitive types rule it out (`"0"` for `n: number`), a default
+replaces it, the owner writes the value first, or an `if` above the line or
+another clause of the line is known to answer for it on both versions
+(`!value || value == null`). `null` and
+`undefined` are kept whatever the declared type, because the setting that keeps
+them out (`strictNullChecks`) is not read.
+A destructured parameter (`f({ d })`) is not read, so a test that passes the
+input through one still reads weak.
+The boundary is withheld, and the change reads weak, when no input is left, for
+a `.length`, for two values that both come from the call, and when another line
+of the file was also edited. A `typeof` comparison, a returned equality
+(`return a == null`), one inside a larger returned value
+(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
+value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
+the reading they have without this rule, so a test at the written constant can
+still earn credit there.
+As for every other boundary, code after the comparison is not read: when it
+gives the input the same result on both versions
+(`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
+`crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
 
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
@@ -815,6 +913,18 @@ boundary without changing the guards (#4104 E):
   level, by a non-`declare` `const` with an integer literal initializer, whose
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
+- **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
+  `undefined`, `true` or `false` in the place of one keyword, integer or plain
+  string literal that `<param>` is compared with by `===` or `!==`,
+  and `<param>` meets the same rules, the adapter emits
+  `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
+  A module whose line is not the diff's new line emits nothing.
+  It says which argument the comparison reads. It does not say that a call with
+  either value reaches the comparison.
+- **Strictness evidence** (#20481): where the whole edit makes one equality
+  strict or loose and a discriminating input is named, the adapter emits
+  `typescript_boundary_strictness: inputs=<literals>`, the plain inputs it looks
+  for, separated by spaces. No repair packet repeats a call for such an edit.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have

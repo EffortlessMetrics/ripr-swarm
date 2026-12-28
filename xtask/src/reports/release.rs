@@ -3261,14 +3261,24 @@ pub(crate) fn init_generator_self_pin_problems(
 
 fn prepare_init_generator_self_pin_root() -> Result<PathBuf, String> {
     let root = Path::new(INIT_GENERATOR_SELF_PIN_ROOT);
-    if root.exists() {
-        fs::remove_dir_all(root)
-            .map_err(|err| format!("reset {INIT_GENERATOR_SELF_PIN_ROOT}: {err}"))?;
-    }
-    fs::create_dir_all(root)
-        .map_err(|err| format!("create {INIT_GENERATOR_SELF_PIN_ROOT}: {err}"))?;
-    run_git_output_in_dir(root, &["init", "--quiet"])?;
+    prepare_init_generator_self_pin_root_at(root)?;
     Ok(root.to_path_buf())
+}
+
+/// `ripr init` warns on stderr about a root with nothing to analyze, and the
+/// self-pin check requires an empty stderr, so the root holds a manifest.
+fn prepare_init_generator_self_pin_root_at(root: &Path) -> Result<(), String> {
+    let display = root.display();
+    if root.exists() {
+        fs::remove_dir_all(root).map_err(|err| format!("reset {display}: {err}"))?;
+    }
+    fs::create_dir_all(root).map_err(|err| format!("create {display}: {err}"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"init-self-pin\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|err| format!("write {display}/Cargo.toml: {err}"))?;
+    run_git_output_in_dir(root, &["init", "--quiet"]).map(drop)
 }
 
 fn init_generator_self_pin_check(
@@ -5682,6 +5692,24 @@ mod tests {
                 value: lock.map(str::to_string),
             },
         ]
+    }
+
+    /// `ripr init` warns about a root with no manifest and no source, and the
+    /// self-pin check fails on any stderr, so an empty root fails the check on
+    /// a correctly bumped release commit.
+    #[test]
+    fn init_generator_self_pin_root_holds_a_manifest_in_a_git_work_tree() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("ripr-self-pin-root-{}", std::process::id()));
+        let prepared = super::prepare_init_generator_self_pin_root_at(&root);
+        let manifest = root.join("Cargo.toml").is_file();
+        let repository = root.join(".git").is_dir();
+        let cleanup = fs::remove_dir_all(&root);
+        prepared?;
+        cleanup.map_err(|err| format!("remove {}: {err}", root.display()))?;
+        if !manifest || !repository {
+            return Err(format!("manifest: {manifest}, repository: {repository}"));
+        }
+        Ok(())
     }
 
     #[test]
