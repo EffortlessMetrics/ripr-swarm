@@ -61,7 +61,7 @@ fn static_writes(source: &str) -> Vec<String> {
     module_facts("src/plugin.ts", source)
         .static_writes
         .into_iter()
-        .map(|(holder, member)| format!("{holder}.{member}"))
+        .map(|write| format!("{}.{}", write.holder, write.member))
         .collect()
 }
 
@@ -98,6 +98,10 @@ fn a_static_write_keeps_the_exported_name_it_was_made_on() {
         ),
         (
             "import { Cart } from './cart';\nObject.defineProperties(Cart, { total: { value: 1 } });\n",
+            "Cart.total",
+        ),
+        (
+            "import { Cart } from './cart';\nReflect.set(Cart, `total`, () => 1);\n",
             "Cart.total",
         ),
     ];

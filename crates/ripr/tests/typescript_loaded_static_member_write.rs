@@ -53,11 +53,11 @@ fn verdict(label: &str, test: &str, extra: &[(&str, &str)]) -> Result<(String, u
     let root = &workspace.0;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/def.ts", OWNER)?;
+    write_file(root, "change.diff", DIFF)?;
     write_file(root, "tests/def.test.ts", test)?;
     for (relative, contents) in extra {
         write_file(root, relative, contents)?;
     }
-    write_file(root, "change.diff", DIFF)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -181,7 +181,7 @@ fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), St
         "const data: any = {};\nReflect.set(data, 'code', 1);\nbeforeEach(() => {\n  Reflect.set(globalThis, 'code', 1);\n});",
         "Reflect.set(data, 'other', 'code');",
     );
-    let cases: [(&str, &str, Vec<(&str, &str)>); 10] = [
+    let cases: [(&str, &str, Vec<(&str, &str)>); 11] = [
         ("the same key of another object", &other_target, vec![]),
         (
             "the same member of a default import",
@@ -231,6 +231,20 @@ fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), St
             ],
         ),
         (
+            "a class of the same name in another module",
+            &load,
+            vec![
+                (
+                    "src/other.ts",
+                    "export class Def {\n  static code() {\n    return 1;\n  }\n}\n",
+                ),
+                (
+                    "tests/writer.ts",
+                    "import { Def } from '../src/other';\nDef.code = () => 2;\n",
+                ),
+            ],
+        ),
+        (
             "a member read",
             &load,
             vec![(
@@ -264,6 +278,62 @@ fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), St
     for (label, test, extra) in cases {
         assert_eq!(
             verdict(label, test, &extra)?,
+            ("exposed".to_string(), 1),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// The class as the default export of its module. The files replace the plain
+/// workspace's `src/def.ts` and `change.diff`.
+fn default_export_verdict(label: &str, extra: &[(&str, &str)]) -> Result<(String, usize), String> {
+    let owner = OWNER.replace("export class", "export default class");
+    let diff = DIFF.replace("export class", "export default class");
+    let test = test_file("import './writer';", "").replace("{ Def }", "Def");
+    let mut files = vec![
+        ("src/def.ts", owner.as_str()),
+        ("change.diff", diff.as_str()),
+    ];
+    files.extend_from_slice(extra);
+    verdict(label, &test, &files)
+}
+
+/// A default import names no export, so the write counts only when its module
+/// leads to the class.
+#[test]
+fn a_default_import_replaces_the_class_its_module_leads_to() -> Result<(), String> {
+    let own = "import D from '../src/def';\nD.code = () => false;\n";
+    let barrel = "import D from '../src/barrel';\nD.code = () => false;\n";
+    let forward = "export { default } from './def';\n";
+    for (label, extra) in [
+        ("own module", vec![("tests/writer.ts", own)]),
+        (
+            "through a barrel",
+            vec![("src/barrel.ts", forward), ("tests/writer.ts", barrel)],
+        ),
+    ] {
+        let (class, related) = default_export_verdict(label, &extra)?;
+        assert_ne!(class, "exposed", "{label}");
+        assert_eq!(related, 0, "{label}");
+    }
+    let store = "const store = { code: 0 };\nexport default store;\n";
+    for (label, writer) in [
+        (
+            "another module's default",
+            "import store from '../src/store';\nstore.code = 1;\n",
+        ),
+        (
+            "another module as a whole",
+            "const store = require('../src/store');\nstore.code = 1;\n",
+        ),
+        ("a package", "import axios from 'axios';\naxios.code = 1;\n"),
+    ] {
+        assert_eq!(
+            default_export_verdict(
+                label,
+                &[("src/store.ts", store), ("tests/writer.ts", writer)]
+            )?,
             ("exposed".to_string(), 1),
             "{label}"
         );

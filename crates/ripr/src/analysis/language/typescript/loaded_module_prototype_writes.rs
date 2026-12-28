@@ -59,6 +59,7 @@ use super::method_replacement_guard::REPLACEMENT_CALLS;
 use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
 use super::paths::{is_relative_specifier, normalized_path};
+use super::related_tests::is_javascript_identifier_char;
 use super::setup_file_mocks::{
     dir_contains, join_normalized, module_file_candidates, parent_dir, runner_setup_files,
 };
@@ -84,59 +85,105 @@ const MAX_LOADED_FILES: usize = 256;
 /// does not show (a default import, a whole-module `require`). The local name
 /// follows the mark: `*Cart`.
 const UNNAMED_HOLDER: char = '*';
+/// In an entry on an unnamed holder, separates the member from the owner file
+/// the written module leads to: `*Cart.total@src/cart.ts`. The file is empty
+/// when the module cannot be followed.
+const HOLDER_FILE: char = '@';
 
 /// What one module loads and which imported classes it writes.
 #[derive(Clone, Default)]
 struct ModuleFacts {
     /// Relative specifiers the module loads, as written.
     loads: Vec<String>,
+    /// Whether the module loads a specifier that is not followed, or could
+    /// not be parsed: what it exports may come from any file.
+    opaque: bool,
     /// Member names written on the prototype of an imported binding.
     prototype_writes: BTreeSet<String>,
-    /// Members written on an imported binding itself: the exported name it
-    /// holds (see [`UNNAMED_HOLDER`]) and the member.
-    static_writes: BTreeSet<(String, String)>,
+    /// Members written on an imported binding itself.
+    static_writes: BTreeSet<StaticWrite>,
 }
 
-/// The static methods the diff can change, by member name.
+/// One member written on an imported object.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct StaticWrite {
+    /// The exported name the binding holds (see [`UNNAMED_HOLDER`]).
+    holder: String,
+    member: String,
+    /// The specifier the binding was imported from, as written.
+    source: String,
+}
+
+/// What an imported local name holds.
+#[derive(Clone, PartialEq, Eq)]
+struct Binding {
+    /// The exported name, when the import shows one.
+    exported: Option<String>,
+    /// The specifier it comes from, as written.
+    source: String,
+}
+
+/// The files a module leads to through its loads.
+#[derive(Clone, Default)]
+struct Reach {
+    files: BTreeSet<String>,
+    /// A load on the way is not followed, so the list may be incomplete.
+    open: bool,
+}
+
+/// The static methods the diff can change: the files that declare one, by
+/// member name.
 fn changed_static_methods(
     owners: &[TypeScriptOwner],
     changed_paths: &[String],
-) -> BTreeSet<String> {
-    owners
-        .iter()
-        .filter(|owner| {
-            owner.owner_kind == OwnerKind::ClassMethod
-                && changed_paths.contains(&normalized_path(&owner.file))
-        })
-        .map(|owner| owner.name.clone())
-        .collect()
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut statics: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for owner in owners {
+        let file = normalized_path(&owner.file);
+        if owner.owner_kind == OwnerKind::ClassMethod && changed_paths.contains(&file) {
+            statics.entry(owner.name.clone()).or_default().insert(file);
+        }
+    }
+    statics
 }
 
 /// Whether the test file, or a module it loads, replaces the static method
 /// `owner` on its class. An entry `Holder.member` names the class by its
 /// exported name, or by a local name of the test file that is imported as it.
-/// A default or whole-module binding holds the class when the class is that
-/// export, or when it carries the class's own name.
+/// A default or whole-module binding holds the class when its module leads to
+/// the class's file and the class is that export or has the binding's name. A
+/// module that cannot be followed is judged by the name alone.
 pub(crate) fn static_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
     let class = owner.class_name.as_deref();
-    let holds = |holder: &str| match holder.strip_prefix(UNNAMED_HOLDER) {
-        Some(local) => owner.class_default_export || Some(local) == class,
-        None => {
-            Some(holder) == class
-                || test.imports_in_file.iter().any(|import| {
-                    import.local == holder
-                        && match exported_name(import) {
-                            Some(exported) => Some(exported.as_str()) == class,
-                            None => owner.class_default_export,
-                        }
-                })
+    let named = |holder: &str| {
+        Some(holder) == class
+            || test.imports_in_file.iter().any(|import| {
+                import.local == holder
+                    && match exported_name(import) {
+                        Some(exported) => Some(exported.as_str()) == class,
+                        None => owner.class_default_export,
+                    }
+            })
+    };
+    let unnamed = |local: &str, file: &str| {
+        let by_name = Some(local) == class;
+        if file.is_empty() {
+            by_name
+        } else {
+            (by_name || owner.class_default_export) && file == normalized_path(&owner.file)
         }
     };
     owner.owner_kind == OwnerKind::ClassMethod
         && test.member_replacements_in_file.iter().any(|entry| {
-            entry
-                .split_once('.')
-                .is_some_and(|(holder, member)| member == owner.name && holds(holder))
+            let Some((holder, member)) = entry.split_once('.') else {
+                return false;
+            };
+            match holder.strip_prefix(UNNAMED_HOLDER) {
+                Some(local) => member
+                    .split_once(HOLDER_FILE)
+                    .is_some_and(|(member, file)| member == owner.name && unnamed(local, file)),
+                None => member == owner.name && named(holder),
+            }
         })
 }
 
@@ -156,7 +203,7 @@ pub(crate) fn apply_loaded_module_prototype_writes(
     let statics = changed_static_methods(owners, changed_paths);
     let may_write = |source: &str| {
         may_write_prototype(source)
-            || (may_load(source) && statics.iter().any(|name| source.contains(name.as_str())))
+            || (may_load(source) && statics.keys().any(|name| names_member(source, name)))
     };
     // Cheap text gate: without a possible writer there is nothing to add and
     // no file is parsed.
@@ -176,7 +223,7 @@ pub(crate) fn apply_loaded_module_prototype_writes(
                 || found
                     .static_writes
                     .iter()
-                    .any(|(_, member)| statics.contains(member));
+                    .any(|write| statics.contains_key(&write.member));
             facts.insert(file.clone(), found);
         }
     }
@@ -184,6 +231,7 @@ pub(crate) fn apply_loaded_module_prototype_writes(
         return;
     }
     let setup_files = runner_setup_files(root, workspace_files, sources, tests);
+    let mut reaches: HashMap<String, Reach> = HashMap::new();
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
     while start < tests.len() {
@@ -198,7 +246,14 @@ pub(crate) fn apply_loaded_module_prototype_writes(
             .filter(|(config_dir, _)| dir_contains(config_dir, &test_file))
             .flat_map(|(_, files)| files.iter().cloned())
             .collect();
-        let written = loaded_writes(&by_normalized, &mut facts, &test_file, setup, &statics);
+        let written = loaded_writes(
+            &by_normalized,
+            &mut facts,
+            &mut reaches,
+            &test_file,
+            setup,
+            &statics,
+        );
         let mut merged: Vec<String> = tests[start].member_replacements_in_file.to_vec();
         let before = merged.len();
         for name in written {
@@ -221,6 +276,14 @@ fn may_write_prototype(source: &str) -> bool {
     source.contains("prototype") && may_load(source)
 }
 
+/// Whether `name` stands in `source` as a whole identifier.
+fn names_member(source: &str, name: &str) -> bool {
+    source.match_indices(name).any(|(start, _)| {
+        !source[..start].ends_with(is_javascript_identifier_char)
+            && !source[start + name.len()..].starts_with(is_javascript_identifier_char)
+    })
+}
+
 fn may_load(source: &str) -> bool {
     source.contains("import") || source.contains("require") || source.contains("from")
 }
@@ -232,9 +295,10 @@ fn may_load(source: &str) -> bool {
 fn loaded_writes(
     sources: &HashMap<String, &String>,
     facts: &mut HashMap<String, ModuleFacts>,
+    reaches: &mut HashMap<String, Reach>,
     test_file: &str,
     setup: Vec<String>,
-    statics: &BTreeSet<String>,
+    statics: &BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeSet<String> {
     let mut written = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::from([test_file.to_string()]);
@@ -249,13 +313,12 @@ fn loaded_writes(
             let found = facts_for(sources, facts, &file);
             if hop > 0 {
                 written.extend(found.prototype_writes.iter().cloned());
-                written.extend(
-                    found
-                        .static_writes
-                        .iter()
-                        .filter(|(_, member)| statics.contains(member))
-                        .map(|(holder, member)| format!("{holder}.{member}")),
-                );
+                for write in &found.static_writes {
+                    if let Some(owner_files) = statics.get(&write.member) {
+                        let reach = specifier_reach(sources, facts, reaches, &file, &write.source);
+                        written.extend(static_entries(write, owner_files, &reach));
+                    }
+                }
             }
             if hop == MAX_LOAD_HOPS {
                 continue;
@@ -276,6 +339,75 @@ fn loaded_writes(
         frontier = std::mem::take(&mut next);
     }
     written
+}
+
+/// The replacement entries of one static write: none when the written object
+/// comes from a module that leads to no owner of the member.
+fn static_entries(
+    write: &StaticWrite,
+    owner_files: &BTreeSet<String>,
+    reach: &Reach,
+) -> Vec<String> {
+    let StaticWrite { holder, member, .. } = write;
+    let mut reached = owner_files.intersection(&reach.files).peekable();
+    if !holder.starts_with(UNNAMED_HOLDER) {
+        return (reach.open || reached.peek().is_some())
+            .then(|| format!("{holder}.{member}"))
+            .into_iter()
+            .collect();
+    }
+    let mut entries: Vec<String> = reached
+        .map(|file| format!("{holder}.{member}{HOLDER_FILE}{file}"))
+        .collect();
+    if entries.is_empty() && reach.open {
+        entries.push(format!("{holder}.{member}{HOLDER_FILE}"));
+    }
+    entries
+}
+
+/// The files `specifier`, written in `file`, leads to: the module it names
+/// and what that module loads, directly or not.
+fn specifier_reach(
+    sources: &HashMap<String, &String>,
+    facts: &mut HashMap<String, ModuleFacts>,
+    reaches: &mut HashMap<String, Reach>,
+    file: &str,
+    specifier: &str,
+) -> Reach {
+    let Some(target) = is_relative_specifier(specifier)
+        .then(|| join_normalized(parent_dir(file), specifier))
+        .flatten()
+        .and_then(|path| resolve_in_snapshot(sources, &path))
+    else {
+        return Reach {
+            files: BTreeSet::new(),
+            open: true,
+        };
+    };
+    if let Some(reach) = reaches.get(&target) {
+        return reach.clone();
+    }
+    let mut reach = Reach::default();
+    reach.files.insert(target.clone());
+    let mut pending = vec![target.clone()];
+    while let Some(current) = pending.pop() {
+        let found = facts_for(sources, facts, &current);
+        reach.open |= found.opaque;
+        for specifier in &found.loads {
+            let loaded = join_normalized(parent_dir(&current), specifier)
+                .and_then(|path| resolve_in_snapshot(sources, &path));
+            match loaded {
+                Some(loaded) if reach.files.contains(&loaded) => {}
+                Some(loaded) if reach.files.len() < MAX_LOADED_FILES => {
+                    reach.files.insert(loaded.clone());
+                    pending.push(loaded);
+                }
+                _ => reach.open = true,
+            }
+        }
+    }
+    reaches.insert(target, reach.clone());
+    reach
 }
 
 /// The source of this analysis that a module path names. A file that is only
@@ -313,18 +445,19 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
     parse_on_worker(Path::new(file), source, |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if !ret.errors.is_empty() {
-            return ModuleFacts::default();
+            return ModuleFacts {
+                opaque: true,
+                ..ModuleFacts::default()
+            };
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
         // Bindings are collected before any write is read, so a write that
         // comes before its `require` declaration in source order (a hoisted
         // function, a helper declared above the loader) still counts.
-        let mut bindings = RequireBindings {
-            names: imports
-                .iter()
-                .map(|import| (import.local.clone(), exported_name(import)))
-                .collect(),
-        };
+        let mut bindings = RequireBindings::default();
+        for import in &imports {
+            bindings.bind(&import.local, exported_name(import), &import.source);
+        }
         bindings.visit_program(&ret.program);
         let mut reader = Reader {
             imported: bindings.names,
@@ -350,9 +483,31 @@ fn exported_name(import: &TypeScriptImport) -> Option<String> {
 
 /// First pass: every local name bound from `require('<literal>')` or
 /// `await import('<literal>')`, at any depth, on top of the top-level import
-/// records, with the exported name it holds when the binding shows one.
+/// records. Scopes are not tracked, so a name bound in two functions holds
+/// both.
+#[derive(Default)]
 struct RequireBindings {
-    names: BTreeMap<String, Option<String>>,
+    names: BTreeMap<String, Vec<Binding>>,
+}
+
+impl RequireBindings {
+    /// Record a binding. A named one replaces an unnamed one of the same
+    /// module, which is the same declaration read less closely.
+    fn bind(&mut self, local: &str, exported: Option<String>, source: &str) {
+        let held = self.names.entry(local.to_string()).or_default();
+        if exported.is_some() {
+            held.retain(|binding| binding.exported.is_some() || binding.source != source);
+        } else if held.iter().any(|binding| binding.source == source) {
+            return;
+        }
+        let binding = Binding {
+            exported,
+            source: source.to_string(),
+        };
+        if !held.contains(&binding) {
+            held.push(binding);
+        }
+    }
 }
 
 impl<'a> Visit<'a> for RequireBindings {
@@ -361,10 +516,10 @@ impl<'a> Visit<'a> for RequireBindings {
         // require('./cart').Cart` inside a function: the top-level import
         // records do not hold it.
         if let Some(init) = declarator.init.as_ref()
-            && reads_literal_require(init)
+            && let Some(source) = literal_require_source(init)
         {
             for identifier in declarator.id.get_binding_identifiers() {
-                self.names.insert(identifier.name.to_string(), None);
+                self.bind(&identifier.name, None, source);
             }
             match &declarator.id {
                 // `const D = require('./cart').Cart`
@@ -372,10 +527,7 @@ impl<'a> Visit<'a> for RequireBindings {
                     if let Expression::StaticMemberExpression(member) = init.get_inner_expression()
                         && member.property.name != "default"
                     {
-                        self.names.insert(
-                            local.name.to_string(),
-                            Some(member.property.name.to_string()),
-                        );
+                        self.bind(&local.name, Some(member.property.name.to_string()), source);
                     }
                 }
                 // `const { Cart: D } = require('./cart')`
@@ -385,8 +537,7 @@ impl<'a> Visit<'a> for RequireBindings {
                             && key != "default"
                             && let BindingPattern::BindingIdentifier(local) = &property.value
                         {
-                            self.names
-                                .insert(local.name.to_string(), Some(key.to_string()));
+                            self.bind(&local.name, Some(key.to_string()), source);
                         }
                     }
                 }
@@ -400,15 +551,16 @@ impl<'a> Visit<'a> for RequireBindings {
 struct Reader {
     /// Local names the module binds from an import or a `require`, at any
     /// depth. A name bound inside one function counts in the whole file:
-    /// scopes are not tracked, and a wider reading can only withhold. The
-    /// value is the exported name it holds, when shown.
-    imported: BTreeMap<String, Option<String>>,
+    /// scopes are not tracked, and a wider reading can only withhold.
+    imported: BTreeMap<String, Vec<Binding>>,
     facts: ModuleFacts,
 }
 
 impl Reader {
     fn load(&mut self, specifier: &str) {
-        if is_relative_specifier(specifier) && !self.facts.loads.iter().any(|s| s == specifier) {
+        if !is_relative_specifier(specifier) {
+            self.facts.opaque |= !specifier.starts_with("node:");
+        } else if !self.facts.loads.iter().any(|s| s == specifier) {
             self.facts.loads.push(specifier.to_string());
         }
     }
@@ -418,35 +570,26 @@ impl Reader {
     /// `ROOT[.member]*` with an imported `ROOT`: the prototype when the chain
     /// ends in `.prototype`, else the exported object it names.
     fn imported_target(&self, object: &Expression<'_>) -> Option<Target> {
-        let unnamed = |local: &str| Target::Object(format!("{UNNAMED_HOLDER}{local}"));
         let mut last: Option<String> = None;
         let mut current = object.get_inner_expression();
         loop {
             match current {
                 Expression::Identifier(root) => {
-                    let exported = self.imported.get(root.name.as_str())?;
-                    return Some(match last {
-                        Some(name) if name == "prototype" => Target::Prototype,
-                        Some(name) if name != "default" => Target::Object(name),
-                        None if exported.is_some() => {
-                            Target::Object(exported.clone().unwrap_or_default())
-                        }
-                        _ => unnamed(root.name.as_str()),
-                    });
+                    let held = self.imported.get(root.name.as_str())?;
+                    return Some(Target::through(last, &root.name, held));
                 }
                 Expression::StaticMemberExpression(member) => {
                     last.get_or_insert_with(|| member.property.name.to_string());
                     current = member.object.get_inner_expression();
                 }
                 // `(await import('./cart')).Cart.total = ...`
-                loaded if reads_literal_require(loaded) => {
-                    return Some(match last {
-                        Some(name) if name == "prototype" => Target::Prototype,
-                        Some(name) if name != "default" => Target::Object(name),
-                        _ => unnamed(""),
-                    });
+                loaded => {
+                    let module = Binding {
+                        exported: None,
+                        source: literal_require_source(loaded)?.to_string(),
+                    };
+                    return Some(Target::through(last, "", &[module]));
                 }
-                _ => return None,
             }
         }
     }
@@ -456,10 +599,14 @@ impl Reader {
             Target::Prototype => {
                 self.facts.prototype_writes.insert(name.to_string());
             }
-            Target::Object(holder) => {
-                self.facts
-                    .static_writes
-                    .insert((holder.clone(), name.to_string()));
+            Target::Object(held) => {
+                for (holder, source) in held {
+                    self.facts.static_writes.insert(StaticWrite {
+                        holder: holder.clone(),
+                        member: name.to_string(),
+                        source: source.clone(),
+                    });
+                }
             }
         }
     }
@@ -514,13 +661,13 @@ impl Reader {
 
     /// The member a string literal in second place names.
     fn literal_key(&mut self, target: &Target, call: &CallExpression<'_>) {
-        if let Some(Expression::StringLiteral(key)) = call
+        if let Some(key) = call
             .arguments
             .get(1)
             .and_then(Argument::as_expression)
-            .map(Expression::get_inner_expression)
+            .and_then(literal_text)
         {
-            self.write(target, key.value.as_str());
+            self.write(target, key);
         }
     }
 }
@@ -529,8 +676,40 @@ impl Reader {
 enum Target {
     /// The prototype of an imported class.
     Prototype,
-    /// The imported object itself, by exported name (see [`UNNAMED_HOLDER`]).
-    Object(String),
+    /// The imported object itself: each exported name it can hold (see
+    /// [`UNNAMED_HOLDER`]) with the specifier it comes from.
+    Object(Vec<(String, String)>),
+}
+
+impl Target {
+    /// The target of a chain on the imported `local` that ends in the member
+    /// `last`, or on `local` itself.
+    fn through(last: Option<String>, local: &str, held: &[Binding]) -> Self {
+        if last.as_deref() == Some("prototype") {
+            return Self::Prototype;
+        }
+        Self::Object(
+            held.iter()
+                .map(|binding| {
+                    let holder = match (&last, &binding.exported) {
+                        (Some(member), _) if member != "default" => member.clone(),
+                        (None, Some(exported)) => exported.clone(),
+                        _ => format!("{UNNAMED_HOLDER}{local}"),
+                    };
+                    (holder, binding.source.clone())
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The text of a string literal, or of a template literal without `${..}`.
+fn literal_text<'e>(expression: &'e Expression<'_>) -> Option<&'e str> {
+    match expression.get_inner_expression() {
+        Expression::StringLiteral(text) => Some(text.value.as_str()),
+        Expression::TemplateLiteral(text) => text.single_quasi().map(|text| text.as_str()),
+        _ => None,
+    }
 }
 
 impl<'a> Visit<'a> for Reader {
@@ -570,10 +749,10 @@ impl<'a> Visit<'a> for Reader {
                 }
             }
             AssignmentTarget::ComputedMemberExpression(member) => {
-                if let Expression::StringLiteral(key) = member.expression.get_inner_expression()
+                if let Some(key) = literal_text(&member.expression)
                     && let Some(target) = self.imported_target(&member.object)
                 {
-                    self.write(&target, key.value.as_str());
+                    self.write(&target, key);
                 }
             }
             _ => {}
@@ -617,9 +796,9 @@ impl Reader {
     }
 }
 
-/// Whether `expression` is `require('<literal>')`, `await
-/// import('<literal>')` or a member read off either.
-fn reads_literal_require(expression: &Expression<'_>) -> bool {
+/// The specifier of `require('<literal>')`, `await import('<literal>')` or a
+/// member read off either.
+fn literal_require_source<'e>(expression: &'e Expression<'_>) -> Option<&'e str> {
     let mut current = expression.get_inner_expression();
     loop {
         match current {
@@ -627,22 +806,29 @@ fn reads_literal_require(expression: &Expression<'_>) -> bool {
                 current = member.object.get_inner_expression();
             }
             Expression::AwaitExpression(awaited) => {
-                return matches!(
-                    awaited.argument.get_inner_expression(),
-                    Expression::ImportExpression(import)
-                        if matches!(
-                            import.source.get_inner_expression(),
-                            Expression::StringLiteral(_)
-                        )
-                );
+                let Expression::ImportExpression(import) = awaited.argument.get_inner_expression()
+                else {
+                    return None;
+                };
+                let Expression::StringLiteral(source) = import.source.get_inner_expression() else {
+                    return None;
+                };
+                return Some(source.value.as_str());
             }
             Expression::CallExpression(call) => {
-                return matches!(
+                return match (
                     call.callee.get_inner_expression(),
-                    Expression::Identifier(callee) if callee.name == "require"
-                ) && matches!(call.arguments.as_slice(), [Argument::StringLiteral(_)]);
+                    call.arguments.as_slice(),
+                ) {
+                    (Expression::Identifier(callee), [Argument::StringLiteral(source)])
+                        if callee.name == "require" =>
+                    {
+                        Some(source.value.as_str())
+                    }
+                    _ => None,
+                };
             }
-            _ => return false,
+            _ => return None,
         }
     }
 }

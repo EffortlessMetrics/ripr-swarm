@@ -2945,9 +2945,12 @@ A static method is replaced on the class itself, so the same forms on an
 imported class (`Cart.total = ...`, `Object.assign(Cart, { ... })`) withhold
 the relation to a static method (#22263). Any imported object can be written
 that way (`state.total = 0`), so the write counts only when the exported name
-it was made on is the owner's class. A default import or a whole-module
-`require` does not show that name; its write counts when the class is that
-export or the local name is the class's own. `Object.defineProperties`,
+it was made on is the owner's class and the module it was imported from leads
+to the owner's file through its loads. A default import or a whole-module
+`require` does not show that name; its write counts when its module leads to
+the owner's file and the class is a default export or has the local name. A
+module that cannot be followed (a package, an alias) is judged by the name
+alone. `Object.defineProperties`,
 `Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
 member as a string, and a binding from `await import('...')` are read for
 prototypes and static members alike.
@@ -2957,8 +2960,10 @@ the same configs, bounds and hops as the setup-file mocks (#22263).
 
 In the test file itself, `Reflect.set(Cart, 'total', ...)` and
 `Object.defineProperty(Cart, 'total', ...)` replace the static method in a
-hook or at the top level as well as in the test body (#22263). The same call
-on another object replaces nothing here.
+hook or at the top level as well as in the test body (#22263). The target is
+read by its last name (`lib.Cart` is `Cart`) from the text of the file, so a
+call in a comment or on another object of that name withholds too. The same
+call on a target of another name replaces nothing here.
 
 Not read: a computed key, a spread source, a bare, aliased or computed
 specifier, a local name or a parameter that aliases the class
