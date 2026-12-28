@@ -209,6 +209,30 @@ fn yields(expression: &Expr) -> bool {
     }
 }
 
+/// The text and whole-number keys of a dict literal, so that a long table is
+/// not compared key by key with all before it.
+#[derive(Default)]
+struct PlainKeys {
+    texts: BTreeSet<String>,
+    numbers: BTreeSet<i128>,
+    /// A key of another kind came before. `1.0` is the key `1`.
+    others: bool,
+}
+
+impl PlainKeys {
+    /// Whether `key` is one of `entries`, all of which were asked about before.
+    fn holds(&mut self, entries: &[(Value, Value)], key: &Value) -> Option<bool> {
+        match key {
+            Value::Str(text) => Some(!self.texts.insert(text.clone())),
+            Value::Int(number) if !self.others => Some(!self.numbers.insert(*number)),
+            _ => {
+                self.others = true;
+                entry(entries, key).map(|held| held.is_some())
+            }
+        }
+    }
+}
+
 /// The value `key` holds, after comparing it with every key. Python raises for
 /// a key that holds a list.
 fn entry<'v>(entries: &'v [(Value, Value)], key: &Value) -> Option<Option<&'v Value>> {
@@ -302,8 +326,6 @@ type Names = BTreeMap<String, Value>;
 struct Run<'m, 'a> {
     module: &'m Module<'a>,
     steps: usize,
-    /// Keys of dict literals compared with those before them.
-    compared: usize,
     calls: usize,
     nesting: usize,
     copied: usize,
@@ -321,7 +343,6 @@ impl<'m, 'a> Run<'m, 'a> {
         Self {
             module,
             steps: 0,
-            compared: 0,
             calls: 0,
             nesting: 0,
             copied: 0,
@@ -517,12 +538,11 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::Tuple(tuple) => self.values(&tuple.elts, names).map(Value::Tuple),
             Expr::Dict(dict) => {
                 let mut entries: Vec<(Value, Value)> = Vec::new();
+                let mut plain = PlainKeys::default();
                 for (key, value) in dict.keys.iter().zip(&dict.values) {
-                    // Each key is compared with all before it.
-                    self.compared += entries.len();
                     let key = self.value(key.as_ref()?, names)?;
                     if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_))
-                        || entry(&entries, &key)?.is_some()
+                        || plain.holds(&entries, &key)?
                     {
                         return None;
                     }

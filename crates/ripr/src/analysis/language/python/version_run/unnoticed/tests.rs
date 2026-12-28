@@ -441,7 +441,7 @@ fn a_function_made_a_generator_is_not_run() -> Result<(), String> {
 /// The entry an edit adds to a long table is an input to try.
 #[test]
 fn a_long_line_is_searched_to_its_end() -> Result<(), String> {
-    let table = (0..60)
+    let table = (0..99)
         .map(|at| format!("\"k{at}\": {}", at + 100))
         .collect::<Vec<_>>()
         .join(", ");

@@ -44,6 +44,9 @@ const MAX_EDIT: usize = 40;
 const MAX_RUNS: usize = 256;
 /// Calls of the function in one run of a test.
 const MAX_CALLS: usize = 64;
+/// Steps of all tests together, shared by the lines of an edit: each of them
+/// runs the tests again.
+const MAX_STEPS: usize = 4_000_000;
 /// The longest value a message shows.
 const SHOWN: usize = 60;
 
@@ -51,6 +54,14 @@ const SHOWN: usize = 60;
 pub(super) struct Calls<'m, 'a> {
     subject: Subject<'m, 'a>,
     answers: Vec<(Arguments, Value)>,
+    /// Steps the calls took.
+    steps: usize,
+}
+
+/// What the tests of one edit may still cost.
+struct Budget {
+    runs: usize,
+    steps: usize,
 }
 
 /// The evidence that every test passes with the old file and with the new one,
@@ -76,9 +87,12 @@ pub(in super::super) fn unnoticed_edit(
     let (seen, asked) = with_sources(owner, (old_source, source), line, |old, new| {
         let mut read = BTreeSet::new();
         let mut answers = Vec::new();
-        let mut runs = 0;
+        let mut budget = Budget {
+            runs: MAX_RUNS,
+            steps: MAX_STEPS / new_lines.len().max(1),
+        };
         for test in &tests {
-            let ran = passes_on_both(owner, test, (old, new), &mut runs, &mut read)?;
+            let ran = passes_on_both(owner, test, (old, new), &mut budget, &mut read)?;
             answers.extend(ran.into_iter().map(|answer| (*test, answer)));
         }
         // Another test, or another module (`demo.LIMIT = 3`), may give a name
@@ -221,7 +235,7 @@ fn passes_on_both(
     owner: &PythonOwner,
     test: &PythonTest,
     (old, new): (&Module<'_>, &Module<'_>),
-    runs: &mut usize,
+    budget: &mut Budget,
     read: &mut BTreeSet<String>,
 ) -> Option<Vec<(Arguments, Value)>> {
     // A row marked `xfail` is no part of the table, and may still run.
@@ -269,10 +283,10 @@ fn passes_on_both(
     }
     let locals = Locals { bound };
     let rows = rows(test, MAX_RUNS + 1);
-    *runs += rows.len();
-    if rows.is_empty() || *runs > MAX_RUNS {
+    if rows.is_empty() {
         return None;
     }
+    budget.runs = budget.runs.checked_sub(rows.len())?;
     let mut answers = Vec::new();
     for row in rows {
         let mut passes =
@@ -281,6 +295,7 @@ fn passes_on_both(
                 run.test = Some(Calls {
                     subject: spelled.subject(owner, module),
                     answers: Vec::new(),
+                    steps: 0,
                 });
                 let mut names = row.clone();
                 checks_hold(&mut run, test, &function.body, &mut names, &locals)?;
@@ -293,7 +308,9 @@ fn passes_on_both(
                     return None;
                 }
                 read.extend(std::mem::take(&mut run.read));
-                Some(run.test?.answers)
+                let ran = run.test?;
+                budget.steps = budget.steps.checked_sub(run.steps + ran.steps)?;
+                Some(ran.answers)
             };
         passes(old)?;
         answers.extend(passes(new)?);
@@ -523,6 +540,7 @@ impl Run<'_, '_> {
             let value = run.call(subject.owner, given.0.clone(), given.1.clone());
             self.read.extend(run.read);
             self.raised = run.raised;
+            self.test.as_mut()?.steps += run.steps;
             let value = value?;
             self.test.as_mut()?.answers.push((given, value.clone()));
             return Some(Some(value));
