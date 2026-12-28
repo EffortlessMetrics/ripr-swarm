@@ -2533,6 +2533,29 @@ Not seen: a method that is read by key, or by `Reflect.get` with a receiver, and
 passed on in another way before it is faked (`const { [name]: one } = cart`,
 `for (const one of [proto[name]])`).
 
+A value given to the method of another class does not withhold it either
+(#22377): `jest.spyOn(repo, "save").mockResolvedValue(..)`, `repo.save = jest.fn()`
+or `vi.mocked(repo.save)` replaces the `save` of `repo`, not that of the service
+under test. The object is of another class when it is `Repo.prototype`, or a
+variable whose every binding of that name in the file is one of:
+
+- given `new Repo(..)`, `createMock<Repo>()`, a TypeORM or Mongoose repository
+  (`getRepositoryToken(..)`, `getRepository(..)`) or an object literal;
+- given `module.get(Repo)` (also `resolve`, `inject` and `createInstance`) when
+  the file shows the provider of `Repo`, as `providers: [Repo]` or
+  `{ provide: Repo, .. }`. What it gives for `Repo` (`useClass`, `useExisting`,
+  `useValue`, also after `overrideProvider(Repo)`) counts too, and `useFactory`
+  places nothing. A provider in another
+  file may give the object under test, so it places nothing either;
+- given another variable that is placed;
+- declared with a type that names a class which the file also uses as a value. An
+  interface places nothing, since the changed class may implement it.
+
+None of the named classes may be the changed one, another import from its module,
+a subclass the test builds or a `const` alias. A member of the object under test
+(`users["repo"]`) is taken to be another object. A parameter, a destructured name, a
+`Proxy` and a member of anything else are not placed, and the test stays withheld.
+
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
 directly because that marker hides the file's names, so a hook-level
