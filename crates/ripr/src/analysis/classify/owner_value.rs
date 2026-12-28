@@ -3116,6 +3116,7 @@ pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
     name: &str,
     call: &str,
     expected: &str,
+    sole_parameter: Option<&str>,
     closed: Option<&ClosedChange>,
 ) -> bool {
     if let Some(change) = closed
@@ -3123,9 +3124,16 @@ pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
     {
         return true;
     }
-    let parameter = ClosedOwner::read(owner_body, name)
-        .filter(|owner| owner.parameters.len() == 1)
-        .and_then(|owner| owner.parameters.first().cloned());
+    let Some(parameter) = sole_parameter
+        .map(str::to_string)
+        .or_else(|| {
+            ClosedOwner::read(owner_body, name)
+                .filter(|owner| owner.parameters.len() == 1)
+                .and_then(|owner| owner.parameters.first().cloned())
+        })
+    else {
+        return false;
+    };
     let Some(variant) = err_variant_in_return(expected) else {
         return false;
     };
@@ -3140,16 +3148,17 @@ pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
         owner_body,
         changed_line_in_body,
         changed_exit_expression,
-        parameter.as_deref(),
+        Some(parameter.as_str()),
     ) else {
         return false;
     };
     if test_input == changed_input {
         return false;
     }
-    return_err_variant_for_input(owner_body, test_input, parameter.as_deref()).as_deref()
+    return_err_variant_for_input(owner_body, test_input, Some(parameter.as_str())).as_deref()
         == Some(variant.as_str())
-        && return_err_variant_for_input(owner_body, changed_input, parameter.as_deref()).as_deref()
+        && return_err_variant_for_input(owner_body, changed_input, Some(parameter.as_str()))
+            .as_deref()
             == Some(variant.as_str())
 }
 

@@ -567,6 +567,7 @@ fn built_receiver_changed_line_index_finds_the_guard() {
             "P::default().check(98)",
             "Err(E::Bad)",
             None,
+            None,
         )
     }));
 }
@@ -586,6 +587,7 @@ fn forward_lib_skips_with_probe_expression_spelling() {
                 "check(98)",
                 "Err(E::Bad)",
                 None,
+                None,
             ),
             "expr={expr:?}"
         );
@@ -604,6 +606,7 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "P::default().check(98)",
         "Err(E::Bad)",
         None,
+        None,
     ));
     assert!(!exact_err_pin_skips_changed_return(
         owner,
@@ -612,6 +615,24 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "check",
         "check(2)",
         "Err(E::Bad)",
+        None,
+        None,
+    ));
+}
+
+#[test]
+fn unrelated_guard_name_does_not_falsely_withhold() {
+    use super::exact_err_pin_skips_changed_return;
+    let owner = "pub fn check(x: i32) -> Result<i32, E> {\n    if other == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
+    const CHANGED_LINE: usize = 5;
+    assert!(!exact_err_pin_skips_changed_return(
+        owner,
+        CHANGED_LINE,
+        "return Err(E::Bad);",
+        "check",
+        "check(98)",
+        "Err(E::Bad)",
+        None,
         None,
     ));
 }
@@ -629,6 +650,7 @@ fn substring_owner_name_does_not_match_recheck() {
         "check",
         "recheck(98)",
         "Err(E::Bad)",
+        None,
         None,
     ));
 }

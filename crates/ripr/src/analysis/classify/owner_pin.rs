@@ -9613,6 +9613,7 @@ impl OwnerReturnPin {
                 changed_line_in_body: self.changed_line_in_body,
                 changed_exit_expression: &self.changed_exit_expression,
                 name: &self.name,
+                sole_integer_parameter: None,
             },
             self.forwarding_chain.as_ref(),
             assertion,
@@ -9633,6 +9634,7 @@ impl OwnerReturnPin {
                     &self.name,
                     call,
                     expected,
+                    None,
                     self.closed_owner.as_ref(),
                 )
             })
@@ -12852,6 +12854,8 @@ pub(in crate::analysis) struct SameVariantExactErrPinSite<'a> {
     pub changed_line_in_body: usize,
     pub changed_exit_expression: &'a str,
     pub name: &'a str,
+    /// Sole non-`self` parameter name when `owner_body` omits the `fn` item.
+    pub sole_integer_parameter: Option<&'a str>,
 }
 
 /// Whether an exact `Err(..)` assertion must not credit the changed return
@@ -12903,6 +12907,7 @@ pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
                 site.name,
                 candidate,
                 &expected,
+                site.sole_integer_parameter,
                 effective_closed,
             )
         })
