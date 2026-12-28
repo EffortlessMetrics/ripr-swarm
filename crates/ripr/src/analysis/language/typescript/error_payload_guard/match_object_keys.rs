@@ -361,161 +361,19 @@ impl<'e, 'p> ClassFinder<'e, 'p> {
         self.aside = outer;
     }
 
-    /// Whether the file binds `name` where the throw runs (`import`, local
-    /// class, and the other cases [`ClassFinder`] already skips for a
-    /// thrown built-in).
-    fn name_bound_at_throw(&self, name: &str) -> bool {
-        let mut finder = BuiltinNameBindingFinder {
+    /// Whether the file value-binds `name` at `site` (imports, locals, and
+    /// the other cases this finder already treats as shadowing a built-in).
+    fn name_bound_at_site(program: &'p Program<'p>, name: &str, site: u32) -> bool {
+        let mut finder = ClassFinder {
             name,
-            site: self.site,
+            positions: &[],
+            site,
             aside: false,
-            bound: false,
+            found: Vec::new(),
+            program,
         };
-        finder.visit_program(self.program);
-        finder.bound
-    }
-}
-
-/// Whether a value binding of a built-in error name exists at the throw.
-struct BuiltinNameBindingFinder<'e> {
-    name: &'e str,
-    site: u32,
-    aside: bool,
-    bound: bool,
-}
-
-impl BuiltinNameBindingFinder<'_> {
-    fn holds_throw(&self, span: oxc_span::Span) -> bool {
-        span.start <= self.site && self.site < span.end
-    }
-
-    fn in_block(&mut self, span: oxc_span::Span, walk: impl FnOnce(&mut Self)) {
-        let outer = self.aside;
-        self.aside |= !self.holds_throw(span);
-        walk(self);
-        self.aside = outer;
-    }
-}
-
-impl<'a> Visit<'a> for BuiltinNameBindingFinder<'_> {
-    fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
-        if !self.aside && identifier.name == self.name {
-            self.bound = true;
-        }
-    }
-
-    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
-        let outer = self.aside;
-        self.aside &= !declaration.kind.is_var();
-        for declarator in &declaration.declarations {
-            self.visit_binding_pattern(&declarator.id);
-        }
-        self.aside = outer;
-        for value in declaration
-            .declarations
-            .iter()
-            .filter_map(|declarator| declarator.init.as_ref())
-        {
-            self.visit_expression(value);
-        }
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        if self.holds_throw(function.span) {
-            walk::walk_function(self, function, flags);
-        } else if let Some(id) = function.id.as_ref().filter(|_| function.is_declaration()) {
-            self.visit_binding_identifier(id);
-        }
-    }
-
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        if self.holds_throw(arrow.span) {
-            walk::walk_arrow_function_expression(self, arrow);
-        }
-    }
-
-    fn visit_block_statement(&mut self, block: &oxc_ast::ast::BlockStatement<'a>) {
-        self.in_block(block.span, |finder| {
-            walk::walk_block_statement(finder, block);
-        });
-    }
-
-    fn visit_catch_clause(&mut self, clause: &oxc_ast::ast::CatchClause<'a>) {
-        self.in_block(clause.span, |finder| {
-            walk::walk_catch_clause(finder, clause);
-        });
-    }
-
-    fn visit_for_statement(&mut self, each: &oxc_ast::ast::ForStatement<'a>) {
-        self.in_block(each.span, |finder| walk::walk_for_statement(finder, each));
-    }
-
-    fn visit_for_in_statement(&mut self, each: &oxc_ast::ast::ForInStatement<'a>) {
-        self.in_block(each.span, |finder| {
-            walk::walk_for_in_statement(finder, each);
-        });
-    }
-
-    fn visit_for_of_statement(&mut self, each: &oxc_ast::ast::ForOfStatement<'a>) {
-        self.in_block(each.span, |finder| {
-            walk::walk_for_of_statement(finder, each);
-        });
-    }
-
-    fn visit_switch_statement(&mut self, choice: &oxc_ast::ast::SwitchStatement<'a>) {
-        self.in_block(choice.span, |finder| {
-            walk::walk_switch_statement(finder, choice);
-        });
-    }
-
-    fn visit_static_block(&mut self, block: &oxc_ast::ast::StaticBlock<'a>) {
-        if self.holds_throw(block.span) {
-            walk::walk_static_block(self, block);
-        }
-    }
-
-    fn visit_ts_module_declaration(&mut self, module: &oxc_ast::ast::TSModuleDeclaration<'a>) {
-        if self.holds_throw(module.span) {
-            walk::walk_ts_module_declaration(self, module);
-        } else {
-            self.visit_ts_module_declaration_name(&module.id);
-        }
-    }
-
-    fn visit_import_declaration(&mut self, import: &oxc_ast::ast::ImportDeclaration<'a>) {
-        if !import.import_kind.is_type() {
-            walk::walk_import_declaration(self, import);
-        }
-    }
-
-    fn visit_import_specifier(&mut self, import: &oxc_ast::ast::ImportSpecifier<'a>) {
-        if !import.import_kind.is_type() {
-            walk::walk_import_specifier(self, import);
-        }
-    }
-
-    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
-
-    fn visit_ts_type_parameter(&mut self, _: &oxc_ast::ast::TSTypeParameter<'a>) {}
-
-    fn visit_ts_interface_declaration(&mut self, _: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {}
-
-    fn visit_ts_type_alias_declaration(&mut self, _: &oxc_ast::ast::TSTypeAliasDeclaration<'a>) {}
-
-    fn visit_class(&mut self, class: &Class<'a>) {
-        if class.is_declaration()
-            && !self.aside
-            && class.id.as_ref().is_some_and(|id| id.name == self.name)
-        {
-            self.bound = true;
-            walk::walk_class_body(self, &class.body);
-            return;
-        }
-        if class.is_expression() && !self.holds_throw(class.span) {
-            walk::walk_class_body(self, &class.body);
-            return;
-        }
-        walk::walk_class(self, class);
+        finder.visit_program(program);
+        !finder.found.is_empty()
     }
 }
 
@@ -632,16 +490,24 @@ impl<'a, 'p> Visit<'a> for ClassFinder<'_, 'p> {
             && !self.aside
             && class.id.as_ref().is_some_and(|id| id.name == self.name)
         {
-            let keys = match &class.super_class {
-                Some(Expression::Identifier(parent))
-                    if BUILTIN_ERROR_CLASSES.contains(&parent.name.as_str())
-                        && self.name_bound_at_throw(parent.name.as_str()) =>
-                {
-                    None
-                }
-                _ => class_keys(class, self.positions),
-            };
-            self.found.push(keys);
+            if self.positions.is_empty() {
+                self.found.push(None);
+            } else {
+                let keys = match &class.super_class {
+                    Some(Expression::Identifier(parent))
+                        if BUILTIN_ERROR_CLASSES.contains(&parent.name.as_str())
+                            && Self::name_bound_at_site(
+                                self.program,
+                                parent.name.as_str(),
+                                class.span.start,
+                            ) =>
+                    {
+                        None
+                    }
+                    _ => class_keys(class, self.positions),
+                };
+                self.found.push(keys);
+            }
             walk::walk_class_body(self, &class.body);
             return;
         }

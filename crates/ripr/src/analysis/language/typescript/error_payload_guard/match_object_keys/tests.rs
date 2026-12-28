@@ -65,6 +65,49 @@ export async function load(n: number): Promise<number> {
 }
 "#;
 
+/// #22338: constructor-less subclass of an imported built-in-named parent.
+#[test]
+fn a_constructor_less_subclass_of_an_imported_parent_keeps_its_credit() {
+    let source = r#"import { TypeError } from "./errors";
+export class HttpError extends TypeError {}
+export async function load(n: number): Promise<number> {
+  if (n < 0) {
+    throw @@THROW@@;
+  }
+  return n;
+}
+"#;
+    assert!(keeps_code_match_credit(
+        source,
+        r#"new HttpError("E_BAD")"#,
+        r#"new HttpError("E_X")"#,
+    ));
+}
+
+/// A parent-name binding inside the throwing function does not shadow a
+/// module-level `extends TypeError`.
+#[test]
+fn a_throw_site_binding_does_not_shadow_the_class_parent_name() {
+    let source = r#"export class HttpError extends TypeError {
+  constructor(message: string) {
+    super(message);
+  }
+}
+export async function load(TypeError: number): Promise<number> {
+  if (TypeError < 0) {
+    throw @@THROW@@;
+  }
+  return TypeError;
+}
+"#;
+    assert!(moves_listed_field(
+        source,
+        r#"new HttpError("E_BAD")"#,
+        r#"new HttpError("E_WORSE")"#,
+        r#"{ message: "E_BAD" }"#,
+    ));
+}
+
 /// #22338: an imported class named like a built-in must not pass for the parent.
 #[test]
 fn a_custom_error_extending_an_imported_builtin_name_keeps_its_credit() {
