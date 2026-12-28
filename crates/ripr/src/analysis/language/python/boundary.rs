@@ -72,6 +72,7 @@ mod after_guards;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
+mod one_sided_raise;
 
 pub(super) mod inserted_guard;
 
@@ -1102,20 +1103,17 @@ fn boundary_evidence_from_test_calls(
     {
         return Some(verdict.with_calls(observed_calls));
     }
+    let reads_the_result = |row: &CallRow| {
+        discarded_call::strong_assertion_reads(row, owner, related_candidates)
+            || one_sided_raise::is_checked(row, owner, owner_source, line_text, related_candidates)
+    };
     let mut same_result = false;
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
         // test does not observe (#18243). Beside a call the reader cannot
         // see, the strong assertion may read that one instead (#20517).
         if discarded_call::result_is_unread(row, related_candidates, returns)
-            || (below_guards
-                && gaps
-                && !discarded_call::strong_assertion_reads(
-                    row,
-                    owner,
-                    owner_source,
-                    related_candidates,
-                ))
+            || (below_guards && gaps && !reads_the_result(row))
         {
             if below_guards {
                 // It still shows that the calls bind the operands.
@@ -1298,7 +1296,7 @@ fn boundary_evidence_from_test_calls(
     let mut observed_off_boundary = false;
     for row in &off_boundary {
         if !discarded_call::result_is_unread(row, related_candidates, returns)
-            && discarded_call::strong_assertion_reads(row, owner, owner_source, related_candidates)
+            && reads_the_result(row)
         {
             observed_off_boundary = true;
             record(&mut observed_calls, row);

@@ -1351,11 +1351,56 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             );
         }
     }
-    // Both sides of the condition raise the type this check asks for.
-    let source = "def pick(value):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 0\n        raise ValueError(\"big\")\n    raise ValueError(\"small\")\n";
+    // The check passes on both versions when the other side raises too, or when
+    // something beside the call raises.
+    let below = |arm: &str, rest: &str| {
+        format!(
+            "def pick(value):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n{arm}{rest}"
+        )
+    };
+    let big = "        raise ValueError(\"value too big\")\n";
+    let small = "    raise ValueError(\"value too small\")\n";
+    for (source, check, expected) in [
+        (below(big, small), "ValueError", "weakly_exposed"),
+        (
+            below(big, small),
+            "ValueError, match=\"value too\"",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return int(value)\n"),
+            "ValueError",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return int(value)\n"),
+            "ValueError, match=\"too big\"",
+            "exposed",
+        ),
+        (
+            below(
+                "",
+                "    if value > 6:\n        raise ValueError(\"large\")\n    return value\n",
+            ),
+            "ValueError, match=\"large\"",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = text(&format!(
+            "with pytest.raises(\n        {check}\n    ):\n        pick(9)\n    assert pick(None) == 0"
+        ));
+        let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{check}{source}: {}",
+            missing(&found)
+        );
+    }
+    let source = below("        return \"big\"\n", "    return \"small\"\n");
     let tests =
-        text("with pytest.raises(ValueError):\n        pick(9)\n    assert pick(None) == 0");
-    let found = finding(source, "    if value < 5:", "    if value >= 5:", &tests)?;
+        text("with pytest.raises(TypeError):\n        pick(9)[0] = 1\n    assert pick(None) == 0");
+    let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
     assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
     // A digit separator does not hide the bound.
     let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 1_000:\n        value = 0\n        return \"big\"\n    return \"small\"\n";

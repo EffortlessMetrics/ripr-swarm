@@ -2517,14 +2517,16 @@ assertion reads it: the call is the only owner call of that assertion or of the
 test, the assertion is an `assert` whose every `and` operand is one `==` or `is`
 comparison of two different texts or an `==` chain of owner calls and at least
 one literal, the assertion is `self.assertEqual` or a typed sibling on two
-different texts, the call is the only owner call of a `with` block that checks an
-error's type and message (`pytest.raises(..., match=...)`,
-`self.assertRaisesRegex`), or its type alone when the function's text holds one
-`raise`, or the callable given to such a check, or the call's
-result is bound to a name the assertion mentions. An equality that holds several
-owner calls must keep their results apart: each is a whole side, an item of a
-tuple, list or dict, or joined into text. `f(9) + f(3) == 5` still holds when the
-two results trade places, so it reads neither. When the assertion also calls the
+different texts, or the call's result is bound to a name the assertion mentions.
+An equality that holds several owner calls must make them all on one side and
+keep their results apart: each is an item of a tuple or list, a value of a dict,
+or joined with `+` or an f-string into written text. `f(9) + f(3) == 5` still
+holds when the two results trade places, so it reads neither. A check of the
+raised error (`pytest.raises`, `self.assertRaises`, `self.assertRaisesRegex`)
+whose whole body is the call reads it too when one side of the changed `if`, at
+the top of the function's body, always ends in a `raise` of a class the test names
+and the other side holds no `raise` or `assert`; unless the check reads the
+message, the other side must also make no call and take no item. When the assertion also calls the
 owner, that name must be compared with a constant by `==` or `is`, be bound to
 exactly the call and appear nowhere else in the test. When several statements
 share the call's line, each one that calls the owner must be a strong assertion

@@ -84,7 +84,6 @@ fn discards(
 pub(super) fn strong_assertion_reads(
     row: &CallRow,
     owner: &PythonOwner,
-    owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> bool {
     if result_is_discarded(row, related_candidates) {
@@ -131,13 +130,6 @@ pub(super) fn strong_assertion_reads(
                 });
             calls(body) <= 1
                 || each_statement_checks_its_calls(test, row.line, statement, &names, calls)
-                || an_error_check_makes_it(
-                    test,
-                    row.line,
-                    statement,
-                    raises_once(owner, owner_source),
-                    calls,
-                )
                 || test
                     .assertions
                     .iter()
@@ -175,69 +167,6 @@ fn count_calls(text: &str, names: &[String]) -> usize {
                 && text[at + name.len()..].trim_start().starts_with('(')
         })
         .count()
-}
-
-/// Whether the owner's text holds exactly one `raise`, so that an error check
-/// passes on one side of the changed condition only.
-fn raises_once(owner: &PythonOwner, owner_source: Option<&str>) -> bool {
-    owner_source.is_some_and(|source| {
-        source
-            .lines()
-            .take(owner.end_line)
-            .skip(owner.start_line.saturating_sub(1))
-            .filter(|line| mentions_word(line, "raise"))
-            .count()
-            == 1
-    })
-}
-
-/// Whether a check of the raised error makes this call and no other: as the one
-/// owner call of its `with` block, or as the callable it is given
-/// (`self.assertRaisesRegex(ValueError, "big", pick, 9)`). The check also reads
-/// the message, or the owner `raises_once`.
-fn an_error_check_makes_it(
-    test: &PythonTest,
-    line: usize,
-    statement: &str,
-    raises_once: bool,
-    calls: impl Fn(&str) -> usize,
-) -> bool {
-    let checks = |at: usize| {
-        test.assertions.iter().filter(move |assertion| {
-            assertion.line == at
-                && (assertion.oracle_kind == OracleKind::ExactErrorVariant && is_strong(assertion)
-                    || assertion.oracle_kind == OracleKind::BroadError && raises_once)
-        })
-    };
-    if checks(line).any(|assertion| {
-        assertion.callable_call.as_deref().map(code_of) == Some(code_of(statement))
-    }) {
-        return true;
-    }
-    let indent = |text: &str| text.len() - text.trim_start().len();
-    let lines: Vec<&str> = test.body_text.lines().collect();
-    let inside = |text: &str, depth: usize| text.trim().is_empty() || indent(text) >= depth;
-    let Some(depth) = line
-        .checked_sub(test.line)
-        .and_then(|at| lines.get(at))
-        .map(|text| indent(text))
-    else {
-        return false;
-    };
-    let Some(header) = lines[..line - test.line]
-        .iter()
-        .rposition(|text| !inside(text, depth))
-    else {
-        return false;
-    };
-    let block: Vec<&str> = lines[header + 1..]
-        .iter()
-        .copied()
-        .take_while(|text| inside(text, depth))
-        .collect();
-    lines[header].trim_start().starts_with("with ")
-        && checks(test.line + header).next().is_some()
-        && calls(&block.join("\n")) == 1
 }
 
 /// The one `assert` the text holds, or None.
@@ -383,8 +312,7 @@ fn compares_every_operand(text: &str, owner_names: &[String]) -> bool {
         return ordered
             && matches!(equality_arguments(call), Some([left, right])
                 if written(left) != written(right)
-                    && keeps_each_call(left, right, text, owner_names)
-                    && keeps_each_call(right, left, text, owner_names));
+                    && keeps_calls_apart(left, right, text, owner_names));
     }
     sole_assert(text).is_some_and(|assertion| {
         and_operands(&assertion).iter().all(|operand| {
@@ -396,13 +324,21 @@ fn compares_every_operand(text: &str, owner_names: &[String]) -> bool {
                 ([CmpOp::Eq | CmpOp::Is], [right]) => {
                     let left = comparison.left.as_ref();
                     written(left) != written(right)
-                        && keeps_each_call(left, right, text, owner_names)
-                        && keeps_each_call(right, left, text, owner_names)
+                        && keeps_calls_apart(left, right, text, owner_names)
                 }
                 _ => chain_pins_each_call(comparison, owner_names),
             }
         })
     })
+}
+
+/// Whether an equality checks each owner call it holds: one side makes them all
+/// and keeps their results apart, so that they are not compared with each other
+/// (`f(9) == -f(3)`).
+fn keeps_calls_apart(left: &Expr, right: &Expr, text: &str, owner_names: &[String]) -> bool {
+    let calls = |side: &Expr| owner_calls_in(side, text, owner_names);
+    calls(right) == 0 && keeps_each_call(left, right, text, owner_names)
+        || calls(left) == 0 && keeps_each_call(right, left, text, owner_names)
 }
 
 /// Whether one side of an equality keeps the result of each owner call apart,
@@ -417,11 +353,14 @@ fn keeps_each_call(side: &Expr, other: &Expr, text: &str, owner_names: &[String]
                 if matches!(constant.value, Constant::Str(_) | Constant::Bytes(_)))
     };
     calls <= 1
-        || is_owner_call(side, owner_names)
         || match side {
             Expr::Tuple(tuple) => tuple.elts.iter().all(keeps),
             Expr::List(list) => list.elts.iter().all(keeps),
-            Expr::Dict(dict) => dict.keys.iter().flatten().chain(&dict.values).all(keeps),
+            Expr::Dict(dict) => {
+                // Two equal values under swapped keys are the same dict.
+                let in_a_key = |key: &Expr| owner_calls_in(key, text, owner_names) > 0;
+                !dict.keys.iter().flatten().any(in_a_key) && dict.values.iter().all(keeps)
+            }
             Expr::BinOp(sum) => {
                 matches!(sum.op, Operator::Add)
                     && is_text(other)
@@ -468,7 +407,7 @@ fn each_statement_checks_its_calls(
     let beside: Vec<_> = test
         .assertions
         .iter()
-        .filter(|assertion| assertion.line == line)
+        .filter(|assertion| assertion.line == line && calls(&assertion.text) > 0)
         .collect();
     let direct = |sides: &mut dyn Iterator<Item = &Expr>| {
         sides
