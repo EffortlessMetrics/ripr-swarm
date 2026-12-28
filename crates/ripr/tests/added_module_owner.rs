@@ -32,6 +32,11 @@ mod tests {
     }
 }
 ";
+const Q_AND_CONSTANT: &str = "pub struct Q;
+pub fn read() -> u64 {
+    7
+}
+";
 const NAMED: &str = "pub fn read(value: u64) -> u64 {
     value
 }
@@ -189,6 +194,12 @@ const OLD_ITEM: &str = "pub mod item {
     }
 }
 ";
+const OLD_RAW_ITEM: &str = "pub mod item {
+    pub fn r#read() -> u64 {
+        7
+    }
+}
+";
 const OLD_GETTER: &str = "pub mod item {
     pub struct Item {
         pub size: u64,
@@ -228,6 +239,13 @@ fn a_new_function_in_a_new_file_is_exposed_by_a_test_that_pins_it() -> Result<()
                 files: &[(ITEM_FILE, "", CONSTANT_WITH_ITS_TEST)],
                 module: ITEM,
                 test: "",
+            },
+            Row {
+                name: "existing module, unrelated import removed",
+                root: ("pub mod item;\nuse std::item;\n", "pub mod item;\n"),
+                files: &[(ITEM_FILE, "pub struct Q;\n", Q_AND_CONSTANT)],
+                module: ITEM,
+                test: CONSTANT_TEST,
             },
             Row {
                 name: "bare name",
@@ -359,6 +377,14 @@ fn a_module_the_diff_gates_retargets_or_replaces_is_not_credited() -> Result<(),
                 ),
                 &[
                     ("src/old.rs", OLD_ITEM, OLD_ITEM),
+                    (ITEM_FILE, "", CONSTANT),
+                ],
+            ),
+            constant(
+                "raw name of the older function",
+                ("mod old;\npub use old::*;\n", "mod old;\npub mod item;\n"),
+                &[
+                    ("src/old.rs", OLD_RAW_ITEM, OLD_RAW_ITEM),
                     (ITEM_FILE, "", CONSTANT),
                 ],
             ),

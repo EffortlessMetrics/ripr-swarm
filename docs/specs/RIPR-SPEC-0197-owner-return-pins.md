@@ -4612,16 +4612,20 @@ out-of-line `mod name;` that carries no attribute, when:
   does not count.
 
 It still counts a declaration with any attribute (`cfg`, `path`, `allow`), one
-under an inline module header or a file attribute the diff touches, a name that
-a removed module declaration, inline or not, or a removed `use` spells, and any
-new declaration when the diff removes a macro call or `include!` at item
-position. A changed function under a new declaration keeps the wider question.
+under an inline module header or a file attribute the diff touches, a new
+declaration of a name that a removed module declaration, inline or not, or a
+removed `use` spells, and any new declaration when the diff removes a macro
+call or `include!` at item position. A changed function under a new declaration
+keeps the wider question.
 
-Not seen: a function of the same value that a dependency or a macro body
-supplied through a glob or a call that stays, one on a type of another name
-that was renamed on import, and an inline module that the diff comments out
-without removing its lines. This is a recorded limit. The rows are in
-`crates/ripr/tests/added_module_owner.rs`.
+Not seen: something of the same value that answered the test's call before the
+diff and that the index does not hold under the owner's name. That is a
+function of a dependency (in draft mode also of another workspace package), of
+a file discovery skips (`src/generated.rs`, `// @generated`) or of a macro
+body, one re-exported from another name (`use old as seven`), a `const` or
+`static` that holds a function, or a method on a type that was renamed on
+import. A new function in an existing file has the same limit. This is a
+recorded limit. The rows are in `crates/ripr/tests/added_module_owner.rs`.
 
 ## Required Evidence
 

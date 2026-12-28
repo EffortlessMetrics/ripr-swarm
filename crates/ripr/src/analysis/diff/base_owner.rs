@@ -881,8 +881,9 @@ pub(crate) struct ModuleDeclarations {
     /// the declaration or its attributes, on the header of an inline module
     /// enclosing it, or on an inner attribute of its file.
     changed: BTreeSet<String>,
-    /// Names that may have reached another module before the diff: the part of
-    /// [`Self::changed`] that is more than an added plain `mod name;`, the
+    /// Names that may have reached another module before the diff, read only
+    /// for a name in [`Self::changed`]: each one whose touched declaration is
+    /// more than an added plain `mod name;`, the
     /// name of every module, inline or out-of-line, whose
     /// declaration the diff removes, and every word of a `use` it removes
     /// (#22220).
@@ -1549,17 +1550,16 @@ impl ModuleDeclarations {
         names: &BTreeSet<String>,
         owner_added: bool,
     ) -> bool {
-        let changed = if owner_added {
-            &self.changed_beyond_addition
-        } else {
-            &self.changed
-        };
+        let changed = chain.iter().any(|name| {
+            self.changed.contains(name)
+                && (!owner_added || self.changed_beyond_addition.contains(name))
+        });
         self.unreadable
             || (self.changed_retarget && self.retarget_reaches(owner_file, chain))
             || (self.changed_sysroot_shadow
                 && (touches_chain(&self.sysroot_gated, chain, names)
                     || touches_chain(&self.changed_sysroot, chain, names)))
-            || !changed.is_disjoint(chain)
+            || changed
             || (self.removes_item_macro && !self.changed.is_disjoint(chain))
             || !self.changed_names.is_disjoint(names)
             || self.sysroot_shadowed && touches_chain(&self.changed_sysroot, chain, names)

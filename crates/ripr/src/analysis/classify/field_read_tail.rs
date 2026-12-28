@@ -129,8 +129,17 @@ pub(in crate::analysis) fn adds_owner(
 /// and those routes are not enumerated here. A test is often named after the
 /// function it tests and supplies no call, so it does not count.
 pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let name = |function: &FunctionSummary| -> String {
+        function
+            .name
+            .strip_prefix("r#")
+            .unwrap_or(&function.name)
+            .to_string()
+    };
+    let owner_name = name(owner);
     index.functions().iter().any(|function| {
-        function.name == owner.name
+        function.name.ends_with(&owner_name)
+            && name(function) == owner_name
             && function.id != owner.id
             && match (&owner.impl_context, &function.impl_context) {
                 (FunctionImplContext::Free, FunctionImplContext::Impl { .. }) => false,
