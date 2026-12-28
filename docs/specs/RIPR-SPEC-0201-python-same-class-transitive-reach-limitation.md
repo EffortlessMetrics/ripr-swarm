@@ -218,6 +218,15 @@ method starts from its class, and is followed where the class and the method
 are both named or where the class calls it on `self`; a dunder method follows
 its class; a nested function starts from the function around it.
 
+A test file counts when a test in it that may run uses the place, or something
+that runs beside its tests does: a module-level statement, a fixture, or a
+function the runner calls by name such as `setUp`. A helper without decorators
+is followed to the test that calls it. A test class also has the methods of a
+base class in another file, so their `setUp`, or a helper a test calls on
+`self`, counts as its own. A fixture counts for the tests it serves that take
+it, that name it in `usefixtures`, or for all of them when it is `autouse` in
+their file or a `conftest.py`.
+
 When the walk arrives at a test file with an assertion, the finding is
 `static_unknown` with the limit `python_transitive_reach_unresolved`. It names
 that test file and what the file uses:
@@ -236,7 +245,18 @@ this walk finds no test. The walk does not arrive
 - through a name that a parameter or a local binding hides;
 - through a subclass that replaces the method, or a method on the way to it;
 - at a test file that patches a name on the way;
+- through an attribute of something else: `demo.dot` and `d.get("dot")` are not
+  the same `dot`, and `subprocess.run` is not `Tool.run`;
+- through an import inside another function;
+- at a test that never runs, or a helper that no test calls;
+- through a fixture that the test's file, its class or a nearer `conftest.py`
+  replaces, or that `parametrize` supplies the parameter for;
+- to a method called on an object from a call, a fixture or a factory, where the
+  class is not named beside the call;
 - for module-level code, which has no name to follow.
+
+It still arrives at a test file through a few uses that may not run: a helper
+with a decorator, a helper method of a test class, and a fixture no test takes.
 
 ### When not found
 

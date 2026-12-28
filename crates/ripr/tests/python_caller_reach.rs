@@ -248,6 +248,127 @@ fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
             "tests/test_core.py",
             "flat",
         ),
+        (
+            "a name that setup imports for the whole file",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/test_core.py",
+                    "import unittest\n\n\ndef setUpModule():\n    global flatten\n    from core import flatten\n\n\nclass TestFlat(unittest.TestCase):\n    def test_flatten(self):\n        self.assertEqual(flatten(\"dot\"), \"a.b\")\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "flatten",
+        ),
+        (
+            "a test inside a version check",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/test_core.py",
+                    "import sys\n\nfrom core import flatten\n\nif sys.version_info >= (3, 8):\n\n    def test_flatten():\n        assert flatten(\"dot\") == \"a.b\"\n\n\ndef test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "flatten",
+        ),
+        (
+            "a class fixture that extends a shared one",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                ("tests/conftest.py", FLAT_FIXTURE),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\n\nclass TestFlat:\n    @pytest.fixture\n    def flat(self, flat):\n        return flat\n\n    def test_flatten(self, flat):\n        assert flat(\"dot\") == \"a.b\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "flat",
+        ),
+        (
+            "inner scopes that use the name for something else",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/test_core.py",
+                    "from core import flatten\n\n\ndef test_flatten():\n    class Fake:\n        def flatten(self):\n            return 1\n\n    assert flatten(\"dot\") == \"a.b\"\n    assert sorted([2, 1], key=lambda flatten: flatten) == [1, 2]\n    assert [flatten for flatten in [1]] == [1]\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "flatten",
+        ),
+        (
+            "a fixture that pytest runs for every test",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/conftest.py",
+                    "import pytest\n\nfrom core import flatten\n\n\n@pytest.fixture(autouse=True)\ndef prepared():\n    flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "def test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "prepared",
+        ),
+        (
+            "a fixture that a mark names",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/conftest.py",
+                    "import pytest\n\nfrom core import flatten\n\n\n@pytest.fixture\ndef prepared():\n    flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\npytestmark = pytest.mark.usefixtures(\"prepared\")\n\n\ndef test_other():\n    assert len(\"a\") == 1\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "prepared",
+        ),
+        (
+            "a method of the base class in another file",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/base.py",
+                    "import unittest\n\nfrom core import flatten\n\n\nclass Base(unittest.TestCase):\n    def run_it(self):\n        return flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def test_flatten(self):\n        self.assertEqual(self.run_it(), \"a.b\")\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "TestFlat.run_it",
+        ),
+        (
+            "the setup of the base class in another file",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/base.py",
+                    "import unittest\n\nfrom core import flatten\n\n\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.flat = flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def test_flatten(self):\n        self.assertEqual(self.flat, \"a.b\")\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "TestFlat.setUp",
+        ),
     ];
     for (name, files, test, caller) in cases {
         let (class, missing, related) = finding(files)?;
@@ -437,6 +558,36 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
                     "from reducers import dot\n\n\ndef flatten(name):\n    try:\n        return (lambda dot: dot)(name)\n    except ValueError as dot:\n        return str(dot)\n",
                 ),
                 test,
+            ],
+        ),
+        (
+            "the test calls a method of that name on a module",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tool.py",
+                    "from core import flatten\n\n\nclass Tool:\n    def run(self):\n        return flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import subprocess\n\nfrom tool import Tool\n\n\ndef test_run():\n    assert isinstance(None, Tool) or subprocess.run([\"true\"]).returncode == 0\n",
+                ),
+            ],
+        ),
+        (
+            "the base class of the test is not asked for the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", TABLE),
+                (
+                    "tests/base.py",
+                    "import unittest\n\nfrom core import flatten\n\n\nclass Base(unittest.TestCase):\n    def run_it(self):\n        return flatten(\"dot\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "from tests.base import Base\n\n\nclass TestFlat(Base):\n    def test_other(self):\n        self.assertEqual(len(\"a\"), 1)\n",
+                ),
             ],
         ),
     ];

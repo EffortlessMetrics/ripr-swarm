@@ -24,14 +24,16 @@
 //! beside it. A nested function starts from the function around it.
 
 use super::module_constants::{
-    visit_exprs_in_statements, visit_statements, visit_statements_while, walk_expr,
+    visit_exprs_in_statements, visit_statement_exprs, visit_statements, visit_statements_while,
+    walk_expr,
 };
 use super::module_parse::parse_module_shared;
 use super::owners_tests::import_source_module;
 use super::related_tests::owner_module_paths;
 use super::source_utils::{is_test_file, normalized_path};
 use super::{PythonOwner, PythonTest};
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::text_size::TextSize;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -72,7 +74,9 @@ struct Defined {
     extends: Vec<String>,
     /// The name tests ask for it by, when it is a pytest fixture.
     fixture: Option<String>,
-    /// The fixtures a test class defines for its own tests.
+    /// pytest runs the fixture for every test it serves.
+    autouse: bool,
+    /// The fixtures a test class defines in place of others.
     own_fixtures: BTreeSet<String>,
     /// A function without decorators runs only where it is called.
     plain: bool,
@@ -83,13 +87,13 @@ struct Uses {
     names: BTreeSet<String>,
     /// Names used as a value of their own, not only as `name.attribute`.
     bare: BTreeSet<String>,
-    /// Attribute names read or called on anything.
+    /// Attribute names read on a local name or on what an expression gives.
     attributes: BTreeSet<String>,
-    /// Attributes with the name or dotted path they are read on.
+    /// The other attributes, with the name or dotted path they are read on.
     reads: BTreeSet<(String, String)>,
     /// Attributes read on `self` or `cls`.
     own: BTreeSet<String>,
-    /// Parameters of the fixtures and test functions here.
+    /// Parameters of the fixtures here, and what `usefixtures(..)` names.
     fixtures: BTreeSet<String>,
 }
 
@@ -122,8 +126,7 @@ pub(super) struct CallerReachIndex<'a> {
     /// Test files with a test that asserts something, and what those tests
     /// take from fixtures.
     asserting: BTreeMap<PathBuf, Requests<'a>>,
-    /// Qualified names of the tests that may run, and of those that never do.
-    running: HashSet<(&'a Path, &'a str)>,
+    /// Qualified names of the tests that never run.
     idle: HashSet<(&'a Path, &'a str)>,
     /// Dotted module path to its file.
     modules: HashMap<String, &'a PathBuf>,
@@ -184,7 +187,6 @@ impl<'a> CallerReachIndex<'a> {
         Self {
             sources,
             asserting,
-            running,
             idle,
             modules,
             importers,
@@ -328,13 +330,13 @@ impl<'a> CallerReachIndex<'a> {
             &mut users,
         );
         if place.member.is_none()
-            && let Some(fixture) = module
+            && let Some((fixture, autouse)) = module
                 .definitions
                 .iter()
                 .find(|defined| defined.name == place.name)
-                .and_then(|defined| defined.fixture.as_deref())
+                .and_then(|defined| Some((defined.fixture.as_deref()?, defined.autouse)))
         {
-            self.requesting(fixture, &place.file, &mut users)?;
+            self.requesting((fixture, autouse), &place.file, &mut users)?;
         }
         for dotted in owner_module_paths(&place.file) {
             // Another file may answer to the same dotted path.
@@ -442,17 +444,26 @@ impl<'a> CallerReachIndex<'a> {
             if inherits && name.replaced_by(defined) {
                 continue;
             }
-            if let Some(member) = name.member.filter(|_| own || inherits) {
-                users.extend(
-                    defined
-                        .members
-                        .iter()
-                        .filter(|(key, uses)| key != member && uses.own.contains(member))
-                        .map(|(key, _)| place_in(file, &defined.name, Some(key))),
-                );
-                if inherits {
-                    users.push(place_in(file, &defined.name, Some(member)));
+            let Some(member) = name.member.filter(|_| own || inherits) else {
+                continue;
+            };
+            let mut runs = inherits && is_run_by_name(member);
+            for (key, uses) in &defined.members {
+                if key != member && uses.own.contains(member) {
+                    runs |= is_run_by_name(key)
+                        && !self
+                            .idle
+                            .contains(&(file, format!("{}.{key}", defined.name).as_str()));
+                    users.push(place_in(file, &defined.name, Some(key)));
                 }
+            }
+            if inherits {
+                users.push(place_in(file, &defined.name, Some(member)));
+            }
+            // A test class that has the method from its base.
+            if inherits && runs && self.asserting.contains_key(file) {
+                let named = format!("{}.{member}", defined.name);
+                users.push(User::Test(file.to_path_buf(), Some(named)));
             }
         }
         let reads = |uses: &Uses| {
@@ -461,7 +472,7 @@ impl<'a> CallerReachIndex<'a> {
                 |it| uses.reads.contains(it),
             ) && name
                 .member
-                .is_none_or(|member| uses.attributes.contains(member))
+                .is_none_or(|member| module.reads_member(uses, member))
         };
         let replaced =
             |defined: &Defined| defined.extends.contains(&extended) && name.replaced_by(defined);
@@ -483,11 +494,8 @@ impl<'a> CallerReachIndex<'a> {
         let mut used = reads(&module.loose);
         for defined in module.definitions.iter().filter(|it| !skipped(it)) {
             if reads(&defined.uses) {
-                used |= if defined.plain && !is_setup(&defined.name) {
-                    self.running.contains(&(file, defined.name.as_str()))
-                } else {
-                    !self.idle.contains(&(file, defined.name.as_str()))
-                };
+                used |= !self.idle.contains(&(file, defined.name.as_str()))
+                    && (!defined.plain || is_run_by_name(&defined.name));
                 users.push(place_in(file, &defined.name, None));
             }
             for (key, uses) in &defined.members {
@@ -504,7 +512,12 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     /// Tests and fixtures that take the fixture `name` as a parameter.
-    fn requesting(&self, name: &str, defined_in: &Path, users: &mut Vec<User>) -> Option<()> {
+    fn requesting(
+        &self,
+        (name, autouse): (&str, bool),
+        defined_in: &Path,
+        users: &mut Vec<User>,
+    ) -> Option<()> {
         // The other definitions of the fixture, of which the nearest to a test
         // serves it.
         let mut others = Vec::new();
@@ -527,18 +540,34 @@ impl<'a> CallerReachIndex<'a> {
                     .any(|other| distance(other).is_some_and(|there| there > here))
             })
         };
-        for (file, requests) in &self.asserting {
-            let Some(classes) = requests.get(name).filter(|_| serves(file)) else {
-                continue;
-            };
+        for (file, requests) in self.asserting.iter().filter(|(file, _)| serves(file)) {
             let module = self.module(file)?;
-            let replaced = |class: &&str| {
+            let replaced = |class: &str| {
                 module
                     .definitions
                     .iter()
-                    .any(|defined| defined.name == **class && defined.own_fixtures.contains(name))
+                    .any(|defined| defined.name == class && defined.own_fixtures.contains(name))
             };
-            if !classes.iter().all(|class| replaced(class)) {
+            let asked = requests
+                .get(name)
+                .is_some_and(|classes| classes.iter().any(|class| !replaced(class)));
+            // `@pytest.mark.usefixtures("app")` and `pytestmark`.
+            let marked = || {
+                module.loose.fixtures.contains(name)
+                    || module.definitions.iter().any(|defined| {
+                        let idle = |test: &str| self.idle.contains(&(file.as_path(), test));
+                        defined.fixture.is_none()
+                            && !idle(&defined.name)
+                            && (defined.uses.fixtures.contains(name)
+                                || defined.members.iter().any(|(key, uses)| {
+                                    uses.fixtures.contains(name)
+                                        && !idle(&format!("{}.{key}", defined.name))
+                                }))
+                    })
+            };
+            // A plugin module may not be loaded, a `conftest.py` always is.
+            let applied = autouse && served_from(defined_in, file) > Some(0);
+            if asked || applied || marked() {
                 users.push(User::Test(file.clone(), Some(name.to_string())));
             }
         }
@@ -583,8 +612,8 @@ fn served_from(defined_in: &Path, file: &Path) -> Option<usize> {
     (!test_module).then_some(0)
 }
 
-/// What a runner calls by its name.
-fn is_setup(name: &str) -> bool {
+/// What a runner calls by its name, in a module or a class.
+fn is_run_by_name(name: &str) -> bool {
     matches!(
         name,
         "setup_module"
@@ -594,7 +623,15 @@ fn is_setup(name: &str) -> bool {
             | "setUpModule"
             | "tearDownModule"
             | "load_tests"
-    ) || name.starts_with("pytest_")
+            | "setup_class"
+            | "setup_method"
+            | "setUpClass"
+            | "setUpTestData"
+            | "setUp"
+            | "asyncSetUp"
+            | "tearDown"
+    ) || name.starts_with("test")
+        || name.starts_with("pytest_")
 }
 
 /// The spelling of a name that an import inside a function binds.
@@ -689,6 +726,19 @@ fn relative_module(file: &Path, level: usize, module: &str) -> String {
 }
 
 impl ModuleNames {
+    /// Whether `uses` may read the method `member` off an object: `os.remove`
+    /// is not a method where `os` is an imported module.
+    fn reads_member(&self, uses: &Uses, member: &str) -> bool {
+        uses.attributes.contains(member)
+            || uses.reads.iter().any(|(base, attribute)| {
+                attribute == member
+                    && !self
+                        .imports
+                        .iter()
+                        .any(|import| import.name.is_none() && import.local == *base)
+            })
+    }
+
     fn read(file: &Path, source: &str) -> Option<Self> {
         let parsed = parse_module_shared(file, source).ok()?;
         let Mod::Module(module) = parsed.as_ref() else {
@@ -786,19 +836,17 @@ impl ModuleNames {
                     return true;
                 }
             };
+            let global = global_names(body);
             visit_statements(body, &mut |statement| {
-                imports.extend(
-                    imported(file, statement)
-                        .into_iter()
-                        .map(|import| Imported {
-                            local: bound_inside(
-                                &import.local,
-                                &import.module,
-                                import.name.as_deref(),
-                            ),
-                            ..import
-                        }),
-                );
+                imports.extend(imported(file, statement).into_iter().map(|import| {
+                    if global.contains(&import.local) {
+                        return import;
+                    }
+                    Imported {
+                        local: bound_inside(&import.local, &import.module, import.name.as_deref()),
+                        ..import
+                    }
+                }));
             });
             false
         });
@@ -863,10 +911,10 @@ fn changed_name(statement: &Stmt) -> Option<String> {
 }
 
 /// The names an assignment binds or changes: `a`, `(a, b)`, `a[0]`, `a.b`.
-fn stored_names(target: &Expr, names: &mut BTreeSet<String>) {
+fn stored_names(target: &Expr, names: &mut impl Extend<String>) {
     match target {
         Expr::Name(name) => {
-            names.insert(name.id.to_string());
+            names.extend([name.id.to_string()]);
         }
         Expr::Tuple(tuple) => tuple.elts.iter().for_each(|item| stored_names(item, names)),
         Expr::List(list) => list.elts.iter().for_each(|item| stored_names(item, names)),
@@ -905,8 +953,27 @@ fn defined_function(
         name: name.to_string(),
         uses,
         fixture,
+        autouse: decorators.iter().any(is_autouse),
         plain: decorators.is_empty(),
         ..Defined::default()
+    }
+}
+
+fn is_autouse(decorator: &Expr) -> bool {
+    matches!(decorator, Expr::Call(call) if call.keywords.iter().any(|keyword| {
+        keyword.arg.as_ref().is_some_and(|name| name.as_str() == "autouse")
+            && matches!(&keyword.value, Expr::Constant(constant)
+                if matches!(constant.value, ast::Constant::Bool(true)))
+    }))
+}
+
+fn string_literal(expression: &Expr) -> Option<String> {
+    match expression {
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Str(text) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -929,10 +996,7 @@ fn fixture_name(decorator: &Expr) -> Option<Option<String>> {
             keyword.arg.as_ref().map(|name| name.as_str()),
             &keyword.value,
         ) {
-            (Some("name"), Expr::Constant(constant)) => match &constant.value {
-                ast::Constant::Str(name) => Some(name.clone()),
-                _ => None,
-            },
+            (Some("name"), value) => string_literal(value),
             _ => None,
         }
     }))
@@ -954,9 +1018,9 @@ fn defined_class(file: &Path, class: &ast::StmtClassDef) -> Defined {
     }
     for statement in &class.body {
         let read = Uses::of(file, std::slice::from_ref(statement));
-        let (name, decorators) = match statement {
-            Stmt::FunctionDef(method) => (&method.name, &method.decorator_list),
-            Stmt::AsyncFunctionDef(method) => (&method.name, &method.decorator_list),
+        let (name, decorators, arguments) = match statement {
+            Stmt::FunctionDef(method) => (&method.name, &method.decorator_list, &method.args),
+            Stmt::AsyncFunctionDef(method) => (&method.name, &method.decorator_list, &method.args),
             _ => {
                 uses.add(&read);
                 continue;
@@ -966,7 +1030,9 @@ fn defined_class(file: &Path, class: &ast::StmtClassDef) -> Defined {
             decorators
                 .iter()
                 .find_map(fixture_name)
-                .map(|named| named.unwrap_or_else(|| name.to_string())),
+                .map(|named| named.unwrap_or_else(|| name.to_string()))
+                // One that takes the fixture it replaces extends it.
+                .filter(|fixture| parameter_names(arguments).all(|taken| taken != *fixture)),
         );
         members.push((name.to_string(), read));
     }
@@ -980,7 +1046,15 @@ fn defined_class(file: &Path, class: &ast::StmtClassDef) -> Defined {
     }
 }
 
-/// `a.b.c` as it is written, when it is only names.
+/// `a.b.c` as it is written, when it is only names, and where it starts.
+fn dotted_path_at(expression: &Expr) -> Option<(String, TextSize)> {
+    let mut first = expression;
+    while let Expr::Attribute(attribute) = first {
+        first = &attribute.value;
+    }
+    Some((dotted_path(expression)?, first.range().start()))
+}
+
 fn dotted_path(expression: &Expr) -> Option<String> {
     match expression {
         Expr::Name(name) => Some(name.id.to_string()),
@@ -993,80 +1067,177 @@ fn dotted_path(expression: &Expr) -> Option<String> {
     }
 }
 
-/// The names the functions among some statements bind for themselves.
+fn global_names(statements: &[Stmt]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    visit_statements(statements, &mut |statement| {
+        if let Stmt::Global(global) = statement {
+            names.extend(global.names.iter().map(ToString::to_string));
+        }
+    });
+    names
+}
+
+/// The names one function, lambda or comprehension binds.
+#[derive(Debug, Default)]
+struct Scope {
+    names: HashSet<String>,
+    /// Names it imports, with the spelling [`ModuleNames::import`] gives them.
+    imports: Vec<(String, String)>,
+}
+
+impl Scope {
+    fn function(
+        file: &Path,
+        arguments: &ast::Arguments,
+        body: &[Stmt],
+        inner_targets: &HashSet<TextSize>,
+    ) -> Self {
+        let mut scope = Self {
+            names: all_parameter_names(arguments).collect(),
+            ..Self::default()
+        };
+        visit_statements_while(body, &mut |statement| {
+            visit_statement_exprs(statement, &mut |expression| {
+                if let Expr::Name(name) = expression
+                    && matches!(name.ctx, ast::ExprContext::Store)
+                    && !inner_targets.contains(&name.range().start())
+                {
+                    scope.names.insert(name.id.to_string());
+                }
+            });
+            let nested = match statement {
+                Stmt::FunctionDef(nested) => &nested.name,
+                Stmt::AsyncFunctionDef(nested) => &nested.name,
+                Stmt::ClassDef(nested) => &nested.name,
+                Stmt::Try(block) => {
+                    scope.names.extend(caught_names(&block.handlers));
+                    return true;
+                }
+                Stmt::TryStar(block) => {
+                    scope.names.extend(caught_names(&block.handlers));
+                    return true;
+                }
+                _ => {
+                    scope
+                        .imports
+                        .extend(imported(file, statement).into_iter().map(|import| {
+                            let name = import.name.as_deref();
+                            let spelled = bound_inside(&import.local, &import.module, name);
+                            (import.local, spelled)
+                        }));
+                    return true;
+                }
+            };
+            scope.names.insert(nested.to_string());
+            false
+        });
+        let global = global_names(body);
+        scope.names.retain(|name| !global.contains(name));
+        scope.imports.retain(|(local, _)| !global.contains(local));
+        scope
+    }
+
+    fn binds(&self, name: &str) -> bool {
+        self.names.contains(name)
+            || self
+                .imports
+                .iter()
+                .any(|(local, _)| first_name(local) == name)
+    }
+
+    /// How a path that starts with a name bound here is spelled outside: not
+    /// at all, unless an import binds it.
+    fn spellings(&self, path: &str) -> Vec<String> {
+        self.imports
+            .iter()
+            .filter(|(local, _)| local == path)
+            .map(|(_, spelled)| spelled.clone())
+            .collect()
+    }
+}
+
+fn first_name(path: &str) -> &str {
+    path.split('.').next().unwrap_or(path)
+}
+
+/// The scope that binds the name at a place in the source, for the names that
+/// a scope inside the statements binds.
 #[derive(Default)]
 struct Bound {
-    names: HashSet<String>,
-    /// Names they import, with the spelling [`ModuleNames::import`] gives them.
-    imports: Vec<(String, String)>,
+    at: HashMap<TextSize, Rc<Scope>>,
 }
 
 impl Bound {
     fn of(file: &Path, statements: &[Stmt]) -> Self {
         let mut bound = Self::default();
-        let mut global = HashSet::new();
+        let mut inner_targets = HashSet::new();
+        visit_exprs_in_statements(statements, &mut |expression| {
+            for generator in generators(expression) {
+                walk_expr(&generator.target, &mut |target| {
+                    if let Expr::Name(name) = target {
+                        inner_targets.insert(name.range().start());
+                    }
+                });
+            }
+        });
+        // An outer scope comes first, and an inner one that binds the name too
+        // takes its place.
         visit_statements(statements, &mut |statement| {
             let (arguments, body) = match statement {
                 Stmt::FunctionDef(function) => (&function.args, &function.body),
                 Stmt::AsyncFunctionDef(function) => (&function.args, &function.body),
                 _ => return,
             };
-            bound.names.extend(all_parameter_names(arguments));
-            visit_exprs_in_statements(body, &mut |expression| match expression {
-                Expr::Name(name) if matches!(name.ctx, ast::ExprContext::Store) => {
-                    bound.names.insert(name.id.to_string());
-                }
-                Expr::Lambda(lambda) => bound.names.extend(all_parameter_names(&lambda.args)),
-                _ => {}
-            });
-            visit_statements(body, &mut |statement| match statement {
-                Stmt::FunctionDef(nested) => {
-                    bound.names.insert(nested.name.to_string());
-                }
-                Stmt::AsyncFunctionDef(nested) => {
-                    bound.names.insert(nested.name.to_string());
-                }
-                Stmt::ClassDef(nested) => {
-                    bound.names.insert(nested.name.to_string());
-                }
-                Stmt::Try(block) => bound.names.extend(caught_names(&block.handlers)),
-                Stmt::TryStar(block) => bound.names.extend(caught_names(&block.handlers)),
-                Stmt::Global(names) => {
-                    global.extend(names.names.iter().map(ToString::to_string));
-                }
-                _ => bound
-                    .imports
-                    .extend(imported(file, statement).into_iter().map(|import| {
-                        let name = import.name.as_deref();
-                        let spelled = bound_inside(&import.local, &import.module, name);
-                        (import.local, spelled)
-                    })),
-            });
+            let scope = Rc::new(Scope::function(file, arguments, body, &inner_targets));
+            visit_exprs_in_statements(body, &mut |expression| bound.mark(&scope, expression));
         });
-        bound.names.retain(|name| !global.contains(name));
+        visit_exprs_in_statements(statements, &mut |expression| {
+            let mut names: HashSet<String> = HashSet::new();
+            let within = match expression {
+                Expr::Lambda(lambda) => {
+                    names.extend(all_parameter_names(&lambda.args));
+                    lambda.body.as_ref()
+                }
+                _ => {
+                    for generator in generators(expression) {
+                        stored_names(&generator.target, &mut names);
+                    }
+                    expression
+                }
+            };
+            if !names.is_empty() {
+                let scope = Rc::new(Scope {
+                    names,
+                    ..Scope::default()
+                });
+                walk_expr(within, &mut |expression| bound.mark(&scope, expression));
+            }
+        });
         bound
     }
 
-    /// The spellings `path` has outside: none when it starts with a name that
-    /// is bound here, unless an import binds it.
-    fn spellings(&self, path: &str) -> Vec<String> {
-        let first = |path: &str| path.split('.').next().unwrap_or_default().to_string();
-        let imported: Vec<String> = self
-            .imports
-            .iter()
-            .filter(|(local, _)| local == path)
-            .map(|(_, spelled)| spelled.clone())
-            .collect();
-        let name = first(path);
-        if !imported.is_empty() {
-            imported
-        } else if self.names.contains(&name)
-            || self.imports.iter().any(|(local, _)| first(local) == name)
+    fn mark(&mut self, scope: &Rc<Scope>, expression: &Expr) {
+        if let Expr::Name(name) = expression
+            && scope.binds(&name.id)
         {
-            Vec::new()
-        } else {
-            vec![path.to_string()]
+            self.at.insert(name.range().start(), Rc::clone(scope));
         }
+    }
+
+    fn spellings(&self, path: &str, at: TextSize) -> Vec<String> {
+        self.at
+            .get(&at)
+            .map_or_else(|| vec![path.to_string()], |scope| scope.spellings(path))
+    }
+}
+
+fn generators(expression: &Expr) -> &[ast::Comprehension] {
+    match expression {
+        Expr::ListComp(comp) => &comp.generators,
+        Expr::SetComp(comp) => &comp.generators,
+        Expr::DictComp(comp) => &comp.generators,
+        Expr::GeneratorExp(comp) => &comp.generators,
+        _ => &[],
     }
 }
 
@@ -1086,11 +1257,14 @@ fn all_parameter_names(arguments: &ast::Arguments) -> impl Iterator<Item = Strin
     )
 }
 
-/// How often a name is loaded, and how often only as `name.attribute`.
+/// The names some code loads and the attributes it reads, before the names it
+/// binds for itself are taken out.
 #[derive(Default)]
 struct Loads {
-    all: HashMap<String, usize>,
-    based: HashMap<String, usize>,
+    names: Vec<(String, TextSize)>,
+    /// Where a name is only the start of `name.attribute`.
+    based: HashSet<TextSize>,
+    reads: Vec<(String, TextSize, String)>,
 }
 
 impl Uses {
@@ -1116,41 +1290,53 @@ impl Uses {
     fn note(&mut self, expression: &Expr, loads: &mut Loads) {
         match expression {
             Expr::Name(name) if matches!(name.ctx, ast::ExprContext::Load) => {
-                *loads.all.entry(name.id.to_string()).or_default() += 1;
+                loads
+                    .names
+                    .push((name.id.to_string(), name.range().start()));
             }
             Expr::Attribute(attribute) => {
-                self.attributes.insert(attribute.attr.to_string());
-                if let Some(base) = dotted_path(&attribute.value) {
-                    self.reads.insert((base, attribute.attr.to_string()));
-                }
+                let read = attribute.attr.to_string();
                 if let Expr::Name(base) = attribute.value.as_ref() {
-                    *loads.based.entry(base.id.to_string()).or_default() += 1;
+                    loads.based.insert(base.range().start());
                     if matches!(base.id.as_str(), "self" | "cls") {
-                        self.own.insert(attribute.attr.to_string());
+                        self.own.insert(read.clone());
                     }
                 }
+                match dotted_path_at(&attribute.value) {
+                    Some((base, at)) => loads.reads.push((base, at, read)),
+                    None => {
+                        self.attributes.insert(read);
+                    }
+                }
+            }
+            Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Attribute(mark)
+                    if mark.attr.as_str() == "usefixtures") =>
+            {
+                self.fixtures
+                    .extend(call.args.iter().filter_map(string_literal));
             }
             _ => {}
         }
     }
 
     fn settle(&mut self, loads: Loads, bound: &Bound) {
-        for (name, count) in loads.all {
-            let spelled = bound.spellings(&name);
-            if count > loads.based.get(&name).copied().unwrap_or(0) {
+        for (name, at) in loads.names {
+            let spelled = bound.spellings(&name, at);
+            if !loads.based.contains(&at) {
                 self.bare.extend(spelled.iter().cloned());
             }
             self.names.extend(spelled);
         }
-        self.reads = std::mem::take(&mut self.reads)
-            .into_iter()
-            .flat_map(|(base, attribute)| {
-                bound
-                    .spellings(&base)
-                    .into_iter()
-                    .map(move |base| (base, attribute.clone()))
-            })
-            .collect();
+        for (base, at, attribute) in loads.reads {
+            let spelled = bound.spellings(&base, at);
+            if spelled.is_empty() {
+                self.attributes.insert(attribute);
+            } else {
+                self.reads
+                    .extend(spelled.into_iter().map(|base| (base, attribute.clone())));
+            }
+        }
     }
 
     fn add(&mut self, other: &Self) {
