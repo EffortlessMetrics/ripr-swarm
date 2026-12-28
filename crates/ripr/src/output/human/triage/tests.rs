@@ -257,6 +257,7 @@ fn stub_block_names_the_inputs_the_stub_already_holds() {
                     line: 42,
                     kind: "predicate",
                     preview: StubPreview { derived_inputs },
+                    was: None,
                 },
             }]);
         let drill_in = FindingDrillIn::Commands(navigation);
@@ -339,6 +340,7 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         line: 42,
         kind: "predicate",
         preview: crate::app::test_stub::StubPreview::default(),
+        was: None,
     });
     let hidden_block = unique
         .split_once("Hidden:")
@@ -352,7 +354,12 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
             "0123456789abcdef".to_string(),
             "fedcba9876543210".to_string(),
         ],
+        // #21814: the second spot's inputs depend on its old condition.
+        was: std::iter::once(("fedcba9876543210".to_string(), "v < 9".to_string())).collect(),
     });
+    let was = crate::agent::loop_commands::shell_arg("v < 9");
+    assert!(ambiguous.contains(&format!("--seam-id fedcba9876543210 --was {was}\n")));
+    assert!(ambiguous.contains("--seam-id 0123456789abcdef\n"));
     assert!(ambiguous.contains("Choose a test-stub spot for finding:hidden-unique:"));
     assert!(ambiguous.contains("--seam-id 0123456789abcdef"));
     assert!(ambiguous.contains("--seam-id fedcba9876543210"));
@@ -586,6 +593,7 @@ fn a_cross_language_limited_finding_offers_no_rust_stub() {
                 line: 3,
                 kind: "predicate",
                 preview: crate::app::test_stub::StubPreview::default(),
+                was: None,
             },
         },
     ]);
@@ -3482,4 +3490,17 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
         finding_at("finding:weak", "src/b.rs", ExposureClass::WeaklyExposed),
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
+}
+
+/// #21814: the row carries the old condition, so it also needs the form that
+/// PowerShell reads.
+#[cfg(not(windows))]
+#[test]
+fn a_listed_test_id_spells_its_old_condition_for_both_shells() {
+    assert_eq!(test_id_lines("ab12", None), "      Test id: ab12\n");
+    let plain = test_id_lines("ab12", Some("n > 9"));
+    assert_eq!(plain, "      Test id: ab12 --was 'n > 9'\n");
+    let quoted = test_id_lines("ab12", Some("c == 'x'"));
+    let powershell = "(PowerShell) Test id: ab12 --was 'c == ''x'''\n";
+    assert!(quoted.ends_with(powershell), "{quoted}");
 }

@@ -335,6 +335,7 @@ mod derived_expectation;
 mod direct_none;
 mod doctest_eval;
 mod doctest_tests;
+mod forwarder_rows;
 pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
@@ -3498,6 +3499,9 @@ mod raising_calls;
 mod raising_calls_tests;
 
 #[cfg(test)]
+mod apart_definitions_tests;
+
+#[cfg(test)]
 mod unreachable_assertion_tests;
 
 #[cfg(test)]
@@ -3688,6 +3692,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod cross_module_forwarder_tests;
 #[cfg(test)]
 mod foreign_receiver_boundary_tests;
 #[cfg(test)]

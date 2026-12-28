@@ -58,7 +58,8 @@ const CLASSIFY_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
-    /// Worker count a test pins for the classify pool on this thread.
+    /// Worker count a test pins for the classify pool on this thread; with
+    /// `Some(0)` the pool cannot be built.
     static CLASSIFY_THREADS_FOR_TEST: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
@@ -4491,6 +4492,7 @@ impl RustAdapter {
                 );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
+            let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
             let graph_counter = classify::InheritedGraphCounter::capture();
             let classify_one = |(changed, seeded): &(
                 &ChangedFile,
@@ -4546,6 +4548,8 @@ impl RustAdapter {
                 .thread_name(|worker| format!("ripr-classify-{worker}"));
             #[cfg(test)]
             let builder = match CLASSIFY_THREADS_FOR_TEST.with(std::cell::Cell::get) {
+                // No system hands a thread this much stack.
+                Some(0) => builder.stack_size(1 << (usize::BITS - 2)),
                 Some(threads) => builder.num_threads(threads),
                 None => builder,
             };
@@ -4555,7 +4559,10 @@ impl RustAdapter {
             // between splits and parses them again (#19968).
             let worker = |thread: rayon::ThreadBuilder| {
                 let _run_memo = crate::analysis::syntax::run_memo::enter();
-                thread.run();
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || thread.run(),
+                );
             };
             let classified = builder.build_scoped(worker, |pool| {
                 pool.install(|| {
@@ -4601,12 +4608,24 @@ impl RustAdapter {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
                     // The other scans above run when a probe first asks. This
                     // one does not, and answers no until it has run.
-                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
-                        related_test_candidate_index
-                            .changed_consts()
-                            .prime_old_build(&index);
+                    let primed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        #[cfg(test)]
+                        injected_classify_panic::fire(&options.root, &options.root);
+                        if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                            related_test_candidate_index
+                                .changed_consts()
+                                .prime_old_build(&index);
+                        }
+                    }));
+                    if primed.is_err() {
+                        // As in the pool: every probe depends on this scan.
+                        seeded_probes
+                            .iter()
+                            .map(|_| ClassifiedProbe::Panicked)
+                            .collect()
+                    } else {
+                        seeded_probes.iter().map(classify_one).collect()
                     }
-                    seeded_probes.iter().map(classify_one).collect()
                 }
             }
         };

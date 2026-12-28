@@ -40,9 +40,8 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_macro_table_arrow_scope_decoy/input --diff <cwd>/fixtures/rust_macro_table_arrow_scope_decoy/diff.patch --mode fast probe:src_lib.rs:predicate:ea84cf5e
   ripr context --root <cwd>/fixtures/rust_macro_table_arrow_scope_decoy/input --diff <cwd>/fixtures/rust_macro_table_arrow_scope_decoy/diff.patch --mode fast --at probe:src_lib.rs:predicate:ea84cf5e
-If no existing test covers it, start one:
-  Inputs from the changed code: n = 10
-  ripr agent stub --root <cwd>/fixtures/rust_macro_table_arrow_scope_decoy/input --at src/lib.rs:2 --kind predicate
+No test stub here: the condition selected here gives the same answer as the old one for every input, so no test of it can tell the two apart
+Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

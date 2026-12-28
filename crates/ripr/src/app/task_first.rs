@@ -1186,6 +1186,19 @@ pub(crate) fn resolve_repair_start_with_progress(
     base: Option<&str>,
     progress: Option<&dyn super::AnalysisProgressSink>,
 ) -> Result<ResolvedRepairStart, String> {
+    // Selection asks each candidate's stub route about the same cache base,
+    // often once per seam (#21874). The tracked answer cannot change within
+    // this selection, so every worker shares one scoped Git probe.
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        resolve_repair_start_with_progress_uncached(root, base, progress)
+    })
+}
+
+fn resolve_repair_start_with_progress_uncached(
+    root: &Path,
+    base: Option<&str>,
+    progress: Option<&dyn super::AnalysisProgressSink>,
+) -> Result<ResolvedRepairStart, String> {
     let config = load_for_root(root)?;
     // #17045: read the change first. A diff that changes Rust production
     // lines scopes the inventory to the seams the change can touch, so the
