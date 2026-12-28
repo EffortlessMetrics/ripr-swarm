@@ -327,3 +327,19 @@ fn a_block_wrapped_callback_still_makes_the_call() {
         assert!(!runs(&source, call), "{call}");
     }
 }
+
+#[test]
+fn a_one_line_guarded_throw_still_runs_from_the_literal_call() {
+    let source = "export function area(w: number, h: number): number {\n  if (w < 0) throw new TypeError(\"width is below zero\");\n  return w * h;\n}\n";
+    assert!(runs_from(
+        source,
+        "() => area(-1, 2)",
+        "import { area } from './area';\n",
+        &[TypeScriptImport {
+            source: "./area".to_string(),
+            imported: Some("area".to_string()),
+            local: "area".to_string(),
+            namespace: false,
+        }],
+    ));
+}

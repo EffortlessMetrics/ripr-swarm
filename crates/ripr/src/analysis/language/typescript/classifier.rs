@@ -12517,6 +12517,21 @@ pub(crate) fn classify_resolved_owner(
     let Some(view) = braced else {
         return classify(line_text, old_line_text, owner, ast_shape);
     };
+    // #22153: a built-in throw-class swap with an unchanged guard is read on
+    // the real one-line line so throw-reach and class-pin facts use the paired
+    // old/new text; the braced view keeps the throw line text alone and blocks
+    // `typescript_error_class_pin`.
+    let guard_unchanged =
+        super::probe_shape::inline_guard_condition(line_text).is_some_and(|condition| {
+            old_line_text.and_then(super::probe_shape::inline_guard_condition) == Some(condition)
+        });
+    if guard_unchanged
+        && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
+            .swapped_builtin_class()
+            .is_some()
+    {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    }
     // The AST shape of the one line is the guard's; the statement's own text
     // names its shape.
     let finding = classify(
@@ -12553,8 +12568,13 @@ pub(crate) fn classify_resolved_owner(
         // No guided repair starts here (RIPR-SPEC-0087): it would rest on the
         // braced rules, so the repaired check can fail on the new code, or
         // earn no credit under `entry_is_witnessed` and never close. The
-        // packet projection refuses on the last fact.
-        if finding.class != ExposureClass::Exposed {
+        // packet projection refuses on the last fact. A built-in throw-class
+        // swap with message-only tests is routed on the one-line line (#22153).
+        let throw_class_swap = finding
+            .evidence
+            .iter()
+            .any(|fact| fact.starts_with("typescript_error_class_pin: "));
+        if finding.class != ExposureClass::Exposed && !throw_class_swap {
             finding.evidence.retain(|fact| {
                 !fact.starts_with("typescript_error_message_pin: ")
                     && !fact.starts_with("typescript_error_class_pin: ")
