@@ -1465,8 +1465,8 @@ struct AlsoInert<'a> {
     functions: Vec<&'a str>,
     /// Methods of the owner's module that cannot reach the owner.
     methods: &'a [String],
-    /// The names the test file imports: `subprocess.run(...)` is no call of a
-    /// method `run`.
+    /// The names the test file imports: `json.load(...)` is no call of a
+    /// method `load`.
     imported: Vec<&'a str>,
     /// The names that may reach the owner, for a caller that refuses them as
     /// values too (`apply(cap, 9)`, where `cap` calls the owner).
