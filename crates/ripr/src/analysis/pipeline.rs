@@ -1838,7 +1838,8 @@ fn run_pipeline_for_diff_text_with_language_config(
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
-        && own_artifact_files.is_empty();
+        && own_artifact_files.is_empty()
+        && !diff::has_a_rust_binary_patch(diff_text);
     // #22006: a changed file that is not in `changed_files`, or that the diff
     // names by one of its two sides only. Read here, where every limitation
     // is about such a file.
@@ -2820,6 +2821,15 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+        // Only the Rust stub route reads these (#21814).
+        if file.path.extension().is_some_and(|ext| ext == "rs") {
+            changed_line_index.record_removed_lines(
+                super::stable_path_text(&file.path),
+                file.removed_lines
+                    .iter()
+                    .map(|line| (line.new_side_line, line.text.clone())),
+            );
+        }
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);

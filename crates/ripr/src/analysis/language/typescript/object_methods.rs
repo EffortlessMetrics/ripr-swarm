@@ -23,7 +23,7 @@ use super::owners::{
 };
 use super::paths::SourceText;
 use super::types::{TypeScriptOwner, TypeScriptTest};
-use crate::domain::{ExposureClass, Finding, OwnerKind};
+use crate::domain::{ExposureClass, Finding, OwnerKind, ProbeFamily};
 
 /// The methods of every top-level `const` object literal of the file that
 /// nothing in the file can replace.
@@ -170,7 +170,7 @@ pub(crate) fn finding_of_line<'o>(
         let finding = classify((at, method))?;
         let usable = !finding.related_tests.is_empty()
             && (finding.class != ExposureClass::Exposed
-                || only_calls_the_method(method, &finding, tests));
+                || !is_effect(&finding) && only_calls_the_method(method, &finding, tests));
         usable.then_some(finding)
     });
     match of_method {
@@ -181,6 +181,17 @@ pub(crate) fn finding_of_line<'o>(
         },
         None => constant.and_then(classify),
     }
+}
+
+/// Whether the changed line hands something on (`cb(n + 1);`, `out.push(n);`).
+///
+/// A check can pass on both versions there, and the readers that notice it
+/// follow calls of a plain function alone (#22043).
+fn is_effect(finding: &Finding) -> bool {
+    matches!(
+        finding.probe.family,
+        ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+    )
 }
 
 /// Whether the related tests of `finding` use the object for nothing but calls

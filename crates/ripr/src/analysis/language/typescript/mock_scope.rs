@@ -106,6 +106,7 @@ fn with_candidates<'a>(
         deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
         identity_owner: context.identity_owner.clone(),
+        old_owner: context.old_owner.clone(),
         math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         removed_lines_keep_names: context.removed_lines_keep_names,

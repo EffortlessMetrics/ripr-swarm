@@ -388,3 +388,33 @@ fn another_function_of_the_same_name_lends_no_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_value_only_handed_on_keeps_the_reading_of_the_object() -> Result<(), String> {
+    // Each test passes on both versions: none looks at the changed argument
+    // on an input that changes it.
+    for (old, new, body) in [
+        (
+            "    to(n);",
+            "    to(n, true);",
+            "const to = vi.fn();\n  def.code(1, to);\n  expect(to.mock.calls[0][0]).toBe(1);",
+        ),
+        (
+            "    to(n);",
+            "    to(n + 1);",
+            "let runs = 0;\n  def.code(1, () => { runs++; });\n  expect(runs).toBe(1);",
+        ),
+        (
+            "    to.push(n);",
+            "    to.push(n * 2);",
+            "const to: number[] = [];\n  def.code(0, to);\n  expect(to).toEqual([0]);",
+        ),
+    ] {
+        let module =
+            format!("export const def = {{\n  code(n: number, to: any) {{\n{old}\n  }},\n}};\n");
+        let test = format!("import {{ def }} from \"./m\";\nit(\"runs\", () => {{\n  {body}\n}});");
+        let class = class_of_edit(&module, old, new, &test)?;
+        assert_eq!(class, "weakly_exposed", "{new}");
+    }
+    Ok(())
+}
