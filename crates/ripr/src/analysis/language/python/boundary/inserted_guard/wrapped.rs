@@ -5,10 +5,12 @@
 use super::super::discarded_call::strong_assertion_reads;
 use super::{
     Arm, BoundaryActivation, CallRow, Calls, ChangedFile, Entering, Expr, Mod,
-    PythonModuleConstant, PythonOwner, PythonRelatedCandidate, SourceText, Strict, ValueContext,
-    ValueFact, Verdict, ast, compare, end_of, nearest, parameters, parse_module_shared,
-    resolve_gate_operand, span, start_of, static_operand, visit_exprs_in_statements,
+    PythonModuleConstant, PythonOwner, PythonRelatedCandidate, SourceText, Stmt, Strict,
+    ValueContext, ValueFact, Verdict, ast, compare, end_of, nearest, parameters,
+    parse_module_shared, resolve_gate_operand, span, start_of, static_operand,
+    visit_exprs_in_statements, visit_statements,
 };
+use crate::analysis::language::python::admission::mentions_word;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
 use crate::domain::OracleStrength;
 use rustpython_parser::text_size::TextRange;
@@ -89,34 +91,37 @@ fn observed(row: &CallRow, owner: &PythonOwner, related: &[PythonRelatedCandidat
     let Some(at) = row.call_start else {
         return true;
     };
-    let Some(test) = related.iter().map(|candidate| candidate.test).find(|test| {
-        test.file == row.file
-            && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
-    }) else {
+    let mut tests = related
+        .iter()
+        .map(|candidate| candidate.test)
+        .filter(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        });
+    let Some(test) = tests.next() else {
         return false;
     };
     let contains =
         |range: TextRange| (usize::from(range.start())..usize::from(range.end())).contains(&at);
-    let Some(assertion) = test
-        .assertions
-        .iter()
-        .find(|a| a.source_range.is_some_and(contains))
-    else {
-        return strong_assertion_reads(row, owner, related);
-    };
-    if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
-        || (!assertion.observed_operands.is_empty()
-            && !assertion
-                .observed_operands
-                .iter()
-                .any(|(_, range)| contains(*range)))
-    {
-        return false;
-    }
-    // Comparing (f(5), f(6))[0] reads only the first element. Comparing
-    // the whole tuple or list can still observe both.
-    if !assertion.text.contains('[') {
-        return true;
+    // The duplicate-request check can supply both a truthiness assertion
+    // and the original test's exact assertions for this same body.
+    let assertion = std::iter::once(test)
+        .chain(tests)
+        .flat_map(|test| &test.assertions)
+        .find(|a| a.source_range.is_some_and(contains));
+    if let Some(assertion) = assertion {
+        if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+            || (!assertion.observed_operands.is_empty()
+                && !assertion
+                    .observed_operands
+                    .iter()
+                    .any(|(_, range)| contains(*range)))
+        {
+            return false;
+        }
+        if !assertion.text.contains('[') {
+            return true;
+        }
     }
     let body = &test.body_text;
     let Ok(module) = parse_module_shared(&test.file, body) else {
@@ -125,6 +130,32 @@ fn observed(row: &CallRow, owner: &PythonOwner, related: &[PythonRelatedCandidat
     let Mod::Module(module) = module.as_ref() else {
         return false;
     };
+    if assertion.is_none() {
+        // A bare call inside a block can be the only owner call in a
+        // test with an unrelated strong assertion. Require a real binding
+        // before looking for an assertion on a different statement.
+        let mut bound = false;
+        visit_statements(&module.body, &mut |stmt| {
+            let target = match stmt {
+                Stmt::Assign(a) if span(a.value.as_ref()).contains(&at) => a.targets.first(),
+                Stmt::AnnAssign(a) if a.value.as_deref().is_some_and(|v| span(v).contains(&at)) => {
+                    Some(a.target.as_ref())
+                }
+                _ => None,
+            };
+            if let Some(Expr::Name(name)) = target {
+                bound |= test.assertions.iter().any(|a| {
+                    a.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                        && mentions_word(&a.gate_text, name.id.as_str())
+                });
+            }
+        });
+        if !bound || !strong_assertion_reads(row, owner, related) {
+            return false;
+        }
+    }
+    // Comparing (f(5), f(6))[0] reads only the first element. Comparing
+    // the whole tuple or list can still observe both.
     let mut read = true;
     visit_exprs_in_statements(&module.body, &mut |expr| {
         let Expr::Subscript(sub) = expr else { return };

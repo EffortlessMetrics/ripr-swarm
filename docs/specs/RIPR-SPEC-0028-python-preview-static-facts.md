@@ -2488,6 +2488,9 @@ the request names `n == 6`. A test only at 6 leaves `n == 5`. When both are
 missing, one request names `n == 5 and 6, one assertion each`. Any observed
 call past 5 that reaches the condition and can distinguish the change
 supplies the second input. An unread call can withhold the request.
+If a truthiness check already covers the missing input and an exact
+assertion covers the other, the header stays weak. The advice points to
+the existing check, including when the two checks live in separate tests.
 
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`

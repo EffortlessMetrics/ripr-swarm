@@ -3961,12 +3961,17 @@ fn classify_change_for_owner_inner<'a>(
             owner.name
         ));
     }
+    let checked_input = if no_behavior.wrapped_guard {
+        "at one of the two inputs this condition needs"
+    } else {
+        "on the changed boundary"
+    };
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
         missing.clear();
         missing.push(format!(
-            "`{test_name}` already calls `{}` on the changed boundary in `{assertion}`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one.",
+            "`{test_name}` already calls `{}` {checked_input} in `{assertion}`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one.",
             owner.name
         ));
     }
@@ -4367,7 +4372,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if let Some((_, assertion)) = &uncredited_boundary_assertion {
         format!(
-            "`{assertion}` calls the owner on the changed boundary, but static evidence cannot read it as an exact check; no repair is suggested."
+            "`{assertion}` calls the owner {checked_input}, but static evidence cannot read it as an exact check; no repair is suggested."
         )
     } else if let Some((_, assertion)) = &uncredited_membership_assertion {
         format!(

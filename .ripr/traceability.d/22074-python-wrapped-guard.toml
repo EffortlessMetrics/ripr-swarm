@@ -9,4 +9,6 @@ tests = [
   "crates/ripr/tests/python_wrapped_guard.rs::a_diagnostic_is_not_the_other_assertion",
   "crates/ripr/tests/python_wrapped_guard.rs::only_the_compared_unittest_arguments_supply_inputs",
   "crates/ripr/tests/python_wrapped_guard.rs::the_request_uses_a_reachable_call_and_only_a_value_that_can_differ",
+  "crates/ripr/tests/python_wrapped_guard.rs::an_alias_or_a_nested_block_cannot_lend_a_discarded_call_an_assertion",
+  "crates/ripr/tests/python_wrapped_guard.rs::a_truthiness_check_with_an_exact_companion_withholds_only_the_duplicate_request",
 ]

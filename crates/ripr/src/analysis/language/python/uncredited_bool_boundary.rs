@@ -114,7 +114,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     if promoted.is_empty() {
         return None;
     }
-    let candidates: Vec<PythonRelatedCandidate<'_>> = promoted
+    let mut candidates: Vec<PythonRelatedCandidate<'_>> = promoted
         .iter()
         .map(|(test, relation, forwarder)| PythonRelatedCandidate {
             test,
@@ -122,6 +122,13 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
             forwarder: *forwarder,
         })
         .collect();
+    // A wrapped guard needs two inputs. Its other witness can come from
+    // an existing exact assertion in this test or a different one. These
+    // extra rows can only suppress advice. The witness returned below
+    // must still come from a promoted assertion.
+    if header.1.is_some() {
+        candidates.extend_from_slice(related_candidates);
+    }
     let evidence = python_boundary_evidence(
         header,
         old_line_text,

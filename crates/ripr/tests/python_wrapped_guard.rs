@@ -349,3 +349,101 @@ fn the_request_uses_a_reachable_call_and_only_a_value_that_can_differ() -> Resul
     )?;
     Ok(())
 }
+
+#[test]
+fn an_alias_or_a_nested_block_cannot_lend_a_discarded_call_an_assertion() -> Result<()> {
+    for (import, call) in [
+        ("from pick import pick as choose", "choose"),
+        ("import pick as lib", "lib.pick"),
+    ] {
+        for (prefix, suffix, expected) in [
+            ("", "", "weakly_exposed"),
+            ("assert ", " == 'c'", "exposed"),
+        ] {
+            let test = format!(
+                "{import}\n\ndef test_pick():\n    assert {call}(5) == 'a'; {prefix}{call}(6){suffix}\n"
+            );
+            let repo = repository(OLD, NEW, &test)?;
+            let found = header(repo.path(), 2)?;
+            assert_eq!(found["classification"], expected, "{test}");
+            if expected == "weakly_exposed" {
+                assert_eq!(
+                    found["missing_discriminators"][0]["value"], "n == 6",
+                    "{test}"
+                );
+            }
+        }
+    }
+    for split in ["", "\ndef test_other():\n"] {
+        for (call, expected) in [("pick(6)", "weakly_exposed"), (GT, "exposed")] {
+            let test = format!(
+                "from pick import pick\nfrom contextlib import nullcontext\n\ndef test_pick():\n    {BOUND}\n{split}    with nullcontext():\n        {call}\n    assert 1 + 1 == 2\n"
+            );
+            let repo = repository(OLD, NEW, &test)?;
+            let found = header(repo.path(), 2)?;
+            assert_eq!(found["classification"], expected, "{test}");
+            if expected == "weakly_exposed" {
+                assert_eq!(
+                    found["missing_discriminators"][0]["value"], "n == 6",
+                    "{test}"
+                );
+            }
+        }
+    }
+    check(
+        OLD,
+        NEW,
+        2,
+        &format!("answer = pick(6)\n{BOUND}\nassert answer == 'c'"),
+        "exposed",
+        "",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_truthiness_check_with_an_exact_companion_withholds_only_the_duplicate_request() -> Result<()> {
+    let new = NEW.replace("'c'", "''");
+    for (weak, strong, split) in [
+        (
+            "assert pick(5)",
+            "assert pick(6) == ''",
+            "\ndef test_other():\n",
+        ),
+        ("assert not pick(6)", BOUND, "\ndef test_other():\n"),
+        ("assert pick(5)", "assert pick(6) == ''", ""),
+    ] {
+        let test = format!("{}{split}    {strong}\n", pytest(weak));
+        let repo = repository(OLD, &new, &test)?;
+        let found = header(repo.path(), 2)?;
+        assert_eq!(found["classification"], "weakly_exposed", "{test}");
+        assert_eq!(
+            found["missing_discriminators"],
+            serde_json::json!([]),
+            "{test}"
+        );
+        let advice = found["missing"][0].as_str().ok_or("missing advice")?;
+        assert!(
+            advice.contains("test_pick") && advice.contains(weak),
+            "{advice}"
+        );
+        assert_eq!(found["recommended_next_step"], "", "{test}");
+    }
+    check(
+        OLD,
+        &new,
+        2,
+        "assert pick(4)\nassert pick(6) == ''",
+        "weakly_exposed",
+        "n == 5",
+    )?;
+    check(
+        OLD,
+        &new,
+        2,
+        "assert pick(5) == 'a'\nassert pick(6) == ''",
+        "exposed",
+        "",
+    )?;
+    Ok(())
+}
