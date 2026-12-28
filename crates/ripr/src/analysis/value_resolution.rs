@@ -1175,36 +1175,62 @@ pub(crate) fn parse_rust_integer_literal(text: &str) -> Option<i128> {
     let negative = trimmed.starts_with('-');
     let body = trimmed.strip_prefix('-').unwrap_or(trimmed).trim();
     let body = strip_rust_integer_suffix(body)?;
-    let digits: String = body.chars().filter(|ch| *ch != '_').collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let lowered = digits.to_ascii_lowercase();
-    let magnitude = if let Some(hex) = lowered.strip_prefix("0x") {
-        if hex.is_empty() {
-            return None;
-        }
-        i128::from_str_radix(hex, 16).ok()?
-    } else if let Some(bin) = lowered.strip_prefix("0b") {
-        if bin.is_empty() {
-            return None;
-        }
-        i128::from_str_radix(bin, 2).ok()?
-    } else if let Some(oct) = lowered.strip_prefix("0o") {
-        if oct.is_empty() {
-            return None;
-        }
-        i128::from_str_radix(oct, 8).ok()?
-    } else if lowered.chars().all(|ch| ch.is_ascii_digit()) {
-        lowered.parse::<i128>().ok()?
-    } else {
-        return None;
-    };
+    let magnitude = parse_rust_integer_body(body)?;
     if negative {
         magnitude.checked_neg()
     } else {
         Some(magnitude)
     }
+}
+
+/// Magnitude of a suffix-free integer literal spelling (no leading `-`).
+fn parse_rust_integer_body(body: &str) -> Option<i128> {
+    let first = body.chars().next()?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    if bytes.first() == Some(&b'0') && body.len() > 1 {
+        match bytes.get(1).copied() {
+            Some(b'x' | b'X') => radix_literal_magnitude(&body[2..], 16),
+            Some(b'b' | b'B') => radix_literal_magnitude(&body[2..], 2),
+            Some(b'o' | b'O') => radix_literal_magnitude(&body[2..], 8),
+            Some(b'_') => None,
+            _ => decimal_literal_magnitude(body),
+        }
+    } else {
+        decimal_literal_magnitude(body)
+    }
+}
+
+fn decimal_literal_magnitude(body: &str) -> Option<i128> {
+    if !body.chars().all(|ch| ch.is_ascii_digit() || ch == '_') {
+        return None;
+    }
+    let digits: String = body.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    (!digits.is_empty()).then(|| digits.parse::<i128>().ok())?
+}
+
+fn radix_literal_magnitude(digits: &str, radix: u32) -> Option<i128> {
+    if !radix_digit_run(digits, radix) {
+        return None;
+    }
+    let compact: String = digits.chars().filter(|ch| *ch != '_').collect();
+    i128::from_str_radix(&compact, radix).ok()
+}
+
+fn radix_digit_run(text: &str, radix: u32) -> bool {
+    let mut saw_digit = false;
+    for ch in text.chars() {
+        if ch == '_' {
+            continue;
+        }
+        match ch.to_digit(radix) {
+            Some(_) => saw_digit = true,
+            None => return false,
+        }
+    }
+    saw_digit
 }
 
 /// Two integer literal spellings name the same value when they are equal
@@ -1225,7 +1251,7 @@ pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
 fn strip_rust_integer_suffix(body: &str) -> Option<&str> {
     for suffix in RUST_INTEGER_SUFFIXES {
         if let Some(prefix) = body.strip_suffix(suffix)
-            && (prefix.is_empty() || prefix.ends_with('_'))
+            && !prefix.is_empty()
         {
             return Some(prefix.trim_end_matches('_'));
         }

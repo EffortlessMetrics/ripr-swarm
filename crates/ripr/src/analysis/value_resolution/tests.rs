@@ -71,6 +71,28 @@ fn extract_let_bindings_reads_radix_integer_literals() {
 }
 
 #[test]
+fn parse_rust_integer_literal_reads_un_underscored_suffixes() {
+    assert_eq!(parse_rust_integer_literal("255u64"), Some(255));
+    assert_eq!(parse_rust_integer_literal("0xffu8"), Some(255));
+    assert_eq!(parse_rust_integer_literal("1i32"), Some(1));
+    let body = "let n = 255u64;\nlet m = 0xffu8;\n";
+    let bindings = extract_let_bindings(body);
+    assert_eq!(bindings.get("n").map(String::as_str), Some("255u64"));
+    assert_eq!(bindings.get("m").map(String::as_str), Some("0xffu8"));
+}
+
+#[test]
+fn parse_rust_integer_literal_rejects_invalid_spellings() {
+    for invalid in ["_1", "_0xff", "0_xff"] {
+        assert!(
+            parse_rust_integer_literal(invalid).is_none(),
+            "{invalid} must not parse"
+        );
+        assert!(!is_rust_integer_literal(invalid));
+    }
+}
+
+#[test]
 fn extract_struct_field_bindings_picks_up_literal_fields_only() -> Result<(), String> {
     let body = "let case = DiscountCase { amount: 100, threshold: 100, \
                     computed: make_amount() };\n";
