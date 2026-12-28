@@ -783,6 +783,10 @@ fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String
             r#"new HttpError("no user")"#,
             r#"new HttpError(typeof user === "object" && "name" in user ? "no " + user.name : "no user")"#,
         ),
+        (
+            r#"new HttpError("no " + LIMITS.low)"#,
+            r#"new HttpError("no " + ("code" in user ? LIMITS.low + LIMITS.high : LIMITS.low))"#,
+        ),
         // `null !== undefined` holds, and so does `undefined !== null`.
         (
             r#"new HttpError("no user")"#,
@@ -939,6 +943,12 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         under("user.ok === false", guard, bare),
         under("user instanceof Error", guard, bare),
         under("\"name\" in user", guard, bare),
+        under("LEVEL > 4 && \"name\" in user", guard, bare),
+        under(
+            "LEVEL < 4 || !(\"name\" in user)) {\n    return 0;\n  } else if (true",
+            guard,
+            bare,
+        ),
         under(
             "!user) {\n    return 0;\n  } else if (!user.ok",
             guard,
@@ -949,6 +959,7 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
     let needed = [
         under("user == null || !user.ok", guard, bare),
         under("!user?.ok", guard, bare),
+        under("LEVEL > 4 || \"name\" in user", guard, bare),
         under("!user", plain, bare),
         under("user) {\n    return 0;\n  } else if (true", guard, bare),
         // The value the test read is gone at the throw.

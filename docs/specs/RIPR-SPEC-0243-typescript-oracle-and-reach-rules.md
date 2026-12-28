@@ -1284,8 +1284,8 @@ the throw does or asks for it. ripr does not follow statements before the throw
 old argument did not read is safe only with `?.`, of `this`, and of a value
 that the arguments themselves show to be neither `null` nor `undefined`: a test
 around the throw is no proof for it, because the value can change in between.
-A new `"name" in user` makes such a read unsafe unless `user` is known to be an
-object, because `in` throws for anything else (amended 2026-12-28, #22004).
+A new `"name" in user` in the arguments makes such a read unsafe unless `user` is
+known to be an object, because `in` throws for anything else (amended 2026-12-28, #22004).
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual

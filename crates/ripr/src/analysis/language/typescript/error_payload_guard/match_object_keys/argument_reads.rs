@@ -167,6 +167,9 @@ pub(super) struct Reads<'t> {
     /// them it is an argument or a key, which a missing start skips.
     chains: usize,
     skippable: usize,
+    /// The expression ran without an error before the code in question, so an
+    /// `in` that holds shows an object.
+    ran: bool,
     calls: bool,
 }
 
@@ -180,6 +183,7 @@ impl<'t> Reads<'t> {
             functions: 0,
             chains: 0,
             skippable: 0,
+            ran: false,
             calls: false,
         };
         reads.visit_expression(expression);
@@ -205,14 +209,12 @@ impl<'t> Reads<'t> {
     /// Whether this argument calls nothing, and no member it reads is one of a
     /// value that may be missing where the `old` argument did not throw.
     pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
+        let new_in = self.asks_new_in(old);
         !self.calls
-            && self.members.iter().all(|read| {
-                if old.reads(read) {
-                    old.shows_safe(read, proof)
-                } else {
-                    !self.asks_new_in(&read.object, old) && old.shows_safe(read, proof)
-                }
-            })
+            && self
+                .members
+                .iter()
+                .all(|read| (old.reads(read) || !new_in) && old.shows_safe(read, proof))
     }
 
     fn reads(&self, read: &MemberRead<'_>) -> bool {
@@ -221,13 +223,15 @@ impl<'t> Reads<'t> {
 
     /// Whether this argument has a `"name" in value` that can throw and that
     /// the `old` one did not have.
-    fn asks_new_in(&self, value: &str, old: &Self) -> bool {
-        let of_value = |operand: &&InOperand| operand.value == value;
+    fn asks_new_in(&self, old: &Self) -> bool {
         self.in_operands
             .iter()
-            .filter(of_value)
-            .any(|operand| !(operand.known.is_present() && operand.known.object))
-            && !old.in_operands.iter().any(|operand| operand.value == value)
+            .filter(|operand| !(operand.known.is_present() && operand.known.object))
+            .any(|operand| {
+                !old.in_operands
+                    .iter()
+                    .any(|known| known.value == operand.value)
+            })
     }
 
     /// Whether the code always gets here when the argument is read.
@@ -384,6 +388,9 @@ impl<'t> Reads<'t> {
             BinaryOperator::Instanceof if holds => {
                 return self.defined(&pair.left, Known::OBJECT);
             }
+            BinaryOperator::In if holds && self.ran => {
+                return self.value(&pair.right, Known::OBJECT);
+            }
             // `undefined > 1` is false, but `null >= 0` is true.
             BinaryOperator::GreaterThan
             | BinaryOperator::GreaterEqualThan
@@ -484,7 +491,8 @@ impl<'a> Visit<'a> for TestsAround<'_> {
         } else {
             return;
         };
-        let test = Reads::of(&branch.test, self.text);
+        let mut test = Reads::of(&branch.test, self.text);
+        test.ran = true;
         self.known.push(test.condition(&branch.test, truthy));
         self.known.extend(test.values_read());
         walk::walk_if_statement(self, branch);
