@@ -509,15 +509,12 @@ fn a_helper_that_compares_a_function_with_itself_is_demoted() {
         "def check(n):\n    want = f(n)\n    assert g(n) == want, want\n",
     ];
     for helper in demotes {
-        assert!(
-            demoted(&format!("{import}{helper}\ndef test_a():\n    check(2)\n")),
-            "{helper}"
-        );
+        let tests = format!("{import}{helper}\ndef test_a():\n    check(2)\n");
+        assert!(demoted(&tests), "{helper}");
     }
     let method = "class T(unittest.TestCase):\n    def check(self, n):\n        first = f(n)\n        self.assertEqual(f(n), first)\n\n    def test_a(self):\n        self.check(2)\n";
     assert!(demoted(&format!("import unittest\n{import}{method}")));
     let honest = "def check(n, want):\n    first = f(n)\n    assert first == want, first\n";
-    assert!(!demoted(&format!(
-        "{import}{honest}\ndef test_a():\n    check(2, 6)\n"
-    )));
+    let tests = format!("{import}{honest}\ndef test_a():\n    check(2, 6)\n");
+    assert!(!demoted(&tests));
 }

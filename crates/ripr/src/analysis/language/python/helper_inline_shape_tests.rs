@@ -16,14 +16,9 @@ fn body_after(source: &str) -> Result<String, String> {
         .iter()
         .find(|test| test.name == "test_total")
         .ok_or_else(|| format!("test_total is extracted: {source}"))?;
-    let lines: Vec<&str> = test
-        .body_text
-        .lines()
-        .skip_while(|line| !line.trim_start().starts_with("def "))
-        .skip(1)
-        .map(str::trim)
-        .collect();
-    Ok(lines.join("|"))
+    let lines = test.body_text.lines().map(str::trim);
+    let body = lines.skip_while(|line| !line.starts_with("def ")).skip(1);
+    Ok(body.collect::<Vec<_>>().join("|"))
 }
 
 fn module(helper: &str, test: &str) -> String {

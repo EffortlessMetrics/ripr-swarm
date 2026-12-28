@@ -1222,12 +1222,8 @@ fn a_local_below_a_kept_helper_call_is_read_for_the_inherited_test() -> Result<(
             "pkg/core.py",
             2,
         )?;
-        let class = finding.class;
-        assert_eq!(
-            class == ExposureClass::Exposed,
-            exposed,
-            "{want}: {class:?}"
-        );
+        let read = finding.class == ExposureClass::Exposed;
+        assert_eq!(read, exposed, "{want}");
     }
     Ok(())
 }

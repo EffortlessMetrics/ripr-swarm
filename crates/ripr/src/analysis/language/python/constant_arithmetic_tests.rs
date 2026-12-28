@@ -106,19 +106,10 @@ fn one_input_the_divisors_round_differently_keeps_the_change_exposed() -> Result
 fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
     // `months(31)` is 1 with both divisors, `months(137)` is not.
     let parts = [
-        (
-            "{verify}",
-            "def verify(days, want):\n    assert months(days) == want\n\n\n",
-        ),
-        (
-            "{outer}",
-            "def outer(days, want):\n    verify(days, want)\n\n\n",
-        ),
-        ("{alike}", "def test_months():\n    verify(31, 1)\n"),
-        (
-            "{method}",
-            "class TestMonths:\n    def verify(self):\n        assert months(31) == 1\n\n",
-        ),
+        "{verify} => def verify(days, want):\n    assert months(days) == want\n\n\n",
+        "{outer} => def outer(days, want):\n    verify(days, want)\n\n\n",
+        "{alike} => def test_months():\n    verify(31, 1)\n",
+        "{method} => class TestMonths:\n    def verify(self):\n        assert months(31) == 1\n\n",
     ];
     let weak = [
         "{verify}{alike}",
@@ -142,7 +133,7 @@ fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
     let exposed = exposed.map(|tests| (tests, ExposureClass::Exposed));
     for (tests, want) in weak.into_iter().chain(exposed) {
         let mut tests = format!("from src.lib import months\n\n\n{tests}");
-        for (name, text) in parts {
+        for (name, text) in parts.iter().filter_map(|part| part.split_once(" => ")) {
             tests = tests.replace(name, text);
         }
         let finding = classify_edit(MONTHS, 2, "    return round(days / 30.4)", &tests)?;
