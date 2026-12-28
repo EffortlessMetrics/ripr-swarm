@@ -209,5 +209,17 @@ fn a_call_with_several_arguments_is_judged_as_written() -> Result<(), String> {
             "{call}: {finding}"
         );
     }
+    // Another clause keeps the module from pinning the input, so the repair
+    // stays open and does not repeat the tested call.
+    let source = |operator: &str| {
+        format!(
+            "export function f(x: number, on: boolean): number {{\n  // The bound.\n  if (on && x {operator} 10) {{\n    return 1;\n  }}\n  return 2;\n}}\n"
+        )
+    };
+    let finding = check(&source("==="), &source(">="), "f(3, true)", 2)?;
+    assert_ne!(
+        finding["preview_actionability"]["repair_packet_ready"], true,
+        "{finding}"
+    );
     Ok(())
 }

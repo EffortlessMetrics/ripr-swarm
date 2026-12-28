@@ -55,17 +55,11 @@ impl TsChangedConstant {
         }
     }
 
-    /// The compared name when an input is named that no reading has shown to
-    /// change the result.
-    pub(crate) fn unconfirmed_subject(&self) -> Option<&str> {
-        match self {
-            Self::Discriminated {
-                boundary_text,
-                fact_value: None,
-                ..
-            } => boundary_text.split_once(" == ").map(|(subject, _)| subject),
-            _ => None,
-        }
+    /// The compared name of the discriminating comparison.
+    pub(crate) fn subject(&self) -> Option<&str> {
+        self.boundary_text()
+            .split_once(" == ")
+            .map(|(subject, _)| subject)
     }
 
     /// The module boundary-input fact for this edit: the fact re-pointed at

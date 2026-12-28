@@ -718,7 +718,7 @@ boundary is the next integer on a side where the operators differ (`x == 11`), t
 upper one first. Both versions run on every tested call with that input in the
 compared parameter's place. An input on which they always agree (`if (x > 10)
 return 2;` stands above) is not named. The module boundary-input fact is kept only
-for one on which they always differ; otherwise
+for one on which they always differ; when no fact is emitted,
 `typescript_boundary_unconfirmed: <name>` is emitted and the repair stays open.
 A compared value that is not an unsigned decimal integer, and a side that would
 need a negative input, name no boundary. Where the versions disagree at the value

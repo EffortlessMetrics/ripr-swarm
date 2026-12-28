@@ -6033,14 +6033,17 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
-            if !super::clause_witness::other_clauses_permit(
-                source_line,
-                left,
-                right,
-                &arguments,
-                &owner.params,
-                owner.source_text.as_deref(),
-            ) {
+            // Running both versions has already read every clause.
+            if operator_differs.is_none()
+                && !super::clause_witness::other_clauses_permit(
+                    source_line,
+                    left,
+                    right,
+                    &arguments,
+                    &owner.params,
+                    owner.source_text.as_deref(),
+                )
+            {
                 continue;
             }
             // #16458: a wrapper call around the owner (`Math.max(owner(100),
@@ -15347,11 +15350,16 @@ fn classify_resolved_owner_once(
     {
         evidence.push(fact.evidence_line());
     }
+    // #22276: without a boundary-input fact, no call is shown to carry the input
+    // named beside the operator.
     if !missing_discriminators.is_empty()
         && operator_differs.is_some()
+        && !evidence
+            .iter()
+            .any(|line| line.starts_with("typescript_boundary_input: "))
         && let Some(subject) = changed_constant
             .as_ref()
-            .and_then(TsChangedConstant::unconfirmed_subject)
+            .and_then(TsChangedConstant::subject)
     {
         evidence.push(format!("typescript_boundary_unconfirmed: {subject}"));
     }
