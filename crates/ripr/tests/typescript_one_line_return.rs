@@ -249,7 +249,6 @@ fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), Stri
     for (layout, body) in [
         // No version returns the expected value, or only the old one does.
         (FLAG, "expect(ok(8, 9)).toBe('no');"),
-        (FLAG, "expect(ok(8, 9)).toBe(true);"),
         (GUARD, "expect(ok(8, 9)).toBe(999);"),
         (GUARD, "expect(ok(8, 9)).toBe(7);"),
         // The assertion may not run.

@@ -3766,8 +3766,15 @@ For a one-line edit of a comparison, an argument may tell the versions apart
 without spelling the boundary (`n * 2 > 50` called with 25, `n > 50` to `n > 40`
 called with 45), and the comparison may have no boundary the reader can name.
 When both versions of the function can be run on the arguments of an exact
-assertion (RIPR-SPEC-0027, #22276) and they return different values, that call is
-a boundary witness (#22299).
+assertion (RIPR-SPEC-0027, #22276), and the changed one alone returns the expected
+value, that call is a boundary witness (#22299). It is none when a branch, loop or
+early exit in the test may skip the assertion, when the expected value is an array
+or object, or when the edit also changes the signature, an arm of a conditional
+or a second statement of the line, which the test could see instead. At most 200
+different calls of a finding are run.
+A one-line function that cannot be run (an `async` or generator function,
+destructured parameters, a library call) reads `weakly_exposed`, as the same
+function over several lines does.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot
