@@ -44,20 +44,26 @@ fn check(rows: &[(&str, &str, &str)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Rows of `helper >> the lines of test_total => what they then read`.
+/// Rows of `helper >> the lines of test_total => what they then read`, where
+/// `{PLAIN}` stands for that helper.
 fn check_rows(rows: &[&str]) -> Result<(), String> {
     for row in rows {
         let (helper, call) = row.split_once(" >> ").ok_or("a row names its helper")?;
-        check_calls(helper, &[call])?;
+        check_calls(&helper.replace("{PLAIN}", PLAIN), &[call])?;
     }
     Ok(())
 }
 
-/// Rows of `the lines of test_total => what they then read`, for one helper.
+/// Rows of `the lines of test_total => what they then read`, for one helper; a
+/// row that starts with the class or a decorator of the test is the whole test.
 fn check_calls(helper: &str, rows: &[&str]) -> Result<(), String> {
     for row in rows {
         let (lines, want) = row.split_once(" => ").ok_or("a row has two parts")?;
-        let test = format!("def test_total():\n    {}\n", lines.replace('\n', "\n    "));
+        let test = if lines.starts_with("class ") || lines.starts_with('@') {
+            format!("{lines}\n")
+        } else {
+            format!("def test_total():\n    {}\n", lines.replace('\n', "\n    "))
+        };
         check(&[(helper, &test, want)])?;
     }
     Ok(())
@@ -112,62 +118,28 @@ fn a_name_bound_for_the_next_statement_is_folded_into_it() -> Result<(), String>
 
 #[test]
 fn a_helper_is_read_through_another_helper_and_a_class() -> Result<(), String> {
-    check(&[
-        (
-            &format!("{PLAIN}\n\ndef outer(size, want):\n    verify(size, want)\n"),
-            "def test_total():\n    outer(0, False)\n",
-            "assert total(0) == False",
-        ),
-        (
-            "",
-            "class TestTotal:\n    def verify(self, size, want):\n        out = total(size)\n        self.assertEqual(out, want)\n\n    def test_total(self):\n        self.verify(0, False)\n",
-            "self.assertEqual(total(0), False)",
-        ),
-        (
-            PLAIN,
-            "class TestTotal:\n    def test_total(self):\n        with self.subTest():\n            verify(0, False)\n",
-            "with self.subTest():|assert total(0) == False",
-        ),
+    check_rows(&[
+        "{PLAIN}\n\ndef outer(size, want):\n    verify(size, want)\n >> outer(0, False) => assert total(0) == False",
+        " >> class TestTotal:\n    def verify(self, size, want):\n        out = total(size)\n        self.assertEqual(out, want)\n\n    def test_total(self):\n        self.verify(0, False) => self.assertEqual(total(0), False)",
+        "{PLAIN} >> class TestTotal:\n    def test_total(self):\n        with self.subTest():\n            verify(0, False) => with self.subTest():|assert total(0) == False",
         // A name in prose does not rebind it.
-        (
-            &format!("# verify the total\n{PLAIN}"),
-            "def test_total():\n    \"\"\"verify it\"\"\"\n    verify(0, False)\n",
-            "\"\"\"verify it\"\"\"|assert total(0) == False",
-        ),
+        "# verify the total\n{PLAIN} >> \"\"\"verify it\"\"\"\nverify(0, False) => \"\"\"verify it\"\"\"|assert total(0) == False",
     ])
 }
 
 /// Both spellings must run the same code, so each of these stays as written.
 #[test]
 fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
-    let call = "def test_total():\n    verify(0, False)\n";
-    let kept = "verify(0, False)";
-    check(&[
+    check_rows(&[
         // The helper may be another function by then.
-        (&format!("{PLAIN}\n\nverify = print\n"), call, kept),
-        (&format!("@wrap\n{PLAIN}"), call, kept),
-        (
-            &format!("{PLAIN}\n\npatch('test_core.verify')\n"),
-            call,
-            kept,
-        ),
+        "{PLAIN}\n\nverify = print\n >> verify(0, False) => verify(0, False)",
+        "@wrap\n{PLAIN} >> verify(0, False) => verify(0, False)",
+        "{PLAIN}\n\npatch('test_core.verify')\n >> verify(0, False) => verify(0, False)",
         // `made(1)` may see what the helper ran.
-        (
-            &format!("def made(size):\n    return size\n\n\n{PLAIN}"),
-            "def test_total():\n    verify(0, made(1))\n",
-            "verify(0, made(1))",
-        ),
+        "def made(size):\n    return size\n\n\n{PLAIN} >> verify(0, made(1)) => verify(0, made(1))",
         // Another method of the same name.
-        (
-            "class Other:\n    def verify(self, size, want):\n        pass\n",
-            "class TestTotal:\n    def verify(self, size, want):\n        assert total(size) == want\n\n    def test_total(self):\n        self.verify(0, False)\n",
-            "self.verify(0, False)",
-        ),
-        (
-            PLAIN,
-            "class TestTotal:\n    def test_total(self):\n        self.verify(0, False)\n",
-            "self.verify(0, False)",
-        ),
+        "class Other:\n    def verify(self, size, want):\n        pass\n >> class TestTotal:\n    def verify(self, size, want):\n        assert total(size) == want\n\n    def test_total(self):\n        self.verify(0, False) => self.verify(0, False)",
+        "{PLAIN} >> class TestTotal:\n    def test_total(self):\n        self.verify(0, False) => self.verify(0, False)",
     ])?;
     check_rows(&[
         // The helper binds its own parameter, or a name twice.
@@ -245,8 +217,6 @@ fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
             "def test_total():\n    verify(0, missing)\n",
             "verify(0, missing)",
         ),
-    ])?;
-    check_rows(&[
         // `reset()` binds the module's `state` again.
         "state = 0\n\n\ndef reset():\n    global state\n    state = 1\n\n\ndef verify(size):\n    reset()\n    assert total(size)\n >> verify(state) => verify(state)",
     ])
@@ -288,18 +258,10 @@ fn a_method_helper_needs_its_own_object() -> Result<(), String> {
 
 #[test]
 fn a_helper_of_several_calls_or_bindings_is_written_whole() -> Result<(), String> {
-    check(&[
-        (
-            &format!("{PLAIN}\n\ndef outer():\n    verify(5, False)\n    verify(0, False)\n"),
-            "def test_total():\n    outer()\n",
-            "assert total(5) == False; assert total(0) == False",
-        ),
+    check_rows(&[
+        "{PLAIN}\n\ndef outer():\n    verify(5, False)\n    verify(0, False)\n >> outer() => assert total(5) == False; assert total(0) == False",
         // The next line's parenthesis is not this name's call.
-        (
-            &format!("{PLAIN}\n\nfrom other import verify\n(1)\n"),
-            "def test_total():\n    verify(0, False)\n",
-            "verify(0, False)",
-        ),
+        "{PLAIN}\n\nfrom other import verify\n(1)\n >> verify(0, False) => verify(0, False)",
     ])?;
     check_rows(&[
         "def verify(size, want):\n    out = size\n    assert out.bit_length() == want\n    assert total(size)\n >> verify(5, 3) => out = 5; assert out.bit_length() == 3; assert total(5)",
@@ -350,15 +312,9 @@ fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String
             &format!("key = []|with raises(Exception):|{line}"),
         )])?;
     }
-    check(&[
-        // The module's `self` is not the object of the test.
-        (
-            "self = 0\n\n\ndef verify():\n    assert total(self) == 1\n",
-            "class TestTotal:\n    def test_total(self):\n        verify()\n",
-            "verify()",
-        ),
-    ])?;
     check_rows(&[
+        // The module's `self` is not the object of the test.
+        "self = 0\n\n\ndef verify():\n    assert total(self) == 1\n >> class TestTotal:\n    def test_total(self):\n        verify() => verify()",
         // The message is built for a failed assert only.
         "def verify(size, extra):\n    assert total(size) == False, extra\n >> verify(0, Item(1)) => verify(0, Item(1))",
     ])?;
@@ -380,17 +336,13 @@ fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String
 #[test]
 fn an_unrelated_class_or_comprehension_leaves_the_helper_readable() -> Result<(), String> {
     let fake = "class Fake:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n";
-    check(&[
-        (
-            &format!("{fake}\n\n{PLAIN}"),
-            "def test_total():\n    verify(0, False)\n",
-            "assert total(0) == False",
-        ),
-        (
-            "",
-            "class TestTotal:\n    def setup_method(self):\n        self.__dict__.update(MORE)\n\n    def verify(self, size):\n        assert total(size)\n\n    def test_total(self):\n        self.verify(0)\n",
-            "self.verify(0)",
-        ),
+    check(&[(
+        &format!("{fake}\n\n{PLAIN}"),
+        "def test_total():\n    verify(0, False)\n",
+        "assert total(0) == False",
+    )])?;
+    check_rows(&[
+        " >> class TestTotal:\n    def setup_method(self):\n        self.__dict__.update(MORE)\n\n    def verify(self, size):\n        assert total(size)\n\n    def test_total(self):\n        self.verify(0) => self.verify(0)",
     ])?;
     check_calls(
         PLAIN,
@@ -507,8 +459,6 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             "@pytest.mark.xfail(raises=ValueError)\ndef test_total():\n    verify(0, Item(-1))\n",
             "verify(0, Item(-1))",
         ),
-    ])?;
-    check_rows(&[
         "def verify(step, size):\n    step()\n    assert total(size)\n >> size = 0\ndef step():\n    nonlocal size\n    size = 1\nverify(step, size) => size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
     ])?;
     check_calls(

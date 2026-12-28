@@ -18,7 +18,7 @@ use super::super::PythonTest;
 use super::super::source_utils::SourceText;
 use super::{
     ScopeBindings, collect_scope_bindings, collect_target_names, visit_exprs_in_statements,
-    visit_statements, walrus_target_names, words,
+    visit_statements, visit_statements_while, walrus_target_names, words,
 };
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
@@ -792,6 +792,46 @@ fn name_tokens(source: &str) -> Option<Vec<NameToken>> {
     Some(names)
 }
 
+/// The functions nothing in the file runs: only their own `def`, or another
+/// such function, names them. A helper written into its tests is one: its
+/// statements are judged there (#21506). A hook or a runner's method that is
+/// called by name reaches no production code (`hooks_are_inert`).
+fn uncalled_functions(module: &ModuleReading<'_>, tokens: &[NameToken]) -> Vec<Range<usize>> {
+    let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+    for token in tokens {
+        named.entry(&token.name).or_default().push(token.at);
+    }
+    let mut waiting = Vec::new();
+    visit_statements_while(module.statements, &mut |stmt| {
+        if let Stmt::FunctionDef(function) = stmt
+            && function.decorator_list.is_empty()
+            && !function.name.starts_with("test")
+            && !named.contains_key("getattr")
+        {
+            let range = function.range();
+            let range = usize::from(range.start())..usize::from(range.end());
+            waiting.push((function.name.to_string(), range));
+        }
+        !matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_))
+    });
+    let mut uncalled: Vec<Range<usize>> = Vec::new();
+    loop {
+        let before = uncalled.len();
+        waiting.retain(|(name, range)| {
+            let live = |at: &&usize| !uncalled.iter().any(|range| range.contains(*at));
+            let places = named.get(name.as_str()).into_iter().flatten();
+            let called = places.filter(live).count() != 1;
+            if !called {
+                uncalled.push(range.clone());
+            }
+            called
+        });
+        if uncalled.len() == before {
+            return uncalled;
+        }
+    }
+}
+
 /// The replaced names some code outside the `closed` tests may rewire: it
 /// spells the name other than as a plain call (`fee.configure_mock(
 /// side_effect=core.fee)`, `wire(fee)`), or calls one that can keep state.
@@ -810,7 +850,8 @@ fn rewired(
                 || replaced.values().any(|found| found.statement == *index)
         })
         .map(|(_, stmt)| usize::from(stmt.range().start())..usize::from(stmt.range().end()));
-    let mut known: Vec<Range<usize>> = closed.iter().cloned().chain(binding_ranges).collect();
+    let mut known = uncalled_functions(module, tokens);
+    known.extend(closed.iter().cloned().chain(binding_ranges));
     known.sort_by_key(|range| range.start);
     tokens
         .iter()
