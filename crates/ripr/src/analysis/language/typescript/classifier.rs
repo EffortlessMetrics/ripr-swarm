@@ -15,6 +15,7 @@ use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
+    typescript_changed_operator,
 };
 pub(super) use owner_mentions::CallerText;
 
@@ -5669,11 +5670,78 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// literal (at which the old and new code agree). `None` reads the
     /// comparison's literals.
     pub(crate) witness_literals: Option<&'a [String]>,
+    /// #22276: whether the owner returns another value on the old line than on
+    /// the new one for these arguments, for an edit of only the comparison's
+    /// operator that agrees at the compared value. It replaces every other
+    /// reading of the arguments.
+    pub(crate) operator_differs: Option<TsCallDiffers<'a>>,
     /// #20481: the edit only makes the equality strict or loose. The call then
     /// witnesses it by one of the few inputs the two versions answer
     /// differently, at a call that reaches the comparison and lets it decide.
     pub(crate) strictness: Option<&'a super::strictness_edit::StrictnessEdit>,
 }
+
+/// #22276: whether every tested call returns another value on the old line than
+/// on the new one once its `subject` argument is `input`: the call a repair would
+/// ask for. `None` when the calls disagree, or one of them is not read.
+fn differs_beside_tested_calls(
+    subject: &str,
+    input: i64,
+    OwnerImportScope {
+        owner,
+        alias_map,
+        workspace_root,
+    }: OwnerImportScope<'_>,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    differs: TsCallDiffers<'_>,
+) -> Option<bool> {
+    let position = owner.params.iter().position(|name| name == subject)?;
+    let mut calls: Vec<Vec<String>> = if owner.params.len() == 1 {
+        vec![vec![input.to_string()]]
+    } else {
+        candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .flat_map(|candidate| {
+                let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+                let receivers = unshadowed_owner_namespace_receivers(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                );
+                candidate
+                    .test
+                    .assertions
+                    .iter()
+                    .filter_map(|assertion| assertion.observed_expression.as_deref())
+                    .flat_map(|observed| {
+                        names.iter().flat_map(|name| {
+                            // A namespace holds the owner under its own name.
+                            let receivers = receivers.as_slice();
+                            let receivers = match *name == owner.name {
+                                true => receivers,
+                                false => &[],
+                            };
+                            owner_call_arguments(observed, name, receivers)
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for call in &mut calls {
+        *call.get_mut(position)? = input.to_string();
+    }
+    calls.sort();
+    calls.dedup();
+    let mut answers = calls.iter().map(|call| differs(call));
+    let first = answers.next()??;
+    answers.all(|answer| answer == Some(first)).then_some(first)
+}
+
+/// Runs both versions of the owner on the arguments of one written call.
+pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 
 /// One related test's activation of the changed predicate boundary (#5527).
 /// `Witnessed` when static evidence shows that a strong, family-matching
@@ -5755,6 +5823,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         equality_negation,
         reexport_index,
         witness_literals,
+        operator_differs,
         strictness,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
@@ -5979,6 +6048,10 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             };
             let witnessed = if let Some(strictness) = strictness {
                 strictness.input_decides(owner, &arguments, &candidate.test.file)
+            } else if let Some(differs) = operator_differs {
+                // #22276: no value of the comparison tells the versions apart,
+                // so both run on this call's own arguments.
+                differs(&arguments) == Some(true)
             } else if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
@@ -6032,8 +6105,10 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
-            // A strictness edit has read the other clauses already (#20481).
+            // A strictness edit has read the other clauses already (#20481), and so
+            // has running both versions (#22276).
             if strictness.is_none()
+                && operator_differs.is_none()
                 && !super::clause_witness::other_clauses_permit(
                     source_line,
                     left,
@@ -13206,6 +13281,47 @@ fn classify_resolved_owner_once(
         None if change.strictness_inputs().is_some() => TsChangedConstant::Underived,
         None => change,
     });
+    // #22276: `x === 10` and `x >= 10` agree at 10 too.
+    let replaced_line = unseen_change::ReplacedLine {
+        number: line,
+        text: line_text,
+        old_text: old_line_text,
+    };
+    let call_differs = |arguments: &[String]| {
+        unseen_change::ts_call_tells_versions_apart(
+            &replaced_line,
+            owner,
+            arguments,
+            workspace_root,
+        )
+    };
+    let changed_operator = (changed_constant.is_none()
+        && context.single_line_replacement
+        && probe_shape.family == ProbeFamily::Predicate)
+        .then(|| {
+            typescript_changed_operator(
+                old_line_text,
+                line_text,
+                boundary_text,
+                &|subject, input| {
+                    differs_beside_tested_calls(
+                        subject,
+                        input,
+                        OwnerImportScope {
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        },
+                        related_candidates,
+                        &call_differs,
+                    )
+                },
+            )
+        })
+        .flatten();
+    let operator_differs: Option<TsCallDiffers<'_>> =
+        changed_operator.is_some().then_some(&call_differs);
+    let changed_constant = changed_constant.or(changed_operator);
     let label_text = changed_constant
         .as_ref()
         .map_or(boundary_text, TsChangedConstant::boundary_text);
@@ -13217,7 +13333,10 @@ fn classify_resolved_owner_once(
         None => fact,
     };
     let predicate_boundary = match &changed_constant {
-        Some(TsChangedConstant::Underived) => TsPredicateBoundary::Unparsed,
+        // Running both versions needs no named input.
+        Some(TsChangedConstant::Underived) if operator_differs.is_none() => {
+            TsPredicateBoundary::Unparsed
+        }
         _ => ts_predicate_boundary(&probe_shape, boundary_text),
     };
     // #12281: the negation sends every input down the other branch only when
@@ -13250,6 +13369,7 @@ fn classify_resolved_owner_once(
             equality_negation: boundary_is_equality_negation,
             reexport_index: Some(reexport_index),
             witness_literals,
+            operator_differs,
             strictness: strictness.as_ref(),
         };
         ts_predicate_boundary_row_activation(&context, candidate)
@@ -15644,6 +15764,19 @@ fn classify_resolved_owner_once(
         })
     {
         evidence.push(fact.evidence_line());
+    }
+    // #22276: without a boundary-input fact, no call is shown to carry the input
+    // named beside the operator.
+    if !missing_discriminators.is_empty()
+        && operator_differs.is_some()
+        && !evidence
+            .iter()
+            .any(|line| line.starts_with("typescript_boundary_input: "))
+        && let Some(subject) = changed_constant
+            .as_ref()
+            .and_then(TsChangedConstant::subject)
+    {
+        evidence.push(format!("typescript_boundary_unconfirmed: {subject}"));
     }
     if probe_shape.family == ProbeFamily::Predicate
         && context.single_line_replacement
