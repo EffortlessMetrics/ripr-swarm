@@ -275,20 +275,39 @@ pub(crate) fn test_replaces_object_member(
         return false;
     }
     owner_receivers(test, owner).iter().any(|receiver| {
-        let uses = member_uses(body, receiver, key);
-        if uses.reads > 0
-            || owner_destructured(body, receiver)
-            || receiver_redeclared(body, receiver)
-            || (uses.calls > 1 && body.contains("Once("))
-        {
+        if !test_body_observes_replaced_member(body, receiver, key) {
             return false;
         }
-        let before = uses.first_call.unwrap_or(body.len());
-        let body = &body[..before];
-        replacement_call(body, test.body_text.as_str(), "spyOn", receiver, key, true)
-            || replacement_call(body, test.body_text.as_str(), "stub", receiver, key, false)
-            || assigns_receiver_member(body, receiver, key)
+        let before = member_uses(body, receiver, key)
+            .first_call
+            .unwrap_or(body.len());
+        let prefix = &body[..before];
+        let whole = test.body_text.as_str();
+        prefix_replaces_member(prefix, whole, receiver, key)
+            || test
+                .setup_hook_bodies
+                .iter()
+                .chain(&test.runner_setup_hook_bodies)
+                .any(|hook| prefix_replaces_member(hook, hook, receiver, key))
     })
+}
+
+/// `true` when the test body may observe a member replacement established in
+/// a setup hook or the body itself: it calls the member and does not restore,
+/// capture the real function, or shadow the receiver.
+fn test_body_observes_replaced_member(body: &str, receiver: &str, key: &str) -> bool {
+    let uses = member_uses(body, receiver, key);
+    uses.calls > 0
+        && uses.reads == 0
+        && !owner_destructured(body, receiver)
+        && !receiver_redeclared(body, receiver)
+        && !(uses.calls > 1 && body.contains("Once("))
+}
+
+fn prefix_replaces_member(prefix: &str, whole: &str, receiver: &str, key: &str) -> bool {
+    replacement_call(prefix, whole, "spyOn", receiver, key, true)
+        || replacement_call(prefix, whole, "stub", receiver, key, false)
+        || assigns_receiver_member(prefix, receiver, key)
 }
 
 /// How a body uses `<receiver>.<key>`: calls, and reads that are neither a

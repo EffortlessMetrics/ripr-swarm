@@ -373,6 +373,7 @@ fn test_bytes(test: &super::types::TypeScriptTest) -> usize {
         .saturating_add(test.file.as_os_str().len())
         .saturating_add(strings_bytes(&test.describe_names))
         .saturating_add(strings_bytes(&test.setup_hook_bodies))
+        .saturating_add(strings_bytes(&test.runner_setup_hook_bodies))
         .saturating_add(test.assertions.len().saturating_mul(
             std::mem::size_of::<super::types::TypeScriptAssertion>().saturating_add(96),
         ))

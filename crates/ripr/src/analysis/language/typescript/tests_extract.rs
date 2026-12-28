@@ -1512,9 +1512,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         }
     }
     scope.levels.push(level);
-    scope.hook_levels.push(collect_mocha_setup_hooks(
+    scope.hook_levels.push(collect_mocha_setup_hook_bodies(
         statements, source, imports, scope,
     ));
+    scope
+        .runner_hook_levels
+        .push(collect_runner_setup_hook_bodies(
+            statements, source, imports, scope,
+        ));
     scope.registration_levels.push(
         declared_names
             .into_iter()
@@ -1944,6 +1949,8 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
+            test.runner_setup_hook_bodies =
+                scope.runner_hook_levels.iter().flatten().cloned().collect();
             // #17986: a focused registration elsewhere in the file keeps the
             // runner from running this test.
             let unfocused = scope.file_has_focus
@@ -1980,19 +1987,35 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     scope.iterables.pop();
     scope.registration_levels.pop();
     scope.hook_levels.pop();
+    scope.runner_hook_levels.pop();
     scope.levels.pop();
+}
+
+fn file_has_vitest_jest_setup_provenance(imports: &[TypeScriptImport]) -> bool {
+    imports.iter().any(|import| {
+        import_hook_name(import).is_some_and(|hook| {
+            matches!(hook, "beforeEach" | "beforeAll") && runner_module_trusts_hooks(&import.source)
+        })
+    })
+}
+
+fn runner_module_trusts_hooks(source: &str) -> bool {
+    TEST_RUNNER_MODULES.contains(&source) || source.starts_with("@jest/") || source == "jest"
+}
+
+fn import_hook_name(import: &TypeScriptImport) -> Option<&str> {
+    import.imported.as_deref().or(Some(import.local.as_str()))
+}
+
+/// `true` when `import` is the test runner's binding for setup hook `hook`.
+fn trusted_runner_hook_import(import: &TypeScriptImport, hook: &str) -> bool {
+    import_hook_name(import) == Some(hook) && runner_module_trusts_hooks(&import.source)
 }
 
 /// RIPR-SPEC-0246 rule 7: the body source of each synchronous mocha setup
 /// hook (`before`, `beforeEach`, `beforeAll`) registered directly in this
-/// statement list, in source order. Mocha has no import for its globals, so
-/// provenance is explicit: the file imports `mocha` or a mocha-style
-/// assertion library (`chai`) and carries no jest/vitest/ava signal, and the
-/// hook identifier is not declared in scope or imported from elsewhere.
-/// A hook that is `async`, a generator, takes a parameter (`done`), has an
-/// expression body or contains `return` is not recorded: its work may finish
-/// after the test starts.
-fn collect_mocha_setup_hooks(
+/// statement list, in source order.
+fn collect_mocha_setup_hook_bodies(
     statements: &[Statement<'_>],
     source: &str,
     imports: &[TypeScriptImport],
@@ -2001,6 +2024,46 @@ fn collect_mocha_setup_hooks(
     if !file_has_mocha_provenance(imports, source) {
         return Vec::new();
     }
+    collect_admitted_setup_hook_bodies(
+        statements,
+        source,
+        imports,
+        scope,
+        &["before", "beforeEach", "beforeAll"],
+        |import, hook| import.source == "mocha" && import.imported.as_deref() == Some(hook),
+    )
+}
+
+/// #22352: vitest/jest `beforeEach`/`beforeAll` bodies for object-literal
+/// member replacement. Not fed to mocha hook-owner abstention.
+fn collect_runner_setup_hook_bodies(
+    statements: &[Statement<'_>],
+    source: &str,
+    imports: &[TypeScriptImport],
+    scope: &TestScope,
+) -> Vec<String> {
+    if !file_has_vitest_jest_setup_provenance(imports) {
+        return Vec::new();
+    }
+    collect_admitted_setup_hook_bodies(
+        statements,
+        source,
+        imports,
+        scope,
+        &["beforeEach", "beforeAll"],
+        trusted_runner_hook_import,
+    )
+}
+
+/// Bodies of synchronous, parameterless setup hooks admitted by [`HookCalls`].
+fn collect_admitted_setup_hook_bodies(
+    statements: &[Statement<'_>],
+    source: &str,
+    imports: &[TypeScriptImport],
+    scope: &TestScope,
+    hook_names: &[&str],
+    trusted_import: impl Fn(&TypeScriptImport, &str) -> bool,
+) -> Vec<String> {
     let mut bodies = Vec::new();
     for stmt in statements {
         let Statement::ExpressionStatement(statement) = stmt else {
@@ -2013,7 +2076,7 @@ fn collect_mocha_setup_hooks(
             continue;
         };
         let hook = callee.name.as_str();
-        if !matches!(hook, "before" | "beforeEach" | "beforeAll") {
+        if !hook_names.contains(&hook) {
             continue;
         }
         let declared = scope
@@ -2021,10 +2084,9 @@ fn collect_mocha_setup_hooks(
             .iter()
             .flatten()
             .any(|(name, _, phase)| name == hook && *phase == Phase::Declaration);
-        let imported_elsewhere = imports.iter().any(|import| {
-            import.local == hook
-                && !(import.source == "mocha" && import.imported.as_deref() == Some(hook))
-        });
+        let imported_elsewhere = imports
+            .iter()
+            .any(|import| import.local == hook && !trusted_import(import, hook));
         if declared || imported_elsewhere || !scope.hook_calls.contains(call) {
             continue;
         }
@@ -2124,6 +2186,8 @@ pub(crate) struct TestScope {
     /// describe), outermost first: the bodies of its mocha setup hooks
     /// (RIPR-SPEC-0246 rule 7).
     hook_levels: Vec<Vec<String>>,
+    /// Vitest/jest `beforeEach`/`beforeAll` bodies for the same scopes (#22352).
+    runner_hook_levels: Vec<Vec<String>>,
     /// Lexical registration declarations, including hoisted block `var`
     /// names, retained while descending into suites. The flag identifies
     /// file declarations eligible for the immutable import exemption.
@@ -4781,6 +4845,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         assertion_admission: TypeScriptAssertionAdmission::Unresolved,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
+        runner_setup_hook_bodies: Vec::new(),
         conditional_registration: None,
     };
     if referenced.is_none() {

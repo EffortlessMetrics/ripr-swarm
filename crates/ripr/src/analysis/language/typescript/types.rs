@@ -455,11 +455,17 @@ pub(crate) struct TypeScriptTest {
     /// (the file's top level and each enclosing `describe`), outermost first.
     /// Recorded only for a file with mocha provenance (a `mocha` import or a
     /// mocha-style assertion import, and no jest/vitest signal) whose hook
-    /// identifier is the runner's global. A hook that is `async`, a
-    /// generator, takes a parameter (`done`), has an expression body, or
-    /// returns is not recorded. Internal: it feeds one abstention and never a
-    /// relation or credit.
+    /// identifier is the runner's global. A hook that is `async`, a generator,
+    /// takes a parameter (`done`), has an expression body, or returns is not
+    /// recorded. Internal: it feeds one abstention and never a relation or
+    /// credit.
     pub(crate) setup_hook_bodies: Vec<String>,
+    /// #22352: vitest/jest `beforeEach`/`beforeAll` bodies in this test's
+    /// describe chain, outermost first, when imported from a trusted runner.
+    /// Same admission rules as [`setup_hook_bodies`], without mocha-only
+    /// abstention; read for exported object-literal member replacement.
+    #[serde(default)]
+    pub(crate) runner_setup_hook_bodies: Vec<String>,
     /// #10438: the unevaluated `if` condition(s), outermost first and joined
     /// with `&&`, that this test's registration sits under (a platform or
     /// environment guard such as `if (isWindows) { test(...) }`). The test
