@@ -5701,6 +5701,25 @@ pub(crate) struct TsBoundaryRowContext<'a> {
 /// derived local (`const total = raw * 2;`) the adapter cannot map it to a
 /// parameter, so any position the known arity reads is accepted. That stays
 /// advisory.
+fn predicate_operands_kept_above_change(
+    strictness: Option<&super::strictness_edit::StrictnessEdit>,
+    owner: &TypeScriptOwner,
+    changed_line: usize,
+    left: &str,
+    right: &str,
+) -> bool {
+    strictness.is_some()
+        || owner.source_text.as_deref().is_none_or(|source| {
+            super::clause_witness::operands_kept_above_line(
+                source,
+                changed_line.saturating_sub(owner.start_line),
+                left,
+                right,
+                &owner.params,
+            )
+        })
+}
+
 pub(crate) fn ts_predicate_boundary_row_activation(
     context: &TsBoundaryRowContext<'_>,
     candidate: &TypeScriptRelatedCandidate<'_>,
@@ -5730,19 +5749,8 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             nullish,
         } => (left.as_str(), right.as_str(), *nullish),
     };
-    let operands_kept = |left: &str, right: &str| {
-        strictness.is_none()
-            && owner.source_text.as_deref().is_some_and(|source| {
-                super::clause_witness::operands_kept_above_line(
-                    source,
-                    context.changed_line.saturating_sub(owner.start_line),
-                    left,
-                    right,
-                    &owner.params,
-                )
-            })
-    };
-    let operands_kept = operands_kept(left, right);
+    let operands_kept =
+        predicate_operands_kept_above_change(strictness, owner, context.changed_line, left, right);
     if !candidate.relation.uses_oracle() {
         return TypeScriptPredicateActivation::Unresolved;
     }
@@ -13089,15 +13097,7 @@ fn classify_resolved_owner_once(
             .collect();
     let operands_kept_for_boundary = match &predicate_boundary {
         TsPredicateBoundary::Parsed { left, right, .. } => {
-            owner.source_text.as_deref().is_none_or(|source| {
-                super::clause_witness::operands_kept_above_line(
-                    source,
-                    line.saturating_sub(owner.start_line),
-                    left,
-                    right,
-                    &owner.params,
-                )
-            })
+            predicate_operands_kept_above_change(strictness.as_ref(), owner, line, left, right)
         }
         _ => true,
     };
@@ -13125,7 +13125,6 @@ fn classify_resolved_owner_once(
         row.activation = if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
             && argument_witnesses.get(index) == Some(&true)
             && operands_kept_for_boundary
-            && strictness.is_none()
         {
             TypeScriptPredicateActivation::Witnessed
         } else {
