@@ -1511,7 +1511,7 @@ pub(super) fn is_exact_value_assertion(line: &str) -> bool {
 /// path). `assert!(f(5) == other_fn(5))` and `assert!(f(5) == expected)` stay
 /// relational: both sides may move with the change.
 fn boolean_assertion_with_concrete_equality(line: &str) -> bool {
-    let Some((_, condition)) = boolean_assertion_macro_condition(line) else {
+    let Some(AssertionComparison::Condition(condition)) = assertion_comparison(line) else {
         return false;
     };
     if split_top_level_conjuncts(&condition).len() != 1 {
@@ -1530,7 +1530,10 @@ fn boolean_assertion_with_concrete_equality(line: &str) -> bool {
 /// using the same refusal rules as [`crate::analysis::classify::owner_pin`]'s
 /// equality pin reader.
 fn pinning_equality_operand_pair(condition: &str) -> Option<[String; 2]> {
-    let condition = condition.trim();
+    let mut condition = condition.trim();
+    while let Some(inner) = super::arguments::parenthesized_contents(condition) {
+        condition = inner.trim();
+    }
     if condition.starts_with('!') {
         return None;
     }

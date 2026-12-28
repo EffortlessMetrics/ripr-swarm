@@ -30,6 +30,7 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
         "assert!(Ordering::Less == f(5));",
         "assert!(f(5) == None);",
         "assert!(Some(3) == f(5));",
+        "assert!((f(5) == 7));",
     ] {
         require_classification(text, exact.0.clone(), exact.1.clone())?;
     }
@@ -43,6 +44,8 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
         "assert!(f(Mode::Fast) == other_fn(5));",
         "assert!(f(Mode::Fast) == expected);",
         "assert!(Some(f(Mode::Fast)) == g(5));",
+        "assert!(decode(input) == expected_for(Mode::Fast));",
+        "assert!(ready || { debug_assert!(score() == 7); fallback() });",
     ] {
         require_classification(text, weak.0.clone(), weak.1.clone())?;
     }
