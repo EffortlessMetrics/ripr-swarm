@@ -916,6 +916,46 @@ pub(super) enum HeldValue {
     Shared,
 }
 
+/// Owner source text strictly above the changed line: the first
+/// `lines_from_start` lines of `source`, matching [`line_start_in`] in
+/// `strictness_edit`.
+pub(super) fn source_before_line(source: &str, lines_from_start: usize) -> &str {
+    let end = source
+        .split_inclusive('\n')
+        .take(lines_from_start)
+        .map(str::len)
+        .sum::<usize>();
+    source.get(..end).unwrap_or("")
+}
+
+/// Whether every owner-parameter operand of the changed comparison may still
+/// hold what the call passed in everywhere above `line_index`.
+pub(super) fn operands_kept_above_line(
+    source: &str,
+    line_index: usize,
+    left: &str,
+    right: &str,
+    params: &[String],
+) -> bool {
+    [left, right]
+        .iter()
+        .all(|operand| parameter_operand_kept_above_line(source, line_index, operand, params))
+}
+
+fn parameter_operand_kept_above_line(
+    source: &str,
+    line_index: usize,
+    operand: &str,
+    params: &[String],
+) -> bool {
+    let base = operand.split_once('.').map_or(operand, |(base, _)| base);
+    if !params.iter().any(|param| param == base) {
+        return true;
+    }
+    let field = operand.split_once('.').map(|(_, field)| field);
+    held_value(source_before_line(source, line_index), base, field) == HeldValue::Kept
+}
+
 pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldValue {
     let (code, closed) = lex_code(source);
     if !closed || name_written(&code, name, true) {
@@ -1053,9 +1093,7 @@ fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
                 .strip_suffix('(')
                 .is_some_and(|rest| ends_with_word(rest.trim_end(), "catch"))
             || pattern_is_bound(head, after)
-            || after.strip_prefix(')').is_some_and(|rest| {
-                starts_with_assignment(rest.trim_start_matches(')').trim_start())
-            })
+            || super::wrapped_identifier_write::wrapped_identifier_write(head, after)
         {
             return true;
         }

@@ -5634,6 +5634,8 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// witnesses it by one of the few inputs the two versions answer
     /// differently, at a call that reaches the comparison and lets it decide.
     pub(crate) strictness: Option<&'a super::strictness_edit::StrictnessEdit>,
+    /// The changed line in the owner file (`owner.start_line` is line 1).
+    pub(crate) changed_line: usize,
 }
 
 /// One related test's activation of the changed predicate boundary (#5527).
@@ -5717,6 +5719,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         reexport_index,
         witness_literals,
         strictness,
+        changed_line: _,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -5727,6 +5730,19 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             nullish,
         } => (left.as_str(), right.as_str(), *nullish),
     };
+    let operands_kept = |left: &str, right: &str| {
+        strictness.is_none()
+            && owner.source_text.as_deref().is_some_and(|source| {
+                super::clause_witness::operands_kept_above_line(
+                    source,
+                    context.changed_line.saturating_sub(owner.start_line),
+                    left,
+                    right,
+                    &owner.params,
+                )
+            })
+    };
+    let operands_kept = operands_kept(left, right);
     if !candidate.relation.uses_oracle() {
         return TypeScriptPredicateActivation::Unresolved;
     }
@@ -5990,6 +6006,12 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 })
             };
             if !witnessed {
+                continue;
+            }
+            // #22228: a write through parentheses, a cast or `!` above the
+            // comparison may change what the parameter reads.
+            if !operands_kept {
+                reached = true;
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
@@ -13065,6 +13087,20 @@ fn classify_resolved_owner_once(
         derived_boundary_operand_limitation(owner, &predicate_boundary)
             .into_iter()
             .collect();
+    let operands_kept_for_boundary = match &predicate_boundary {
+        TsPredicateBoundary::Parsed { left, right, .. } => {
+            owner.source_text.as_deref().is_none_or(|source| {
+                super::clause_witness::operands_kept_above_line(
+                    source,
+                    line.saturating_sub(owner.start_line),
+                    left,
+                    right,
+                    &owner.params,
+                )
+            })
+        }
+        _ => true,
+    };
     let row_activation = |candidate: &TypeScriptRelatedCandidate<'_>,
                           boundary_fact: Option<&TypeScriptBoundaryFact>| {
         let context = TsBoundaryRowContext {
@@ -13081,12 +13117,15 @@ fn classify_resolved_owner_once(
             reexport_index: Some(reexport_index),
             witness_literals,
             strictness: strictness.as_ref(),
+            changed_line: line,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
     for (index, row) in row_evidence.iter_mut().enumerate() {
         row.activation = if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
             && argument_witnesses.get(index) == Some(&true)
+            && operands_kept_for_boundary
+            && strictness.is_none()
         {
             TypeScriptPredicateActivation::Witnessed
         } else {

@@ -80,6 +80,7 @@ fn evaluate(imports: &str, body: &str, label: &str) -> Result<Row, String> {
         reexport_index: Some(&index),
         witness_literals: None,
         strictness: None,
+        changed_line: owner.start_line + 1,
     };
     Ok(Row {
         relation: candidate.relation,

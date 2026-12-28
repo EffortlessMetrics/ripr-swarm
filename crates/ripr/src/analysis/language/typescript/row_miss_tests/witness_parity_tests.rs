@@ -111,6 +111,7 @@ fn check_case(
         reexport_index: Some(&index),
         witness_literals: None,
         strictness: None,
+        changed_line: owner.start_line + 1,
     };
     let mut activations = Vec::new();
     let mut assessments = Vec::new();

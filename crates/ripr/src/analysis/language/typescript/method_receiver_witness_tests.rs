@@ -104,6 +104,7 @@ fn evaluate_owner(
         reexport_index: Some(&index),
         witness_literals: None,
         strictness: None,
+        changed_line: owner.start_line + 1,
     };
     Ok(Some(Row {
         relation: candidate.relation,
