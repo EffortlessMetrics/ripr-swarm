@@ -2628,7 +2628,11 @@ string literal. A parametrize row's list counts only when the test body names
 its argname once. A call in a test that holds a `with` or `try`
 block or a `raises` check is read only when nothing above the condition can
 raise: a docstring, a readable length condition, a constant or an empty
-display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
+display bound to a name, `n = len(p)`, a plain, `str`, `list` or `tuple` copy,
+or a line that only reports (#22262): a `print`, `logging.info` or a call on a
+name the module binds once to `logging.getLogger(...)`, with constants, names,
+`len(p)` and f-strings of these. An argument whose own string conversion raises
+is not told apart. Below the condition `len(p)` there may raise. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. One statement
 of the owner body may fill in a missing value (#22304): `if p is None: p = []`,
@@ -2662,7 +2666,7 @@ that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. When a step above the condition may raise, such
 a test does not count if the code below the condition and outside its body plainly
 cannot raise (it only returns, assigns or names literals and names, or tests a
-length). A call there whose length is not read, other than `None`, counts
+length, or only reports). A call there whose length is not read, other than `None`, counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering

@@ -935,7 +935,7 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     // No test can assert a result on a side that raises, however it raises.
     for out in ["return abort()", "return xs[10]", "assert False"] {
         let source = format!(
-            "def pick(xs):\n    print(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
+            "def pick(xs):\n    check(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
         );
         let six = raising("with pytest.raises(Exception):\n    CALL");
         let found = finding(&source, "", line, &(five.clone() + &six))?;
@@ -1110,6 +1110,73 @@ fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
     assert_eq!(class(&found), "weakly_exposed");
     assert!(
         missing(&found).contains("`len(xs) == 4`"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}
+
+/// The length at the bound raises, so only a test that expects an exception
+/// can pass it. A line above that only reports does not hide it (#22262).
+#[test]
+fn a_reporting_line_above_does_not_hide_an_expected_exception() -> Result<(), String> {
+    let line = "    if len(xs) > 5:";
+    let tests = asserts(&[(SIX, "big")])
+        + "def test_five():\n    with pytest.raises(ValueError, match=\"short\"):\n        pick([1, 2, 3, 4, 5])\n\n\n";
+    let read = |module: &str, step: &str| {
+        finding(
+            &format!(
+                "{module}def pick(xs):\n    {step}\n{line}\n        return \"big\"\n    return abort()\n"
+            ),
+            "",
+            line,
+            &tests,
+        )
+    };
+    let logger = "import logging\n\naudit = logging.getLogger(__name__)\n\n\n";
+    for step in [
+        "print(\"pick\")",
+        "print(\"pick\", len(xs))",
+        "print(f\"pick {len(xs)}\")",
+        "audit.debug(\"pick %s\", LEVEL)",
+        "logging.info(\"pick\")",
+        "size = len(xs)",
+    ] {
+        let found = read(logger, step)?;
+        assert_eq!(class(&found), "exposed", "{step}: {}", missing(&found));
+    }
+    // The exception may come from one of these.
+    for (module, step) in [
+        ("", "print(int(LEVEL))"),
+        ("", "print(\"pick\", file=OUT)"),
+        ("", "print(f\"{LEVEL:d}\")"),
+        (logger, "audit.push(\"pick\")"),
+        ("", "logger.debug(\"pick\")"),
+        ("logger = SizeAudit()\n\n\n", "logger.debug(\"pick\")"),
+        ("from audits import logging\n\n\n", "logging.info(\"pick\")"),
+        (
+            "import logging\n\nlogging.info = check\n\n\n",
+            "logging.info(\"pick\")",
+        ),
+        ("", "size = len(OTHER)"),
+        ("", "level = int(LEVEL)"),
+        ("print = check\n\n\n", "print(\"pick\")"),
+        (logger, "audit = check()\n    audit.debug(\"pick\")"),
+    ] {
+        let found = read(module, step)?;
+        assert_eq!(class(&found), "weakly_exposed", "{module}{step}");
+    }
+
+    // Below the condition the name may hold a value with no length.
+    let line = "    if len(xs) <= 5:";
+    let source = format!(
+        "def pick(xs, other=None):\n    mode = int(\"1\")\n{line}\n        return \"big\"\n    xs = other\n    print(len(xs))\n    return mode\n"
+    );
+    let tests = asserts(&[(FIVE, "big")])
+        + "def test_six():\n    with pytest.raises(TypeError):\n        pick([1, 2, 3, 4, 5, 6])\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert!(
+        !missing(&found).contains("len(xs) == 6"),
         "{}",
         missing(&found)
     );
