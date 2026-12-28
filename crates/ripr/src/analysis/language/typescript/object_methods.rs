@@ -155,6 +155,34 @@ pub(crate) fn method_at<'o>(
     (inside && held.next().is_none()).then_some((at, method))
 }
 
+/// The finding of a changed line inside `method`, or of its `constant` alone.
+///
+/// A test of the object's state, or one that reaches the method through another
+/// member, relates to the constant alone: the method never lowers what the
+/// constant earns.
+pub(crate) fn finding_of_line<'o>(
+    constant: Option<(usize, &'o TypeScriptOwner)>,
+    method: Option<(usize, &'o TypeScriptOwner)>,
+    tests: &[TypeScriptTest],
+    mut classify: impl FnMut((usize, &'o TypeScriptOwner)) -> Option<Finding>,
+) -> Option<Finding> {
+    let of_method = method.and_then(|(at, method)| {
+        let finding = classify((at, method))?;
+        let usable = !finding.related_tests.is_empty()
+            && (finding.class != ExposureClass::Exposed
+                || only_calls_the_method(method, &finding, tests));
+        usable.then_some(finding)
+    });
+    match of_method {
+        Some(finding) if finding.class == ExposureClass::Exposed => Some(finding),
+        Some(finding) => match constant.and_then(classify) {
+            Some(constant) if constant_says_more(&constant, &finding) => Some(constant),
+            _ => Some(finding),
+        },
+        None => constant.and_then(classify),
+    }
+}
+
 /// Whether the related tests of `finding` use the object for nothing but calls
 /// of the method, and call no other function of its name.
 ///
@@ -162,7 +190,7 @@ pub(crate) fn method_at<'o>(
 /// `other.code(3, 3)` beside `def.code(1, 3)` could lend it an input or an
 /// assertion. `vi.spyOn(def, key)`, `def[key] = ..` or `def.valueOf()` could
 /// replace it, and `def.log.length` observes something else than its result.
-pub(crate) fn only_calls_the_method(
+fn only_calls_the_method(
     method: &TypeScriptOwner,
     finding: &Finding,
     tests: &[TypeScriptTest],
@@ -227,7 +255,7 @@ fn receiver_chain(before: &str) -> Option<Vec<&str>> {
 
 /// Whether the finding of the constant says more than the one of its method: a
 /// higher class, or a related test that the method lacks.
-pub(crate) fn constant_says_more(constant: &Finding, method: &Finding) -> bool {
+fn constant_says_more(constant: &Finding, method: &Finding) -> bool {
     let rank = |finding: &Finding| match finding.class {
         ExposureClass::Exposed => 2,
         ExposureClass::WeaklyExposed => 1,

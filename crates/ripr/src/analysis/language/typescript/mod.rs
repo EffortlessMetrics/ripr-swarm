@@ -84,6 +84,7 @@ mod boundary_input_tests;
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
+mod build_output;
 mod bun_bridge;
 mod call_argument_field;
 mod call_lexer;
@@ -166,11 +167,13 @@ mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
+mod strictness_edit;
 mod tap;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
@@ -377,6 +380,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod private_rename;
 mod registration_tables;
 mod result_reach;
 mod rethrow_wrapper;
@@ -559,6 +563,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
 }
 
@@ -576,6 +581,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        untied_build_loads,
         math_patched_elsewhere,
     } = reach_limits;
     let mut context = owner_line_context(
@@ -603,6 +609,8 @@ fn changed_owner_line_context<'a>(
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
     }
+    context.untied_build_output =
+        untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -619,6 +627,53 @@ fn changed_owner_line_context<'a>(
         module_graph,
     );
     context
+}
+
+/// What the Vue ref reader needs beyond the owner's current source (#21299).
+/// `None` for a file whose diff touches no `.value`.
+fn ref_write_facts<'a>(
+    owner: &TypeScriptOwner,
+    all_tests: &'a [TypeScriptTest],
+    context: &OwnerLineContext<'a>,
+    source: Option<&str>,
+    changed: &crate::analysis::diff::ChangedFile,
+    module_graph: &'a offpath_mocks::ModuleGraphInputs<'a>,
+) -> Option<classifier::RefWriteFacts<'a>> {
+    changed
+        .added_lines
+        .iter()
+        .chain(&changed.removed_lines)
+        .any(|line| line.text.contains(".value"))
+        .then_some(())?;
+    let read_files: std::collections::HashSet<&'a Path> = context
+        .related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test.file.as_path())
+        .collect();
+    let owner_module = normalized_module_path(&owner.file);
+    let owner_name = owner.name.clone();
+    let answer = std::cell::OnceCell::new();
+    Some(classifier::RefWriteFacts {
+        old_source: comment_whitespace_only::reconstruct_old_source(
+            source?,
+            &changed.added_lines,
+            &changed.removed_lines,
+        ),
+        removed_lines: changed.removed_lines.clone(),
+        // The import walk reads every test file, so it waits until the rule
+        // would otherwise withdraw the credit.
+        loaded_by_other_tests: std::rc::Rc::new(move || {
+            *answer.get_or_init(|| {
+                offpath_mocks::module_loaded_by_other_tests(
+                    (&owner_module, &owner_name),
+                    all_tests,
+                    &read_files,
+                    module_graph,
+                )
+            })
+        }),
+    })
 }
 
 /// First owner in source order whose span contains `line`, over a
@@ -1521,6 +1576,12 @@ impl TypeScriptAdapter {
             &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
+        reexport_index.index_own_default_namespaces(
+            &all_tests,
+            &source_cache,
+            alias_map_ref,
+            &options.root,
+        );
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a
@@ -1588,6 +1649,23 @@ impl TypeScriptAdapter {
                 // Fixture modules under a `test/` directory count as test
                 // files by path; a loader reaches them all the same.
                 sources.iter().copied(),
+            )
+        };
+        // #21707: tests of build output ripr could not tie to its source.
+        let untied_build_loads = {
+            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| {
+                    let module = strip_typescript_module_extension(&normalized_path(file));
+                    (module, (file.as_path(), source.as_str()))
+                })
+                .collect();
+            build_output::UntiedBuildLoads::build(
+                &options.root,
+                all_tests
+                    .iter()
+                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
+                |module| by_module.get(module).copied(),
             )
         };
         // #13592: an owner of a changed file that no test calls directly is
@@ -1982,6 +2060,14 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #20251: an unexported name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                changed,
+                &counterparts,
+                source_by_normalized
+                    .get(&changed_norm)
+                    .map(|source| source.as_str()),
+            );
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -2078,7 +2164,8 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) {
+                if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
+                {
                     continue;
                 }
                 // New-declaration guard: the opening line of a NEW function,
@@ -2177,126 +2264,125 @@ impl TypeScriptAdapter {
                         )
                     })
                     .map(|(at, method)| (owner_plan.owners().len() + at, method));
-                let mut classify = |(owner_idx, owner): (usize, &TypeScriptOwner)| {
-                    // Memoize per-owner line context by the owner's plan
-                    // index: unique within this changed file, so the key
-                    // needs no cloned Strings.
-                    let context = owner_contexts.entry(owner_idx).or_insert_with(|| {
-                        let mut context = changed_owner_line_context(
-                            owner,
-                            &all_tests,
-                            &options.root,
-                            &reexport_index,
-                            &relation_index,
-                            OwnerReachLimits {
-                                fan_in_limited: &cross_module_fan_in_limited,
-                                computed_load_reach: &computed_load_reach,
-                                math_patched_elsewhere,
-                            },
-                            &module_graph,
-                        );
-                        context.single_line_replacement = matches!(
-                            (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
-                            ([added], [removed]) if added.line == removed.new_side_line
-                        );
-                        context.versions.clone_from(&versions);
-                        // One gap keeps one id, whichever tests exist.
-                        context.identity_owner = line_owner
-                            .filter(|(line_idx, _)| *line_idx != owner_idx)
-                            .map(|(_, constant)| constant.symbol_id());
-                        context.single_owner_replacement = replacements_only
-                            && owner.start_line <= owner.end_line
-                            && counterparts
-                                .range(owner.start_line..=owner.end_line)
-                                .take(2)
-                                .count()
-                                == 1;
-                        context.several_owner_lines_changed = rewritten_owner::rewritten_body(
-                            owner,
-                            changed
-                                .added_lines
-                                .iter()
-                                .filter(|added| {
-                                    !added.text.trim().is_empty()
-                                        && !added_without_code.contains(&added.line)
+                let resolved_finding = object_methods::finding_of_line(
+                    line_owner,
+                    method,
+                    &all_tests,
+                    |(owner_idx, owner)| {
+                        // Memoize per-owner line context by the owner's plan
+                        // index: unique within this changed file, so the key
+                        // needs no cloned Strings.
+                        let context = owner_contexts.entry(owner_idx).or_insert_with(|| {
+                            let mut context = changed_owner_line_context(
+                                owner,
+                                &all_tests,
+                                &options.root,
+                                &reexport_index,
+                                &relation_index,
+                                OwnerReachLimits {
+                                    fan_in_limited: &cross_module_fan_in_limited,
+                                    computed_load_reach: &computed_load_reach,
+                                    untied_build_loads: &untied_build_loads,
+                                    math_patched_elsewhere,
+                                },
+                                &module_graph,
+                            );
+                            context.single_line_replacement = matches!(
+                                (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
+                                ([added], [removed]) if added.line == removed.new_side_line
+                            );
+                            context.versions.clone_from(&versions);
+                            // One gap keeps one id, whichever tests exist.
+                            context.identity_owner = line_owner
+                                .filter(|(line_idx, _)| *line_idx != owner_idx)
+                                .map(|(_, constant)| constant.symbol_id());
+                            context.single_owner_replacement = replacements_only
+                                && owner.start_line <= owner.end_line
+                                && counterparts
+                                    .range(owner.start_line..=owner.end_line)
+                                    .take(2)
+                                    .count()
+                                    == 1;
+                            context.removed_lines_keep_names =
+                                throw_reach::removed_lines_keep_names(
+                                    &owner.name,
+                                    &changed.removed_lines,
+                                );
+                            context.several_owner_lines_changed = rewritten_owner::rewritten_body(
+                                owner,
+                                changed
+                                    .added_lines
+                                    .iter()
+                                    .filter(|added| {
+                                        !added.text.trim().is_empty()
+                                            && !added_without_code.contains(&added.line)
+                                    })
+                                    .map(|added| added.line),
+                            );
+                            context.named_object_sites = named_object_calls::sites_for(
+                                &named_object_sites,
+                                owner,
+                                &all_tests,
+                            );
+                            context
+                                .removed_throw_candidates
+                                .clone_from(&removed_throw_candidates);
+                            context.changed_module = changed_module
+                                .get_or_insert_with(|| {
+                                    added_guard_witness::ChangedModule::with_added_guard(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        changed,
+                                    )
+                                    .map(std::sync::Arc::new)
                                 })
-                                .map(|added| added.line),
-                        );
-                        context.named_object_sites =
-                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
-                        context
-                            .removed_throw_candidates
-                            .clone_from(&removed_throw_candidates);
-                        context.changed_module = changed_module
-                            .get_or_insert_with(|| {
-                                added_guard_witness::ChangedModule::with_added_guard(
-                                    source_by_normalized.get(&changed_norm)?,
-                                    changed,
-                                )
-                                .map(std::sync::Arc::new)
-                            })
-                            .clone();
-                        context.collection_member_scan.workspace_read_complete =
-                            workspace_read_complete;
-                        context.changed_paths = changed_files
-                            .iter()
-                            .map(|changed| changed.path.clone())
-                            .collect();
-                        context
-                    });
-                    classify_resolved_owner(
-                        &changed.path,
-                        added.line,
-                        &added.text,
-                        old_line_text,
-                        owner,
-                        owner_plan.owners(),
-                        context,
-                        &all_tests,
-                        Some(&source_cache),
-                        Some(&options.root),
-                        &reexport_index,
-                        alias_map_ref,
-                        alias_load_gap.as_ref(),
-                        // #11250: an AST fact describes the source
-                        // line at this number; when the changed text
-                        // is not that line (a pre-change workspace, a
-                        // stale diff coordinate), the fact is absent
-                        // and the classifier keeps its line-text shape.
-                        ast_probe_facts.as_ref().and_then(|(lines, facts)| {
-                            let disk_line = lines.get(added.line.checked_sub(1)?)?;
-                            if disk_line.trim() != added.text.trim() {
-                                return None;
-                            }
-                            facts.phase_two.probe_shape_for_line(added.line).cloned()
-                        }),
-                    )
-                };
-                let of_method = method
-                    .and_then(&mut classify)
-                    .filter(|finding| !finding.related_tests.is_empty());
-                // A test of the object's state, or one that reaches the method
-                // through another member, relates to the constant alone: the
-                // method never lowers what the constant earns.
-                let credited = |finding: &Finding| {
-                    method.is_some_and(|(_, method)| {
-                        object_methods::only_calls_the_method(method, finding, &all_tests)
-                    })
-                };
-                let resolved_finding = match of_method {
-                    Some(finding) if finding.class != ExposureClass::Exposed => {
-                        match line_owner.and_then(&mut classify) {
-                            Some(constant)
-                                if object_methods::constant_says_more(&constant, &finding) =>
-                            {
-                                Some(constant)
-                            }
-                            _ => Some(finding),
-                        }
-                    }
-                    Some(finding) if credited(&finding) => Some(finding),
-                    _ => line_owner.and_then(&mut classify),
-                };
+                                .clone();
+                            context.collection_member_scan.workspace_read_complete =
+                                workspace_read_complete;
+                            context.ref_write = ref_write_facts(
+                                owner,
+                                &all_tests,
+                                &context,
+                                source_by_normalized
+                                    .get(&changed_norm)
+                                    .map(|source| source.as_str()),
+                                changed,
+                                &module_graph,
+                            );
+                            context.changed_paths = changed_files
+                                .iter()
+                                .map(|changed| changed.path.clone())
+                                .collect();
+                            context
+                        });
+                        classify_resolved_owner(
+                            &changed.path,
+                            added.line,
+                            &added.text,
+                            old_line_text,
+                            owner,
+                            owner_plan.owners(),
+                            context,
+                            &all_tests,
+                            Some(&source_cache),
+                            Some(&options.root),
+                            &reexport_index,
+                            alias_map_ref,
+                            alias_load_gap.as_ref(),
+                            // #11250: an AST fact describes the source
+                            // line at this number; when the changed text
+                            // is not that line (a pre-change workspace, a
+                            // stale diff coordinate), the fact is absent
+                            // and the classifier keeps its line-text shape.
+                            ast_probe_facts.as_ref().and_then(|(lines, facts)| {
+                                let disk_line = lines.get(added.line.checked_sub(1)?)?;
+                                if disk_line.trim() != added.text.trim() {
+                                    return None;
+                                }
+                                facts.phase_two.probe_shape_for_line(added.line).cloned()
+                            }),
+                        )
+                    },
+                );
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
                     let best_test = crate::domain::typescript_script_preview_related_test(&finding)
@@ -2384,6 +2470,12 @@ impl TypeScriptAdapter {
                     // lockfile, …) omit the limitation rather than contradict
                     // the detected name. Do not invent a second limitation
                     // code for the no-related-test case (#7646).
+                    // #21707: a test of build output runs the last build, where
+                    // the repaired test can fail and a wrong one pass.
+                    let runs_build = best_test
+                        .as_ref()
+                        .is_some_and(|(file, _)| untied_build_loads.loads_build(file));
+                    let verify_discovery = verify_discovery.filter(|_| !runs_build);
                     let inferred_cmd = match verify_discovery {
                         Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
                             verify_command_for_test_file(discovery, file, || {
@@ -2422,16 +2514,23 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
-                    } else if extension_blocked {
-                        finding.evidence.push(format!(
-                            "typescript_package_limitation: {}",
-                            package::NODE_TEST_EXTENSION_UNLOADABLE
-                        ));
+                    } else if runs_build || extension_blocked {
+                        if extension_blocked {
+                            finding.evidence.push(format!(
+                                "typescript_package_limitation: {}",
+                                package::NODE_TEST_EXTENSION_UNLOADABLE
+                            ));
+                        }
                         // Name the one missing field the user can act on in
                         // place of the generic packet-contract reason.
                         const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+                        let why = if runs_build {
+                            "it loads build output, so it checks the last build and not the source as edited; rebuild the project, then run it"
+                        } else {
+                            "a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check"
+                        };
                         let reason = format!(
-                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
+                            "no verify command is printed for `{}`: {why}",
                             best_test
                                 .as_ref()
                                 .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
@@ -2439,7 +2538,9 @@ impl TypeScriptAdapter {
                         );
                         for ev in &mut finding.evidence {
                             if ev == GENERIC {
-                                ev.clone_from(&reason);
+                                *ev = format!("why_not_actionable: {reason}");
+                            } else if runs_build && ev.starts_with("why_not_actionable: ") {
+                                ev.push_str(&format!("; {reason}"));
                             }
                         }
                     } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
@@ -2534,6 +2635,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
                             },
                             &module_graph,
@@ -2545,6 +2647,16 @@ impl TypeScriptAdapter {
                             .clone_from(&removed_throw_candidates);
                         context.collection_member_scan.workspace_read_complete =
                             workspace_read_complete;
+                        context.ref_write = ref_write_facts(
+                            owner,
+                            &all_tests,
+                            &context,
+                            source_by_normalized
+                                .get(&changed_norm)
+                                .map(|source| source.as_str()),
+                            changed,
+                            &module_graph,
+                        );
                         context.versions.clone_from(&versions);
                         context
                     });
