@@ -175,6 +175,24 @@ fn regression_modules_require_declared_tests() -> Checked<()> {
     Ok(())
 }
 
+#[test]
+fn promotion_inventory_accepts_a_corpus_without_a_split_cases_directory() -> Checked<()> {
+    let scratch = Scratch::create()?;
+    let root = scratch.0.join("promotion-no-split");
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    fs::write(
+        root.join("corpus.json"),
+        "{\"cases\":[{\"id\":\"inline\",\"language\":\"rust\",\"tier\":\"honest\",\"vector\":\"repo_exposure\"}]}",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut collector = Collector::new(&root);
+    assert!(
+        collector.children_if_present("cases")?.is_empty(),
+        "an absent split directory is not an error"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn dangling_components_and_nested_subject_links_are_rejected_before_loading() -> Checked<()> {

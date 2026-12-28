@@ -1385,7 +1385,11 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                 }
             } else {
                 if routed(path) || cargo_authority_input(path) {
-                    out.ignored_files.push(utf8_path(path)?);
+                    // Ignored routed names that are not valid UTF-8 key no
+                    // overlay lookup, like a non-UTF-8 directory record.
+                    if let Ok(named) = utf8_path(path) {
+                        out.ignored_files.push(named);
+                    }
                 }
                 if snapshot_input(path) {
                     out.snapshot_inputs.push(utf8_path(path)?);
@@ -1397,7 +1401,15 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
             out.snapshot_inputs.push(utf8_path(path)?);
         }
         if routed(path) || cargo_authority_input(path) {
-            let named = utf8_path(path)?;
+            // A tracked routed path must decode: the overlay reads it by
+            // name. An untracked (`??`) neighbour above a nested root only
+            // keys a note and cannot be opened, so skip it instead of failing
+            // an otherwise clean tree (#21214).
+            let named = match utf8_path(path) {
+                Ok(named) => named,
+                Err(_error) if *index_status == b'?' => continue,
+                Err(error) => return Err(error),
+            };
             // #5258: `??` marks an untracked path — no adapter-routed read
             // of it can be covered by either diff mode.
             if *index_status == b'?' && routed(path) {
@@ -1407,7 +1419,11 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
         }
         if let Some(original) = original {
             if routed(original) || cargo_authority_input(original) {
-                out.dirty.push(utf8_path(original)?);
+                match utf8_path(original) {
+                    Ok(named) => out.dirty.push(named),
+                    Err(_error) if *index_status == b'?' => {}
+                    Err(error) => return Err(error),
+                }
             }
             if snapshot_input(original) {
                 out.snapshot_inputs.push(utf8_path(original)?);

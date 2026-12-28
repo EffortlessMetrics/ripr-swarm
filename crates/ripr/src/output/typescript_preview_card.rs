@@ -112,10 +112,17 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
 /// Its infection summary names the missed guard or default and the calls read.
 pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
     let infect = &finding.ripr.infect;
+    let reach_established = finding.ripr.reach.state == StageState::Yes
+        && !finding
+            .ripr
+            .reach
+            .summary
+            .starts_with(crate::domain::CALLEE_ONLY_REACH_PREFIX);
     (matches!(
         finding.language,
         Some(LanguageId::TypeScript | LanguageId::JavaScript)
     ) && finding.class == ExposureClass::ReachableUnrevealed
+        && reach_established
         && infect.state == StageState::No
         && !infect.summary.is_empty())
     .then_some(infect.summary.as_str())

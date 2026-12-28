@@ -927,8 +927,11 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     );
     assert!(
         parse_porcelain_z(b" M \xff.rs\0").is_err(),
-        "a non-UTF-8 path fails closed"
+        "a tracked non-UTF-8 routed path fails closed"
     );
+    let parsed = parse_porcelain_z(b"?? apps/\xff.config.ts\0 M apps/nested/src/a.ts\0")?;
+    assert_eq!(parsed.dirty, vec!["apps/nested/src/a.ts"]);
+    assert!(parsed.untracked.is_empty());
     Ok(())
 }
 
