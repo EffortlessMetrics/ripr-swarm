@@ -171,3 +171,25 @@ fn hidden_row_sharing_a_line_with_a_visible_finding_prints_id() {
     let shown = text_with_all(&[hidden.clone()], &[hidden, visible]);
     assert!(shown.contains("; id: hidden\n"), "{shown}");
 }
+
+#[test]
+fn five_row_cap_applies_after_ambiguous_rows_split() {
+    let mut scope = Vec::new();
+    let mut all = Vec::new();
+    for n in 1..=6u8 {
+        let id = format!("h{n}");
+        let hidden = finding(&id, "src/a.rs", n as usize, ExposureClass::WeaklyExposed);
+        let visible = finding(
+            &format!("v{n}"),
+            "src/a.rs",
+            n as usize,
+            ExposureClass::WeaklyExposed,
+        );
+        scope.push(hidden.clone());
+        all.push(hidden);
+        all.push(visible);
+    }
+    let shown = text_with_all(&scope, &all);
+    assert_eq!(shown.matches("    - ").count(), 5, "{shown}");
+    assert!(shown.contains("1 more possible gap"), "{shown}");
+}

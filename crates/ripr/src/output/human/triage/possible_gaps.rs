@@ -109,23 +109,31 @@ pub(super) fn block(
             None => rows.push(vec![finding]),
         }
     }
-    let unlisted: usize = rows.iter().skip(ROWS_LISTED).map(Vec::len).sum();
-    rows.truncate(ROWS_LISTED);
+    let mut display_rows: Vec<Vec<&Finding>> = Vec::new();
+    for row in rows {
+        display_rows.extend(display_segments(root, &row, all_findings));
+    }
+    let unlisted = display_rows
+        .iter()
+        .skip(ROWS_LISTED)
+        .map(|row| row.len())
+        .sum();
+    display_rows.truncate(ROWS_LISTED);
 
     let mut text = String::new();
     let mut classes: Vec<ExposureClass> = Vec::new();
     let mut any_row_needs_finding_id = false;
-    for row in &rows {
-        let bullets = row_bullets(root, row, all_findings);
-        for bullet in bullets {
-            if bullet.shows_finding_id {
-                any_row_needs_finding_id = true;
-            }
-            text.push_str(&bullet.text);
-            classes.push(bullet.class);
+    for row in &display_rows {
+        let Some(bullet) = row_bullet(root, row, all_findings) else {
+            continue;
+        };
+        if bullet.shows_finding_id {
+            any_row_needs_finding_id = true;
         }
+        text.push_str(&bullet.text);
+        classes.push(bullet.class);
     }
-    if commands_shown && !rows.is_empty() {
+    if commands_shown && !display_rows.is_empty() {
         if any_row_needs_finding_id {
             text.push_str(
                 "  For the reason behind a row: run the `explain` command above with the row's `id:` when shown, or with FILE:LINE when that line names one finding\n",
@@ -165,18 +173,26 @@ struct RowBullet {
     shows_finding_id: bool,
 }
 
-fn row_bullets(root: &Path, row: &[&Finding], all_findings: &[Finding]) -> Vec<RowBullet> {
-    let split = row.len() > 1
-        && row
-            .iter()
-            .any(|finding| finding_needs_explain_id(finding, all_findings, root));
-    if split {
-        row.iter()
-            .filter_map(|finding| row_bullet(root, std::slice::from_ref(finding), all_findings))
-            .collect()
-    } else {
-        row_bullet(root, row, all_findings).into_iter().collect()
+/// One grouped file/class row becomes one bullet for members with a unique
+/// `FILE:LINE` and one bullet per ambiguous member (#22376).
+fn display_segments<'a>(
+    root: &Path,
+    row: &[&'a Finding],
+    all_findings: &[Finding],
+) -> Vec<Vec<&'a Finding>> {
+    let mut unambiguous: Vec<&'a Finding> = Vec::new();
+    let mut segments: Vec<Vec<&'a Finding>> = Vec::new();
+    for finding in row {
+        if finding_needs_explain_id(finding, all_findings, root) {
+            segments.push(vec![*finding]);
+        } else {
+            unambiguous.push(*finding);
+        }
     }
+    if !unambiguous.is_empty() {
+        segments.insert(0, unambiguous);
+    }
+    segments
 }
 
 fn row_bullet(root: &Path, row: &[&Finding], all_findings: &[Finding]) -> Option<RowBullet> {
@@ -244,10 +260,7 @@ fn location_selectors_for_explain(root: &Path, finding: &Finding, line: usize) -
     }
     let stable = crate::analysis::stable_path_text(&finding.probe.location.file);
     let stable_selector = format!("{stable}:{line}");
-    if !selectors
-        .iter()
-        .any(|selector| selector == &stable_selector)
-    {
+    if !selectors.contains(&stable_selector) {
         selectors.push(stable_selector);
     }
     selectors

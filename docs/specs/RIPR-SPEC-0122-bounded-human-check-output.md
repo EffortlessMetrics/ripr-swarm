@@ -2060,6 +2060,7 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::multiple_hidden_rows_on_the_same_line_each_print_an_id`
 - `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::hidden_row_sharing_a_line_with_a_visible_finding_prints_id`
 - `crates/ripr/tests/hidden_explain_shared_line.rs::hidden_row_id_reaches_explain_in_one_step`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::five_row_cap_applies_after_ambiguous_rows_split`
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
