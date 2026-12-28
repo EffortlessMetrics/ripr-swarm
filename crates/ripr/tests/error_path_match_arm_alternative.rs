@@ -175,7 +175,7 @@ mod tests {{
 index 1111111..2222222 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -14,7 +14,7 @@ impl std::str::FromStr for U {
+@@ -13,7 +13,7 @@ impl std::str::FromStr for U {
      type Err = ParseError;
      fn from_str(s: &str) -> Result<Self, Self::Err> {
          match s {
@@ -207,7 +207,16 @@ index 1111111..2222222 100644
         let error_path = output
             .findings
             .iter()
-            .find(|finding| finding.probe.family == ProbeFamily::ErrorPath)
+            .find(|finding| {
+                finding.probe.family == ProbeFamily::ErrorPath
+                    && finding.probe.expression.contains("\"b\" | \"c\"")
+            })
+            .or_else(|| {
+                output.findings.iter().find(|finding| {
+                    finding.probe.family == ProbeFamily::ErrorPath
+                        && finding.probe.expression.trim() == "Err(ParseError::Bad)"
+                })
+            })
             .ok_or("missing error_path finding")?;
         assert!(
             error_path
@@ -276,7 +285,7 @@ mod tests {{
 index 1111111..2222222 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -14,7 +14,7 @@ impl std::str::FromStr for U {
+@@ -13,7 +13,7 @@ impl std::str::FromStr for U {
      type Err = E;
      fn from_str(s: &str) -> Result<Self, Self::Err> {
          match s {
@@ -309,7 +318,16 @@ index 1111111..2222222 100644
         let error_path = output
             .findings
             .iter()
-            .find(|finding| finding.probe.family == ProbeFamily::ErrorPath)
+            .find(|finding| {
+                finding.probe.family == ProbeFamily::ErrorPath
+                    && finding.probe.expression.contains("\"b\" | \"c\"")
+            })
+            .or_else(|| {
+                output.findings.iter().find(|finding| {
+                    finding.probe.family == ProbeFamily::ErrorPath
+                        && finding.probe.expression.trim() == "Err(E::Bad)"
+                })
+            })
             .ok_or("missing error_path finding")?;
         assert!(
             error_path

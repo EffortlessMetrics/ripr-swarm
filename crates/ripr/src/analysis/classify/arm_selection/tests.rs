@@ -302,6 +302,88 @@ index 1111111..2222222 100644
 }
 
 #[test]
+fn arm_bodies_share_error_requires_positive_constructor_and_payload_match() {
+    assert!(arm_bodies_share_error("Err(Bad)", "Err(Bad),"));
+    assert!(!arm_bodies_share_error("Err(404)", "Err(400)"));
+    assert!(!arm_bodies_share_error("Err(404)", "Result::Err(400)"));
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn pattern_only_error_path_probe_refuses_pattern_and_body_change() -> Result<(), String> {
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub enum E {
+    Bad,
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum U {
+    A,
+}
+
+impl std::str::FromStr for U {
+    type Err = E;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            \"b\" | \"c\" => Err(E::Bad),
+            _ => Err(E::Bad),
+        }
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,7 +13,7 @@ impl std::str::FromStr for U {
+     type Err = E;
+     fn from_str(s: &str) -> Result<Self, Self::Err> {
+         match s {
+-            \"b\" => Err(E::Other),
++            \"b\" | \"c\" => Err(E::Bad),
+             _ => Err(E::Bad),
+         }
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let counterpart = changed.replaced_line_counterpart(16);
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner = find_owner_function(&index, &path, error_path.location.line)
+        .ok_or("missing from_str owner")?;
+    assert!(
+        pattern_only_error_path_arm_probe(error_path, owner, counterpart).is_none(),
+        "pattern-only selector must not apply when the arm error body changed"
+    );
+    Ok(())
+}
+
+#[test]
 #[cfg(feature = "lang-rust")]
 fn field_selector_limit_refuses_ambiguous_or_computed_subjects() {
     let valid = "fn reason(lease: &Lease) -> u64 {\n    match lease.elapsed {\n        Some(ms) => ms,\n        None => 600,\n    }\n}";

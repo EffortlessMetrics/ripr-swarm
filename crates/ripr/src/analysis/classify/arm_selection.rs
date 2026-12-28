@@ -1305,6 +1305,9 @@ pub(in crate::analysis) fn pattern_only_error_path_arm_probe(
     if same_pattern(&pattern, &old_pattern) {
         return None;
     }
+    if !arm_bodies_share_error(arm_line_result_body(line)?, arm_line_result_body(old_line)?) {
+        return None;
+    }
     let mut arm = probe.clone();
     arm.family = ProbeFamily::MatchArm;
     arm.expression = format!("{pattern} =>");
@@ -3485,6 +3488,16 @@ fn arm_body_text(body: &str) -> &str {
     body.strip_suffix(',').unwrap_or(body).trim_end()
 }
 
+/// The result expression on one match-arm line (after `=>`).
+fn arm_line_result_body(arm_line: &str) -> Option<&str> {
+    let arrow = find_fat_arrow(arm_line)?;
+    if find_fat_arrow(&arm_line[arrow + 2..]).is_some() {
+        return None;
+    }
+    let body = arm_body_text(arm_line[arrow + 2..].trim());
+    (!body.is_empty()).then_some(body)
+}
+
 /// Whether two arm bodies return the same error construction for #22314.
 fn arm_bodies_share_error(left: &str, right: &str) -> bool {
     let left = arm_body_text(left);
@@ -3493,7 +3506,30 @@ fn arm_bodies_share_error(left: &str, right: &str) -> bool {
         return true;
     }
     match (result_value(left), result_value(right)) {
-        (Some(left), Some(right)) => !provably_unequal(&left, &right),
+        (Some(left), Some(right)) => result_values_equal(&left, &right),
+        _ => false,
+    }
+}
+
+fn result_values_equal(left: &ResultValue, right: &ResultValue) -> bool {
+    match (left, right) {
+        (ResultValue::Literal(left), ResultValue::Literal(right)) => left == right,
+        (
+            ResultValue::Variant {
+                qualifier: left_qualifier,
+                name: left_name,
+                payload: left_payload,
+            },
+            ResultValue::Variant {
+                qualifier: right_qualifier,
+                name: right_name,
+                payload: right_payload,
+            },
+        ) => {
+            left_qualifier == right_qualifier
+                && left_name == right_name
+                && left_payload == right_payload
+        }
         _ => false,
     }
 }
