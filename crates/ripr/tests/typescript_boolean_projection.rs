@@ -947,6 +947,10 @@ fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
         let seen = observe("floor", floor, Style::Vitest, &assertion)?;
         assert_ne!(seen.class, "exposed", "{observed}");
     }
+    // Naming the built-in elsewhere in the file changes nothing.
+    let beside = "const kept = [0, 1].filter(Boolean);\n  expect(Boolean(next(1) === 2 && next(2) === 3)).toBe(true);";
+    let seen = observe("beside", floor, Style::Vitest, beside)?;
+    assert_ne!(seen.class, "exposed");
     // Held in a local, the check reads as it did before the join was followed.
     let held = "const ok = Boolean(next(1) === 2 && next(2) === 3);\n  expect(ok).toBe(true);";
     let seen = observe("held", floor, Style::Vitest, held)?;

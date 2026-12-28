@@ -8,6 +8,7 @@ use oxc_ast::ast::{
     BinaryOperator, CallExpression, ChainElement, LogicalOperator, PropertyKind, UnaryOperator,
     VariableDeclarationKind,
 };
+use oxc_ast_visit::Visit;
 
 enum Projection {
     Truthiness,
@@ -285,7 +286,16 @@ fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
     }
 }
 
-/// `get(1)` or `api.get(1)`, not `get(1).trim()` or `String(get(1))`.
+struct FindsCall(bool);
+
+impl<'a> Visit<'a> for FindsCall {
+    fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
+        self.0 = true;
+    }
+}
+
+/// `get(1)` or `api.get(1)`, not `get(1).trim()`, `String(n)` or
+/// `parse(get(1))`: what a call makes of the result can hide its value.
 fn is_plain_call(expr: &Expression<'_>) -> bool {
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return false;
@@ -298,8 +308,26 @@ fn is_plain_call(expr: &Expression<'_>) -> bool {
     matches!(root, Expression::Identifier(_))
         && !matches!(
             global_name(root),
-            Some("Boolean" | "String" | "Number" | "Math" | "Object" | "Array" | "JSON")
+            Some(
+                "Boolean"
+                    | "String"
+                    | "Number"
+                    | "BigInt"
+                    | "Math"
+                    | "Object"
+                    | "Array"
+                    | "JSON"
+                    | "Reflect"
+                    | "parseInt"
+                    | "parseFloat"
+                    | "encodeURIComponent"
+            )
         )
+        && !call.arguments.iter().any(|argument| {
+            let mut finds = FindsCall(false);
+            finds.visit_argument(argument);
+            finds.0
+        })
 }
 
 /// A number, a string or `null` written out.

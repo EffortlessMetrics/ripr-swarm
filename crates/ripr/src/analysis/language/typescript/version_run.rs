@@ -133,6 +133,17 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     .flatten()
 }
 
+/// Whether nothing in `source` gives the name `Boolean` another meaning.
+pub(super) fn keeps_builtin_boolean(path: &Path, source: &str) -> bool {
+    parse_on_worker(path, source, |path, source, allocator| {
+        let program = parsed(path, source, allocator)?;
+        Some(!facts::FileFacts::read(program, &[]).replaces_boolean())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 /// One version of the owner's file, ready to run.
 struct Version<'a> {
     run: Run<'a>,

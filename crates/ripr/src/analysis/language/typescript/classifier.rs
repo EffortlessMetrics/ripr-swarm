@@ -3843,7 +3843,9 @@ pub(crate) fn ts_returned_expression_unexercised(
             let builtin_boolean = observed.contains("Boolean")
                 && workspace_root
                     .and_then(|root| super::read_source_text(&root.join(&candidate.test.file)))
-                    .is_some_and(|source| boolean_is_only_called(&source));
+                    .is_some_and(|source| {
+                        super::version_run::keeps_builtin_boolean(&candidate.test.file, &source)
+                    });
             if observed_has_other_call(observed, &owner.name, builtin_boolean) {
                 return false;
             }
@@ -5424,25 +5426,6 @@ fn nested_method_head(line: &str) -> bool {
         return false;
     }
     trimmed.trim_end().ends_with('{')
-}
-
-/// Whether a test file mentions `Boolean` only to call it, so nothing in the
-/// file gives the name another meaning. `x.Boolean` is another name.
-fn boolean_is_only_called(source: &str) -> bool {
-    let masked = ts_mask_literals_and_comments(source);
-    let word = |c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$');
-    masked.match_indices("Boolean").all(|(at, name)| {
-        let before = &masked[..at];
-        let after = &masked[at + name.len()..];
-        if before.ends_with(word) || after.starts_with(word) {
-            return true;
-        }
-        let before = before.trim_end();
-        before.ends_with('.')
-            || (after.trim_start().starts_with('(')
-                && !before.ends_with('*')
-                && !before.ends_with("function"))
-    })
 }
 
 /// Whether `observed` calls anything other than `owner_name` (an identifier
