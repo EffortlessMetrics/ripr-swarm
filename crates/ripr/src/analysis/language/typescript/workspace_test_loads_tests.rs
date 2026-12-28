@@ -65,23 +65,48 @@ fn import_meta_glob_and_directory_index_keep_credit() {
 }
 
 #[test]
-fn alias_like_and_setup_file_paths_keep_credit() {
+fn alias_like_imports_keep_credit() {
     let alias_target = "test/parts/m.test.ts";
     let alias_files = [
         (alias_target, "it(\"x\", () => {});\n"),
         ("test/index.test.ts", "import \"@parts/m.test\";\n"),
     ];
     assert!(loads(alias_target, &alias_files));
-    let setup_target = "test/m.test.ts";
-    let setup_files = [
-        (setup_target, "it(\"x\", () => {});\n"),
+}
+
+#[test]
+fn same_basename_alias_does_not_credit_an_unrelated_path() {
+    let files = [
+        ("test/legacy/price.test.ts", "it(\"legacy\", () => {});\n"),
+        ("test/index.test.ts", "import \"@suite/unit/price.test\";\n"),
+        ("test/suite/unit/price.test.ts", "it(\"unit\", () => {});\n"),
+    ];
+    assert!(loads("test/suite/unit/price.test.ts", &files));
+    assert!(!loads("test/legacy/price.test.ts", &files));
+}
+
+#[test]
+fn vite_setup_files_are_not_indexed_in_workspace_loads() {
+    let target = "test/m.test.ts";
+    let files = [
+        (target, "it(\"x\", () => {});\n"),
         (
-            "vitest.config.ts",
+            "vite.config.ts",
             "export default { test: { setupFiles: [\"test/m.test.ts\"] } };\n",
         ),
-        ("package.json", "{}\n"),
+        ("package.json", r#"{"scripts":{"test":"node --test"}}"#),
     ];
-    assert!(loads(setup_target, &setup_files));
+    assert!(!loads(target, &files));
+}
+
+#[test]
+fn non_ascii_relative_imports_keep_credit() {
+    let target = "lib/café.spec.cjs";
+    let files = [
+        (target, "test('café');\n"),
+        ("test/all.test.js", "require('../lib/café.spec.cjs');\n"),
+    ];
+    assert!(loads(target, &files));
 }
 
 #[test]

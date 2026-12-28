@@ -166,6 +166,27 @@ fn setup_files_run_a_file_the_include_patterns_leave_out() {
 }
 
 #[test]
+fn only_the_active_vitest_config_setup_files_keep_credit() {
+    let files = [
+        (
+            "vitest.config.ts",
+            "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { globals: true, include: [\"test/index.test.ts\"] } });\n",
+        ),
+        (
+            "vite.config.ts",
+            "import { defineConfig } from \"vite\";\nexport default defineConfig({ test: { setupFiles: [\"test/vite-only.setup.ts\"] } });\n",
+        ),
+        ("package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+        ("test/vite-only.setup.ts", "it(\"setup\", () => {});\n"),
+        ("test/index.test.ts", "it(\"y\", () => {});\n"),
+    ];
+    assert_eq!(
+        unselected(&files, "test/vite-only.setup.ts"),
+        Some(NOT_SELECTED)
+    );
+}
+
+#[test]
 fn a_file_is_selected_by_include_minus_exclude() {
     let default = Selection {
         include: None,

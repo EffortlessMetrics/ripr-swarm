@@ -75,15 +75,6 @@ impl WorkspaceTestLoads {
                     }
                 }
             }
-            if vitest_or_vite_config_file(&from) {
-                let config_dir = directory;
-                for path in config_setup_file_literals(source) {
-                    for candidate in resolve_specifier(config_dir, &path) {
-                        loaded.insert(candidate);
-                    }
-                    credit_alias_tail(&path, &from, &stem_index, &mut loaded);
-                }
-            }
         }
         Self { loaded }
     }
@@ -127,13 +118,43 @@ fn alias_like_specifier(specifier: &str) -> bool {
 }
 
 fn specifier_names_target(specifier: &str, target: &str) -> bool {
-    let Some(spec_tail) = specifier.rsplit('/').next().filter(|part| !part.is_empty()) else {
+    let segments = alias_path_segments(specifier);
+    if segments.is_empty() {
         return false;
-    };
-    let Some(file_name) = target.rsplit('/').next().filter(|part| !part.is_empty()) else {
+    }
+    let target_segments: Vec<&str> = target
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if target_segments.len() < segments.len() {
         return false;
-    };
-    basename_stem(spec_tail) == basename_stem(file_name) || spec_tail == file_name
+    }
+    let suffix = &target_segments[target_segments.len() - segments.len()..];
+    segments
+        .iter()
+        .zip(suffix)
+        .enumerate()
+        .all(|(index, (spec_segment, target_segment))| {
+            if index + 1 < segments.len() {
+                spec_segment == target_segment
+            } else {
+                spec_segment == target_segment
+                    || basename_stem(spec_segment) == basename_stem(target_segment)
+            }
+        })
+}
+
+/// Path segments used for alias tail matching after the alias marker.
+fn alias_path_segments(specifier: &str) -> Vec<&str> {
+    let path = specifier
+        .strip_prefix('@')
+        .or_else(|| specifier.strip_prefix('~'))
+        .or_else(|| specifier.strip_prefix('#'))
+        .map_or(specifier, |rest| rest);
+    let path = path.strip_prefix('/').unwrap_or(path);
+    path.split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect()
 }
 
 fn basename_stem(name: &str) -> &str {
@@ -150,17 +171,6 @@ fn under_directory(directory: &str, file: &str) -> bool {
         || file
             .strip_prefix(directory)
             .is_some_and(|rest| rest.starts_with('/'))
-}
-
-fn vitest_or_vite_config_file(path: &str) -> bool {
-    let Some(name) = path.rsplit('/').next() else {
-        return false;
-    };
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    matches!(extension, "ts" | "mts" | "cts" | "js" | "mjs" | "cjs")
-        && matches!(stem, "vitest.config" | "vite.config")
 }
 
 fn resolve_specifier(directory: &str, specifier: &str) -> Vec<String> {
@@ -220,62 +230,6 @@ fn import_meta_glob_patterns(source: &str) -> Vec<String> {
     patterns
 }
 
-fn config_setup_file_literals(source: &str) -> Vec<String> {
-    let mut literals = Vec::new();
-    for key in ["setupFiles", "setupFilesAfterEnv"] {
-        for (at, _) in source.match_indices(key) {
-            let after = skip_trivia(&source[at + key.len()..]);
-            let Some(after) = after.strip_prefix(':') else {
-                continue;
-            };
-            let after = skip_trivia(after);
-            literals.extend(collect_array_literals(after));
-        }
-    }
-    literals
-}
-
-fn collect_array_literals(mut text: &str) -> Vec<String> {
-    text = skip_trivia(text);
-    let Some(inner) = text.strip_prefix('[') else {
-        return Vec::new();
-    };
-    let mut literals = Vec::new();
-    let mut rest = inner;
-    loop {
-        rest = skip_trivia(rest);
-        if rest.starts_with(']') {
-            break;
-        }
-        if let Some(literal) = read_quoted_literal(rest) {
-            push_unique(&mut literals, literal);
-            rest = advance_past_quoted(rest);
-        } else {
-            break;
-        }
-        rest = skip_trivia(rest);
-        if rest.starts_with(',') {
-            rest = &rest[1..];
-        }
-    }
-    literals
-}
-
-fn advance_past_quoted(text: &str) -> &str {
-    let Some(quote) = text
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '\'' | '"' | '`'))
-    else {
-        return text;
-    };
-    let body = &text[quote.len_utf8()..];
-    let Some(end) = body.find(quote) else {
-        return text;
-    };
-    &body[end + quote.len_utf8()..]
-}
-
 /// Module specifiers taken from quotes that sit in import/require/load
 /// positions, skipping comments so an apostrophe in a comment does not start
 /// a string.
@@ -297,7 +251,7 @@ fn quoted_module_specifiers(source: &str) -> Vec<String> {
         }
         if matches!(bytes[index], b'\'' | b'"' | b'`') {
             let quote = bytes[index] as char;
-            if let Some((literal, next)) = parse_quoted(bytes, index, quote) {
+            if let Some((literal, next)) = parse_quoted(source, index, quote) {
                 if looks_like_module_specifier(source, index, &literal) {
                     push_unique(&mut specifiers, literal);
                 }
@@ -334,26 +288,27 @@ fn push_unique(out: &mut Vec<String>, value: String) {
     }
 }
 
-fn parse_quoted(bytes: &[u8], start: usize, quote: char) -> Option<(String, usize)> {
+fn parse_quoted(source: &str, start: usize, quote: char) -> Option<(String, usize)> {
     let mut index = start + quote.len_utf8();
     let mut literal = String::new();
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += 1;
-            if index < bytes.len() {
-                literal.push(bytes[index] as char);
-                index += 1;
+    while index < source.len() {
+        let ch = source.get(index..)?.chars().next()?;
+        if ch == '\\' {
+            index += ch.len_utf8();
+            if let Some(escaped) = source.get(index..)?.chars().next() {
+                literal.push(escaped);
+                index += escaped.len_utf8();
             }
             continue;
         }
-        if bytes[index] as char == quote {
+        if ch == quote {
             return Some((literal, index + quote.len_utf8()));
         }
-        if bytes[index] == b'\n' {
+        if ch == '\n' {
             return None;
         }
-        literal.push(bytes[index] as char);
-        index += 1;
+        literal.push(ch);
+        index += ch.len_utf8();
     }
     None
 }
