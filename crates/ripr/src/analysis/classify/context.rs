@@ -108,6 +108,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// establishes. Gives the change a return-value sink and decides its
     /// infection; `None` keeps the ordinary reading.
     pub unary_tail: Option<super::UnaryTailChange>,
+    /// #20541: the constant the changed comparison names, when the diff also
+    /// moves its value.
+    pub moved_constant: Option<super::MovedConstant>,
     /// #14816: one `if` condition replaced by a literal `true`/`false`,
     /// with the base-side owner the diff establishes. Decides the
     /// predicate's infection by folding both versions; `None` keeps the
@@ -168,6 +171,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #21971: the whole body of an owner this diff adds, when it only reads
+    /// fields and the probe is that body.
+    pub added_field_read_tail: Option<super::FieldReadTail>,
     /// #20644: the probe changes the owner's whole body, a tail alone
     /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
     /// the diff removes lines inside the owner without the tail line being
@@ -231,6 +237,7 @@ impl<'a> ProbeContext<'a> {
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
+            moved_constant: None,
             literal_condition: None,
             guarded_return_exposed: false,
             owner_baseline: None,
@@ -248,6 +255,7 @@ impl<'a> ProbeContext<'a> {
             owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            added_field_read_tail: None,
             whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,

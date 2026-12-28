@@ -34,6 +34,7 @@ mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
 mod dead_local_store;
+mod example_files;
 mod except_clause;
 mod fact_serde;
 mod fact_store;
@@ -374,6 +375,7 @@ mod type_guard;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
+mod version_run;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
@@ -429,6 +431,7 @@ mod positional_only_marker;
 mod probe_shape;
 mod property_read;
 mod raised_local;
+mod raised_message;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
@@ -772,6 +775,11 @@ struct PythonOwner {
     /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
+    /// Same-class `getattr(self, "prefix%s" % kind)` name dispatches whose
+    /// result this method calls: a method whose name fits one may be the one
+    /// it runs. Read only by the same-class caller relation (#18358).
+    #[serde(default)]
+    same_class_dispatch: Vec<same_class_callees::DispatchPattern>,
     /// Names this function/method body calls as bare `name(` calls, minus
     /// parameters and names it rebinds. Used only to relate a test that calls
     /// a same-module caller of a changed helper (`helper_owner_call`, #4568).
@@ -913,7 +921,7 @@ struct PythonOwner {
     /// (`returned_function.rs`, #21266). Empty until the workspace pass fills
     /// it, which keeps the decorator limit.
     #[serde(default)]
-    returned_by_decorators: Vec<String>,
+    returned_by_decorators: Vec<returned_function::ReturningDecorator>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -2159,6 +2167,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        plain_case_bases::mark_unrun_case_bodies(&mut all_tests, &workspace_read.sources);
         test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
@@ -2704,6 +2713,11 @@ impl PythonAdapter {
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut benchmark_files: usize = 0;
+        let mut example_files: usize = 0;
+        let mut examples = example_files::ExampleFiles::new(&options.root, &workspace_read.sources);
+        let every_source_read = refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty();
         let mut any_non_evidence_file = python_changed_files.len()
             < changed_files
                 .iter()
@@ -2722,8 +2736,14 @@ impl PythonAdapter {
                 .and_then(|source| PythonIdentityContext::new(source));
             let benchmark = !is_test_file(&changed.path)
                 && asv_benchmarks::is_declared_benchmark(&options.root, &changed.path);
-            if benchmark || is_test_file(&changed.path) {
+            // #21428: demo code that no test uses.
+            let example = !benchmark
+                && !is_test_file(&changed.path)
+                && every_source_read
+                && examples.is_untested_example(&changed.path);
+            if benchmark || example || is_test_file(&changed.path) {
                 benchmark_files += usize::from(benchmark);
+                example_files += usize::from(example);
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -2845,6 +2865,14 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
+            let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                changed,
+                &counterparts,
+            );
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
                 workspace_read
@@ -3090,6 +3118,7 @@ impl PythonAdapter {
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
+                    inserted_guard: inserted_guards.contains(&added.line),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry
@@ -3293,10 +3322,11 @@ impl PythonAdapter {
             &findings,
             |path| workspace_read.sources.get(path).map(String::as_str),
         )?);
+        let consumed_sources = workspace_read.consumed;
         let facts = (
             all_tests,
             all_owners,
-            workspace_read,
+            workspace_read.sources,
             foreign_prior_by_file,
             fixture_defs_by_file,
             fixture_side_by_file,
@@ -3308,16 +3338,24 @@ impl PythonAdapter {
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {
-            let tests = evidence_only_files.len() - benchmark_files;
-            let kinds: Vec<String> = [("test", tests), ("benchmark", benchmark_files)]
-                .iter()
-                .filter(|(_, count)| *count > 0)
-                .map(|(kind, count)| format!("{kind}: {count}"))
-                .collect();
-            let (every_file_is, files_are) = if benchmark_files == 0 {
-                ("is a test file", "are test files")
-            } else {
-                ("is a test or benchmark file", "are test or benchmark files")
+            let tests = evidence_only_files.len() - benchmark_files - example_files;
+            let kinds: Vec<String> = [
+                ("test", tests),
+                ("benchmark", benchmark_files),
+                ("example", example_files),
+            ]
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(kind, count)| format!("{kind}: {count}"))
+            .collect();
+            let (every_file_is, files_are) = match (benchmark_files, example_files) {
+                (0, 0) => ("is a test file", "are test files"),
+                (_, 0) => ("is a test or benchmark file", "are test or benchmark files"),
+                (0, _) => ("is a test or example file", "are test or example files"),
+                _ => (
+                    "is a test, benchmark or example file",
+                    "are test, benchmark or example files",
+                ),
             };
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
                 &crate::analysis::evidence_only::EvidenceOnlyWording {
@@ -3340,7 +3378,7 @@ impl PythonAdapter {
             skipped_files,
             limitations,
             rust_diagnostic_origins: Default::default(),
-            rust_consumed_sources: Default::default(),
+            rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,
             owner_opt_outs: Vec::new(),
         })
@@ -3645,6 +3683,8 @@ mod loop_walk_tests;
 mod overload_stub_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod receiver_field_tests;
 #[cfg(test)]
 mod replaced_checks_tests;
 #[cfg(test)]

@@ -9,9 +9,6 @@ mod def_line;
 
 use crate::domain::{Finding, LanguageId};
 
-/// Starts of a line that names something and runs no changed behavior itself.
-const DECLARATION_STARTS: [&str; 4] = ["class ", "import ", "from ", "@"];
-
 pub(super) fn is_python_declaration(finding: &Finding) -> bool {
     if finding.language != Some(LanguageId::Python) {
         return false;
@@ -25,15 +22,68 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
             "owner_kind: module_function" | "owner_kind: class"
         )
     });
-    if outside_a_function || line.starts_with([')', ']', '}']) {
-        return true;
+    outside_a_function
+        || closes_a_header_or_call(line)
+        || line.starts_with('@')
+        || line.starts_with("import ")
+        // `from e` closes a wrapped `raise`, and SQL text has a `from` too.
+        || line.starts_with("from ") && line.contains(" import ")
+        || line.starts_with("class ") && after_header_colon(line).is_none_or(is_blank)
+        || (line.starts_with("def ") || line.starts_with("async def "))
+            && def_line::is_plain_python_def_header(line)
+}
+
+/// `)`, `),`, `):`, `) -> int:` or `) as name:`. In `) + 2`, `][:11]` or
+/// `) as name: return 1` the line holds a part of the value (#21952).
+fn closes_a_header_or_call(line: &str) -> bool {
+    let rest = line.trim_start_matches([')', ']', '}']);
+    if rest.len() == line.len() {
+        return false;
     }
-    if line.starts_with("def ") || line.starts_with("async def ") {
-        return def_line::is_plain_python_def_header(line);
+    let closed = rest.trim_start();
+    is_blank(closed)
+        || closed.strip_prefix(',').is_some_and(is_blank)
+        || closed.strip_prefix(':').is_some_and(is_blank)
+        || closed.strip_prefix("as ").is_some_and(|named| {
+            let name = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.');
+            let after = named.trim_start().trim_start_matches(name).trim_start();
+            is_blank(after.strip_prefix([':', ',']).unwrap_or(after))
+        })
+        || closed.starts_with("->") && after_header_colon(closed).is_none_or(is_blank)
+}
+
+fn is_blank(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text.starts_with('#')
+}
+
+/// The text after the colon that ends a header: the first one outside
+/// brackets and strings. `None` when the header goes on below.
+fn after_header_colon(line: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '#' => return None,
+            ':' if depth == 0 => return line.get(at + 1..),
+            _ => {}
+        }
     }
-    DECLARATION_STARTS
-        .iter()
-        .any(|start| line.starts_with(start))
+    None
 }
 
 #[cfg(test)]

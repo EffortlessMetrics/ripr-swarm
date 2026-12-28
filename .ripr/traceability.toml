@@ -2112,6 +2112,8 @@ id = "RIPR-SPEC-0011"
 name = "LLM work loop"
 spec = "docs/specs/RIPR-SPEC-0011-llm-work-loop.md"
 tests = [
+  "crates/ripr/tests/task_first_facade.rs::continue_keeps_the_reasons_where_repair_refuses_the_root",
+  "crates/ripr/tests/task_first_facade.rs::continue_on_a_checked_change_names_the_command_that_lists_the_reasons",
   "crates/ripr/tests/mcp_cli_repair_parity.rs::six_step_agent_contract_holds_through_cli_and_mcp",
   "crates/ripr/src/app/focused_run/tests.rs::a_retained_record_reads_back_only_for_its_own_attempt_and_kind",
   "crates/ripr/src/cli/commands/agent_repair_summary_tests.rs::repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded",
@@ -3913,6 +3915,7 @@ tests = [
   "crates/ripr/tests/generator_header_skip.rs::generator_headed_typescript_and_python_files_have_no_finding_and_are_named",
   "crates/ripr/tests/generator_header_skip.rs::a_header_that_does_not_claim_generation_keeps_the_file_analyzed",
   "crates/ripr/tests/generator_header_skip.rs::a_migration_that_django_generated_has_no_finding_and_is_named",
+  "crates/ripr/tests/generator_header_skip.rs::deleting_the_hand_written_code_of_a_migration_keeps_its_findings",
   "crates/ripr/src/analysis/generator_header/django_migration_tests.rs",
   "crates/ripr/src/analysis/generator_header_tests.rs::generator_markers_in_comments_are_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::code_lines_and_partial_markers_are_not_headers",
@@ -4551,7 +4554,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_with_constructor_literals_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_on_a_falsy_constructor_argument",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_when_the_attr_is_rewritten",
-  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::compound_truthiness_swap_stays_exposed_when_two_operands_differ",
+  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::two_swapped_operands_no_call_separates_are_weakly_exposed",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::bare_parameter_compound_truthiness_swap_with_unseparated_calls_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_on_an_unknown_constructor_keyword",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_when_a_required_constructor_arg_is_missing",
@@ -4694,7 +4697,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/python_tests.rs::classify_probe_shape_assign_with_non_call_rhs_falls_through_to_predicate",
   "crates/ripr/src/analysis/language/python/python_tests.rs::plain_local_value_assignment_is_closed",
   "crates/ripr/src/analysis/language/python/python_tests.rs::presented_shape_reads_a_guarded_body_value_edit_as_a_value_only_in_a_callable",
-  "crates/ripr/src/analysis/language/python/classify/tests.rs::local_message_change_keeps_its_analysis_shape_and_card_wording",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::local_message_change_is_an_error_path_gap_open_and_closed",
   "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_value_edit_inside_an_unchanged_guard_is_value_shaped_not_a_predicate",
   "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::the_guard_line_edit_itself_stays_a_predicate",
   "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_guarded_assignment_that_compares_stays_a_predicate",
@@ -20539,6 +20542,7 @@ tests = [
   "crates/ripr/tests/doctest_owner_pins.rs::an_example_that_may_rebind_assert_eq_pins_nothing",
   "crates/ripr/tests/doctest_owner_pins.rs::a_rival_owner_of_the_same_name_leaves_a_doc_example_unpinned",
   "crates/ripr/tests/doctest_owner_pins.rs::a_method_call_in_a_doc_example_pins_nothing",
+  "crates/ripr/tests/doctest_owner_pins.rs::a_manifest_that_names_its_targets_keeps_the_doc_example",
   "crates/ripr/tests/unindexed_guidance.rs::a_runnable_doc_example_is_indexed_and_pins_the_owner",
 ]
 fixtures = [
@@ -21935,6 +21939,12 @@ tests = [
   "crates/ripr/tests/implicit_call_limit.rs::an_operator_impl_controls_keep_the_gap",
   "crates/ripr/tests/implicit_call_limit.rs::a_dispatch_shape_that_differs_keeps_its_class",
   "crates/ripr/tests/implicit_call_limit.rs::a_test_local_shadow_trait_keeps_the_gap",
+  "crates/ripr/tests/implicit_call_limit.rs::a_returned_iterator_used_from_the_back_is_not_a_gap",
+  "crates/ripr/tests/implicit_call_limit.rs::a_returned_iterator_not_used_that_way_stays_a_gap",
+  "crates/ripr/tests/implicit_call_limit.rs::a_returned_iterator_whose_impl_may_not_run_stays_a_gap",
+  "crates/ripr/tests/implicit_call_limit.rs::a_returned_guard_is_dropped_unless_the_test_keeps_it",
+  "crates/ripr/tests/implicit_call_limit.rs::a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap",
+  "crates/ripr/tests/implicit_call_limit.rs::an_own_method_that_runs_instead_keeps_the_gap",
   "crates/ripr/src/analysis/classify/implicit_call/tests.rs::method_calls_need_a_dot_receiver_and_a_whole_name",
   "crates/ripr/src/analysis/classify/implicit_call/tests.rs::operator_syntax_is_read_per_trait",
   "crates/ripr/tests/framework_oracle_limit.rs::an_arm_chosen_by_the_environment_is_withheld",

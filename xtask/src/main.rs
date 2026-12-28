@@ -23428,6 +23428,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
         );
     }
+    if path == "tools/ci/packed-nextest.py" {
+        return Some(
+            "The packed runner captures Nextest's native Cargo graph and executable list, then checks its pinned product before each reader. It records actual commands and refuses a changed producer or CLI before starting Nextest (#8194).",
+        );
+    }
+    if path == "tools/ci/run-packed-partitions.sh" {
+        return Some(
+            "The packed Actions step uses Bash wait and native exit statuses to retain each Nextest partition's receipts before reporting failure. The Linux shard_verifier_artifact tests exercise the launcher and missing-reader refusals (#8194).",
+        );
+    }
     if matches!(
         path,
         "tools/ci/main-qualification.py" | "tools/ci/test_main_qualification.py"

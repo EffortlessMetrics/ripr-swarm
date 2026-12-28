@@ -72,7 +72,9 @@ call or parameter list, or a Python subscript), when the bracket belongs to a
 macro call, a line of a project's own macro or a TypeScript block (where a
 comma joins two statements), when `>` follows, and when a line in between
 cannot be read on its own: a string or block comment over several lines, a
-template or raw string, or a `/` in TypeScript.
+template or raw string, or a `/` in TypeScript. So does a line inside a string or
+comment that spans lines, where the comma is text. The file is read from its top
+to know this, and once the reader loses its way every later line keeps its probe.
 
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
@@ -1211,10 +1213,20 @@ below. Then:
   plain decimal number; the edit moved only the operator between the strict
   and the inclusive form of one direction; and every mention of the owner's
   name in the workspace is its one definition, a plain `use`, or a call that
-  spells each guard as `true` or `false` and the compared argument as a
+  gives each guard as `true` or `false` and the compared argument as a
   plain decimal number, with nothing in the argument list but names,
   numbers and commas, and the compared literal fitting the parameter's
-  integer type. The rule runs only on a complete workspace index, and an
+  integer type. A call gives a value by spelling it, or by a plain name that
+  one immutable `let` in the function holding the call binds to that literal
+  (directly or through plain `let` copies). Apart from those copies the
+  function may use the name only as arguments of that one call. Neither its
+  body nor the owner's may spell `fn`, `mod`, `impl`, `trait`, `const`,
+  `static` or `use`, because an item or an import there may shadow the name.
+  Outside comments and strings neither body may hold a non-ASCII character,
+  because Rust can read two spellings of such a name as one.
+  For the same reason the owner's code before the condition must be ASCII
+  whichever way a call gives its values.
+  The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
   mention of the owner also stops it, because a call may sit where the
@@ -1231,11 +1243,22 @@ below. Then:
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
-  file that rewrites the arguments of a call spelled inside its invocation,
-  and a second hunk that changes the same function is judged by its own
-  finding;
-- other compound shapes, such as `&&` mixed with `||` and two comparisons,
-  retain their existing reading.
+  file that rewrites the arguments of a call spelled inside its invocation
+  or declares an item shadowing a `let` or a parameter, and a second hunk that
+  changes the same function is judged by its own finding;
+- an edit that changes a guard beside the comparison (`!flag && price > 100`
+  to `flag && price >= 100`, #20206) is read by the same rule for operands
+  all joined by `||` or all joined by `&&`. The whole old and the whole new
+  condition are evaluated for every call. When the related tests carry the
+  boundary value and both conditions give every call the same result, the
+  boundary is unresolved (`infection unknown`) with both conditions named.
+  The joiner and the compared operands must be the same on both versions, and
+  the line must be the owner's only change, because another edit may have
+  moved what the guard means. The owner's body may spell none of the item
+  or import keywords listed above, nor a non-ASCII character. A call that gets a different result, or
+  that the rule cannot read, leaves the reading as it was;
+- other compound shapes, such as `&&` mixed with `||`, two comparisons, and
+  an edit that swaps `&&` for `||`, retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing
@@ -1487,6 +1510,74 @@ appended item's identical closer as context. All of the following must hold:
 
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
+
+Before probes are seeded, `check` also re-pairs the unchanged end of an edited
+function (#21997). When code is appended after the function, Git may match the
+function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
+end of the appended code, and report the function's own end as added. The match
+is swapped, so the end reads as unchanged and the appended lines as added, when
+all of the following hold:
+
+- below the last unchanged line above the function's end, the first old line
+  that Git matched further down starts the rest of the same old function. The
+  same function means that the two stand in the same modules and the same `impl`
+  or trait, and one of two things. Either they have one name, and the new file
+  has no more functions there under that name than the old one. Or the unchanged
+  line above is inside the function on both sides, and no function of the new
+  file has the old name. A helper pulled out above `scaled` is not `scaled`, a
+  second `store` is not the first, and neither is a `store` of another type or a
+  test named `store`. Limits: two functions of one name and place that trade
+  places are not told apart; a function emptied and renamed below an edited copy
+  in the same `impl` or module (or nested in functions of it) reads as a new
+  empty function beside the edited one; and beside an added twin (another
+  `#[cfg]`) or in an `impl` that changed its type, the function's end stays as
+  Git showed it;
+- every old line from there to the old function's end is unchanged text, and the
+  new function ends with exactly those lines;
+- both files parse, and the old file can be rebuilt from the diff.
+
+The result is a diff of the same two files with as many added and removed lines
+as Git's. No line is dropped: an appended production function's own end is
+probed as new code. When a statement was deleted just before the end and the
+appended test repeats it, Git shows no removed line, so the second condition
+fails and the function's end keeps its probe as the only sign of the deletion.
+
+A removed line inside a function whose last line is unchanged is not paired, by
+a shared word or by equal characters, with an added line below that last line.
+A value deleted at the end of one function therefore keeps its probe when the
+next function uses the same name (`self`), and so does a statement moved into a
+helper right below the function. A tail expression replaced by a call to a new
+helper that holds it keeps its own rule (#17432).
+
+An added line that only opens a container whose contents carry their own probes
+gets no finding for its opening text (#22053, #22051). There are two:
+
+- the header of an inherent `impl` block with no attribute but doc comments and
+  no computed const argument, when every line of the block is added;
+- the opening line of a `match` that is a statement or the last value of a
+  block, whose scrutinee only names a value (`*self`, or a path or a field read,
+  behind `&` or parentheses, with no type or const argument), when every line of the
+  enclosing function is added and the old file neither declares a function of
+  that name nor spells the same arms. Git can match an edited function's old text
+  with a copy beside it, so an added function is not new when either was there.
+
+In both, the opening must fill its line or lines. No two items or arms may share
+a line, each item must hold a probe of added code, and each arm must hold a
+`match_arm` probe on the lines of its pattern, other than one for the opening of
+another `match`. A probe in an arm's body says nothing about choosing the arm. A
+blank line or a lone closer may read as unchanged.
+Both sides of the file must parse. The later lines of a header wrapped over
+several lines keep their own probes.
+
+An `impl Trait for V {` header, a scrutinee that computes something and an
+opening line with an old text keep their probes. So does a `match` that something
+around it uses (`total += match k {`, `let x = match k {`, `0 => match k {`,
+`match k { .. }?`), because that probe can be the only one the rest of the line
+has. Limits: a field read through a type's own `Deref` counts as naming a value;
+a function moved from another file with its scrutinee edited on the
+way reads as new here, and so does one in this file that was renamed, with its
+scrutinee edited and any difference in the text of its arms, beside a copy of
+the old one.
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header
