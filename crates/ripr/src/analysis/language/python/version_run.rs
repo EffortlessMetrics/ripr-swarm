@@ -24,7 +24,7 @@ mod telling_input;
 mod unnoticed;
 mod witness;
 
-pub(super) use equal_answers::equal_answers;
+pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
 pub(super) use witness::WitnessSite;
 
 // The checks of a test, beside the answers of its calls.
