@@ -11691,6 +11691,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// content alignment can leave a moved or reshaped old throw unpaired,
     /// and another removed throw or call can carry a containing message.
     pub(crate) removed_throw_candidates: Vec<String>,
+    /// No removed line of the changed file bound the owner's name or a
+    /// built-in error class to something else (#22006,
+    /// [`super::throw_reach::removed_lines_keep_names`]).
+    pub(crate) removed_lines_keep_names: bool,
     /// More exports of other modules call the owner than
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
@@ -11805,6 +11809,7 @@ pub(crate) fn owner_line_context<'a>(
         single_owner_replacement: false,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
+        removed_lines_keep_names: false,
         cross_module_fan_in_limited: false,
         tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
@@ -15246,12 +15251,8 @@ fn classify_resolved_owner_once(
     // alignment can leave a moved old throw unpaired, a removed helper call
     // can throw a containing message, and another removed throw can fire
     // first on the same input.
-    if matches!(family, ProbeFamily::ErrorPath)
+    let error_checked_directly = matches!(family, ProbeFamily::ErrorPath)
         && !missing_discriminators.is_empty()
-        && context
-            .removed_throw_candidates
-            .iter()
-            .all(|removed| old_line_text.is_some_and(|old| old.trim() == removed))
         // Only a test that calls the owner itself: through an exported
         // wrapper (`ModuleEntryCall`) the wrapper's own unchanged throws can
         // fire first with a message that contains the pinned one.
@@ -15264,10 +15265,43 @@ fn classify_resolved_owner_once(
                     | TypeScriptRelationKind::ImportedOwnerCall
                     | TypeScriptRelationKind::ReExportChainFollowed
             )
-        })
+        });
+    if error_checked_directly
+        && context
+            .removed_throw_candidates
+            .iter()
+            .all(|removed| old_line_text.is_some_and(|old| old.trim() == removed))
         && let Some(message) = error_facts.pinnable_generic_error_message()
     {
         evidence.push(format!("typescript_error_message_pin: {message}"));
+    }
+    // #22006: a class swap that the related tests see only by its message. No
+    // other line of the owner changed, so the call runs this `throw` on both
+    // sides.
+    if error_checked_directly
+        && context.single_owner_replacement
+        && context.removed_lines_keep_names
+        && let Some((old_class, class)) = error_facts.swapped_builtin_class()
+        && let Some(sources) = sources
+        && let Some(owner_source) = sources.get(file)
+        && !related_candidates.iter().any(|candidate| {
+            candidate.relation == TypeScriptRelationKind::ReExportChainFollowed
+                && super::throw_reach::re_export_changed(file, &context.changed_paths, sources)
+        })
+        && message_checks_run_throw(
+            related_candidates,
+            sources,
+            &super::throw_reach::ChangedThrow {
+                owner: &owner.name,
+                file,
+                source: owner_source,
+                line,
+                class,
+                old_class,
+            },
+        )
+    {
+        evidence.push(format!("typescript_error_class_pin: {class}"));
     }
     // The call input that hits the named predicate boundary, when the owner's
     // module pins it statically (parameter read-only, literal or single
@@ -20588,6 +20622,47 @@ fn module_entry_reach_summary(
         "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.{member_hint}",
         owner.name, entries, owner.name
     )
+}
+
+/// Whether the related tests check the error only by its message, with
+/// `toThrow("...")`, and each such call, read as a call of the owner, runs the
+/// changed `throw`. A second check must also fit into each of these tests. A
+/// bare `toThrow()` names nothing and is passed over; any other form refuses.
+fn message_checks_run_throw(
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: &std::collections::HashMap<PathBuf, String>,
+    throw: &super::throw_reach::ChangedThrow<'_>,
+) -> bool {
+    let mut checks = candidates
+        .iter()
+        .flat_map(|candidate| {
+            let test = candidate.test;
+            test.assertions.iter().map(move |check| (test, check))
+        })
+        .filter(|(_, check)| {
+            ts_oracle_kind_matches_seam(&check.oracle_kind, &ProbeFamily::ErrorPath)
+                && !(check.error_payload.is_none()
+                    && !check.has_dynamic_matcher_arg
+                    && matches!(check.matcher.as_str(), "toThrow" | "toThrowError"))
+        })
+        .peekable();
+    checks.peek().is_some()
+        && checks.all(|(test, check)| {
+            check.error_payload.as_ref().is_some_and(|payload| {
+                matches!(
+                    payload.kind,
+                    TypeScriptErrorPayloadKind::ThrowsLiteral
+                        | TypeScriptErrorPayloadKind::RejectsThrowLiteral
+                )
+            }) && check
+                .observed_expression
+                .as_deref()
+                .zip(sources.get(&test.file))
+                .is_some_and(|(call, source)| {
+                    super::throw_reach::takes_a_second_check(test, check, source)
+                        && throw.runs_in(call, &test.file, source)
+                })
+        })
 }
 
 /// How the reach summary names one entry. An entry exported as default

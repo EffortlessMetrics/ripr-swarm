@@ -170,6 +170,7 @@ mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
@@ -2242,6 +2243,11 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.removed_lines_keep_names =
+                                throw_reach::removed_lines_keep_names(
+                                    &owner.name,
+                                    &changed.removed_lines,
+                                );
                             context.several_owner_lines_changed = rewritten_owner::rewritten_body(
                                 owner,
                                 changed

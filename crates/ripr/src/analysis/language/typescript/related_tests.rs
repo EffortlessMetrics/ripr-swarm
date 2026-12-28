@@ -1617,7 +1617,7 @@ impl ReExportIndex {
     /// reaches `owner` through the bounded re-export chain (or through a
     /// directory specifier that resolves to the owner's `index` module). A
     /// mock of any module on the chain breaks it.
-    fn resolve_to_owner(
+    pub(super) fn resolve_to_owner(
         &self,
         test: &TypeScriptTest,
         import_source: &str,

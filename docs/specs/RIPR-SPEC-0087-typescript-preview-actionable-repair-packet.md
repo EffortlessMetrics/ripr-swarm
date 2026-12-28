@@ -238,6 +238,60 @@ that ineligibility and remains the sole packet-readiness authority.
   factory, second throw site, or a test that reaches the owner only through
   an exported wrapper gets no packet. Such a packet also carries a stop condition
   for a test that reaches a different `throw`.
+
+  A third exception adds a class to a test that already checks the message
+  (#22006). `toThrow('<text>')` passes whatever class is thrown, so a change
+  from `new RangeError(m)` to `new TypeError(m)` leaves it green. The target is
+  `toThrow(<Class>)` on that test's own call, when the analyzer emits
+  `typescript_error_class_pin: <Class>`. It does so only when all of these hold:
+  - the change swaps one built-in error class for another, neither inherits
+    from the other, and the message stays the same;
+  - no other line of the owner changed, so the call runs the same `throw` on
+    both sides, and the direct-call rule above holds;
+  - every related error assertion is a bare `toThrow()` or a `toThrow('<text>')`,
+    at least one is the latter, and each of those makes a call that certainly
+    runs the changed `throw`;
+  - neither file binds a name that hides either built-in class, and no removed
+    line of the owner's file suggests that the owner's name or a class meant
+    something else before;
+  - where a test reaches the owner through another module, every other changed
+    module exports only functions, classes and literals written there, or
+    takes in nothing: `export const area = strict` may have been another
+    function before;
+  - the same change deletes no TypeScript or JavaScript file, renames no file,
+    and edits no symbolic link and no file that can redirect an import (such
+    as `tsconfig*.json`, `*.config.*`, or a `package.json` line other than a
+    version); every changed file was read, so none is outside `--path`, marked
+    as generated or skipped for another reason. A change outside `--root`, or
+    to a file that such a configuration file imports, is not seen;
+  - a second assertion fits after the check in each of those tests: its file
+    does not count assertions (`expect.assertions`), the test holds no
+    `return`, and a rejection check is awaited where it stands.
+
+  Two common edits do not start. A guard on the same line as its `throw`
+  (`if (w < 0) throw new TypeError(m)`) is read as a changed condition, not as
+  a changed error. A comment changed in the same file, such as `@throws`, stops
+  ripr from pairing the old lines with the new ones.
+
+  Whether a call runs the `throw` is worked out, not guessed from the text,
+  because a helper, a wrapper or a stub can fail with the same message. The
+  observed expression is one plain call of the owner, whose arguments are
+  literals, names or functions. The owner is a function of its module. Its
+  first statements are guards (`if`) that ripr can decide on those literals:
+  comparisons, `typeof`, `!`, `&&`, `||`, `??`, `.length` of text or an array,
+  `Number.isInteger`, `isFinite`, `isNaN` and `Array.isArray`. Any other
+  statement or value before the `throw` refuses. So does an error whose message
+  calls something, turns an object or an unread argument into text, or reads a
+  name of the module that is no literal constant.
+
+  The packet keeps the message check: a stop condition asks for a second
+  assertion, not a replacement.
+- **Import through an index file (#22006).** A test that imports the owner under
+  its own name from a module that hands it on unchanged (`export * from
+  "./area"`) completes a repair as a direct import does. It does not when the
+  check names no thrown error and its test waits for a promise (`await`,
+  `.resolves`, `.rejects`, `.then(`), because the repair would compare the
+  promise, or holds a `return`, because nothing after it runs.
 - **G-D. Oracle-eligible, token-aware relation.**
   `has_oracle_eligible_relation == true` — the related test is linked by
   owner-call / import-aware / receiver-aware evidence, not heuristic-only.
@@ -757,6 +811,7 @@ output: repair_packet_ready: false
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_normalizes_backslashes`
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::projected_receipt_command_is_canonical_receipt_write`
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::must_not_change_includes_preview_clause_via_shared_function`
+- `crates/ripr/tests/typescript_throw_class_repair.rs` — the added error class, followed to a closed gap
 
 The eight fixtures serve as behavioral integration tests:
 
