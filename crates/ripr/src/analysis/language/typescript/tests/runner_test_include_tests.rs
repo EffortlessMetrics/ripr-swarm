@@ -435,6 +435,45 @@ fn jest_patterns_must_match_absolute_test_paths() {
 }
 
 #[test]
+fn jest_rare_testmatch_false_credit_patterns_select_no_tests() {
+    let checks = ("src/tz/checks.ts", TEST_SOURCE);
+    let jest = |pattern: &str| {
+        let source = format!("module.exports = {{ testMatch: ['{pattern}'] }};");
+        added(("jest.config.js", &source), &[checks])
+    };
+    for pattern in [
+        "{*/,*/*/}**/src/*/checks.ts",
+        "*/@(**|x)/src/*/checks.ts",
+        "[*]/**/src/*/checks.ts",
+    ] {
+        assert!(jest(pattern).is_empty(), "{pattern}");
+    }
+}
+
+#[test]
+fn jest_rare_testmatch_patterns_jest_runs_still_select_tests() {
+    let jest = |pattern: &str, files: &[(&str, &str)]| {
+        let source = format!("module.exports = {{ testMatch: ['{pattern}'] }};");
+        added(("jest.config.js", &source), files)
+    };
+    assert_eq!(
+        jest("*/*/*/**/checks.ts", &[("a/b/c/checks.ts", TEST_SOURCE)]),
+        vec!["a/b/c/checks.ts".to_string()]
+    );
+    assert_eq!(
+        jest(
+            "**/{src/,}/**/checks.ts",
+            &[("src/tz/checks.ts", TEST_SOURCE)]
+        ),
+        vec!["src/tz/checks.ts".to_string()]
+    );
+    assert_eq!(
+        jest("*/?*/**/checks.ts", &[("a/b/c/checks.ts", TEST_SOURCE)]),
+        vec!["a/b/c/checks.ts".to_string()]
+    );
+}
+
+#[test]
 fn a_vitest_workspace_file_adds_nothing_and_its_project_configs_still_read() {
     // #17705: a workspace entry's `include` is relative to that project's
     // root, not the workspace file's directory, so the workspace file itself

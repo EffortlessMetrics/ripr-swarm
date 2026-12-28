@@ -641,44 +641,95 @@ pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The globs one Jest `testMatch` entry stands for (#18845). Jest tests the
-/// absolute filename, so a `<rootDir>/` entry keeps every expansion, and any
-/// other entry keeps only the expansions that are `**` or whose leading
-/// globstar (after at most two `*/` segments) reaches past the directories
-/// above the config. A leading
-/// `./` is dropped first, as Jest's matcher does. An expansion that still
-/// holds `//` or `/./` matches no absolute path. `None` when
-/// [`expand_pattern`] refuses the entry.
-fn jest_patterns(raw: &str) -> Option<Vec<String>> {
-    /// Leading `*/` segments that any absolute checkout path satisfies.
-    const MAX_LEADING_STAR_SEGMENTS: usize = 2;
+/// The globs one Jest `testMatch` entry stands for (#18845, #21992). Jest
+/// tests the absolute filename, so a `<rootDir>/` entry keeps every
+/// expansion, and any other entry keeps only expansions that can match one:
+/// a leading `./` is dropped first, as Jest's matcher does. Leading `*/`
+/// segments are stripped only when the entry itself starts with `*/`; otherwise
+/// each expansion is kept relative to the config (or unread when anchoring
+/// cannot apply). An expansion that still holds `//` or `/./` matches no
+/// absolute path. `None` when [`expand_pattern`] refuses the entry.
+pub(crate) fn jest_patterns(raw: &str) -> Option<Vec<String>> {
+    if jest_testmatch_unreadable(raw) {
+        return Some(Vec::new());
+    }
     let validated = expand_pattern(raw)?;
     if raw.starts_with("<rootDir>/") {
         return Some(validated);
     }
+    let entry = raw.strip_prefix("./").unwrap_or(raw);
     let mut written = Vec::new();
-    expand_into(raw.strip_prefix("./").unwrap_or(raw), &mut written)?;
+    expand_into(entry, &mut written)?;
     Some(
         written
-            .iter()
-            .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
+            .into_iter()
             .filter_map(|pattern| {
-                // Each leading `*/` asks for one more directory above the
-                // file. Two hold for any checkout below `/` (the empty part
-                // before the leading slash, then the directory holding the
-                // checkout); a longer run depends on where the checkout
-                // lives, which is unknown here, so it stays unread.
-                let mut tail = pattern.as_str();
-                let mut leading = 0;
-                while let Some(rest) = tail.strip_prefix("*/") {
-                    tail = rest;
-                    leading += 1;
+                if pattern.contains("//**") {
+                    join_normalized("", &pattern)
+                } else {
+                    Some(pattern)
                 }
-                (leading <= MAX_LEADING_STAR_SEGMENTS && (tail == "**" || tail.starts_with("**/")))
-                    .then(|| tail.to_string())
             })
+            .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
+            .filter_map(|pattern| jest_testmatch_glob(entry, &pattern))
             .collect(),
     )
+}
+
+/// Whether a Jest `testMatch` entry must not be read (#21992).
+fn jest_testmatch_unreadable(raw: &str) -> bool {
+    if raw.contains("[*]") || raw.contains("}**") {
+        return true;
+    }
+    let mut search_from = 0;
+    while let Some(rel) = raw[search_from..].find("@(") {
+        let at = search_from + rel;
+        let body_start = at + 2;
+        let Some(close_rel) = raw[body_start..].find(')') else {
+            return true;
+        };
+        if raw[body_start..body_start + close_rel].contains("**") {
+            return true;
+        }
+        search_from = body_start + close_rel + 1;
+    }
+    false
+}
+
+/// One expanded Jest `testMatch` glob relative to the config directory.
+fn jest_testmatch_glob(entry: &str, pattern: &str) -> Option<String> {
+    /// Leading `*/` segments that any absolute checkout path satisfies.
+    const MAX_LEADING_STAR_SEGMENTS: usize = 2;
+    let normalized = if entry.starts_with("./") {
+        pattern.strip_prefix("./").unwrap_or(pattern)
+    } else {
+        pattern
+    };
+    let mut leading = 0usize;
+    let mut tail = normalized;
+    while let Some(rest) = tail.strip_prefix("*/") {
+        tail = rest;
+        leading += 1;
+    }
+    if entry.starts_with("*/") {
+        if leading > MAX_LEADING_STAR_SEGMENTS {
+            return Some(normalized.to_string());
+        }
+        if tail == "**" || tail.starts_with("**/") {
+            return Some(tail.to_string());
+        }
+        return Some(normalized.to_string());
+    }
+    if leading >= 3 {
+        return Some(normalized.to_string());
+    }
+    if leading > 0 {
+        return Some(normalized.to_string());
+    }
+    if tail == "**" || tail.starts_with("**/") {
+        return Some(tail.to_string());
+    }
+    None
 }
 
 /// Expand the first alternation group of `pattern` and recurse.

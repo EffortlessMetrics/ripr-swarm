@@ -22957,6 +22957,7 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
+mod jest_patterns_tests;
 mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
 mod jsx_untaken_arm_tests;
