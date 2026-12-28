@@ -53,9 +53,11 @@ fn a_closed_test_calls_the_stand_in() -> Result<(), String> {
     // A helper written into its tests no longer runs on its own (#21506).
     let verify =
         "def verify(want):\n    got = fee(1)\n    assert got\n    assert got == want\n\n\n";
+    let typed = "def verify(want: demo.Fee):\n    \"\"\"Not the import demo.\"\"\"\n    got = fee(1)\n    assert got\n    assert got == want\n\n\n";
     let outer = "def outer():\n    verify(30)\n\n\n";
     for helped in [
         BLIND.to_string(),
+        format!("{typed}def test_a():\n    verify(30)\n"),
         format!("{verify}def test_a():\n    verify(30)\n"),
         format!("{verify}{outer}def test_a():\n    outer()\n"),
     ] {

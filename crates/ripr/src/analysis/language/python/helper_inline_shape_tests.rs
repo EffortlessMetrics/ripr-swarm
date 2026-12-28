@@ -169,18 +169,9 @@ fn a_kept_binding_does_not_capture_a_name_of_another_helper() -> Result<(), Stri
     let first = "def first():\n    size = 0\n    assert size == 0\n    assert size < 1\n";
     let second = "def second(want):\n    assert total(size) == want\n";
     let helpers = format!("size = 5\n\n\n{first}\n\n{second}");
-    check(&[
-        (
-            &helpers,
-            "def test_total():\n    first()\n    second(False)\n",
-            "first()|assert total(size) == False",
-        ),
-        (
-            &helpers,
-            "def test_total():\n    second(False)\n    first()\n",
-            "assert total(size) == False|first()",
-        ),
-    ])
+    let first_two = "first()\nsecond(False) => first()|assert total(size) == False";
+    let second_two = "second(False)\nfirst() => assert total(size) == False|first()";
+    check_calls(&helpers, &[first_two, second_two])
 }
 
 /// An argument is evaluated before the helper runs, so one that may raise is
@@ -189,30 +180,16 @@ fn a_kept_binding_does_not_capture_a_name_of_another_helper() -> Result<(), Stri
 fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
     let late = "def verify(size, item):\n    assert total(size) == False\n    assert item.n == 1\n";
     let unread = "def verify(size, item):\n    assert total(size) == False\n";
-    let raises = "def test_total():\n    with raises(ValueError):\n        verify(0, Item(-1))\n";
-    check(&[
-        (late, raises, "with raises(ValueError):|verify(0, Item(-1))"),
-        (
-            late,
-            "def test_total():\n    with raises(ValueError):\n        verify(0, [Item(-1)])\n",
-            "with raises(ValueError):|verify(0, [Item(-1)])",
-        ),
-        (
-            late,
-            "def test_total():\n    verify(0, Item(1))\n",
-            "assert total(0) == False; assert Item(1).n == 1",
-        ),
-        (
-            unread,
-            "def test_total():\n    verify(0, Item(1))\n",
-            "verify(0, Item(1))",
-        ),
-        (
-            unread,
-            "def test_total():\n    verify(0, missing)\n",
-            "verify(0, missing)",
-        ),
-    ])?;
+    let raises = "with raises(ValueError):";
+    let item = format!("{raises}\n    verify(0, Item(-1)) => {raises}|verify(0, Item(-1))");
+    let list = format!("{raises}\n    verify(0, [Item(-1)]) => {raises}|verify(0, [Item(-1)])");
+    let read = "verify(0, Item(1)) => assert total(0) == False; assert Item(1).n == 1";
+    check_calls(late, &[&item, &list, read])?;
+    let missing = "verify(0, missing) => verify(0, missing)";
+    check_calls(
+        unread,
+        &["verify(0, Item(1)) => verify(0, Item(1))", missing],
+    )?;
     check_rows(&[
         // `reset()` binds the module's `state` again.
         "state = 0\n\n\ndef reset():\n    global state\n    state = 1\n\n\ndef verify(size):\n    reset()\n    assert total(size)\n >> verify(state) => verify(state)",

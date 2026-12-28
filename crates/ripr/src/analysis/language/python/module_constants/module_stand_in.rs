@@ -802,9 +802,15 @@ fn uncalled_functions(
     tokens: &[NameToken],
     replaced: &BTreeMap<&str, Replacement>,
 ) -> Vec<Range<usize>> {
-    let known = |word: &str| {
-        let defines = |stmt: &Stmt| matches!(stmt, Stmt::FunctionDef(it) if it.name == *word);
-        replaced.contains_key(word) || module.statements.iter().any(defines)
+    let defines = |name: &str| {
+        let named = |stmt: &Stmt| matches!(stmt, Stmt::FunctionDef(it) if it.name == *name);
+        module.statements.iter().any(named)
+    };
+    // Prose, annotations and members name no code the body runs.
+    let harmless = |token: &NameToken| {
+        let name = token.name.as_str();
+        let known = |_: &str| replaced.contains_key(name) || (token.call && defines(name));
+        token.other || module.is_inert(name, &known)
     };
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
     for token in tokens {
@@ -815,11 +821,14 @@ fn uncalled_functions(
         if let Stmt::FunctionDef(function) = stmt
             && function.decorator_list.is_empty()
             && !function.name.starts_with("test")
-            && module.is_inert(module.text(stmt), &known)
+            && let Some(first) = function.body.first()
         {
-            let range = function.range();
-            let range = usize::from(range.start())..usize::from(range.end());
-            waiting.push((function.name.to_string(), range));
+            let end = usize::from(function.range().end());
+            let body = usize::from(first.range().start())..end;
+            let mut inside = tokens.iter().filter(|token| body.contains(&token.at));
+            if inside.all(harmless) {
+                waiting.push((function.name.to_string(), body));
+            }
         }
         !matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_))
     });
