@@ -1,6 +1,8 @@
 [[extend]]
 id = "RIPR-SPEC-0027"
 tests = [
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::a_runner_setup_hook_can_skip_the_guard_check",
+  "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::guard_examples_respect_the_declared_input",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_existing_check_with_a_refused_expected_value_is_not_a_missing_input",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::an_input_at_a_strict_bound_cannot_witness_the_insertion",
   "crates/ripr/tests/typescript_related_test_reports/added_guard.rs::actual_separating_calls_clear_both_findings",
@@ -35,6 +37,7 @@ tests = [
 ]
 fixtures = [
   "fixtures/typescript_added_guard_same_result",
+  "fixtures/typescript_added_guard_setup_skip",
   "fixtures/typescript_added_guard_strict_bound",
 ]
 code = [
@@ -46,6 +49,8 @@ code = [
   "crates/ripr/src/analysis/language/typescript/getter_query_guard.rs",
   "crates/ripr/src/analysis/language/typescript/literal_eval.rs",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/runner_alias_stubs.rs",
+  "crates/ripr/src/analysis/language/typescript/setup_file_mocks.rs",
   "crates/ripr/src/output/human/agent.rs",
   "crates/ripr/src/analysis/language/typescript/mock_scope.rs",
   "crates/ripr/src/analysis/language/typescript/mod.rs",

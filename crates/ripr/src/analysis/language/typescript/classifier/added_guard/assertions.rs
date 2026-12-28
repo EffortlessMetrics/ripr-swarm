@@ -150,23 +150,46 @@ impl Setup {
     }
 }
 
-// A setup hook in this suite or an enclosing suite may skip the test or
-// fail first. Registration order is irrelevant. Leave sibling suites alone.
-fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
-    let names = test
-        .imports_in_file
+fn hook_bindings(imports: &[TypeScriptImport]) -> (BTreeMap<String, Hook>, Vec<String>) {
+    let names = imports
         .iter()
         .filter_map(|import| {
             let kind = hook_kind(import.imported.as_deref()?)?;
             Some((import.local.clone(), kind))
         })
         .collect();
-    let runners = test
-        .imports_in_file
+    let runners = imports
         .iter()
         .filter(|import| import.namespace && admission::models_runner_source(&import.source))
         .map(|import| import.local.clone())
         .collect();
+    (names, runners)
+}
+
+/// Hooks registered by a runner setup module can run before every test
+/// governed by its configuration, even when the module mocks nothing.
+pub(in super::super::super) fn setup_may_block(
+    imports: &[TypeScriptImport],
+    body: &[Statement<'_>],
+) -> bool {
+    let (names, runners) = hook_bindings(imports);
+    let mut usage = HookUse {
+        names: &names,
+        runners: &runners,
+        found: false,
+    };
+    for statement in body {
+        if !matches!(statement, Statement::ImportDeclaration(_)) {
+            usage.visit_statement(statement);
+        }
+    }
+    usage.found
+}
+
+// A setup hook in this suite or an enclosing suite may skip the test or
+// fail first. Registration order is irrelevant. Leave sibling suites alone.
+fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
+    let (names, runners) = hook_bindings(&test.imports_in_file);
     parse_on_worker(&test.file, source, move |file, text, arena| {
         let tree = Parser::new(arena, text, source_type_for(file)).parse();
         if tree.panicked || !tree.errors.is_empty() {

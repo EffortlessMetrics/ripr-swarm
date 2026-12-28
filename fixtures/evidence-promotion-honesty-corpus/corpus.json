@@ -26063,6 +26063,30 @@
       ]
     },
     {
+      "id": "typescript_added_guard_setup_skip",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_added_guard_setup_skip",
+      "vector": "a_configured_hook_skips_the_separating_check_on_both_revisions",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
       "id": "typescript_added_guard_same_result",
       "language": "typescript",
       "tier": "pure",

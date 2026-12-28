@@ -141,6 +141,32 @@ fn added(condition: &str, arm: &str, tail: &str, assertions: &str) -> Result<Vec
     Ok(findings)
 }
 
+#[track_caller]
+fn no_example(finding: &Value, case: &str) {
+    assert_eq!(
+        finding["missing_discriminators"],
+        serde_json::json!([]),
+        "{case}"
+    );
+    assert_eq!(
+        finding["preview_actionability"]["repair_packet_ready"], false,
+        "{case}"
+    );
+    assert!(finding["typescript_repair_packet"].is_null(), "{case}");
+}
+
+#[test]
+fn a_runner_setup_hook_can_skip_the_guard_check() -> Result<(), String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/typescript_added_guard_setup_skip/input");
+    let output = rows::run(&root, &["check", "--json", "--diff", "../diff.patch"])?;
+    let report: Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "infection_unknown");
+    no_example(finding, "setup file");
+    Ok(())
+}
+
 fn advises(finding: &Value, input: i64) {
     let missing = format!("v == {input}");
     let shape = format!("expect(f({input})).toBe(expected)");
@@ -268,16 +294,7 @@ fn an_unproved_split_supplies_no_missing_value_or_ready_packet() -> Result<(), S
         let assertion = format!("expect(f({input})).toBe(0);");
         for finding in added(condition, "0", tail, &assertion)? {
             assert_ne!(finding["classification"], "exposed", "{condition}, {tail}");
-            assert_eq!(
-                finding["missing_discriminators"],
-                serde_json::json!([]),
-                "{condition}, {tail}"
-            );
-            assert_eq!(
-                finding["preview_actionability"]["repair_packet_ready"],
-                false
-            );
-            assert!(finding["typescript_repair_packet"].is_null());
+            no_example(&finding, &format!("{condition}, {tail}"));
         }
     }
     Ok(())
@@ -331,8 +348,7 @@ fn an_earlier_return_can_intercept_the_suggested_call() -> Result<(), String> {
     assert_eq!(findings.len(), 2);
     for finding in findings {
         assert_ne!(finding["classification"], "exposed");
-        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
-        assert!(finding["typescript_repair_packet"].is_null());
+        no_example(&finding, "earlier return");
     }
     Ok(())
 }
@@ -368,8 +384,7 @@ fn a_fallthrough_added_with_the_guard_is_not_the_old_result() -> Result<(), Stri
     )?;
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0]["classification"], "infection_unknown");
-    assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
-    assert!(findings[0]["typescript_repair_packet"].is_null());
+    no_example(&findings[0], "new fallthrough");
     Ok(())
 }
 
@@ -445,8 +460,7 @@ fn independent_edits_preserve_the_inserted_guard_evidence() -> Result<(), String
         let findings = run_check(source, test, diff, 2)?;
         if tail == "0" {
             assert_ne!(findings[0]["classification"], "exposed");
-            assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
-            assert!(findings[0]["typescript_repair_packet"].is_null());
+            no_example(&findings[0], tail);
         } else {
             advises(&findings[0], -1);
         }
@@ -520,8 +534,7 @@ fn a_redirected_export_is_not_evidence_of_the_old_result() -> Result<(), String>
         );
         let findings = run_check(source, test, diff, 2)?;
         assert_ne!(findings[0]["classification"], "exposed");
-        assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
-        assert!(findings[0]["typescript_repair_packet"].is_null());
+        no_example(&findings[0], "redirected export");
     }
     Ok(())
 }
@@ -545,8 +558,7 @@ fn unsupported_methods_do_not_fall_back_to_guard_boundary_credit() -> Result<(),
         assert_eq!(findings.len(), 2);
         for finding in findings {
             assert_ne!(finding["classification"], "exposed");
-            assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
-            assert!(finding["typescript_repair_packet"].is_null());
+            no_example(&finding, "method");
         }
     }
     Ok(())
@@ -570,8 +582,7 @@ fn an_unconfirmed_existing_check_is_not_a_missing_example() -> Result<(), String
         );
         let findings = run_check(source, test, diff, 2)?;
         assert_eq!(findings[0]["classification"], "infection_unknown", "{body}");
-        assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
-        assert!(findings[0]["typescript_repair_packet"].is_null());
+        no_example(&findings[0], "unconfirmed check");
     }
     Ok(())
 }
@@ -586,8 +597,7 @@ fn grouping_and_signs_preserve_the_checked_numeric_value() -> Result<(), String>
     ] {
         for finding in added("v < 0", "0", "v * 2", test)? {
             assert_eq!(finding["classification"], "exposed", "{test}");
-            assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
-            assert!(finding["typescript_repair_packet"].is_null());
+            no_example(&finding, test);
         }
     }
     Ok(())
@@ -621,12 +631,7 @@ fn an_existing_check_with_a_refused_expected_value_is_not_a_missing_input() -> R
     ] {
         for finding in added("v < 0", "0", "v * 2", test)? {
             assert_ne!(finding["classification"], "exposed", "{test}");
-            assert_eq!(
-                finding["missing_discriminators"],
-                serde_json::json!([]),
-                "{test}"
-            );
-            assert!(finding["typescript_repair_packet"].is_null(), "{test}");
+            no_example(&finding, test);
         }
     }
     Ok(())
@@ -681,6 +686,26 @@ fn inserted_test(head: &str, guard: &str, tail: &str, test: &str) -> Result<Vec<
 }
 
 #[test]
+fn guard_examples_respect_the_declared_input() -> Result<(), String> {
+    let check = |ty: &str| {
+        let head = format!("export function f(v: {ty}) {{");
+        inserted_test(
+            &head,
+            "v > 0",
+            "v * 2",
+            "it('zero', () => expect(f(0)).toBe(0));",
+        )
+    };
+    for value in [2, 8] {
+        advises(&check(&format!("0 | {value}"))?[0], value);
+    }
+    for ty in ["0", "0 | -1", "0 | 2.5", "0 & number"] {
+        no_example(&check(ty)?[0], ty);
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unresolved_test_cannot_be_asked_to_repeat_its_assertion() -> Result<(), String> {
     for test in [
         "it('wrapped', () => { expect(String(f(-1))).toBe('0'); });",
@@ -691,16 +716,7 @@ fn an_unresolved_test_cannot_be_asked_to_repeat_its_assertion() -> Result<(), St
         "it('zero', () => { expect(f(0)).toBe(0); });\nit('hidden', () => { expect(String(f(-1))).toBe('0'); });",
     ] {
         for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", test)? {
-            assert!(finding["typescript_repair_packet"].is_null(), "{test}");
-            assert_eq!(
-                finding["preview_actionability"]["repair_packet_ready"], false,
-                "{test}"
-            );
-            assert_eq!(
-                finding["missing_discriminators"],
-                serde_json::json!([]),
-                "{test}"
-            );
+            no_example(&finding, test);
         }
     }
     Ok(())
@@ -948,12 +964,7 @@ fn an_unresolved_second_callee_could_be_an_alias_for_the_same_function() -> Resu
             "{binding}\nit('check', () => {{ expect(f(0)).toBe(0); expect({call}(-1)).toBe(0); }});"
         );
         for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
-            assert!(finding["typescript_repair_packet"].is_null(), "{binding}");
-            assert_eq!(
-                finding["missing_discriminators"],
-                serde_json::json!([]),
-                "{binding}"
-            );
+            no_example(&finding, binding);
         }
     }
     Ok(())
@@ -972,18 +983,12 @@ fn a_suggestion_must_be_new_across_the_whole_test_file() -> Result<(), String> {
             "{binding}\nit('miss', () => {{ expect(f(0)).toBe(0); }});\nit('hit', () => {{ expect({expr}).toBe(0); }});"
         );
         for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
-            assert!(finding["typescript_repair_packet"].is_null(), "{binding}");
-            assert_eq!(
-                finding["missing_discriminators"],
-                serde_json::json!([]),
-                "{binding}"
-            );
+            no_example(&finding, binding);
         }
     }
     for finding in added("v <= 0", "0", "v + 1", "expect(f(-0)).toBe(999);")? {
         assert_ne!(finding["classification"], "exposed");
-        assert!(finding["typescript_repair_packet"].is_null());
-        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        no_example(&finding, "negative zero");
     }
     Ok(())
 }

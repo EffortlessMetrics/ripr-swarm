@@ -695,70 +695,47 @@ which is not a predicate boundary, keep the reading they have without this
 rule.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
-An inserted numeric return guard (#21930) has a different witness. For
-`if (v < 0) return 0;` inserted before `return v * 2;`, zero skips the
-guard. The missing check names `v == -1`. An exact check of `f(-8)` can
-also observe the change. If the previous return was `v + 1`, the guard
-runs at -1 but both versions return zero. Here the example is -2.
+For an inserted numeric return guard (#21930), distinguish guard entry from a changed
+result. Inserting `if (v < 0) return 0;` before `return v * 2;` leaves zero unchanged.
+The preview suggests -1 and also credits a separating assertion at -8. If the old
+return was `v + 1`, -1 enters but both versions return zero. The example moves to -2.
 
-The diff must insert exactly that guard into an existing synchronous
-function or block arrow with one plain positional parameter and one
-unchanged return. The adapter reconstructs the previous module and checks
-that the same direct export had only that return. A blank or comment can
-be replaced by the guard. Inert sibling edits are allowed. Ambiguous
-exports and possible reassignments supply no witness. The guard compares
-the parameter with a finite decimal literal, on either side of `<`, `<=`,
-`>` or `>=`. For an integer bound the preview tries the bound and the two
-nearest safe integers on each side, keeping only inputs that enter
-the guard. It suggests an input only if the two returns give distinct
-finite results in the safe range. An unsupported expression, another
-possible exit or equal results on all samples supply no example.
+For advice the diff must add just this guard before the only return in the same
+directly exported synchronous function or block arrow with one plain parameter.
+Reconstruct the previous module. Allow blank lines, comments and inert sibling edits.
+Ambiguous exports, reassignments and other exits cannot supply this proof.
+Compare that parameter to a finite decimal literal on either side of `<`, `<=`, `>`
+or `>=`. At an integer bound try it and two integers either side for a plain number.
+For a numeric literal type or union try only explicit integer members among the
+first 64. Withhold examples for unknown call signatures. Require a safe integer
+that enters the guard and yields distinct finite results in the safe range.
+Opposite signs of zero alone never count.
 
-The adapter evaluates the asserted input separately. A strong
-`toBe`, `toEqual` or `toStrictEqual` on a directly imported call must
-check the entire result against a numeric literal matching exactly one
-version. The callback can first store a numeric input or the whole call
-in a plain `const`. Bindings stay local to that callback. The checks
-must run in order. Earlier checks must pass on both versions to credit
-a later one. A setup hook that can skip the test or fail first leaves
-observation unresolved. This includes an unresolved hook read through a
-test runner namespace or an awaited import. A Vitest around hook must
-invoke its callback for the test to run. Opposite signed zeros alone
-never count.
+Evaluate actual assertions separately. A direct call checked by `toBe`, `toEqual` or
+`toStrictEqual` must compare the whole result to a numeric literal matching exactly
+one version. The callback may store the input or result in a local `const`. Earlier
+checks must pass on both versions. A before or around hook that could skip or fail
+first leaves the assertion unconfirmed. Include namespace and awaited imports and
+hooks found by the bounded runner setup-file walk, even without mocks.
+The independent literal reader (#12459) can credit a single direct check with
+string input or nonnumeric result only if it proves entry and excludes the asserted
+value on every other exit and in the old function. It supplies no example or repair.
 
-When a string argument or a nonnumeric literal result falls outside
-the numeric evaluator, the added guard reader (#12459) can independently
-prove a single direct assertion. It must establish guard entry and rule
-out the asserted value on every other exit and in the old function.
-This proof supplies no input suggestion or repair packet.
+Credit the predicate and return separately. A nested exit can preclude a witness.
+For a method, separate export list, awaited async call, multiple arguments or a
+stored old result, a verified split can preserve return evidence alone. Identify
+the separating assertion. Lengths, indexed reads, fields and existing comparisons
+keep their own rules, including threshold changes that also add braces.
 
-The predicate and the separate return must each have evidence. A
-nested exit can rule out credit without supplying a witness. For a
-simple method, a separate export list, an awaited async function,
-multiple arguments or a local holding the old return, a verified split
-can preserve the return's existing evidence. The report identifies the
-assertion that distinguishes the two returns. It supplies no new
-predicate credit or repair. Comparisons of lengths, indexed reads and
-fields keep their own rules. A guard that gains braces while its
-threshold moves still edits an existing comparison.
-
-A ready repair must target the call at the missing input. Existing
-checks of the changed function must pass on both versions. An
-unresolved argument, indirect check or stored result cannot justify
-asking for another check of that value. Grouping, unary signs and
-erased type annotations preserve a numeric input. A grouped matcher
-operand stays unresolved (#7647). A check of another imported function
-cannot fill this gap. A captured function or a second helper that
-could call it can already cover the suggested input, even in another
-test in the same file. The preview withholds that suggestion. It
-treats both signs of zero as the same proposed input. Preview repair
-still requires the existing
-module and packet checks and leaves the expected value to the test
-author. For a validated packet, compact agent explain keeps the missing
-check even if the related test uses an exact matcher at another input.
-When the default report leads with an unentered return, its next step
-gives the same example. Only the predicate can have a repair packet.
-`crates/ripr/tests/typescript_related_test_reports/added_guard.rs` checks both paths.
+Suggest only a new call. Existing checks must pass both versions. An unresolved
+input, indirect check, captured callee, possible alias or stored result can hide
+a duplicate anywhere in the test file. Grouping, signs and erased annotations
+preserve input values. A grouped matcher stays unresolved (#7647). A different
+import alone cannot fill the gap. Both signs of zero count as one proposed input.
+Only the predicate can receive a validated packet. Leave `expected` open.
+Compact agent explain keeps that missing input even beside a different exact check.
+An unentered return ranked first can name the same input in its next step.
+See `crates/ripr/tests/typescript_related_test_reports/added_guard.rs`.
 
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,

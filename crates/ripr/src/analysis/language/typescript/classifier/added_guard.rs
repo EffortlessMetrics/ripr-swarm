@@ -8,6 +8,7 @@ mod assertions;
 mod bindings;
 mod mixed;
 use super::super::added_guard_witness;
+pub(in super::super) use assertions::setup_may_block;
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
@@ -31,11 +32,12 @@ enum Site {
 /// Index edit coordinates once per changed file. An unrelated edit outside
 /// this owner must neither restore the equality fallback nor count as the
 /// old side of the added guard.
-pub(in super::super) struct Changes {
+pub(in super::super) struct Changes<'a> {
+    blocked_by_setup: &'a BTreeSet<PathBuf>,
     sites: BTreeMap<usize, Site>,
     added: BTreeSet<usize>,
     removed: BTreeSet<usize>,
-    originals: BTreeMap<String, (String, String)>,
+    originals: BTreeMap<String, (Export, String)>,
     setup: assertions::Setup,
     alternate: Option<(bindings::Binding, bindings::Binding)>,
 }
@@ -52,10 +54,11 @@ pub(in super::super) fn trivia(text: &str) -> bool {
             .is_some_and(|(_, suffix)| suffix.trim().is_empty())
 }
 
-impl Changes {
+impl<'a> Changes<'a> {
     pub(in super::super) fn new(
         changed: &ChangedFile,
         source: &str,
+        blocked_by_setup: &'a BTreeSet<PathBuf>,
         paired: impl Fn(usize) -> bool,
     ) -> Option<Self> {
         let mut headers: BTreeSet<_> = changed
@@ -122,6 +125,7 @@ impl Changes {
             .map(|row| row.new_side_line)
             .collect();
         Some(Self {
+            blocked_by_setup,
             sites: current.sites,
             added,
             removed,
@@ -136,16 +140,22 @@ impl Changes {
 /// export list or a sibling assignment can redirect it even when the
 /// function body itself changed only by the insertion. Parse each module
 /// once per file and share the verified prior expressions between sites.
-fn unchanged_bindings(new: Exports, mut old: Exports) -> BTreeMap<String, (String, String)> {
+fn unchanged_bindings(new: Exports, mut old: Exports) -> BTreeMap<String, (Export, String)> {
     new.into_iter()
-        .filter_map(|(name, (default, source))| {
-            let (was_default, previous) = old.remove(&name)?;
-            (default == was_default).then_some((name, (source, previous)))
+        .filter_map(|(name, current)| {
+            let old = old.remove(&name)?;
+            (current.default == old.default).then_some((name, (current, old.text)))
         })
         .collect()
 }
 
-type Exports = BTreeMap<String, (bool, String)>;
+type Exports = BTreeMap<String, Export>;
+
+struct Export {
+    default: bool,
+    text: String,
+    contextual: bool,
+}
 
 struct Module {
     condition_lines: BTreeSet<usize>,
@@ -192,29 +202,39 @@ fn direct_exports(
     let source = SourceText::new(module);
     let mut exports = BTreeMap::new();
     for statement in &program.body {
-        match statement {
+        let contextual = match statement {
             Statement::ExportDefaultDeclaration(export)
                 if matches!(
                     export.declaration,
                     ExportDefaultDeclarationKind::FunctionDeclaration(_)
-                ) => {}
+                ) =>
+            {
+                false
+            }
             _ if !load.admit(statement, module, &[]) => return None,
             Statement::ExportNamedDeclaration(export) => match export.declaration.as_ref()? {
-                Declaration::FunctionDeclaration(_) => {}
+                Declaration::FunctionDeclaration(_) => false,
                 Declaration::VariableDeclaration(vars)
-                    if vars.kind == oxc_ast::ast::VariableDeclarationKind::Const => {}
+                    if vars.kind == oxc_ast::ast::VariableDeclarationKind::Const =>
+                {
+                    vars.declarations
+                        .iter()
+                        .any(|v| v.type_annotation.is_some())
+                }
                 _ => continue,
             },
             _ => continue,
-        }
+        };
         for owner in owners::owners_from_statement(statement, file, &source, &[]) {
             let Some(text) = owner.source_text else {
                 continue;
             };
-            if exports
-                .insert(owner.name, (owner.exported_as_default, text))
-                .is_some()
-            {
+            let binding = Export {
+                default: owner.exported_as_default,
+                text,
+                contextual,
+            };
+            if exports.insert(owner.name, binding).is_some() {
                 return None;
             }
         }
@@ -379,6 +399,36 @@ impl Guard {
     }
 }
 
+/// A checked assertion supplies its own argument. For a proposed call,
+/// only try nearby integers or values the annotation explicitly admits.
+fn examples(param: &oxc_ast::ast::FormalParameter<'_>, source: &str, n: i64) -> Vec<i64> {
+    use oxc_ast::ast::TSType;
+    match param
+        .type_annotation
+        .as_ref()
+        .map(|t| t.type_annotation.without_parenthesized())
+    {
+        None | Some(TSType::TSNumberKeyword(_)) => [0, -1, 1, -2, 2]
+            .into_iter()
+            .filter_map(|offset| n.checked_add(offset))
+            .collect(),
+        Some(ty) => {
+            let members = match ty {
+                TSType::TSUnionType(union) => union.types.as_slice(),
+                _ => std::slice::from_ref(ty),
+            };
+            members
+                .iter()
+                .take(64)
+                .filter_map(|member| {
+                    let literal = member.without_parenthesized();
+                    boundary_input::integer_literal(literal.span().source_text(source))
+                })
+                .collect()
+        }
+    }
+}
+
 /// Keep this on the existing Number evaluator. Reject all call and member
 /// syntax, including folds that would rely on unshadowed built-ins.
 fn pure(expr: &Expression<'_>, depth: u8) -> bool {
@@ -480,7 +530,7 @@ impl Guard {
     /// verify every added line against the module post-image.
     pub(in super::super) fn read(
         owner: &TypeScriptOwner,
-        changes: &mut Changes,
+        changes: &mut Changes<'_>,
         module: Option<&added_guard_witness::ChangedModule>,
         sources: &std::collections::HashMap<String, &String>,
         candidates: &[TypeScriptRelatedCandidate<'_>],
@@ -514,10 +564,15 @@ impl Guard {
             && changes.removed.range(range).next().is_none()
             && added.count() == end - start + 1;
         let direct = changes.originals.get(&owner.name).filter(|(current, _)| {
-            isolated && owner.source_text.as_deref() == Some(current.as_str())
+            isolated && owner.source_text.as_deref() == Some(current.text.as_str())
         });
         let (source, previous, base, target) = if let Some((current, previous)) = direct {
-            (current, previous.clone(), owner.source_start_line(), None)
+            (
+                &current.text,
+                previous.clone(),
+                owner.source_start_line(),
+                None,
+            )
         } else if let Some((current, previous)) = changes
             .alternate
             .as_ref()
@@ -536,9 +591,15 @@ impl Guard {
             });
         };
         let primary = target.is_none();
+        // The variable's declared call signature may be narrower than
+        // the initializer's parameter type. A real call is still evidence.
+        let suggest = direct.is_some_and(|(current, _)| !current.contextual);
         let tests = candidates
             .iter()
             .map(|candidate| {
+                if changes.blocked_by_setup.contains(&candidate.test.file) {
+                    return None;
+                }
                 changes.setup.read(
                     *candidate,
                     sources,
@@ -559,6 +620,8 @@ impl Guard {
             let expr = Parser::new(allocator, source, source_type_for(file))
                 .parse_expression()
                 .ok()?;
+            let suggest = suggest
+                && !matches!(&expr, Expression::FunctionExpression(f) if f.this_param.is_some());
             let (params, body, sync) = match &expr {
                 Expression::FunctionExpression(f) if !f.generator => {
                     (&f.params, f.body.as_ref()?, !f.r#async)
@@ -675,13 +738,12 @@ impl Guard {
                     literal_eval::guarded_results(&branch.test, before, after, &names, inputs)?;
                 (safe(old) && safe(new)).then_some((old, new))
             };
-            // Search at most two integers either side. The condition itself
-            // rules out non-entering values. Actual calls are independent of
-            // this finite search and the integer-only packet format.
-            if primary && let Some(n) = boundary_input::integer_literal(raw) {
-                example = [0, -1, 1, -2, 2]
+            if primary
+                && suggest
+                && let Some(n) = boundary_input::integer_literal(raw)
+            {
+                example = examples(&params.items[0], source, n)
                     .into_iter()
-                    .filter_map(|offset| n.checked_add(offset))
                     .filter(|n| boundary_input::is_safe_number_integer(*n))
                     .find(|n| {
                         results(&[(*n as f64).to_bits()]).is_some_and(|(old, new)| {

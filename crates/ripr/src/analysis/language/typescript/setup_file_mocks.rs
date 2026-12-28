@@ -71,9 +71,10 @@ const CONFIG_STEMS: [&str; 4] = [
 ];
 const MODULE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
-/// One module mock a setup file registers.
+/// One registration a setup file can install before a test runs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum SetupMock {
+enum SetupEffect {
+    BlockingHook,
     /// A relative specifier, resolved to a workspace-relative module path
     /// (no leading `./`, extension kept as written).
     WorkspacePath(TypeScriptMockRegistration),
@@ -89,21 +90,21 @@ struct ConfigEntries {
     roots: Vec<String>,
 }
 
-/// Add the mocks of every governing runner setup file to each test's
-/// `mocks_in_file`.
+/// Merge setup mocks into each test and track potentially blocking hooks separately.
 pub(crate) fn apply_setup_file_mocks(
     root: &Path,
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
     tests: &mut [TypeScriptTest],
-) -> HashMap<PathBuf, usize> {
+) -> (HashMap<PathBuf, usize>, BTreeSet<PathBuf>) {
+    let mut blocked = BTreeSet::new();
     let mut local_mock_counts = HashMap::new();
     if tests.is_empty() {
-        return local_mock_counts;
+        return (local_mock_counts, blocked);
     }
     let configs = runner_setup_mocks(root, workspace_files, sources, tests);
     if configs.is_empty() {
-        return local_mock_counts;
+        return (local_mock_counts, blocked);
     }
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
@@ -123,8 +124,12 @@ pub(crate) fn apply_setup_file_mocks(
             }
             for mock in mocks {
                 let registration = match mock {
-                    SetupMock::Verbatim(registration) => registration.clone(),
-                    SetupMock::WorkspacePath(registration) => TypeScriptMockRegistration::new(
+                    SetupEffect::BlockingHook => {
+                        blocked.insert(file.clone());
+                        continue;
+                    }
+                    SetupEffect::Verbatim(registration) => registration.clone(),
+                    SetupEffect::WorkspacePath(registration) => TypeScriptMockRegistration::new(
                         relative_specifier(test_dir, registration.specifier()),
                         registration.file.clone(),
                         registration.line,
@@ -147,17 +152,16 @@ pub(crate) fn apply_setup_file_mocks(
         }
         start = end;
     }
-    local_mock_counts
+    (local_mock_counts, blocked)
 }
 
-/// Setup-file mocks per config directory (workspace-relative, `""` for the
-/// root). Directories without a mock are left out.
+/// Setup registrations per directory, relative to the workspace root.
 fn runner_setup_mocks(
     root: &Path,
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
     tests: &[TypeScriptTest],
-) -> BTreeMap<String, BTreeSet<SetupMock>> {
+) -> BTreeMap<String, BTreeSet<SetupEffect>> {
     let by_normalized: HashMap<String, &String> = sources
         .iter()
         .map(|(path, source)| (normalized_path(path), source))
@@ -184,7 +188,7 @@ fn runner_setup_mocks(
         entries.push((config_dir, found));
     }
 
-    let mut out: BTreeMap<String, BTreeSet<SetupMock>> = BTreeMap::new();
+    let mut out: BTreeMap<String, BTreeSet<SetupEffect>> = BTreeMap::new();
     for (config_dir, found) in entries {
         let mut bases = vec![config_dir.clone()];
         for literal in &found.roots {
@@ -312,22 +316,26 @@ pub(super) fn config_path<'a>(root: &Path, literal: &'a str) -> ConfigPath<'a> {
     }
 }
 
-/// Mocks of `setup_files` and of the files they load through relative static
+/// Registrations in setup files and in the files they load through relative static
 /// imports, within the hop and file bounds.
 fn setup_files_mocks(
     root: &Path,
     sources: &HashMap<String, &String>,
     setup_files: Vec<String>,
-) -> BTreeSet<SetupMock> {
+) -> BTreeSet<SetupEffect> {
     let mut mocks = BTreeSet::new();
     let mut seen: BTreeSet<String> = setup_files.iter().cloned().collect();
     let mut frontier = setup_files;
     for hop in 0..=MAX_SETUP_IMPORT_HOPS {
         let mut next = Vec::new();
         for file in frontier {
-            let Some((file_mocks, imports)) = setup_file_facts(root, sources, &file) else {
+            let Some((file_mocks, imports, blocking)) = setup_file_facts(root, sources, &file)
+            else {
                 continue;
             };
+            if blocking {
+                mocks.insert(SetupEffect::BlockingHook);
+            }
             let dir = parent_dir(&file);
             for registration in file_mocks {
                 if registration.specifier() != UNRESOLVED_MOCK_SPECIFIER
@@ -335,14 +343,14 @@ fn setup_files_mocks(
                 {
                     // A relative mock that leaves the workspace names nothing in it.
                     if let Some(path) = join_normalized(dir, registration.specifier()) {
-                        mocks.insert(SetupMock::WorkspacePath(TypeScriptMockRegistration::new(
+                        mocks.insert(SetupEffect::WorkspacePath(TypeScriptMockRegistration::new(
                             path,
                             registration.file.clone(),
                             registration.line,
                         )));
                     }
                 } else {
-                    mocks.insert(SetupMock::Verbatim(registration));
+                    mocks.insert(SetupEffect::Verbatim(registration));
                 }
             }
             if hop == MAX_SETUP_IMPORT_HOPS {
@@ -365,13 +373,12 @@ fn setup_files_mocks(
     mocks
 }
 
-/// The mock specifiers and relative static import specifiers of one setup
-/// file. `None` when it cannot be read or parsed.
+/// Module mocks, relative static imports and a possible blocking hook.
 pub(super) fn setup_file_facts(
     root: &Path,
     sources: &HashMap<String, &String>,
     file: &str,
-) -> Option<(Vec<TypeScriptMockRegistration>, Vec<String>)> {
+) -> Option<(Vec<TypeScriptMockRegistration>, Vec<String>, bool)> {
     let owned;
     let source: &str = match sources.get(file) {
         Some(source) => source,
@@ -380,11 +387,11 @@ pub(super) fn setup_file_facts(
             &owned
         }
     };
-    // Cheap text gate: a file with neither a mock call nor an import to
-    // follow has nothing to report.
-    if !["mock", "Mock", "import", "require", "from"]
-        .iter()
-        .any(|word| source.contains(word))
+    if ![
+        "mock", "Mock", "import", "require", "from", "before", "around",
+    ]
+    .iter()
+    .any(|word| source.contains(word))
     {
         return None;
     }
@@ -426,7 +433,8 @@ pub(super) fn setup_file_facts(
                 loads.push(import.source.clone());
             }
         }
-        Some((mocks, loads))
+        let blocking = super::classifier::added_guard::setup_may_block(&imports, &ret.program.body);
+        Some((mocks, loads, blocking))
     })
     .ok()
     .flatten()

@@ -1504,7 +1504,7 @@ impl TypeScriptAdapter {
 
         // Setup mocks affect module resolution for every test under their config.
         // Track local registrations separately for finding-level guidance.
-        let mut local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
+        let (mut local_mock_counts, blocked_by_setup) = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
@@ -2014,7 +2014,7 @@ impl TypeScriptAdapter {
             let mut changed_module = None;
             let mut guard_changes = ast_probe_facts.as_ref().and_then(|_| {
                 let source = source_by_normalized.get(&changed_norm)?;
-                classifier::added_guard::Changes::new(changed, source, |line| {
+                classifier::added_guard::Changes::new(changed, source, &blocked_by_setup, |line| {
                     counterparts
                         .get(&line)
                         .is_some_and(|old| !classifier::added_guard::trivia(&old.text))
