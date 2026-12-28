@@ -380,15 +380,29 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # value must be exactly the positive form; an empty value is the unfilled template.
 BODY_FIELD = re.compile(r"^source review:[ \t]*(?P<value>.*?)[ \t]*$", re.IGNORECASE)
 BODY_FIELD_VALUE = re.compile(r"^(?:SOURCE_REVIEW_READY|REVIEW_READY) (?P<sha>[0-9a-f]{40})$")
+# A blockquote paragraph can continue at column zero, even in a list (#8157).
+BODY_QUOTE = re.compile(r"^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) +)*> *(.*)")
+BODY_QUOTE_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|-{3,} *$)")
+BODY_FENCED_STATE = re.compile(rf"\b(?:{STATE_TOKEN.pattern})\b", re.IGNORECASE)
+BODY_RETRACTION = (
+    r"(?:not(?:[ \t]+yet)?|no[ \t]+longer)[ \t]+[*_`~]*(?:"
+    + "|".join(READINESS_MARKERS)
+    + r")"
+)
 # A second, competing state field in the description. A ``disposition:`` or
 # ``VERDICT:`` line, or a first-cell ``Verdict`` table row, is ambiguous whatever
 # its value and however it is quoted, listed, emphasised or fenced, so it attests
 # nothing. Other field shapes match the review side's state lines (#11566): a
 # ``disposition`` label after list/quote/emphasis markup or later in the line, and a
-# table row with a cell that holds only a state token.
+# table row with a cell that holds only a state token. A marked-up filled
+# source-review field, a leading state token or a directly negated readiness
+# marker also competes. Do not search for those tokens inside ordinary prose.
 BODY_COMPETING_FIELD = re.compile(
     STATE_LINE_PREFIX
-    + r"(?:disposition|verdict)[ \t*_`]*:"
+    + r"(?:(?:disposition|verdict)[ \t*_`]*:"
+    + r'|(?:\{.*?)?"disposition"[ \t]*:'
+    + r"|source review[ \t*_`]*:[ \t]*\S"
+    + rf"|(?:{STATE_TOKEN.pattern}|{BODY_RETRACTION})(?:\b|[ \t*_`.:!]*$))"
     + r"|^.*?\bdisposition[ \t*_`]*[:|]"
     + r"|"
     + VERDICT_TABLE_LABEL
@@ -406,7 +420,9 @@ def normalize_body(body: str) -> str:
     return text.replace("**", "").replace("__", "")
 
 
-def split_body(body: str) -> tuple[list[str], list[str]] | None:
+def split_body(
+    body: str, *, keep_fence_breaks: bool = False
+) -> tuple[list[str], list[str]] | None:
     """Return (visible lines, fenced lines); HTML comments are dropped.
 
     Returns ``None`` when the body is structurally ambiguous (unclosed fence or
@@ -429,6 +445,8 @@ def split_body(body: str) -> tuple[list[str], list[str]] | None:
         match = FENCE_OPEN.match(line)
         if match:
             fence = (match.group(1)[0], len(match.group(1)))
+            if keep_fence_breaks:
+                visible.append("")  # a fenced block ends a quoted paragraph
             continue
         visible.append(line)
     if fence is not None:
@@ -968,20 +986,35 @@ def body_attests_head(body: str, head: str) -> bool:
     """
     if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
         return False
-    parts = split_body(body)
+    parts = split_body(body, keep_fence_breaks=True)
     if parts is None:
         return False
     visible, fenced = parts
     visible = without_verdict_table_headers(visible)
     fenced = without_verdict_table_headers(fenced)
-    if any(BODY_FIELD.match(line.strip()) for line in fenced):
-        return False
-    if any(BODY_COMPETING_FIELD.match(line) for line in (*visible, *fenced)):
+    if any(
+        BODY_FIELD.match(line.strip())
+        or BODY_COMPETING_FIELD.match(line)
+        or BODY_FENCED_STATE.search(line)
+        for line in fenced
+    ):
         return False
     values = []
+    quoted = False
     for line in visible:
+        quote = BODY_QUOTE.match(line)
+        text = quote.group(1) if quote else line
+        if not text.strip() or BODY_QUOTE_BREAK.match(text):
+            quoted = False
+        elif quote:
+            quoted = True
         match = BODY_FIELD.match(line)
-        if match is not None and match.group("value"):
+        if match is None:
+            if BODY_COMPETING_FIELD.match(line):
+                return False
+        elif match.group("value"):
+            if quoted:
+                return False
             values.append(match.group("value"))
     if len(values) != 1:
         return False
@@ -2885,6 +2918,36 @@ def self_test() -> None:
         (f"<!-- unclosed\n{line}", False),
         (f"Prior source review: REVIEW_READY {head}", False),
         (f"{line}\ndisposition: REPAIR_REQUIRED", False),  # competing state field
+        # #8157: a separate state line competes with the description marker
+        # in either order. An inline reference to the same state is narration.
+        (f"> Example\n{line}", False),  # lazy continuation of a quoted paragraph
+        (f"> Example\nMore text.\n{line}", False),
+        (f"1. > Example\n{line}", False),
+        (f"> Example\n\n{line}", True),
+        (f"> Example\n## Decision\n{line}", True),
+        (f"> Example\n```\ncode\n```\n{line}", True),
+        (f"> Example\n---\n{line}", True),
+        (f">\n{line}", True),
+        (f"{line}\n> Source review: REVIEW_INCOMPLETE", False),
+        (f"{line}\n- Source review: REVIEW_READY {other}", False),
+        (f"{line}\n_REPAIR_REQUIRED_", False),
+        (f"> Not yet `REVIEW_READY`\n\n{line}", False),
+        (f"{line}\nThe fixture says `not REVIEW_READY`.", True),
+        (f"{line}\nREPAIR_REQUIRED", False),
+        (f"> REVIEW_INCOMPLETE\r\n{line}", False),
+        (f"{line}\n- [x] `SOURCE_REVIEW_SUPERSEDED`", False),
+        (f"{line}\n```\nREVIEW_WITHDRAWN\n```", False),
+        (f'{line}\n```json\n{{"disposition":"REPAIR_REQUIRED"}}\n```', False),
+        (f'{line}\n> {{"disposition":"REVIEW_INCOMPLETE"}}', False),
+        (f'{line}\nA fixture used {{"disposition":"REPAIR_REQUIRED"}}.', True),
+        (f"{line}\n~~~\nmy_REVIEW_READY_input\n~~~", True),
+        (f"{line}\nREVIEW_READY", False),
+        (f"{line}\nNo longer SOURCE_REVIEW_READY. REPAIR_REQUIRED.", False),
+        (f"{line}\nNot REVIEW_READY.", False),
+        (f"{line}\nThe previous review is superseded.", True),
+        (f"{line}\nThe example used `REPAIR_REQUIRED` as a fixture.", True),
+        (f"{line}\nREVIEW_READY_EXAMPLE is a test name.", True),
+        (f"{line}\nThe release is not ready.", True),
         (f"{line}\n- **Disposition:** REVIEW_INCOMPLETE", False),
         (f"{line}\n> disposition: REVIEW_READY", False),  # ambiguous even when positive
         (f"{line}\n```\ndisposition: REPAIR_REQUIRED\n```", False),

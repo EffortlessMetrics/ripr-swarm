@@ -445,6 +445,19 @@ post a ready review themselves. Record what the review inspected
 in the description or a later comment; the line itself carries no prose. Prefer
 the native review when it can be posted, since its commit binding is set by GitHub.
 
+Leave a blank line after a quoted paragraph. Markdown can treat a line at
+column zero as part of the quote, so a marker there cannot attest the head.
+A separate line that opens with a state token such as `REPAIR_REQUIRED`,
+`REVIEW_INCOMPLETE` or `SOURCE_REVIEW_SUPERSEDED` also invalidates the
+description. The same applies to a second filled `Source review:` field or
+to `not`, `not yet` or `no longer` followed by a readiness marker. These lines
+compete in either order, even in a list, quote or fence. A quoted JSON
+`"disposition"` field also competes. A code fence can contain an example
+decision, so any whole state token there prevents attestation. Mentioning
+a token inside ordinary prose, such as “We tested `REPAIR_REQUIRED`”, is fine.
+An ambiguous description supplies no evidence of its own and leaves the
+native review decision intact (#8157).
+
 This is a late eligibility check, not queue-cutover acceptance. The tree match
 binds the queued commit to the head GitHub reports live at admission; it does not
 establish that this is the head a reviewer judged ready, and its premise (GitHub's
