@@ -2070,7 +2070,7 @@ impl TypeScriptAdapter {
             let code_removed_count = changed
                 .removed_lines
                 .iter()
-                .filter(|removed| !removed_without_code.contains(&removed.new_side_line))
+                .filter(|removed| !removed_without_code.contains(&removed.line))
                 .count();
             let replacements_only = counterparts.len() == code_added_count
                 && counterparts.len() == code_removed_count
@@ -2289,6 +2289,7 @@ impl TypeScriptAdapter {
                                 throw_reach::removed_lines_keep_names(
                                     &owner.name,
                                     &changed.removed_lines,
+                                    &removed_without_code,
                                 );
                             context.several_owner_lines_changed = rewritten_owner::rewritten_body(
                                 owner,

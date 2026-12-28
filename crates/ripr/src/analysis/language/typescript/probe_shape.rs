@@ -195,9 +195,6 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     if is_module_scalar_constant(line_text) {
         return TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value);
     }
-    if super::throw_boundary_guard::line_is_guarded_throw(trimmed) {
-        return TypeScriptProbeShape::new(ProbeFamily::ErrorPath, DeltaKind::Control);
-    }
     if leading.starts_with("if (")
         || leading.starts_with("if(")
         || leading.starts_with("else if (")
@@ -543,7 +540,6 @@ pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
         || text.starts_with("//")
         || text.starts_with("/*")
         || text.starts_with("*/")
-        || text.starts_with('*')
         || text.chars().all(|ch| {
             matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
         })

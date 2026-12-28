@@ -26,6 +26,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -179,9 +180,15 @@ fn is_name_char(c: char) -> bool {
 /// (`import { RangeError } from ...`, `export default strict`): none exports
 /// a name that stands elsewhere, and each of these names is only used there as
 /// a value.
-pub(super) fn removed_lines_keep_names(owner: &str, removed: &[ChangedLine]) -> bool {
+pub(super) fn removed_lines_keep_names(
+    owner: &str,
+    removed: &[ChangedLine],
+    removed_without_code: &BTreeSet<usize>,
+) -> bool {
     removed.iter().all(|line| {
-        if should_ignore_typescript_changed_line(&line.text) {
+        if removed_without_code.contains(&line.line)
+            || should_ignore_typescript_changed_line(&line.text)
+        {
             return true;
         }
         // The message of an error often names the function.

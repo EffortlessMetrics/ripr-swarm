@@ -7195,6 +7195,22 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
 }
 
 #[test]
+fn inline_guarded_throw_classifies_as_predicate_not_error_path() {
+    use super::probe_shape::classify_probe_shape_detail;
+    use crate::domain::ProbeFamily;
+    for line in [
+        "if (w < 0) throw new RangeError(\"bad\");",
+        "if (w <= 0) throw new RangeError(\"bad\");",
+    ] {
+        assert_eq!(
+            classify_probe_shape_detail(line).family,
+            ProbeFamily::Predicate,
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn one_line_function_first_statement_is_parseable_on_its_own() {
     use super::probe_shape::one_line_function_first_statement as first;
     assert_eq!(
@@ -17012,6 +17028,8 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "  return;",
         "  foo();",
         "  x = 1;",
+        "  * height;",
+        "  *items() {",
     ] {
         assert!(
             !should_ignore_typescript_changed_line(kept),

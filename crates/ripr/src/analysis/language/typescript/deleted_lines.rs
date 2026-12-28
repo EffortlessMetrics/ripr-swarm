@@ -223,22 +223,22 @@ pub(super) fn removed_lines_without_code(
         return BTreeSet::new();
     };
     let mut by_line: Vec<&ChangedLine> = changed.removed_lines.iter().collect();
-    by_line.sort_by_key(|line| line.new_side_line);
+    by_line.sort_by_key(|line| line.line);
     let mut without_code: BTreeSet<usize> = BTreeSet::new();
     let mut previous: Option<usize> = None;
     let mut in_comment = false;
     for line in by_line {
-        if previous.and_then(|last| last.checked_add(1)) != Some(line.new_side_line) {
+        if previous.and_then(|last| last.checked_add(1)) != Some(line.line) {
             in_comment = line
-                .new_side_line
+                .line
                 .checked_sub(1)
                 .and_then(|index| comment_open.get(index))
                 .copied()
                 .unwrap_or(false);
         }
-        previous = Some(line.new_side_line);
+        previous = Some(line.line);
         if should_ignore_typescript_changed_line(&code_only_from(&line.text, &mut in_comment)) {
-            without_code.insert(line.new_side_line);
+            without_code.insert(line.line);
         }
     }
     without_code

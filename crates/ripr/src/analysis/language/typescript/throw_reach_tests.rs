@@ -6,6 +6,7 @@ use crate::analysis::diff::ChangedLine;
 use crate::analysis::language::typescript::{
     TypeScriptAssertionAdmission, TypeScriptImport, TypeScriptScopeBinding, TypeScriptTest,
 };
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -304,7 +305,13 @@ fn a_jsdoc_throws_tag_in_a_removed_line_does_not_block_the_swap() {
         new_side_line: 2,
         text: " * @throws {RangeError}".to_string(),
     }];
-    assert!(super::removed_lines_keep_names("area", &removed));
+    let mut removed_without_code = BTreeSet::new();
+    removed_without_code.insert(2);
+    assert!(super::removed_lines_keep_names(
+        "area",
+        &removed,
+        &removed_without_code,
+    ));
 }
 
 #[test]

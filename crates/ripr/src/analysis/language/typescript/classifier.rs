@@ -12218,7 +12218,11 @@ fn classify_resolved_owner_once(
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };
-    if super::throw_boundary_guard::line_is_guarded_throw(line_text) {
+    if super::throw_boundary_guard::line_is_guarded_throw(line_text)
+        && inline_guard_condition(line_text).is_some_and(|condition| {
+            old_line_text.and_then(inline_guard_condition) == Some(condition)
+        })
+    {
         probe_shape = TypeScriptProbeShape::new(ProbeFamily::ErrorPath, DeltaKind::Control);
     }
     // A standalone default such as `ch = ' '` can look exactly like a
