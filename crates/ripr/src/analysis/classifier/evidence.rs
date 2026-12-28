@@ -865,6 +865,7 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut gathered,
         );
+        crate::analysis::classify::refine_text_boundary(context, &mut gathered);
         crate::analysis::classify::refine_changed_guard(context, &mut gathered);
         let mut activation = gathered.activation;
         let byte_peek_assertion = |test: &TestSummary, assertion: &OracleFact| {
@@ -2547,6 +2548,13 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        // Another changed line of the owner may be the one a test notices.
+        let returned_parts = context
+            .owner_fn
+            .filter(|_| context.owner_sole_change.is_some())
+            .and_then(|owner| {
+                crate::analysis::classify::ReturnedParts::read(context.probe, owner, context.index)
+            });
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(
@@ -3035,6 +3043,18 @@ impl ClassifiedProbeEvidence {
                     context.owner_fn.and_then(|owner| {
                         assertion_out_parameter(owner, context.index, test, assertion, pin_syntax)
                     })
+                },
+                only_untouched_parts_read: &|test, assertion| {
+                    context.workspace_complete
+                        && returned_parts.as_ref().is_some_and(|parts| {
+                            parts.only_untouched_read_by(test, assertion, || {
+                                context
+                                    .related_tests
+                                    .iter()
+                                    .map(|(test, _)| *test)
+                                    .collect()
+                            })
+                        })
                 },
                 getter_reads_field: &|impl_type, getter, field| {
                     getter_plainly_reads(context.index, impl_type, getter, field)
@@ -4380,9 +4400,14 @@ impl ClassifiedProbeEvidence {
                         detail.neighbour_breaks.join("; ")
                     )
                 } else {
+                    let (holds_with, fails_with) = if detail.holds_on_new {
+                        (&detail.new_value, &detail.old_value)
+                    } else {
+                        (&detail.old_value, &detail.new_value)
+                    };
                     format!(
                         "{} holds with {} = {} and fails with {}",
-                        call, detail.constant, detail.old_value, detail.new_value
+                        call, detail.constant, holds_with, fails_with
                     )
                 },
             );

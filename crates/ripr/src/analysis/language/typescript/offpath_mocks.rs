@@ -45,6 +45,11 @@ use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+mod module_loads;
+pub(crate) use module_loads::{
+    imported_modules, loads_modules_dynamically, module_loaded_by_other_tests,
+};
+
 /// Most modules one import-closure walk reads before it stops and keeps the
 /// mock.
 const MAX_CLOSURE_MODULES: usize = 512;
@@ -367,6 +372,11 @@ pub(super) fn has_computed_module_load(source: &str) -> bool {
     if source.contains("import.meta.glob") || source.contains("require.context") {
         return true;
     }
+    has_computed_import(source)
+}
+
+/// Whether an `import(..)` or `require(..)` takes something other than a literal.
+fn has_computed_import(source: &str) -> bool {
     ["require", "require.resolve", "import"]
         .iter()
         .any(|keyword| {
@@ -382,6 +392,10 @@ pub(super) fn has_computed_module_load(source: &str) -> bool {
                     return false;
                 };
                 let rest = rest.trim_start();
+                if rest.starts_with('\\') {
+                    // `"import(\"a\")"` is code inside a string.
+                    return false;
+                }
                 let Some(quote) = rest
                     .chars()
                     .next()
@@ -412,6 +426,23 @@ fn alias_like(specifier: &str) -> bool {
         || specifier.starts_with('#')
         || specifier.starts_with('$')
         || specifier.starts_with('/')
+}
+
+/// Whether the literal that opens at `start` follows `from`, `import` or
+/// `require`.
+fn is_loaded_at(source: &str, start: usize) -> bool {
+    let before = source[..start].trim_end();
+    let before = before.strip_suffix('(').map_or(before, str::trim_end);
+    ["from", "import", "require", "require.resolve"]
+        .iter()
+        .any(|keyword| {
+            before.strip_suffix(keyword).is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+            })
+        })
 }
 
 /// Every candidate module specifier in `source` (see the module docs).
@@ -445,21 +476,7 @@ pub(super) fn import_specifiers(source: &str) -> Vec<String> {
         {
             continue;
         }
-        let keyword_led = || {
-            let before = source[..start].trim_end();
-            let before = before.strip_suffix('(').map_or(before, str::trim_end);
-            ["from", "import", "require", "require.resolve"]
-                .iter()
-                .any(|keyword| {
-                    before.strip_suffix(keyword).is_some_and(|head| {
-                        !head
-                            .chars()
-                            .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
-                    })
-                })
-        };
-        if (literal.starts_with('.') || literal.starts_with('/') || keyword_led())
+        if (literal.starts_with('.') || literal.starts_with('/') || is_loaded_at(source, start))
             && !out.iter().any(|seen| seen == literal)
         {
             out.push(literal.to_string());

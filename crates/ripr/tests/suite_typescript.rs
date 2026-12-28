@@ -58,6 +58,8 @@ mod typescript_collapsed_ternary;
 mod typescript_default_applied;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
+#[path = "typescript_default_spy_note.rs"]
+mod typescript_default_spy_note;
 #[path = "typescript_default_static_method.rs"]
 mod typescript_default_static_method;
 #[path = "typescript_destructured_class_shadow.rs"]
@@ -124,6 +126,8 @@ mod typescript_node_test_member_registration;
 mod typescript_object_method_replacement;
 #[path = "typescript_offpath_mocks.rs"]
 mod typescript_offpath_mocks;
+#[path = "typescript_one_line_method.rs"]
+mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
@@ -142,6 +146,8 @@ mod typescript_push_argument_observation;
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
+#[path = "typescript_ref_write_later_read.rs"]
+mod typescript_ref_write_later_read;
 #[path = "typescript_related_test_discovery.rs"]
 mod typescript_related_test_discovery;
 #[path = "typescript_related_test_one_selection.rs"]
