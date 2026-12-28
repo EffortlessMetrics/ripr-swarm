@@ -5701,13 +5701,30 @@ pub(super) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 /// `def` / `class` header. The one definition both `contains_call_name`
 /// (test-to-owner calls) and `module_callees::bare_callees` (owner-to-helper
 /// edges) use, so the two cannot drift (#4568).
+/// Incremental reader for [`is_bare_call_site`] over non-decreasing `idx`.
+pub(super) struct BareCallSiteReader {
+    scan: TripleScan,
+}
+
+impl BareCallSiteReader {
+    pub(super) fn new() -> Self {
+        Self {
+            scan: TripleScan::default(),
+        }
+    }
+
+    pub(super) fn is_bare_call_site(&mut self, text: &str, idx: usize) -> bool {
+        // The full scan sees the field and its closing brace. A separate
+        // line-prefix check would hide an opening-line field, or mistake a
+        // quote used as format fill for a nested string (#9230).
+        python_callee_start_has_boundary(text, idx)
+            && !self.scan.hides(text, idx)
+            && !is_definition_name(text, idx)
+    }
+}
+
 pub(super) fn is_bare_call_site(text: &str, idx: usize) -> bool {
-    // The full scan sees the field and its closing brace. A separate
-    // line-prefix check would hide an opening-line field, or mistake a
-    // quote used as format fill for a nested string (#9230).
-    python_callee_start_has_boundary(text, idx)
-        && !TripleScan::default().hides(text, idx)
-        && !is_definition_name(text, idx)
+    BareCallSiteReader::new().is_bare_call_site(text, idx)
 }
 
 /// `def name(` / `async def name(` / `class name(` defines `name`; it does not
