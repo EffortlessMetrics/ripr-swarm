@@ -194,6 +194,11 @@ impl<'a> Collector<'a> {
             .map_err(|e| format!("parse {path}: {e}"))
     }
 
+    #[cfg(test)]
+    pub(super) fn contains_artifact(&self, id: &str) -> bool {
+        self.artifacts.contains_key(id)
+    }
+
     fn add(&mut self, mut row: Artifact) -> Checked<()> {
         self.require(&row.path)?;
         row.concept_families.sort();

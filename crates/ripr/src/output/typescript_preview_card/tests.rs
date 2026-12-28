@@ -244,7 +244,7 @@ fn unactivated_input_advice_requires_established_reach() -> Result<(), String> {
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
     assert!(
         card.suggested_assertion_shape
-            .contains("add a test input that exercises the changed behavior"),
+            .contains("Add a test input that exercises the changed behavior."),
         "{}",
         card.suggested_assertion_shape
     );
@@ -254,7 +254,7 @@ fn unactivated_input_advice_requires_established_reach() -> Result<(), String> {
     assert!(
         !card
             .suggested_assertion_shape
-            .contains("add a test input that exercises the changed behavior"),
+            .contains("Add a test input that exercises the changed behavior."),
         "{}",
         card.suggested_assertion_shape
     );

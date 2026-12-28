@@ -470,10 +470,10 @@ pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPat
         None,
     )
     .ok()?;
-    let records = parse_porcelain_z(&status).ok()?;
     let prefix =
         String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix).ok()?;
     let below_root = |paths: Vec<String>| -> Vec<String> {
         paths
             .into_iter()
@@ -882,7 +882,7 @@ fn status_records(
     }
     args.extend(parent_specs.iter().map(String::as_str));
     let status = git_bytes(root, &args, deadline)?;
-    Ok(parse_porcelain_z(&status)?)
+    Ok(parse_porcelain_z(&status, prefix)?)
 }
 
 /// Select immediate files, including deleted names absent from read_dir.
@@ -964,13 +964,6 @@ fn untracked_and_counted_ignored_routed_paths(
         ],
         git_timeout,
     )?;
-    let records = parse_porcelain_z(&status)?;
-    if records.untracked.is_empty()
-        && records.ignored_files.is_empty()
-        && records.ignored_directories.is_empty()
-    {
-        return Ok((Vec::new(), Vec::new()));
-    }
     let prefix = String::from_utf8(git_bytes(
         root,
         &["rev-parse", "--show-prefix"],
@@ -981,6 +974,13 @@ fn untracked_and_counted_ignored_routed_paths(
             .to_string()
     })?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix)?;
+    if records.untracked.is_empty()
+        && records.ignored_files.is_empty()
+        && records.ignored_directories.is_empty()
+    {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
@@ -1354,7 +1354,27 @@ fn ripr_output_path(path: &[u8]) -> bool {
             .any(|window| window == b"/target/ripr/")
 }
 
-fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
+/// Whether a repository-relative `git status` path lies under `selected_prefix`
+/// when the probe's working directory is that prefix (empty = repository top).
+fn status_path_within_selected_root(path: &[u8], selected_prefix: &str) -> bool {
+    if selected_prefix.is_empty() {
+        return true;
+    }
+    let prefix = selected_prefix.as_bytes();
+    let prefix = prefix.strip_suffix(b"/").unwrap_or(prefix);
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.first() == Some(&b'/'))
+}
+
+fn non_utf8_routed_may_skip(path: &[u8], index_status: u8, selected_prefix: &str) -> bool {
+    (index_status == b'?' || index_status == b'!')
+        && (routed(path) || cargo_authority_input(path))
+        && !status_path_within_selected_root(path, selected_prefix)
+}
+
+fn parse_porcelain_z(bytes: &[u8], selected_prefix: &str) -> Result<StatusRecords, String> {
     let mut out = StatusRecords::default();
     let mut records = bytes.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
@@ -1385,11 +1405,10 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                 }
             } else {
                 if routed(path) || cargo_authority_input(path) {
-                    // Ignored routed names that are not valid UTF-8 key no
-                    // overlay lookup, like a non-UTF-8 directory record.
-                    if let Ok(named) = utf8_path(path) {
-                        out.ignored_files.push(named);
+                    if non_utf8_routed_may_skip(path, b'!', selected_prefix) {
+                        continue;
                     }
+                    out.ignored_files.push(utf8_path(path)?);
                 }
                 if snapshot_input(path) {
                     out.snapshot_inputs.push(utf8_path(path)?);
@@ -1407,7 +1426,9 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
             // an otherwise clean tree (#21214).
             let named = match utf8_path(path) {
                 Ok(named) => named,
-                Err(_error) if *index_status == b'?' => continue,
+                Err(_error) if non_utf8_routed_may_skip(path, *index_status, selected_prefix) => {
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             // #5258: `??` marks an untracked path — no adapter-routed read
@@ -1421,7 +1442,8 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
             if routed(original) || cargo_authority_input(original) {
                 match utf8_path(original) {
                     Ok(named) => out.dirty.push(named),
-                    Err(_error) if *index_status == b'?' => {}
+                    Err(_error)
+                        if non_utf8_routed_may_skip(original, *index_status, selected_prefix) => {}
                     Err(error) => return Err(error),
                 }
             }

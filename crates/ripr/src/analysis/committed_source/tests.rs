@@ -893,7 +893,7 @@ fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
 
 #[test]
 fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Result<(), String> {
-    let parsed = parse_porcelain_z(b" M a.rs\0R  new.rs\0old.rs\0A  added.rs\0")?;
+    let parsed = parse_porcelain_z(b" M a.rs\0R  new.rs\0old.rs\0A  added.rs\0", "")?;
     assert_eq!(parsed.dirty, vec!["a.rs", "new.rs", "old.rs", "added.rs"]);
     assert!(
         parsed.untracked.is_empty(),
@@ -904,6 +904,7 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     // the probe; ignored routed files and ignored directories are kept.
     let parsed = parse_porcelain_z(
         b" M \xffdata.bin\0 M README.md\0R  src/lib.rs\0notes.txt\0!! build/\0!! tests/local.rs\0!! local.log\0",
+        "",
     )?;
     assert_eq!(parsed.dirty, vec!["src/lib.rs"]);
     assert_eq!(parsed.ignored_files, vec!["tests/local.rs"]);
@@ -912,26 +913,43 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     // root, is not source; a similarly named authored path still counts.
     let parsed = parse_porcelain_z(
         b"!! target/ripr/cache/\0!! target/ripr/.gitignore\0!! app/target/ripr/cache/\0!! app/target/ripr/x.rs\0!! target/ripr-notes/\0!! src/target/riprx.rs\0",
+        "",
     )?;
     assert_eq!(parsed.ignored_directories, vec!["target/ripr-notes"]);
     assert_eq!(parsed.ignored_files, vec!["src/target/riprx.rs"]);
     // #5258: `??` records are untracked. They stay in the dirty set (the
     // overlay reads them absent at HEAD) and are named for the output layer,
     // so the note can distinguish them from the `--worktree`-visible edits.
-    let parsed = parse_porcelain_z(b"?? src/new.rs\0 M src/kept.rs\0?? notes.txt\0")?;
+    let parsed = parse_porcelain_z(b"?? src/new.rs\0 M src/kept.rs\0?? notes.txt\0", "")?;
     assert_eq!(parsed.dirty, vec!["src/new.rs", "src/kept.rs"]);
     assert_eq!(parsed.untracked, vec!["src/new.rs"]);
     assert!(
-        parse_porcelain_z(b"M\0").is_err(),
+        parse_porcelain_z(b"M\0", "").is_err(),
         "a truncated record fails closed"
     );
     assert!(
-        parse_porcelain_z(b" M \xff.rs\0").is_err(),
+        parse_porcelain_z(b" M \xff.rs\0", "").is_err(),
         "a tracked non-UTF-8 routed path fails closed"
     );
-    let parsed = parse_porcelain_z(b"?? apps/\xff.config.ts\0 M apps/nested/src/a.ts\0")?;
+    let parsed = parse_porcelain_z(
+        b"?? apps/\xff.config.ts\0 M apps/nested/src/a.ts\0",
+        "apps/nested",
+    )?;
     assert_eq!(parsed.dirty, vec!["apps/nested/src/a.ts"]);
     assert!(parsed.untracked.is_empty());
+    assert!(
+        parse_porcelain_z(b"?? apps/nested/\xff.config.ts\0", "apps/nested").is_err(),
+        "in-root untracked non-UTF-8 routed config fails closed"
+    );
+    assert!(
+        parse_porcelain_z(b"!! apps/nested/\xff.config.ts\0", "apps/nested").is_err(),
+        "in-root ignored non-UTF-8 routed config fails closed"
+    );
+    let outside = parse_porcelain_z(b"!! apps/\xff.config.ts\0", "apps/nested")?;
+    assert!(
+        outside.ignored_files.is_empty(),
+        "outside-root ignored non-UTF-8 is skipped explicitly"
+    );
     Ok(())
 }
 
@@ -943,6 +961,7 @@ fn porcelain_parser_records_unrouted_snapshot_inputs() -> Result<(), String> {
     // not; routed ones also keep their source entries.
     let parsed = parse_porcelain_z(
         b" M test/__snapshots__/a.test.ts.snap ?? package.json !! jest.config.js R  vite.config.ts vitest.config.ts  M README.md  M src/a.ts ",
+        "",
     )?;
     assert_eq!(
         parsed.snapshot_inputs,
