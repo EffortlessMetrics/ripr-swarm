@@ -776,13 +776,22 @@ without this rule.
 The rule holds wherever the compared value goes (#22229): a condition, a
 returned value (`return d == null`, `` return `${d == null ? 1 : 2}` ``) and an
 assigned value or object property (`r = d == null ? 1 : 2`, also when the
-comparison stands on a line of its own). In an assigned or returned value these
-earn no credit, also when a test passes the input: a value joined with `&&` or
-`||` in an assignment, the default of an inner function's parameter (its call can
-replace it), a callback's own parameter (`rows.filter((r) => r.v == null)`), a
-local, and a line on which two equalities changed. An equality in the argument of
-a call that is only made for its effect (`log(d == null)`) keeps the reading it
-has without this rule.
+comparison stands on a line of its own). These earn no credit there, also when a
+test passes the input:
+
+- a value joined with `&&` or `||` in an assignment;
+- the default of a parameter (for an inner function, its call can replace it);
+- a callback's own parameter (`rows.filter((r) => r.v == null)`), a local and a
+  destructured parameter;
+- a compared value under a cast, `!` or parentheses (`(d as any) == null`), and an
+  equality that is itself split over two lines;
+- a template inside a template, a generator, and a line on which two equalities
+  changed.
+
+A returned equality of two values and no constant (`return a == b`) keeps the
+reading it has without this rule; an assigned one is withheld, as in a condition.
+An equality in the argument of a call that is only made for its effect
+(`log(d == null)`) keeps the reading it has without this rule.
 
 As for every other boundary, code after the comparison is not read: when it
 gives the input the same result on both versions

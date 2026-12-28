@@ -316,6 +316,16 @@ impl ValueEdit {
         })
     }
 
+    /// Whether the equality compares two values and no constant (`a == b`), so
+    /// that no single input tells the versions apart.
+    pub(crate) fn has_no_constant(&self) -> bool {
+        matches!(
+            typescript_boundary_comparison_parts(&self.new),
+            Some(TsBoundaryComparison::Operands { left, right, .. })
+                if !is_boundary_literal(&left) && !is_boundary_literal(&right)
+        )
+    }
+
     pub(crate) fn old_equality(&self) -> &str {
         &self.old
     }
@@ -789,8 +799,11 @@ fn path_to_comparison(
             };
             path.visit_program(&parsed.program);
             let mut arms = SkippedArms {
+                source: text,
                 at: at as u32,
                 found: false,
+                inside: false,
+                conditions: Vec::new(),
             };
             arms.visit_program(&parsed.program);
             if arms.found {
@@ -806,16 +819,80 @@ fn path_to_comparison(
     None
 }
 
-/// Finds a comparison in an arm that another value of its statement chooses:
-/// `on ? d == null : false`, `cached ?? (d == null)`, or in the default of an
-/// inner function's parameter, which only some of its calls read. The clauses of `&&` and
-/// `||` are read elsewhere (#19510).
-struct SkippedArms {
+/// Finds a comparison that something else on its way decides or never runs: an
+/// arm of `?:`, `??` or a logical assignment (`r ||= d == null`), the default of
+/// an inner function's parameter, the body of an inner function, or `&&` / `||`
+/// in a place where its clauses are not read. The clauses of a condition or a
+/// returned value on one line are read from the line's text (#19510).
+struct SkippedArms<'s> {
+    source: &'s str,
     at: u32,
     found: bool,
+    /// Whether a function that holds the comparison was entered.
+    inside: bool,
+    /// The `if` and `while` tests and returned values around the comparison.
+    conditions: Vec<Span>,
 }
 
-impl<'a> Visit<'a> for SkippedArms {
+impl SkippedArms<'_> {
+    fn condition(&mut self, expression: &Expression<'_>) {
+        let mut expression = expression;
+        while let Expression::ParenthesizedExpression(inner) = expression {
+            expression = &inner.expression;
+        }
+        if holds(expression.span(), self.at) {
+            self.conditions.push(expression.span());
+        }
+    }
+
+    fn function(&mut self, span: Span) {
+        if holds(span, self.at) {
+            self.found |= self.inside;
+            self.inside = true;
+        }
+    }
+}
+
+impl<'a> Visit<'a> for SkippedArms<'_> {
+    fn visit_function(
+        &mut self,
+        function: &oxc_ast::ast::Function<'a>,
+        flags: oxc_syntax::scope::ScopeFlags,
+    ) {
+        self.function(function.span);
+        oxc_ast_visit::walk::walk_function(self, function, flags);
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        self.function(arrow.span);
+        if arrow.expression
+            && let Some(Statement::ExpressionStatement(body)) = arrow.body.statements.first()
+        {
+            self.condition(&body.expression);
+        }
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_if_statement(&mut self, statement: &oxc_ast::ast::IfStatement<'a>) {
+        self.condition(&statement.test);
+        oxc_ast_visit::walk::walk_if_statement(self, statement);
+    }
+
+    fn visit_while_statement(&mut self, statement: &oxc_ast::ast::WhileStatement<'a>) {
+        self.condition(&statement.test);
+        oxc_ast_visit::walk::walk_while_statement(self, statement);
+    }
+
+    fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
+        if let Some(value) = &statement.argument {
+            self.condition(value);
+        }
+        oxc_ast_visit::walk::walk_return_statement(self, statement);
+    }
+
     fn visit_conditional_expression(
         &mut self,
         expression: &oxc_ast::ast::ConditionalExpression<'a>,
@@ -826,9 +903,24 @@ impl<'a> Visit<'a> for SkippedArms {
     }
 
     fn visit_logical_expression(&mut self, expression: &oxc_ast::ast::LogicalExpression<'a>) {
-        self.found |= expression.operator == oxc_syntax::operator::LogicalOperator::Coalesce
-            && holds(expression.right.span(), self.at);
+        if holds(expression.span, self.at) {
+            if expression.operator == oxc_syntax::operator::LogicalOperator::Coalesce {
+                self.found |= holds(expression.right.span(), self.at);
+            } else {
+                let read = self.conditions.last() == Some(&expression.span)
+                    && !expression.span.source_text(self.source).contains('\n');
+                self.found |= !read;
+                // `a && b && c` nests its clauses in one condition.
+                self.condition(&expression.left);
+                self.condition(&expression.right);
+            }
+        }
         oxc_ast_visit::walk::walk_logical_expression(self, expression);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        self.found |= assignment.operator.is_logical() && holds(assignment.right.span(), self.at);
+        oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_formal_parameters(&mut self, parameters: &oxc_ast::ast::FormalParameters<'a>) {

@@ -12985,7 +12985,10 @@ fn classify_resolved_owner_once(
     )
     .then_some(old_line_text)
     .flatten()
-    .and_then(|old| super::strictness_edit::ValueEdit::read(owner, line, old, line_text));
+    .and_then(|old| super::strictness_edit::ValueEdit::read(owner, line, old, line_text))
+    // A returned `a == b` has its own reader: both versions are evaluated at
+    // the tested inputs.
+    .filter(|edit| probe_shape.family != ProbeFamily::ReturnValue || !edit.has_no_constant());
     let boundary_shape = if value_strictness.is_some() {
         TypeScriptProbeShape::new(ProbeFamily::Predicate, probe_shape.delta.clone())
     } else {

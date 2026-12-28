@@ -743,6 +743,15 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
         assert_eq!(reading, weak(Some(missing)), "{new}");
     }
+    // No constant to name an input for: the returned value is read as before.
+    let two_values = read_edit(
+        "export function isBlank(a: any, b: any): any {\n",
+        "  return a === b;\n",
+        "  return a == b;\n",
+        "}\n",
+        &["expect(isBlank(1, '1')).toBe(false);"],
+    )?;
+    assert!(two_values.exposed, "{two_values:?}");
     let expression_body = read_edit(
         "",
         "export const isBlank = (d: any) => d == null;\n",
@@ -784,6 +793,44 @@ fn an_assigned_equality_the_input_may_not_reach_earns_nothing() -> Result<(), St
             "  r = e ? d == null : 3;\n",
             tail,
             "expect(isBlank(undefined, 0)).toBe(3);",
+        ),
+        // An arrow in a comment does not make the rest a condition.
+        (
+            "",
+            "  r = e && d == null; // => flag\n",
+            tail,
+            "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        (
+            "  r = e ? 5 : 0;\n  r ||=\n",
+            "    d == null ? 1 : 2;\n",
+            tail,
+            "expect(isBlank(undefined, true)).toBe(5);",
+        ),
+        (
+            "  r = e && Boolean(\n",
+            "    d == null\n",
+            "  );\n  return r;\n}\n",
+            "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        (
+            "  return e && Boolean(\n",
+            "    d == null\n",
+            "  );\n}\n",
+            "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        // Nothing calls the inner function.
+        (
+            "  const o = {\n    get k() {\n",
+            "      return d == null;\n",
+            "    },\n  };\n  return o ? 1 : 2;\n}\n",
+            "expect(isBlank(undefined)).toBe(1);",
+        ),
+        (
+            "  const o = {\n    f() {\n",
+            "      if (d == null) return 0;\n",
+            "      return 1;\n    },\n  };\n  return o ? 1 : 2;\n}\n",
+            "expect(isBlank(undefined)).toBe(1);",
         ),
         // The inner function's default is replaced by its call.
         (
