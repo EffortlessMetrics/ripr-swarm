@@ -24,7 +24,7 @@
 //! - its arguments spell the name outside a plain type position, or
 //!   anywhere when the macro may be the workspace's and some workspace
 //!   macro places a metavariable where a declaration takes its name
-//!   (`struct $n`); or
+//!   (`struct $n`), or they spell `include`; or
 //! - some workspace macro text spells the name outside a plain type
 //!   position (see [`may_declare`]), or a file outside the index is
 //!   included by a literal path.
@@ -199,7 +199,12 @@ fn may_bind_in(
                 return true;
             };
             return depth >= MAX_INCLUDES
-                || included.source.contains(std_type)
+                || (included.source.contains(std_type)
+                    && may_declare(
+                        &tokens(&ast::SourceFile::parse(&included.source, edition).syntax_node()),
+                        std_type,
+                        workspace,
+                    ))
                 || editions(&included.source).into_iter().any(|edition| {
                     may_bind_in(
                         included.path,
@@ -211,7 +216,12 @@ fn may_bind_in(
                     )
                 });
         }
-        if workspace.suspect[slot] {
+        // `include` handed over by name (`run!(include, "o.inc")`).
+        if workspace.suspect[slot]
+            || arguments.iter().any(|(kind, text)| {
+                *kind == SyntaxKind::IDENT && workspace.include_names.contains(raw(text))
+            })
+        {
             return true;
         }
         if workspace_may_define(workspace, &name) && workspace.places_names {
@@ -253,17 +263,277 @@ fn workspace_may_define(workspace: &MacroDefinitions, name: &str) -> bool {
     workspace.defines_macros || workspace.defined.contains(name) || workspace.aliases.contains(name)
 }
 
+/// Macro text (a definition's token tree, or a call's arguments) read for
+/// what an expansion of it can put in front of a token.
+struct Text<'a> {
+    tokens: &'a [(SyntaxKind, String)],
+    /// Per closing-repetition operator (`*`, `+`, `?` after `$( .. )` and an
+    /// optional separator): the repetition's `(` and `)`.
+    repetition_ends: Vec<Option<(usize, usize)>>,
+    /// Per `(` of a `$( .. )`: its `)` and separator.
+    repetition_opens: Vec<Option<(usize, Option<usize>)>>,
+    /// Metavariables some matcher binds as `ident` or `tt`, the fragments
+    /// that can carry a keyword or a name. One bound no other way is not
+    /// listed in `plain`.
+    plain: Vec<&'a str>,
+}
+
+/// What may stand right before a token of an expansion.
+enum Before {
+    /// These tokens of the text, or nothing.
+    Tokens(Vec<usize>),
+    /// A fragment that may be any word.
+    AnyWord,
+}
+
+const FOLLOW_REPETITIONS: usize = 12;
+
+impl<'a> Text<'a> {
+    fn new(tokens: &'a [(SyntaxKind, String)]) -> Self {
+        let mut repetition_ends = vec![None; tokens.len()];
+        let mut repetition_opens = vec![None; tokens.len()];
+        let mut open = Vec::new();
+        let is_op = |at: usize| {
+            tokens
+                .get(at)
+                .is_some_and(|token| matches!(token.0, T![*] | T![+] | T![?]))
+        };
+        for at in 0..tokens.len() {
+            match tokens[at].0 {
+                T!['('] | T!['['] | T!['{'] => open.push(at),
+                T![')'] | T![']'] | T!['}'] => {
+                    let Some(start) = open.pop() else {
+                        continue;
+                    };
+                    let repeats = tokens[start].0 == T!['(']
+                        && start.checked_sub(1).is_some_and(|at| tokens[at].0 == T![$]);
+                    if !repeats {
+                        continue;
+                    }
+                    let (separator, op) = if is_op(at + 1) {
+                        (None, at + 1)
+                    } else if is_op(at + 2) {
+                        (Some(at + 1), at + 2)
+                    } else {
+                        continue;
+                    };
+                    repetition_ends[op] = Some((start, at));
+                    repetition_opens[start] = Some((at, separator));
+                }
+                _ => {}
+            }
+        }
+        // `$name:fragment` in a matcher.
+        let mut wordy = Vec::new();
+        let mut plain = Vec::new();
+        for at in 0..tokens.len().saturating_sub(3) {
+            if tokens[at].0 == T![$] && tokens[at + 2].0 == T![:] && tokens[at + 3].0 != T![:] {
+                let name = tokens[at + 1].1.as_str();
+                if matches!(tokens[at + 3].1.as_str(), "ident" | "tt") {
+                    wordy.push(name);
+                } else {
+                    plain.push(name);
+                }
+            }
+        }
+        plain.retain(|name| !wordy.contains(name));
+        Self {
+            tokens,
+            repetition_ends,
+            repetition_opens,
+            plain,
+        }
+    }
+
+    fn kind(&self, at: Option<usize>) -> Option<SyntaxKind> {
+        at.and_then(|at| self.tokens.get(at)).map(|token| token.0)
+    }
+
+    fn is_word(&self, at: Option<usize>) -> bool {
+        self.kind(at).is_some_and(|kind| {
+            kind == SyntaxKind::IDENT || kind.is_keyword(ra_ap_syntax::Edition::CURRENT)
+        })
+    }
+
+    /// Whether the word at `at` is a metavariable's name (`$name`).
+    fn metavariable(&self, at: Option<usize>) -> bool {
+        self.is_word(at) && self.kind(at.and_then(|at| at.checked_sub(1))) == Some(T![$])
+    }
+
+    /// A metavariable that may expand to any word: not `$crate`, and not
+    /// one every matcher binds as a type, expression or other fragment that
+    /// is no bare keyword or name.
+    fn any_word(&self, at: Option<usize>) -> bool {
+        self.metavariable(at)
+            && at.is_some_and(|at| {
+                let name = self.tokens[at].1.as_str();
+                name != "crate" && !self.plain.contains(&name)
+            })
+    }
+
+    /// What may stand right before the token at `at` in an expansion.
+    fn before(&self, at: usize, depth: usize) -> Before {
+        let Some(previous) = at.checked_sub(1) else {
+            return Before::Tokens(Vec::new());
+        };
+        if depth > FOLLOW_REPETITIONS {
+            return Before::AnyWord;
+        }
+        let mut found = Vec::new();
+        let mut join = |before: Before| match before {
+            Before::Tokens(tokens) => {
+                found.extend(tokens);
+                true
+            }
+            Before::AnyWord => false,
+        };
+        if let Some((open, close)) = self.repetition_ends[previous] {
+            // After a repetition: its last token, or what stood before it.
+            let known = join(self.before(close, depth + 1))
+                && open
+                    .checked_sub(1)
+                    .is_none_or(|dollar| join(self.before(dollar, depth + 1)));
+            return if known {
+                Before::Tokens(found)
+            } else {
+                Before::AnyWord
+            };
+        }
+        if let Some((close, separator)) = self.repetition_opens[previous] {
+            // First in a repetition: what stood before it, or the previous
+            // round's separator or last token.
+            let known = previous
+                .checked_sub(1)
+                .is_none_or(|dollar| join(self.before(dollar, depth + 1)))
+                && match separator {
+                    Some(separator) => {
+                        found.push(separator);
+                        true
+                    }
+                    None => join(self.before(close, depth + 1)),
+                };
+            return if known {
+                Before::Tokens(found)
+            } else {
+                Before::AnyWord
+            };
+        }
+        if self.any_word(Some(previous)) {
+            return Before::AnyWord;
+        }
+        Before::Tokens(vec![previous])
+    }
+
+    /// Whether the token at `at` may follow a keyword that declares it
+    /// (`with_use`: or one that imports the path it starts).
+    fn may_be_declared(&self, at: usize, with_use: bool) -> bool {
+        match self.before(at, 0) {
+            Before::AnyWord => true,
+            Before::Tokens(tokens) => tokens.into_iter().any(|at| {
+                let (kind, text) = &self.tokens[at];
+                matches!(kind, T![struct] | T![enum] | T![type] | T![trait] | T![mod])
+                    || (*kind == SyntaxKind::IDENT && text == "union")
+                    || (with_use && matches!(kind, T![use] | T![as]))
+            }),
+        }
+    }
+
+    /// Where the path ending in the token at `at` starts (`a::b::Name`).
+    fn path_start(&self, at: usize) -> usize {
+        let mut start = at;
+        while start >= 2 && self.tokens[start - 1].0 == T![:] && self.tokens[start - 2].0 == T![:] {
+            start -= 2;
+            // A segment before the `::`: a word, or `$name`.
+            // A metavariable that may be any word is no segment: it may be
+            // the `use` in front of a path that starts at `::`.
+            if start >= 1 && self.is_word(Some(start - 1)) && !self.any_word(Some(start - 1)) {
+                start -= 1;
+                if start >= 1 && self.tokens[start - 1].0 == T![$] {
+                    start -= 1;
+                }
+            } else {
+                break;
+            }
+        }
+        start
+    }
+
+    /// Per token, whether it sits in an import: from `use` or `extern crate`
+    /// to the next `;`.
+    fn imports(&self) -> Vec<bool> {
+        let mut inside = false;
+        self.tokens
+            .iter()
+            .enumerate()
+            .map(|(at, (kind, _))| {
+                if *kind == T![use]
+                    || (*kind == T![extern] && self.kind(Some(at + 1)) == Some(T![crate]))
+                {
+                    inside = true;
+                } else if *kind == T![;] {
+                    inside = false;
+                }
+                inside
+            })
+            .collect()
+    }
+
+    /// Per token, whether it sits in a group that may be the arguments of
+    /// another macro: a group after `!`, unless the macro called is a
+    /// standard one that writes no type, a `macro_rules! name { .. }`, or a
+    /// group after a metavariable that may be the `!` of a call.
+    fn handed(&self, workspace: &MacroDefinitions) -> Vec<bool> {
+        let mut open: Vec<bool> = Vec::new();
+        let mut out = Vec::with_capacity(self.tokens.len());
+        for at in 0..self.tokens.len() {
+            match self.tokens[at].0 {
+                T!['('] | T!['['] | T!['{'] => {
+                    let before = at.checked_sub(1);
+                    let back = |by: usize| at.checked_sub(by);
+                    let call = match self.kind(before) {
+                        Some(T![!]) => !back(2).is_some_and(|callee| {
+                            let (kind, text) = &self.tokens[callee];
+                            *kind == SyntaxKind::IDENT
+                                && (EXPRESSION_MACROS.contains(&text.as_str())
+                                    || text == "thread_local")
+                                && !workspace_may_define(workspace, text)
+                                && !self.metavariable(Some(callee))
+                        }),
+                        _ => {
+                            (self.is_word(before) && self.kind(back(2)) == Some(T![!]))
+                                || (self.any_word(before)
+                                    && (self.kind(back(3)) == Some(SyntaxKind::IDENT)
+                                        || self.metavariable(back(3))
+                                        || back(3)
+                                            .is_some_and(|at| self.repetition_ends[at].is_some())))
+                                || before.is_some_and(|at| self.repetition_ends[at].is_some())
+                        }
+                    };
+                    out.push(open.last().copied().unwrap_or(false));
+                    open.push(call || open.last().copied().unwrap_or(false));
+                }
+                T![')'] | T![']'] | T!['}'] => {
+                    open.pop();
+                    out.push(open.last().copied().unwrap_or(false));
+                }
+                _ => out.push(open.last().copied().unwrap_or(false)),
+            }
+        }
+        out
+    }
+}
+
 /// Whether macro text spells `std_type` where an expansion could declare or
 /// import it. An occurrence is a plain type position, and so harmless, only
 /// when all of these hold:
 ///
-/// - the text holds no `use` or `extern` (an import may end in the name);
-/// - it is not inside a group that may be the arguments of another macro: a
-///   group after `!`, unless the macro called is a standard one that writes
-///   no type, or a group after a metavariable (`$m $bang (..)`);
-/// - it follows `::` (`fmt::Result`), or it is followed by `<` or `::` and
-///   does not follow an item keyword, `as`, a metavariable (`$kw Option<T>`)
-///   or the end of a repetition.
+/// - it is not inside an import (`use ..;`, `extern crate ..;`);
+/// - it is not inside a group that may be the arguments of another macro
+///   (see [`Text::handed`]);
+/// - nothing that may stand before it, or before the path it ends, in an
+///   expansion is an item keyword or a fragment that may be one: the text
+///   is followed back through repetitions and metavariables;
+/// - written without a path, it is followed by `<` or `::`.
 fn may_declare(
     tokens: &[(SyntaxKind, String)],
     std_type: &str,
@@ -273,97 +543,21 @@ fn may_declare(
     if !(0..tokens.len()).any(named) {
         return false;
     }
-    if tokens
-        .iter()
-        .any(|(kind, _)| matches!(kind, T![use] | T![extern]))
-    {
-        return true;
-    }
-    let kind = |at: Option<usize>| at.and_then(|at| tokens.get(at)).map(|token| token.0);
-    let is_word = |at: Option<usize>| {
-        kind(at).is_some_and(|kind| {
-            kind == SyntaxKind::IDENT || kind.is_keyword(ra_ap_syntax::Edition::CURRENT)
-        })
-    };
-    let metavariable =
-        |at: Option<usize>| is_word(at) && kind(at.and_then(|at| at.checked_sub(1))) == Some(T![$]);
-    let path_before = |at: usize| {
-        kind(at.checked_sub(1)) == Some(T![::])
-            || (kind(at.checked_sub(1)) == Some(T![:]) && kind(at.checked_sub(2)) == Some(T![:]))
-    };
-    let mut handed: Vec<bool> = Vec::new();
-    for at in 0..tokens.len() {
-        match tokens[at].0 {
-            T!['('] | T!['['] | T!['{'] => {
-                let before = at.checked_sub(1);
-                let call = match kind(before) {
-                    Some(T![!]) => {
-                        let callee = before.and_then(|at| at.checked_sub(1));
-                        let harmless = callee.is_some_and(|callee| {
-                            let (kind, text) = &tokens[callee];
-                            *kind == SyntaxKind::IDENT
-                                && (EXPRESSION_MACROS.contains(&text.as_str())
-                                    || text == "thread_local")
-                                && !workspace_may_define(workspace, text)
-                                && !metavariable(Some(callee))
-                        });
-                        !harmless
-                    }
-                    // `macro_rules! name { .. }`, and `$callee $bang ( .. )`.
-                    _ => {
-                        let back = |by: usize| at.checked_sub(by);
-                        (is_word(before) && kind(back(2)) == Some(T![!]))
-                            // The `!` is a metavariable after a callee: a
-                            // name, another metavariable or a repetition.
-                            || (metavariable(before)
-                                && (kind(back(3)) == Some(SyntaxKind::IDENT)
-                                    || metavariable(back(3))
-                                    || matches!(kind(back(3)), Some(T![*] | T![+] | T![?] | T![')'])))) 
-                            // The callee and `!` are one repetition.
-                            || (matches!(kind(before), Some(T![*] | T![+] | T![?]))
-                                && kind(back(2)) == Some(T![')']))
-                    }
-                };
-                handed.push(call || handed.last().copied().unwrap_or(false));
-            }
-            T![')'] | T![']'] | T!['}'] => {
-                handed.pop();
-            }
-            _ if named(at) => {
-                if handed.last().copied().unwrap_or(false) {
-                    return true;
-                }
-                if path_before(at) {
-                    continue;
-                }
-                let generic_or_path = matches!(kind(Some(at + 1)), Some(T![<] | T![::]))
-                    || (kind(Some(at + 1)) == Some(T![:]) && kind(Some(at + 2)) == Some(T![:]));
-                let before = at.checked_sub(1);
-                let declared = matches!(
-                    kind(before),
-                    Some(
-                        T![struct]
-                            | T![enum]
-                            | T![type]
-                            | T![trait]
-                            | T![mod]
-                            | T![as]
-                            | T![')']
-                            | T![*]
-                            | T![+]
-                            | T![?]
-                    )
-                ) || before
-                    .is_some_and(|at| tokens[at].0 == SyntaxKind::IDENT && tokens[at].1 == "union")
-                    || metavariable(before);
-                if !generic_or_path || declared {
-                    return true;
-                }
-            }
-            _ => {}
+    let text = Text::new(tokens);
+    let imports = text.imports();
+    let handed = text.handed(workspace);
+    (0..tokens.len()).filter(|at| named(*at)).any(|at| {
+        if imports[at] || handed[at] {
+            return true;
         }
-    }
-    false
+        let start = text.path_start(at);
+        if start != at {
+            return text.may_be_declared(start, true);
+        }
+        let generic_or_path = text.kind(Some(at + 1)) == Some(T![<])
+            || (text.kind(Some(at + 1)) == Some(T![:]) && text.kind(Some(at + 2)) == Some(T![:]));
+        !generic_or_path || text.may_be_declared(at, false)
+    })
 }
 
 fn workspace_macro_text(index: &RustIndex) -> &MacroDefinitions {
@@ -372,7 +566,7 @@ fn workspace_macro_text(index: &RustIndex) -> &MacroDefinitions {
         found.include_names.insert("include".to_string());
         let mut renames: Vec<(String, String)> = Vec::new();
         for facts in index.files().values() {
-            if !facts.source.contains(" as ") {
+            if !facts.source.contains("as") {
                 continue;
             }
             for import in flattened_use_paths(&facts.source) {
@@ -442,10 +636,8 @@ fn workspace_macro_text(index: &RustIndex) -> &MacroDefinitions {
             }
         }
         for body in &bodies {
-            let named_include = body.windows(2).any(|pair| {
-                pair[0].0 == SyntaxKind::IDENT
-                    && found.include_names.contains(raw(&pair[0].1))
-                    && pair[1].0 == T![!]
+            let named_include = body.iter().any(|(kind, text)| {
+                *kind == SyntaxKind::IDENT && found.include_names.contains(raw(text))
             });
             // What an expansion includes is resolved from the caller's file.
             unread_include |= named_include;
@@ -462,50 +654,20 @@ fn workspace_macro_text(index: &RustIndex) -> &MacroDefinitions {
 }
 
 /// Whether macro text places a metavariable where a declaration takes its
-/// name, or holds an import beside a metavariable.
+/// name (`struct $n`, also through a repetition or after a fragment that may
+/// be the keyword), or inside an import.
 fn places_names(tokens: &[(SyntaxKind, String)]) -> bool {
-    let kind = |at: Option<usize>| at.and_then(|at| tokens.get(at)).map(|token| token.0);
-    let word = |at: Option<usize>| {
-        kind(at).is_some_and(|kind| {
-            kind == SyntaxKind::IDENT || kind.is_keyword(ra_ap_syntax::Edition::CURRENT)
-        })
-    };
-    let metavariable = |at: usize| tokens[at].0 == T![$] && word(Some(at + 1));
-    let mut any = false;
-    for at in 0..tokens.len() {
-        if !metavariable(at) {
-            continue;
-        }
-        any = true;
-        let before = at.checked_sub(1);
-        let after_metavariable = word(before)
-            && before
-                .and_then(|at| at.checked_sub(1))
-                .is_some_and(|at| tokens[at].0 == T![$]);
-        if after_metavariable
-            || matches!(
-                kind(before),
-                Some(
-                    T![struct]
-                        | T![enum]
-                        | T![type]
-                        | T![trait]
-                        | T![mod]
-                        | T![as]
-                        | T![')']
-                        | T![*]
-                        | T![+]
-                        | T![?]
-                )
-            )
-            || before.is_some_and(|at| tokens[at].0 == SyntaxKind::IDENT && tokens[at].1 == "union")
-        {
-            return true;
-        }
-    }
-    any && tokens
-        .iter()
-        .any(|(kind, _)| matches!(kind, T![use] | T![extern]))
+    let text = Text::new(tokens);
+    let imports = text.imports();
+    (1..tokens.len()).any(|at| {
+        // `$name:fragment` is a matcher's binding, not a use.
+        let binding = tokens.get(at + 1).is_some_and(|next| next.0 == T![:])
+            && tokens.get(at + 2).is_some_and(|next| {
+                next.0 == SyntaxKind::IDENT || next.0.is_keyword(ra_ap_syntax::Edition::CURRENT)
+            })
+            && tokens.get(at + 3).is_none_or(|next| next.0 != T![:]);
+        text.any_word(Some(at)) && !binding && (imports[at] || text.may_be_declared(at - 1, false))
+    })
 }
 
 /// The indexed file an `include!` with these arguments, in `file`, names
@@ -571,11 +733,18 @@ fn spells(tokens: &[(SyntaxKind, String)], word: &str) -> bool {
         .any(|(kind, text)| *kind == SyntaxKind::IDENT && text == word)
 }
 
-/// The tokens of `node`, comments and whitespace left out.
+/// The tokens of `node`, comments and whitespace left out, with `::` as
+/// the two `:` a macro's token tree holds.
 fn tokens(node: &SyntaxNode) -> Vec<(SyntaxKind, String)> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
-        .map(|token| (token.kind(), token.text().to_string()))
+        .flat_map(|token| {
+            if token.kind() == T![::] {
+                vec![(T![:], ":".to_string()), (T![:], ":".to_string())]
+            } else {
+                vec![(token.kind(), token.text().to_string())]
+            }
+        })
         .collect()
 }
