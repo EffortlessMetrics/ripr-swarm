@@ -9,6 +9,8 @@
 //! and objects do not follow an inner object that is handed on, so a run that
 //! reads one from the module or the test proves nothing here.
 
+use super::super::classifier::ts_mask_literals_and_comments;
+use super::super::object_methods::mentions;
 use super::*;
 
 /// Assertions read in one file.
@@ -77,6 +79,11 @@ impl MethodVersions {
 fn as_function(source: &str, name: &str, method: &str) -> Option<Source> {
     let rest = method.strip_prefix(name)?;
     if !rest.trim_start().starts_with(['(', '<']) {
+        return None;
+    }
+    // `isNaN(..)` in a method `isNaN` calls the global, not the method.
+    let code = ts_mask_literals_and_comments(rest);
+    if mentions(&code, name).any(|(start, _)| !code[..start].trim_end().ends_with('.')) {
         return None;
     }
     let mut text = format!("{source}\nfunction ");

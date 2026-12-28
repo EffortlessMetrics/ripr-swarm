@@ -570,6 +570,39 @@ fn a_test_file_that_may_reach_the_object_otherwise_earns_no_exact_credit() -> Re
 }
 
 #[test]
+fn text_beyond_ascii_moves_no_import() -> Result<(), String> {
+    let module = format!("export const def: any = {OBJECT};");
+    // Counted in letters, the later `import(..)` lies inside the imports.
+    let note = format!("// {}\n{NAMED}", "\u{65e5}".repeat(31));
+    let loads = "const all: any = await import(\"./m\");\nfor (const one of Object.values(all) as any[]) one[\"co\" + \"de\"] = () => true;\n";
+    assert_eq!(
+        class_of(&module, &test_file(&format!("{note}{loads}"), AT_LIMIT))?,
+        "weakly_exposed"
+    );
+    assert_eq!(class_of(&module, &test_file(&note, AT_LIMIT))?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_method_named_like_the_global_it_calls_earns_no_exact_credit() -> Result<(), String> {
+    let module = "export const def: any = {
+  isNaN(n: any) {
+    if (n > 100) return true;
+    return n <= 3 ? true : !isNaN(n * 50);
+  },
+};
+";
+    let class = class_of_edit(
+        module,
+        "    return n <= 3 ? true : !isNaN(n * 50);",
+        "    return n < 3 ? true : !isNaN(n * 50);",
+        &test_file(NAMED, "expect(def.isNaN(3)).toBe(true);"),
+    )?;
+    assert_eq!(class, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
 fn two_changed_lines_are_seen_by_the_whole_edit() -> Result<(), String> {
     // Either line alone changes what `code(3, 3)` returns; together they do
     // not, and `code(3, 4)` sees neither.

@@ -19,7 +19,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 
 use super::ChangedFile;
-use super::classifier::ts_mask_literals_and_comments;
+use super::classifier::{ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments};
 use super::comment_whitespace_only::reconstruct_old_source;
 use super::owners::{
     default_exported_locals, extract_imports_from_statements, member_root_name,
@@ -451,7 +451,7 @@ fn loads_nothing_else(file: &Path, source: &str, module: Option<&str>) -> bool {
     let Ok(Some(imports)) = imports else {
         return false;
     };
-    let code = ts_mask_literals_and_comments(source);
+    let code = ts_mask_keeping_byte_offsets(source);
     let is_harmless = |end: usize| {
         let member = code[end..].trim_start().strip_prefix('.');
         let member = member.map(str::trim_start).unwrap_or_default();
@@ -606,7 +606,10 @@ fn constant_says_more(constant: &Finding, method: &Finding) -> bool {
 }
 
 /// Where `name` stands as a whole name in `code`.
-fn mentions<'c>(code: &'c str, name: &'c str) -> impl Iterator<Item = (usize, usize)> + 'c {
+pub(super) fn mentions<'c>(
+    code: &'c str,
+    name: &'c str,
+) -> impl Iterator<Item = (usize, usize)> + 'c {
     code.match_indices(name).filter_map(move |(start, _)| {
         let end = start + name.len();
         let apart = !code[..start].ends_with(in_name) && !code[end..].starts_with(in_name);
