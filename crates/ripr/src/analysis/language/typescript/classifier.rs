@@ -11714,6 +11714,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Every path the diff changes (#18936). A related test in one of them
     /// may be new or re-expected, so nothing says it held before the edit.
     pub(crate) changed_paths: Vec<PathBuf>,
+    /// The changed file before and after the diff (#12459), when the diff
+    /// adds a line that opens an `if`.
+    pub(crate) changed_module: Option<std::sync::Arc<super::added_guard_witness::ChangedModule>>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
     /// The package's manifest declares a test runner ripr does not recognise
     /// (#16962), so an empty relation set does not establish that no test
@@ -11786,6 +11789,7 @@ pub(crate) fn owner_line_context<'a>(
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         changed_paths: Vec::new(),
+        changed_module: None,
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
     }
@@ -13077,6 +13081,22 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
         )
+        .or_else(|| {
+            // An `if` in the place of another one changes a guard; it adds none.
+            let module = context
+                .changed_module
+                .as_deref()
+                .filter(|_| !old_line_text.is_some_and(super::added_guard_witness::opens_if))?;
+            super::added_guard_witness::ts_added_guard_observer_index(
+                module,
+                line,
+                line_text,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        })
     } else {
         None
     };

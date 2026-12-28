@@ -2868,10 +2868,14 @@ fn at_kind_stub_discloses_strongly_gripped_classification() -> Result<(), String
     let warnings = document["warnings"]
         .as_array()
         .ok_or_else(|| format!("warnings must be an array: {document}"))?;
-    assert_eq!(warnings.len(), 1, "{document}");
-    let warning = warnings[0]
-        .as_str()
-        .ok_or_else(|| format!("warning must be a string: {document}"))?;
+    // The command names no old condition, which has its own warning (#21814).
+    let (boundary, others): (Vec<_>, Vec<_>) = warnings
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .partition(|warning| warning.contains("--was"));
+    assert_eq!(boundary.len(), 1, "{document}");
+    assert_eq!(others.len(), 1, "{document}");
+    let warning = others[0];
     assert!(
         warning.contains("is strongly_gripped")
             && warning.contains("existing tests already discriminate it"),
