@@ -3498,6 +3498,9 @@ mod raising_calls;
 mod raising_calls_tests;
 
 #[cfg(test)]
+mod apart_definitions_tests;
+
+#[cfg(test)]
 mod unreachable_assertion_tests;
 
 #[cfg(test)]

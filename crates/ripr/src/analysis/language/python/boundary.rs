@@ -72,6 +72,7 @@ mod after_guards;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
+mod one_sided_raise;
 
 pub(super) mod inserted_guard;
 
@@ -109,9 +110,26 @@ pub(super) fn strong_owner_call_values(
     if gaps {
         return None;
     }
-    let rows = rows
-        .into_iter()
-        .map(|row| PythonOwnerCallValues {
+    Some(rows.into_iter().map(PythonOwnerCallValues::from).collect())
+}
+
+/// The owner calls of the related tests that [`strong_owner_call_values`]
+/// leaves out because their assertion is weaker. None when one of those tests
+/// calls the owner in a way no row binds, and for a method, whose weaker
+/// tests are not read.
+pub(super) fn other_owner_call_values(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<Vec<PythonOwnerCallValues>> {
+    let constants = unrebound_constants(owner, related_candidates);
+    let rows = weaker_owner_call_rows(owner, &constants, related_candidates, focus)?;
+    Some(rows.into_iter().map(PythonOwnerCallValues::from).collect())
+}
+
+impl From<CallRow> for PythonOwnerCallValues {
+    fn from(row: CallRow) -> Self {
+        Self {
             file: row.file,
             line: row.line,
             text: row.text,
@@ -123,9 +141,8 @@ pub(super) fn strong_owner_call_values(
             elements: row.elements,
             dict_keys: row.dict_keys,
             start: row.call_start,
-        })
-        .collect();
-    Some(rows)
+        }
+    }
 }
 
 /// The owner's module constants no related test file reassigns
@@ -184,8 +201,9 @@ pub(super) enum BoundaryActivation {
 pub(super) struct ObservedCalls {
     located: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
     ambiguous: bool,
-    /// Every recorded call sees the edit away from the boundary (#20517).
-    pub(super) only_off_boundary: bool,
+    /// Lines whose recorded calls all see the edit away from the boundary
+    /// (#20517).
+    off_boundary: std::collections::BTreeSet<(std::path::PathBuf, usize)>,
 }
 
 impl ObservedCalls {
@@ -200,6 +218,13 @@ impl ObservedCalls {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &(std::path::PathBuf, usize, String)> {
         self.located.iter()
+    }
+
+    /// The recorded calls that place the changed comparison on its boundary.
+    pub(super) fn on_boundary(&self) -> impl Iterator<Item = &(std::path::PathBuf, usize, String)> {
+        self.located
+            .iter()
+            .filter(|(file, line, _)| !self.off_boundary.contains(&(file.clone(), *line)))
     }
 
     fn has_locations(&self) -> bool {
@@ -659,8 +684,7 @@ fn boundary_evidence_from_test_calls(
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
                         && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
-                if !split_off_boundary
-                    && let Some(reach) = after_guards::split(
+                if let Some(reach) = after_guards::split(
                         (line_text, old_line_text),
                         (operand, other),
                         owner,
@@ -890,12 +914,12 @@ fn boundary_evidence_from_test_calls(
         }
         *call_counts.entry((&row.file, row.line)).or_insert(0usize) += 1;
     }
-    let mut record_observed = |row: &CallRow| {
+    let record = |observed: &mut ObservedCalls, row: &CallRow| {
         let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
             row.expansion
                 .map_or(row.text.as_str(), |case| &row.text[..case.statement_len])
         });
-        observed_calls.record(&row.file, row.line, statement);
+        observed.record(&row.file, row.line, statement);
     };
     let mut observed_new = false;
     let mut observed_old = false;
@@ -982,6 +1006,10 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    let reads_the_result = |row: &CallRow| {
+        discarded_call::strong_assertion_reads(row, owner, related_candidates)
+            || one_sided_raise::is_checked(row, owner, owner_source, line_text, related_candidates)
+    };
     // A moved constant (`score >= 70` -> `score >= 71`) differs on the
     // inputs between the two constants, not where the operands are equal
     // (#18250). A unit-step walk passes every value up to the bound, so it
@@ -1028,14 +1056,17 @@ fn boundary_evidence_from_test_calls(
         let mut values = Vec::new();
         let mut unread = gaps;
         let mut observed = false;
+        // Two results that trade places keep their sum, and beside a call the
+        // reader cannot see, the assertion may read that one instead.
+        let needs_a_read = below_guards && (gaps || moved.is_reversed());
         for row in &observed_rows {
             let found = candidates(&moved.variable, row);
             unread |= found.is_empty();
             for value in &found {
                 match moved.splits(value) {
-                    Some(true) => {
+                    Some(true) if !needs_a_read || reads_the_result(row) => {
                         observed = true;
-                        record_observed(row);
+                        record(&mut observed_calls, row);
                         observed_values.push(ValueFact {
                             file: Some(row.file.clone()),
                             line: row.line,
@@ -1048,7 +1079,7 @@ fn boundary_evidence_from_test_calls(
                             context: ValueContext::FunctionArgument,
                         });
                     }
-                    Some(false) => {}
+                    Some(_) => {}
                     None => unread = true,
                 }
             }
@@ -1113,7 +1144,7 @@ fn boundary_evidence_from_test_calls(
                 related: related_candidates,
             },
             observed_values.clone(),
-            &mut record_observed,
+            &mut |row| record(&mut observed_calls, row),
         )
     {
         return Some(verdict.with_calls(observed_calls));
@@ -1124,9 +1155,7 @@ fn boundary_evidence_from_test_calls(
         // test does not observe (#18243). Beside a call the reader cannot
         // see, the strong assertion may read that one instead (#20517).
         if discarded_call::result_is_unread(row, related_candidates, returns)
-            || (below_guards
-                && gaps
-                && !discarded_call::strong_assertion_reads(row, owner, related_candidates))
+            || (below_guards && gaps && !reads_the_result(row))
         {
             if below_guards {
                 // It still shows that the calls bind the operands.
@@ -1202,7 +1231,7 @@ fn boundary_evidence_from_test_calls(
         };
         if witness && let Some((left_value, right_value)) = placed_new {
             observed_new = true;
-            record_observed(row);
+            record(&mut observed_calls, row);
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
                 line: row.line,
@@ -1227,7 +1256,7 @@ fn boundary_evidence_from_test_calls(
                 (&old_equality_operands, placed_old)
         {
             observed_old = true;
-            record_observed(row);
+            record(&mut observed_calls, row);
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
                 line: row.line,
@@ -1302,16 +1331,23 @@ fn boundary_evidence_from_test_calls(
             ),
         });
     }
+    let on_boundary: std::collections::BTreeSet<_> = observed_calls
+        .iter()
+        .map(|(file, line, _)| (file.clone(), *line))
+        .collect();
     let mut observed_off_boundary = false;
     for row in &off_boundary {
         if !discarded_call::result_is_unread(row, related_candidates, returns)
-            && discarded_call::strong_assertion_reads(row, owner, related_candidates)
+            && reads_the_result(row)
         {
             observed_off_boundary = true;
-            record_observed(row);
+            record(&mut observed_calls, row);
+            let place = (row.file.clone(), row.line);
+            if !on_boundary.contains(&place) {
+                observed_calls.off_boundary.insert(place);
+            }
         }
     }
-    observed_calls.only_off_boundary = observed_off_boundary && !observed_new && !observed_old;
     let observed = observed_new || observed_old || observed_off_boundary;
     // Preserve distinct source files while collapsing exact duplicate facts
     // and ordering tied rows deterministically (#8389).
