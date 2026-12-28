@@ -3251,9 +3251,26 @@ fn literal_guard_input_for_line(
     changed_line: usize,
     parameter: Option<&str>,
 ) -> Option<i128> {
+    let lines: Vec<&str> = definition.lines().collect();
+    if changed_line >= lines.len() {
+        return None;
+    }
     for index in (0..=changed_line).rev() {
-        let line = definition.lines().nth(index)?;
-        if let Some(input) = eq_literal_guard_on_line(line, parameter) {
+        let line = lines[index];
+        let Some(input) = eq_literal_guard_on_line(line, parameter) else {
+            continue;
+        };
+        let encloses = index == changed_line
+            || lines[index..changed_line]
+                .iter()
+                .map(|line| {
+                    let opens = line.matches('{').count() as i64;
+                    let closes = line.matches('}').count() as i64;
+                    opens - closes
+                })
+                .sum::<i64>()
+                > 0;
+        if encloses {
             return Some(input);
         }
     }
