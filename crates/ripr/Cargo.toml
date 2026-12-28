@@ -626,6 +626,7 @@ test = [
   { name = "typescript_named_object_calls", path = "tests/typescript_named_object_calls.rs", test = false },
   { name = "typescript_namespace_member_chain", path = "tests/typescript_namespace_member_chain.rs", test = false },
   { name = "typescript_nested_package_verify_cwd", path = "tests/typescript_nested_package_verify_cwd.rs", test = false },
+  { name = "typescript_new_default_mock", path = "tests/typescript_new_default_mock.rs", test = false },
   { name = "typescript_no_config_detection", path = "tests/typescript_no_config_detection.rs", test = false },
   { name = "typescript_node_test_member_registration", path = "tests/typescript_node_test_member_registration.rs", test = false },
   { name = "typescript_object_method_replacement", path = "tests/typescript_object_method_replacement.rs", test = false },

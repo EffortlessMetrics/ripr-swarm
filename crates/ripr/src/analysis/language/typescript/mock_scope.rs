@@ -109,6 +109,7 @@ fn with_candidates<'a>(
         old_owner: context.old_owner.clone(),
         math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
+        changes: context.changes.clone(),
         removed_lines_keep_names: context.removed_lines_keep_names,
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         tested_callers: context.tested_callers.clone(),
