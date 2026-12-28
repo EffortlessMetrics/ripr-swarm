@@ -32115,9 +32115,11 @@ fn check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only() -> R
 
     // #20454: only the bare human check rescopes, so each `rerun with` hint
     // must carry the base itself. Follow every one as printed.
+    // One line may name two formats, each with its own flags.
     let reruns: Vec<Vec<&str>> = stdout
         .lines()
         .filter_map(|line| line.split_once("rerun with ").map(|(_, flags)| flags))
+        .flat_map(|flags| flags.split(" or "))
         .map(|flags| flags.split_whitespace().take(4).collect())
         .collect();
     for format in ["human-full", "json"] {
