@@ -708,7 +708,15 @@ in a plain `const`. Bindings stay local to that callback. The checks
 must run in order. Earlier checks must pass on both versions to credit
 a later one. A setup hook that can skip the test or fail first leaves
 observation unresolved. This includes an unresolved hook read through a
-test runner namespace. Opposite signed zeros alone never count.
+test runner namespace or an awaited import. A Vitest around hook must
+invoke its callback for the test to run. Opposite signed zeros alone
+never count.
+
+When a string argument or a nonnumeric literal result falls outside
+the numeric evaluator, the added guard reader (#12459) can independently
+prove a single direct assertion. It must establish guard entry and rule
+out the asserted value on every other exit and in the old function.
+This proof supplies no input suggestion or repair packet.
 
 The predicate and the separate return must each have evidence. A
 nested exit can rule out credit without supplying a witness. For a

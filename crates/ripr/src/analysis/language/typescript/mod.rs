@@ -2190,10 +2190,20 @@ impl TypeScriptAdapter {
                                 },
                                 &module_graph,
                             );
+                            context.changed_module = changed_module
+                                .get_or_insert_with(|| {
+                                    added_guard_witness::ChangedModule::with_added_guard(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        changed,
+                                    )
+                                    .map(std::sync::Arc::new)
+                                })
+                                .clone();
                             context.added_guard = guard_changes.as_mut().and_then(|changes| {
                                 classifier::added_guard::Guard::read(
                                     owner,
                                     changes,
+                                    context.changed_module.as_deref(),
                                     &source_by_normalized,
                                     &context.related_candidates,
                                     alias_map_ref,
@@ -2232,15 +2242,6 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
-                            context.changed_module = changed_module
-                                .get_or_insert_with(|| {
-                                    added_guard_witness::ChangedModule::with_added_guard(
-                                        source_by_normalized.get(&changed_norm)?,
-                                        changed,
-                                    )
-                                    .map(std::sync::Arc::new)
-                                })
-                                .clone();
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
                             context.changed_paths = changed_files

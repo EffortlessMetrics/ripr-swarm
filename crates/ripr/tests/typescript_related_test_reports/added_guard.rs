@@ -735,6 +735,11 @@ fn an_array_length_guard_keeps_its_own_witness() -> Result<(), String> {
 #[test]
 fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
     for setup in [
+        "import {aroundEach} from 'vitest'; aroundEach(async (run, ctx) => ctx.skip());",
+        "import {aroundEach as wrap} from 'vitest'; wrap(() => {});",
+        "import * as v from 'vitest'; v.aroundAll(() => { throw Error('stop'); });",
+        "const {beforeEach: init} = await import('vitest'); init(ctx => ctx.skip());",
+        "const v = await import('vitest'); const {beforeAll: init} = v; init(ctx => ctx.skip());",
         "beforeEach(ctx => ctx.skip());",
         "beforeEach(({skip}) => skip());",
         "beforeEach(async ctx => { ctx.skip(); });",
@@ -750,10 +755,13 @@ fn setup_can_prevent_an_otherwise_direct_observation() -> Result<(), String> {
         "const clear = beforeEach(ctx => ctx.skip());",
         "import * as runner from 'vitest'; runner['beforeEach'](ctx => ctx.skip());",
     ] {
-        let test = format!("{setup}\nit('check', () => {{ expect(f(-1)).toBe(0); }});");
-        for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)? {
-            assert_ne!(finding["classification"], "exposed", "{setup}");
-            assert!(finding["typescript_repair_packet"].is_null(), "{setup}");
+        for input in [-1, 0] {
+            let test = format!("{setup}\nit('check', () => {{ expect(f({input})).toBe(0); }});");
+            for finding in inserted_test("export function f(v: number) {", "v < 0", "v * 2", &test)?
+            {
+                assert_ne!(finding["classification"], "exposed", "{setup}");
+                assert!(finding["typescript_repair_packet"].is_null(), "{setup}");
+            }
         }
     }
     Ok(())
@@ -903,6 +911,8 @@ fn a_hook_in_another_suite_does_not_block_this_check() -> Result<(), String> {
         "import * as v from 'vitest'; const { expect: other } = v;",
         "import * as v from 'vitest'; const other = v['expect'];",
         "import * as v from 'vitest'; describe('elsewhere', () => {\n const {beforeEach: hook} = v; hook(ctx => ctx.skip());\n});",
+        "const { expect: other } = await import('vitest');",
+        "import {beforeEach as init} from 'vitest'; init(() => {});",
         "beforeEach(() => {});",
         "describe('other', () => {\n  beforeEach(ctx => ctx.skip());\n});",
     ] {
@@ -964,6 +974,30 @@ fn a_suggestion_must_be_new_across_the_whole_test_file() -> Result<(), String> {
         assert_ne!(finding["classification"], "exposed");
         assert!(finding["typescript_repair_packet"].is_null());
         assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_independent_literal_reader_still_needs_a_live_assertion() -> Result<(), String> {
+    let cases = [
+        ("'bad'", "'ok'"),
+        ("false", "true"),
+        ("null", "1"),
+        ("undefined", "1"),
+    ];
+    for (arm, tail) in cases {
+        let hit = format!("expect(f(-1)).toBe({arm});");
+        for (test, observed) in [
+            (hit.clone(), true),
+            (format!("expect(f(0)).toBe({tail});"), false),
+            (format!("expect(f(0)).toBe('wrong'); {hit}"), false),
+        ] {
+            for finding in added("v < 0", arm, tail, &test)? {
+                assert_eq!(finding["classification"] == "exposed", observed, "{test}");
+                assert!(finding["typescript_repair_packet"].is_null());
+            }
+        }
     }
     Ok(())
 }

@@ -29,6 +29,10 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    pub(super) fn allows(&self, test: &TypeScriptTest) -> bool {
+        matches!(self.by_file.get(&test.file), Some(Some(module)) if module.allows(test))
+    }
+
     pub(super) fn read(
         &mut self,
         candidate: TypeScriptRelatedCandidate<'_>,
@@ -50,11 +54,7 @@ impl Setup {
                 test_module(test, src)
             })
             .as_ref()?;
-        if module
-            .blocked
-            .iter()
-            .any(|range| range.contains(&test.line))
-        {
+        if !module.allows(test) {
             return None;
         }
         let names = match target {
@@ -153,22 +153,14 @@ impl Setup {
 // A setup hook in this suite or an enclosing suite may skip the test or
 // fail first. Registration order is irrelevant. Leave sibling suites alone.
 fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
-    let mut names = vec![
-        "beforeEach".to_owned(),
-        "beforeAll".to_owned(),
-        "before".to_owned(),
-    ];
-    names.extend(
-        test.imports_in_file
-            .iter()
-            .filter(|import| {
-                matches!(
-                    import.imported.as_deref(),
-                    Some("beforeEach" | "beforeAll" | "before")
-                )
-            })
-            .map(|import| import.local.clone()),
-    );
+    let names = test
+        .imports_in_file
+        .iter()
+        .filter_map(|import| {
+            let kind = hook_kind(import.imported.as_deref()?)?;
+            Some((import.local.clone(), kind))
+        })
+        .collect();
     let runners = test
         .imports_in_file
         .iter()
@@ -201,6 +193,12 @@ fn test_module(test: &TypeScriptTest, source: &str) -> Option<TestModule> {
 struct TestModule {
     blocked: Vec<RangeInclusive<usize>>,
     usage: Usage,
+}
+
+impl TestModule {
+    fn allows(&self, test: &TypeScriptTest) -> bool {
+        !self.blocked.iter().any(|range| range.contains(&test.line))
+    }
 }
 
 /// A bare call with a known number can exclude a duplicate. Reading
@@ -241,8 +239,22 @@ impl<'a> Visit<'a> for Usage {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Hook {
+    Before,
+    Around,
+}
+
+fn hook_kind(name: &str) -> Option<Hook> {
+    match name {
+        "beforeEach" | "beforeAll" | "before" => Some(Hook::Before),
+        "aroundEach" | "aroundAll" => Some(Hook::Around),
+        _ => None,
+    }
+}
+
 struct Hooks<'s> {
-    names: Vec<String>,
+    names: BTreeMap<String, Hook>,
     runners: Vec<String>,
     source: SourceText<'s>,
     ranges: Vec<RangeInclusive<usize>>,
@@ -275,29 +287,48 @@ impl Hooks<'_> {
 }
 
 /// A hook can be captured as a value or registered in a conditional, a
-/// helper or an initializer. Only an empty callback proves a no-op.
+/// helper or an initializer. An empty before hook is inert. Even an
+/// empty around hook prevents the test from running without a call to run.
 struct HookUse<'s> {
-    names: &'s [String],
+    names: &'s BTreeMap<String, Hook>,
     runners: &'s [String],
     found: bool,
 }
 
 impl HookUse<'_> {
     fn runner(&self, expr: &Expression<'_>) -> bool {
-        matches!(expr.get_inner_expression(), Expression::Identifier(id)
-            if self.runners.iter().any(|runner| runner == id.name.as_str()))
+        match expr.get_inner_expression() {
+            Expression::Identifier(id) => self.runners.iter().any(|v| v == id.name.as_str()),
+            Expression::AwaitExpression(wait) => matches!(
+                wait.argument.get_inner_expression(),
+                Expression::ImportExpression(import)
+                    if import.options.is_none() && runner_source(&import.source)
+            ),
+            _ => false,
+        }
     }
 
-    fn hook(&self, name: &str) -> bool {
-        self.names.iter().any(|hook| hook == name)
+    fn hook(&self, name: &str) -> Option<Hook> {
+        self.names.get(name).copied().or_else(|| hook_kind(name))
     }
 }
 
+fn runner_source(expr: &Expression<'_>) -> bool {
+    setup_file_mocks::literal_text(expr).is_some_and(|name| admission::models_runner_source(&name))
+}
+
 impl<'a> Visit<'a> for HookUse<'_> {
+    fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
+        // An awaited runner namespace can escape through a local alias
+        // just like a static namespace import.
+        self.found |= runner_source(&import.source);
+        walk::walk_import_expression(self, import);
+    }
+
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
         // Passing the runner itself to another expression can register
         // a hook through an alias, assignment pattern or Reflect.get.
-        self.found |= self.hook(id.name.as_str())
+        self.found |= self.hook(id.name.as_str()).is_some()
             || self.runners.iter().any(|runner| runner == id.name.as_str());
     }
 
@@ -308,10 +339,11 @@ impl<'a> Visit<'a> for HookUse<'_> {
             && self.runner(init)
             && let BindingPattern::ObjectPattern(pattern) = &decl.id
             && pattern.rest.is_none()
-            && pattern
-                .properties
-                .iter()
-                .all(|p| p.key.static_name().is_some_and(|name| !self.hook(&name)))
+            && pattern.properties.iter().all(|p| {
+                p.key
+                    .static_name()
+                    .is_some_and(|name| self.hook(&name).is_none())
+            })
         {
             self.visit_binding_pattern(&decl.id);
             return;
@@ -323,7 +355,7 @@ impl<'a> Visit<'a> for HookUse<'_> {
         &mut self,
         member: &oxc_ast::ast::StaticMemberExpression<'a>,
     ) {
-        self.found |= self.hook(member.property.name.as_str());
+        self.found |= self.hook(member.property.name.as_str()).is_some();
         if !self.runner(&member.object) {
             walk::walk_static_member_expression(self, member);
         }
@@ -334,7 +366,7 @@ impl<'a> Visit<'a> for HookUse<'_> {
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
         if let Some(key) = setup_file_mocks::literal_text(&member.expression) {
-            self.found |= self.hook(&key);
+            self.found |= self.hook(&key).is_some();
             if self.runner(&member.object) {
                 return;
             }
@@ -345,7 +377,7 @@ impl<'a> Visit<'a> for HookUse<'_> {
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
         use oxc_ast::ast::Argument;
         if let Expression::Identifier(id) = call.callee.get_inner_expression()
-            && self.hook(id.name.as_str())
+            && matches!(self.hook(id.name.as_str()), Some(Hook::Before))
             && match call.arguments.as_slice() {
                 [Argument::ArrowFunctionExpression(f)] => {
                     f.params.items.is_empty() && f.body.statements.is_empty()

@@ -6,6 +6,8 @@ use super::*;
 
 mod assertions;
 mod bindings;
+mod mixed;
+use super::super::added_guard_witness;
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
@@ -479,6 +481,7 @@ impl Guard {
     pub(in super::super) fn read(
         owner: &TypeScriptOwner,
         changes: &mut Changes,
+        module: Option<&added_guard_witness::ChangedModule>,
         sources: &std::collections::HashMap<String, &String>,
         candidates: &[TypeScriptRelatedCandidate<'_>],
         alias_map: Option<&TsAliasMap>,
@@ -551,6 +554,7 @@ impl Guard {
             .flatten()
             .flat_map(assertions::Checks::inputs)
             .collect::<BTreeSet<_>>();
+        let other = primary && tests.iter().any(Option::is_none);
         let proof = parse_on_worker(&owner.file, source, move |file, source, allocator| {
             let expr = Parser::new(allocator, source, source_type_for(file))
                 .parse_expression()
@@ -721,6 +725,25 @@ impl Guard {
                         .insert(assertions::key(candidate.test), index);
                 }
             }
+        }
+        // #12459 can prove a different literal type even though the
+        // Number evaluator cannot compare the results of this call.
+        if other
+            && guard.observations.is_empty()
+            && let Some(module) = module
+            && let Some(key) = mixed::observer(
+                &guard,
+                module,
+                owner,
+                candidates,
+                &changes.setup,
+                alias_map,
+                workspace_root,
+            )
+        {
+            guard.return_only = false;
+            guard.example = None;
+            guard.observations.insert(key, 0);
         }
         Some(guard)
     }
