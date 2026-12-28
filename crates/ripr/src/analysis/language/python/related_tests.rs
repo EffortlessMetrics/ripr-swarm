@@ -249,9 +249,9 @@ pub(super) struct RelatedCandidateMemo<'a> {
     mention_texts: Option<Vec<String>>,
 }
 
-type OwnerKey = (PathBuf, usize, usize, String);
+pub(super) type OwnerKey = (PathBuf, usize, usize, String);
 
-fn owner_key(owner: &PythonOwner) -> OwnerKey {
+pub(super) fn owner_key(owner: &PythonOwner) -> OwnerKey {
     (
         owner.file.clone(),
         owner.start_line,
@@ -1209,11 +1209,12 @@ fn module_function_caller_chain<'o>(
         }
     }
     let cross_module_positions: HashSet<usize> = if let Some(facts) = caller_facts {
-        facts
-            .cross_module_caller_positions(owner)
-            .iter()
-            .copied()
-            .collect()
+        let positions = facts.cross_module_caller_positions(owner);
+        if positions.len() > MAX_CROSS_MODULE_CALLERS {
+            HashSet::new()
+        } else {
+            positions.into_iter().collect()
+        }
     } else {
         owners
             .iter()

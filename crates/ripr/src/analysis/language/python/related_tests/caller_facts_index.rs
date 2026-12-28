@@ -6,9 +6,10 @@
 
 use super::super::PythonOwner;
 use super::{
-    calls_owner_through_local_import, cross_module_attribute_binding, cross_module_owner_binding,
-    top_level_function,
+    OwnerKey, calls_owner_through_local_import, cross_module_attribute_binding,
+    cross_module_owner_binding, owner_key, top_level_function,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -21,13 +22,26 @@ thread_local! {
         const { Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::analysis::language::python) static INDEX_BUILD_OWNER_TOUCHES: Cell<usize> =
+        const { Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::analysis::language::python) static CROSS_MODULE_RESOLVE_OWNER_SCANS: Cell<usize> =
+        const { Cell::new(0) };
+}
+
 /// Workspace caller facts indexed once per owner slice.
 pub(crate) struct PythonCallerFactsIndex<'o> {
     owners: &'o [PythonOwner],
+    owner_key_to_position: HashMap<OwnerKey, usize>,
     unique_top_level: Vec<bool>,
-    /// Cross-module caller owner positions per callee owner position, workspace order.
-    cross_module_callers: Vec<Vec<usize>>,
-    /// Callers in `file` whose `module_callees` name a bare `callee`.
+    /// Cross-module caller positions resolved lazily per callee owner position.
+    cross_module_lazy: RefCell<Vec<Option<Vec<usize>>>>,
+    /// Callers in `file` whose bare or alias callees name a callee.
     same_file_callers_by_bare_name: HashMap<(PathBuf, String), Vec<usize>>,
     top_level_name_count: HashMap<(PathBuf, String), usize>,
 }
@@ -38,14 +52,22 @@ impl<'o> PythonCallerFactsIndex<'o> {
         let mut top_level_name_count: HashMap<(PathBuf, String), usize> = HashMap::new();
         let mut same_file_callers_by_bare_name: HashMap<(PathBuf, String), Vec<usize>> =
             HashMap::new();
+        let mut owner_key_to_position = HashMap::new();
 
         for (position, owner) in owners.iter().enumerate() {
+            #[cfg(test)]
+            INDEX_BUILD_OWNER_TOUCHES.with(|touches| touches.set(touches.get() + 1));
+            owner_key_to_position.insert(owner_key(owner), position);
             if top_level_function(owner) {
                 let key = (owner.file.clone(), owner.name.clone());
                 *top_level_name_count.entry(key).or_default() += 1;
             }
             if !owner.is_module_owner() && owner.owner_kind.is_some() {
-                for callee in &owner.module_callees {
+                for callee in owner
+                    .module_callees
+                    .iter()
+                    .chain(owner.alias_callees.iter())
+                {
                     same_file_callers_by_bare_name
                         .entry((owner.file.clone(), callee.clone()))
                         .or_default()
@@ -62,21 +84,6 @@ impl<'o> PythonCallerFactsIndex<'o> {
             );
         }
 
-        let mut cross_module_callers = vec![Vec::new(); owners.len()];
-        for (owner_pos, owner) in owners.iter().enumerate() {
-            if !unique_top_level[owner_pos] {
-                continue;
-            }
-            for (caller_pos, caller) in owners.iter().enumerate() {
-                if cross_module_edge(caller, owner, owners) {
-                    cross_module_callers[owner_pos].push(caller_pos);
-                }
-            }
-        }
-        for callers in &mut cross_module_callers {
-            callers.sort_unstable();
-            callers.dedup();
-        }
         for callers in same_file_callers_by_bare_name.values_mut() {
             callers.sort_unstable();
             callers.dedup();
@@ -84,17 +91,16 @@ impl<'o> PythonCallerFactsIndex<'o> {
 
         Self {
             owners,
+            owner_key_to_position,
             unique_top_level,
-            cross_module_callers,
+            cross_module_lazy: RefCell::new((0..owners.len()).map(|_| None).collect()),
             same_file_callers_by_bare_name,
             top_level_name_count,
         }
     }
 
     pub(super) fn owner_position(&self, owner: &PythonOwner) -> Option<usize> {
-        self.owners
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, owner))
+        self.owner_key_to_position.get(&owner_key(owner)).copied()
     }
 
     pub(super) fn is_unique_top_level(&self, owner: &PythonOwner) -> bool {
@@ -116,14 +122,32 @@ impl<'o> PythonCallerFactsIndex<'o> {
             .unwrap_or(0)
     }
 
+    fn resolve_cross_module_positions(&self, owner_pos: usize) -> Vec<usize> {
+        let mut cache = self.cross_module_lazy.borrow_mut();
+        if cache[owner_pos].is_none() {
+            let owner = &self.owners[owner_pos];
+            let mut row = Vec::new();
+            if self.unique_top_level[owner_pos] {
+                for (caller_pos, caller) in self.owners.iter().enumerate() {
+                    #[cfg(test)]
+                    CROSS_MODULE_RESOLVE_OWNER_SCANS.with(|scans| scans.set(scans.get() + 1));
+                    if cross_module_edge(caller, owner, self.owners) {
+                        row.push(caller_pos);
+                    }
+                }
+                row.sort_unstable();
+                row.dedup();
+            }
+            cache[owner_pos] = Some(row);
+        }
+        cache[owner_pos].clone().unwrap_or_default()
+    }
+
     pub(super) fn cross_module_callers_exceed_cap(&self, owner: &PythonOwner, cap: usize) -> bool {
         let Some(owner_pos) = self.owner_position(owner) else {
             return false;
         };
-        if !self.unique_top_level[owner_pos] {
-            return false;
-        }
-        self.cross_module_callers[owner_pos].len() > cap
+        self.resolve_cross_module_positions(owner_pos).len() > cap
     }
 
     pub(super) fn cross_module_callers_for_owner<'a>(
@@ -133,23 +157,17 @@ impl<'o> PythonCallerFactsIndex<'o> {
         let Some(owner_pos) = self.owner_position(owner) else {
             return Vec::new();
         };
-        if !self.unique_top_level[owner_pos] {
-            return Vec::new();
-        }
-        self.cross_module_callers[owner_pos]
+        self.resolve_cross_module_positions(owner_pos)
             .iter()
             .filter_map(|caller_pos| self.owners.get(*caller_pos))
             .collect()
     }
 
-    pub(super) fn cross_module_caller_positions(&self, owner: &PythonOwner) -> &[usize] {
+    pub(super) fn cross_module_caller_positions(&self, owner: &PythonOwner) -> Vec<usize> {
         let Some(owner_pos) = self.owner_position(owner) else {
-            return &[];
+            return Vec::new();
         };
-        if !self.unique_top_level[owner_pos] {
-            return &[];
-        }
-        self.cross_module_callers[owner_pos].as_slice()
+        self.resolve_cross_module_positions(owner_pos)
     }
 
     #[cfg(test)]
