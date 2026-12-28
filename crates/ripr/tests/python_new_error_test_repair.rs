@@ -1292,3 +1292,112 @@ fn a_linked_file_is_opened_only_inside_the_checkout() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// What the edit may change beside the raise: comments, blank lines, line ends
+/// and a module import.
+#[test]
+fn an_edit_that_leaves_the_other_code_alone_closes() -> Result<(), String> {
+    for (label, base, head) in [
+        (
+            "comments, blank lines and an import",
+            guarded(OLD),
+            format!(
+                "import math\nfrom os import (\n    path,\n)\n\n{}",
+                guarded(NEW).replace("    return", "\n    # Fits.\n    return")
+            ),
+        ),
+        (
+            "other line ends",
+            guarded(OLD).replace('\n', "\r\n"),
+            guarded(NEW).replace('\n', "\r\n"),
+        ),
+        (
+            "no line end at the end",
+            guarded(OLD).trim_end().to_string(),
+            guarded(NEW).trim_end().to_string(),
+        ),
+        (
+            "two raises",
+            guarded(OLD).replace(
+                "    return",
+                "    if h == 7:\n        raise KeyError(\"seven\")\n    return",
+            ),
+            guarded(NEW).replace(
+                "    return",
+                "    if h == 7:\n        raise LookupError(\"height is seven\")\n    return",
+            ),
+        ),
+    ] {
+        closes(
+            label,
+            &Case {
+                base,
+                head,
+                ..Case::default()
+            },
+            NEW_TEST,
+        )?;
+    }
+    Ok(())
+}
+
+/// A text, a second statement or a name that the edit changes is code.
+#[test]
+fn no_start_when_code_beside_the_raise_changed() -> Result<(), String> {
+    let table = |row: &str| format!("TABLE = \"\"\"\n{row}one\n\"\"\"\n\n\n");
+    let module_name = "msg = \"strict\"\n\n\n";
+    let reads = |second: &str| {
+        format!(
+            "def area(w, h):\n    try:\n        mode = msg\n    except NameError:\n        mode = \"\"\n    if h == 9:\n{second}\n    if w is None and mode == \"\":\n        CHANGED\n    return w * h\n"
+        )
+    };
+    let local = |statements: &str| {
+        format!(
+            "def area(w, h):\n    if str(h).isdigit():\n        return w * h\n    {statements}\n"
+        )
+    };
+    for (label, base, head) in [
+        (
+            "a line of a text that looks like a comment",
+            format!("{}{}", table(""), guarded(OLD)),
+            format!("{}{}", table("#fff\n"), guarded(NEW)),
+        ),
+        (
+            "a line of a text that looks like an import",
+            format!("{}{}", table(""), guarded(OLD)),
+            format!("{}{}", table("import os\n"), guarded(NEW)),
+        ),
+        (
+            "a statement behind an import",
+            guarded(OLD),
+            format!("import os; LIMIT = 1\n\n\n{}", guarded(NEW)),
+        ),
+        (
+            "a statement between the local and the raise",
+            local("msg = \"bad width\"; w + h\n    raise ValueError(msg)"),
+            local("msg = \"width is below zero\"\n    raise TypeError(msg)"),
+        ),
+        (
+            "a name of the module becomes a local",
+            format!(
+                "{module_name}{}",
+                reads("        raise KeyError(\"nine\")").replace("CHANGED", OLD)
+            ),
+            format!(
+                "{module_name}{}",
+                reads("        msg = \"nine\"\n        raise KeyError(msg)")
+                    .replace("CHANGED", NEW)
+            ),
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base,
+                head,
+                ..Case::default()
+            },
+        )?;
+    }
+    Ok(())
+}

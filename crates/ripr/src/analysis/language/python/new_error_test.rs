@@ -38,7 +38,9 @@ use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily}
 pub(super) use readers::UnnamedUses;
 use readers::{Target, exception_check_may_exist, is_test_source};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const ACTION: &str = "suggested_repair_action: ";
@@ -241,67 +243,75 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
 /// The line of the text that gives the changed `raise` its `message`. The
 /// check names the first quoted text on the line, which may also stand in a
 /// comment, in a `%` format or in a lookup of the text. The raise holds the
-/// text itself, or names a local that the line before it sets.
+/// text itself, or names a local that the statement just before it sets.
 fn message_line(file: &Path, source: &str, raise_line: usize, message: &str) -> Option<usize> {
     let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
         return None;
     };
     let text = SourceText::new(source);
     let mut line = None;
-    let mut set_before: Option<(String, Expr)> = None;
+    let mut before: Option<ast::StmtAssign> = None;
     visit_statements(&module.body, &mut |stmt| {
         if let Stmt::Raise(node) = stmt
             && line_for_range_start(&text, node.range) == raise_line
             && let Some(Expr::Call(call)) = node.exc.as_deref()
         {
+            let set = before
+                .as_ref()
+                .filter(|assign| runs_just_before(source, bytes(*assign), bytes(node)));
             let shown = call.args.iter().find_map(|argument| match argument {
-                Expr::Name(name) => set_before
-                    .as_ref()
-                    .filter(|(local, _)| *local == name.id.as_str())
-                    .map(|(_, value)| value)
+                Expr::Name(name) => set
+                    .filter(|assign| local_set(assign) == Some(name.id.as_str()))
+                    .map(|assign| assign.value.as_ref())
                     .filter(|value| gives_text(value, message)),
                 _ => Some(argument).filter(|argument| gives_text(argument, message)),
             });
             line = shown.map(|shown| line_for_range_start(&text, shown.range()));
         }
-        set_before = match stmt {
-            Stmt::Assign(assign) => match assign.targets.as_slice() {
-                [Expr::Name(name)] if runs_just_before(assign, raise_line, source, &text) => {
-                    Some((name.id.to_string(), assign.value.as_ref().clone()))
-                }
-                _ => None,
-            },
+        before = match stmt {
+            Stmt::Assign(assign) if is_text(&assign.value) => Some(assign.clone()),
             _ => None,
         };
     });
     line
 }
 
-/// Whether `assign` ends on the line before the raise and starts in its
-/// column, so the two run one after the other. On one line with an `if`, the
-/// assignment may not run.
-fn runs_just_before(
-    assign: &ast::StmtAssign,
-    raise_line: usize,
-    source: &str,
-    text: &SourceText<'_>,
-) -> bool {
-    let split = |line: usize| {
-        let line = source.lines().nth(line.saturating_sub(1))?;
-        Some(line.split_at(line.len() - line.trim_start().len()))
-    };
-    let (Some((indent, first)), Some((raise_indent, raised))) = (
-        split(line_for_range_start(text, assign.range)),
-        split(raise_line),
-    ) else {
-        return false;
-    };
-    line_for_range_end(text, assign.range) + 1 == raise_line
-        && raised.starts_with("raise ")
-        && indent == raise_indent
-        && matches!(assign.targets.as_slice(), [Expr::Name(name)]
-            if first.strip_prefix(name.id.as_str())
-                .is_some_and(|rest| rest.trim_start().starts_with('=')))
+/// The one name an assignment sets.
+fn local_set(assign: &ast::StmtAssign) -> Option<&str> {
+    match assign.targets.as_slice() {
+        [Expr::Name(name)] => Some(name.id.as_str()),
+        _ => None,
+    }
+}
+
+fn is_text(expr: &Expr) -> bool {
+    matches!(expr, Expr::JoinedStr(_)) || is_text_with(expr, "")
+}
+
+fn bytes(node: &impl Ranged) -> Range<usize> {
+    let range = node.range();
+    range.start().to_usize()..range.end().to_usize()
+}
+
+/// Whether the statement at `first` and the one at `then` start lines of the
+/// same block with no other code in between, so they run one after the other.
+fn runs_just_before(source: &str, first: Range<usize>, then: Range<usize>) -> bool {
+    let mut rest = source.get(first.end..).unwrap_or_default().trim_start();
+    while rest.starts_with('#') {
+        rest = rest
+            .split_once('\n')
+            .map_or("", |(_, next)| next)
+            .trim_start();
+    }
+    source.len() - rest.len() == then.start
+        && indentation(source, first.start)
+            .is_some_and(|indent| indentation(source, then.start) == Some(indent))
+}
+
+/// The white space before the statement at `start`, when it starts its line.
+fn indentation(source: &str, start: usize) -> Option<&str> {
+    let line = source.get(..start)?.rsplit('\n').next()?;
+    line.trim_start().is_empty().then_some(line)
 }
 
 fn gives_text(expr: &Expr, message: &str) -> bool {
@@ -648,22 +658,12 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
     let (false, Some(own), None) = (another_file, own.next(), own.next()) else {
         return false;
     };
-    let within = raise.owner.start_line..=raise.owner.end_line;
     let added: BTreeSet<usize> = own.added_lines.iter().map(|line| line.line).collect();
-    let imports: BTreeSet<usize> = own
-        .added_lines
-        .iter()
-        .filter(|line| !within.contains(&line.line))
-        .filter(|line| {
-            let text = line.text.trim_start();
-            text.starts_with("import ") || text.starts_with("from ")
-        })
-        .map(|line| line.line)
-        .collect();
-    let old_source = source_before(own, &added, source);
+    let source: String = source.lines().flat_map(|line| [line, "\n"]).collect();
+    let before = source_before(own, &added, &source);
     let (Some(new), Some(old)) = (
-        Outline::read(file, source, &raise.owner.name, &imports),
-        Outline::read(file, &old_source, &raise.owner.name, &BTreeSet::new()),
+        Outline::read(file, &source, &raise.owner.name, &added),
+        Outline::read(file, &before, &raise.owner.name, &BTreeSet::new()),
     ) else {
         return false;
     };
@@ -672,8 +672,10 @@ fn only_the_raise_changed(raise: &ChangedRaise<'_>, source: &str, old_text: &str
         .iter()
         .position(|line| *line == raise.line)
         .and_then(|index| old.raises.get(index))
-        .and_then(|line| old_source.lines().nth(line.saturating_sub(1)));
-    new.lines == old.lines && old_raise.is_some_and(|line| line.trim() == old_text.trim())
+        .and_then(|line| before.lines().nth(line.saturating_sub(1)));
+    new.code == old.code
+        && new.locals == old.locals
+        && old_raise.is_some_and(|line| line.trim() == old_text.trim())
 }
 
 fn is_blank_or_comment(line: &str) -> bool {
@@ -687,7 +689,7 @@ fn source_before(changed: &ChangedFile, added: &BTreeSet<usize>, source: &str) -
     let removed: HashMap<usize, &str> = changed
         .removed_lines
         .iter()
-        .map(|line| (line.line, line.text.trim_end()))
+        .map(|line| (line.line, line.text.trim_end_matches('\r')))
         .collect();
     let mut kept = source
         .lines()
@@ -705,22 +707,22 @@ fn source_before(changed: &ChangedFile, added: &BTreeSet<usize>, source: &str) -
     before
 }
 
-/// The code of a file with one mark for each `raise` that leaves the function,
-/// at its indentation. The text that the statement just before the raise puts
-/// in a local belongs to the raise: nothing else can read it.
-struct Outline<'a> {
-    lines: Vec<&'a str>,
+/// The code of a file, token by token, with one mark for each `raise` that
+/// leaves the function. The text that the statement just before the raise puts
+/// in a local belongs to the raise: nothing reads the local after that.
+struct Outline {
+    /// `None` is a mark. Comments and blank lines are no tokens.
+    code: Vec<Option<Tok>>,
     /// The line of each marked raise.
     raises: Vec<usize>,
+    /// The names set in the marks. A name that is set only there in one
+    /// version may mean a name of the module in the other.
+    locals: BTreeSet<String>,
 }
 
-impl<'a> Outline<'a> {
-    fn read(
-        file: &Path,
-        source: &'a str,
-        function: &str,
-        skipped: &BTreeSet<usize>,
-    ) -> Option<Self> {
+impl Outline {
+    /// Module imports that stand on `added` lines alone are left out.
+    fn read(file: &Path, source: &str, function: &str, added: &BTreeSet<usize>) -> Option<Self> {
         let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
             return None;
         };
@@ -729,64 +731,81 @@ impl<'a> Outline<'a> {
             _ => None,
         })?;
         let text = SourceText::new(source);
-        let source_lines: Vec<&str> = source.lines().collect();
-        let lines_of = |range| {
-            (
-                line_for_range_start(&text, range),
-                line_for_range_end(&text, range),
-            )
-        };
-        let mut kept_after = BTreeSet::new();
-        let mut texts = Vec::new();
-        let mut marked: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+        let mut outer = BTreeSet::new();
+        let mut texts: Vec<(Range<usize>, String)> = Vec::new();
+        let mut marks: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
         visit_statements(body, &mut |stmt| match stmt {
-            Stmt::Global(node) => kept_after.extend(node.names.iter().map(ToString::to_string)),
-            Stmt::Nonlocal(node) => kept_after.extend(node.names.iter().map(ToString::to_string)),
-            Stmt::Assign(assign)
-                if matches!(assign.value.as_ref(), Expr::JoinedStr(_))
-                    || is_text_with(&assign.value, "") =>
-            {
-                texts.push(assign.clone());
+            Stmt::Global(node) => outer.extend(node.names.iter().map(ToString::to_string)),
+            Stmt::Nonlocal(node) => outer.extend(node.names.iter().map(ToString::to_string)),
+            Stmt::Assign(assign) if is_text(&assign.value) => {
+                texts.extend(local_set(assign).map(|name| (bytes(assign), name.to_string())));
             }
             Stmt::Raise(node) => {
-                let (start, end) = lines_of(node.range);
-                let first = source_lines.get(start.saturating_sub(1));
-                if first.is_some_and(|line| line.trim_start().starts_with("raise "))
-                    && raise_is_open(body, &text, start, &mut Vec::new()) == Some(true)
+                let line = line_for_range_start(&text, node.range);
+                let raised = bytes(node);
+                if indentation(source, raised.start).is_some()
+                    && raise_is_open(body, &text, line, &mut Vec::new()) == Some(true)
                 {
-                    marked.insert(start, (end, start));
+                    marks.insert(raised.start, (raised.end, line));
                 }
             }
             _ => {}
         });
-        for assign in texts {
-            let (start, end) = lines_of(assign.range);
-            let raised = end + 1;
-            let is_local = !matches!(assign.targets.as_slice(), [Expr::Name(name)]
-                if kept_after.contains(name.id.as_str()));
-            if is_local
-                && runs_just_before(&assign, raised, source, &text)
-                && let Some(marked_raise) = marked.remove(&raised)
-            {
-                marked.insert(start, marked_raise);
+        let mut locals = BTreeSet::new();
+        for (set, name) in texts {
+            let Some((&start, &(end, line))) = marks.range(set.end..).next() else {
+                continue;
+            };
+            if !outer.contains(&name) && runs_just_before(source, set.clone(), start..end) {
+                marks.remove(&start);
+                marks.insert(set.start, (end, line));
+                locals.insert(name);
             }
         }
-        let mut lines = Vec::new();
-        let mut number = 1;
-        while let Some(line) = source_lines.get(number - 1) {
-            if let Some((end, _)) = marked.get(&number) {
-                lines.push(&line[..line.len() - line.trim_start().len()]);
-                number = end + 1;
+        let mut imports: BTreeMap<usize, usize> = BTreeMap::new();
+        for stmt in &module.body {
+            let range = stmt.range();
+            if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_))
+                && (line_for_range_start(&text, range)..=line_for_range_end(&text, range))
+                    .all(|line| added.contains(&line))
+            {
+                let range = bytes(stmt);
+                imports.insert(range.start, range.end);
+            }
+        }
+        let mut code = Vec::new();
+        let mut left_out = 0;
+        let mut import_ended = false;
+        for token in lex(source, Mode::Module) {
+            let (token, range) = token.ok()?;
+            let start = range.start().to_usize();
+            // The end of the line goes with the import.
+            if std::mem::take(&mut import_ended) && matches!(token, Tok::Newline) {
                 continue;
             }
-            if !is_blank_or_comment(line) && !skipped.contains(&number) {
-                lines.push(line.trim_end());
+            if start < left_out {
+                import_ended = imports.values().any(|end| *end == range.end().to_usize());
+                continue;
             }
-            number += 1;
+            // An indent or a line end starts nothing itself.
+            let layout = matches!(token, Tok::Indent | Tok::Dedent | Tok::Newline);
+            if let Some(end) = imports.get(&start)
+                && !layout
+            {
+                left_out = *end;
+            } else if let Some((end, _)) = marks.get(&start)
+                && !layout
+            {
+                left_out = *end;
+                code.push(None);
+            } else {
+                code.push(Some(token));
+            }
         }
         Some(Self {
-            lines,
-            raises: marked.values().map(|(_, raised)| *raised).collect(),
+            code,
+            raises: marks.values().map(|(_, line)| *line).collect(),
+            locals,
         })
     }
 }

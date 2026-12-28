@@ -24,6 +24,10 @@ fn a_local_gives_the_message_only_from_the_statement_before() {
         ),
         Some(3)
     );
+    assert_eq!(
+        read("    msg = \"too low\"  # why\n\n    # now\n    raise TypeError(msg)\n"),
+        Some(2)
+    );
     for body in [
         // The assignment may not run, or something runs after it.
         "    if flag:\n        msg = \"too low\"\n    raise TypeError(msg)\n",
@@ -33,6 +37,7 @@ fn a_local_gives_the_message_only_from_the_statement_before() {
         "    msg = \"too low\"\n    msg = flag\n    raise TypeError(msg)\n",
         "    msg = \"too low\"; msg = flag\n    raise TypeError(msg)\n",
         "    msg = \"too low\"\n    if flag: raise TypeError(msg)\n",
+        "    msg = \"too low\"; w + flag\n    raise TypeError(msg)\n",
         // Another name, or a value that is not the text.
         "    other = \"too low\"\n    raise TypeError(msg)\n",
         "    msg = \"too low\".upper()\n    raise TypeError(msg)\n",
