@@ -3861,6 +3861,13 @@ impl RustAdapter {
         let loaded_files = origin_sources(loaded_files, &index);
         let property_macro_mentions =
             oracles::PropertyMacroMentionIndex::new(&index, &options.root);
+        // #21997: code appended after an edited function can take that
+        // function's unchanged end as its own in Git's diff. Every line-level
+        // reader below sees the function's end as unchanged instead.
+        let analyzable_changed_files = analyzable_changed_files
+            .iter()
+            .map(|changed| analysis_probes::realign_function_ends(changed, &index).into_owned())
+            .collect::<Vec<_>>();
         // #8387: tests this diff adds or changes lead their relation tier.
         // Ranking only; nothing is admitted or lifted.
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
