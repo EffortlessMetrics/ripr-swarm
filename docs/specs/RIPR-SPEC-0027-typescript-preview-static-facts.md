@@ -715,7 +715,8 @@ fact points at it. An unsigned decimal argument anywhere on such a side witnesse
 when the comparison reads a whole parameter; otherwise only the next integer does.
 A compared value that is not an unsigned decimal integer, and a side that would
 need a negative input, name no boundary. In a line with a logical operator the
-boundary is named but nothing witnesses it, as above. Where the versions disagree
+boundary is named but nothing witnesses it, as above, and the same holds when the
+function may assign the compared name (`x -= 10;`). Where the versions disagree
 at the value itself, that value stays the boundary, and an edit between `==` and
 `===` is not read here.
 

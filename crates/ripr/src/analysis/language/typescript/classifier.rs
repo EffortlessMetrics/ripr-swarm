@@ -12978,6 +12978,7 @@ fn classify_resolved_owner_once(
                 )
             })
             .flatten()
+            .map(|change| change.unless_rebound(owner))
     });
     let label_text = changed_constant
         .as_ref()

@@ -56,6 +56,30 @@ impl TsChangedConstant {
         }
     }
 
+    /// The same boundary with no call input that witnesses it, when the owner
+    /// may give the compared name another value (`x -= 10;`, #22276).
+    pub(crate) fn unless_rebound(self, owner: &TypeScriptOwner) -> Self {
+        match self {
+            Self::Discriminated { boundary_text, .. }
+                if owner.source_text.as_deref().is_none_or(|source| {
+                    let name = boundary_text.split([' ', '.', '[', '(']).next();
+                    name.is_none_or(|name| {
+                        crate::analysis::language::typescript::clause_witness::name_written(
+                            source, name, true,
+                        )
+                    })
+                }) =>
+            {
+                Self::Discriminated {
+                    boundary_text,
+                    witness_literals: Vec::new(),
+                    fact_value: None,
+                }
+            }
+            change => change,
+        }
+    }
+
     /// The module boundary-input fact for this edit: the fact re-pointed at
     /// the single discriminating integer, or dropped.
     pub(crate) fn adjust_fact(
