@@ -3839,7 +3839,16 @@ pub(crate) fn ts_returned_expression_unexercised(
             }
             // Only direct owner calls may make up the observed value: any
             // other call (`g(2)` that itself calls the owner) is opaque.
-            if observed_has_other_call(observed, &owner.name) {
+            let builtin_boolean = observed.contains("Boolean")
+                && names_only_owner_calls(observed, &owner.name, &receivers)
+                && workspace_root
+                    .and_then(|root| super::read_source_text(&root.join(&candidate.test.file)))
+                    .is_some_and(|source| {
+                        super::version_run::keeps_builtin_boolean(&candidate.test.file, &source)
+                    });
+            // A comment (`// max(n, 0)`) calls nothing.
+            let code = ts_mask_literals_and_comments(observed);
+            if observed_has_other_call(&code, &owner.name, builtin_boolean) {
                 return false;
             }
             if floor_separates
@@ -5421,9 +5430,35 @@ fn nested_method_head(line: &str) -> bool {
     trimmed.trim_end().ends_with('{')
 }
 
+/// Whether the names in `observed` are the owner, a receiver of it, `Boolean`,
+/// constants and object keys. A local (`Boolean(r === 6) && next(1) === 2`)
+/// may hold an owner result that the written calls do not show.
+fn names_only_owner_calls(observed: &str, owner_name: &str, receivers: &[String]) -> bool {
+    let masked = ts_mask_literals_and_comments(observed);
+    let word = |c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$');
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(word) {
+        let before = rest[..start].trim_end();
+        let tail = &rest[start..];
+        let end = tail.find(|c| !word(c)).unwrap_or(tail.len());
+        let name = &tail[..end];
+        let key = before.ends_with(['{', ',']) && tail[end..].trim_start().starts_with(':');
+        let known = matches!(name, "Boolean" | "true" | "false" | "null" | "undefined")
+            || name == owner_name
+            || receivers.iter().any(|receiver| receiver == name)
+            || name.starts_with(|c: char| c.is_ascii_digit());
+        if !known && !key {
+            return false;
+        }
+        rest = &tail[end..];
+    }
+    true
+}
+
 /// Whether `observed` calls anything other than `owner_name` (an identifier
-/// directly followed by `(`).
-fn observed_has_other_call(observed: &str, owner_name: &str) -> bool {
+/// directly followed by `(`). The built-in `Boolean(..)` only converts a value
+/// (#21991).
+fn observed_has_other_call(observed: &str, owner_name: &str, builtin_boolean: bool) -> bool {
     let bytes = observed.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -5438,7 +5473,11 @@ fn observed_has_other_call(observed: &str, owner_name: &str) -> bool {
                 i += 1;
             }
             let rest = observed[i..].trim_start();
-            if rest.starts_with('(') && &observed[start..i] != owner_name {
+            let name = &observed[start..i];
+            let converts = builtin_boolean
+                && name == "Boolean"
+                && !observed[..start].trim_end().ends_with('.');
+            if rest.starts_with('(') && name != owner_name && !converts {
                 return true;
             }
         } else if b == b'"' || b == b'\'' || b == b'`' {

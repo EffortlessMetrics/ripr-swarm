@@ -91,8 +91,9 @@ impl<'a> TestFile<'a> {
             None => {
                 let names = facts::FileFacts::read(expression, &[]);
                 let known = |name: &str| {
-                    (self.owners.contains(&name) || self.modules.contains(&name))
-                        && self.facts.declared_once(name)
+                    (name == "Boolean" && !self.facts.replaces_boolean())
+                        || (self.owners.contains(&name) || self.modules.contains(&name))
+                            && self.facts.declared_once(name)
                 };
                 if !names.referenced().all(known) {
                     return None;
@@ -106,6 +107,7 @@ impl<'a> TestFile<'a> {
         let mut frame = None;
         for (depth, mut names) in scopes.into_iter().enumerate() {
             if depth == 0 {
+                self.facts.hide_replaced_boolean(&mut names);
                 for owner in &self.owners {
                     names.push((owner, Binding::Value(version.owner.clone())));
                 }
