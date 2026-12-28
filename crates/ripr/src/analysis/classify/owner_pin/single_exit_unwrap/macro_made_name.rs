@@ -86,6 +86,9 @@ const EXPRESSION_MACROS: [&str; 30] = [
 /// [`MacroDefinitions::suspect`] order.
 const NAMES: [&str; 2] = ["Option", "Result"];
 
+/// How many `include!`s of indexed files are followed from one file.
+const MAX_INCLUDES: usize = 4;
+
 type Tokens = Vec<(SyntaxKind, String)>;
 
 /// Whether a module-level macro call of `source` (the owner's file at
@@ -108,7 +111,7 @@ fn may_bind(file: &Path, source: &str, std_type: &str, index: &RustIndex) -> boo
     }
     editions(source)
         .into_iter()
-        .any(|edition| may_bind_in(file, source, edition, std_type, index))
+        .any(|edition| may_bind_in(file, source, edition, std_type, index, 0))
 }
 
 /// The editions to read `source` under: a macro may be named `gen`, which
@@ -138,6 +141,7 @@ fn may_bind_in(
     edition: ra_ap_syntax::Edition,
     std_type: &str,
     index: &RustIndex,
+    depth: usize,
 ) -> bool {
     let Some(slot) = NAMES.iter().position(|name| *name == std_type) else {
         return true;
@@ -189,8 +193,23 @@ fn may_bind_in(
             .map(|tree| tokens(tree.syntax()))
             .unwrap_or_default();
         if workspace.include_names.contains(&name) {
-            // An indexed file's items and macros are read where they stand.
-            return include_is_unread(file, &arguments, index);
+            // The included file's items land in this module: it may not
+            // spell the name, and its own macro calls are read the same way.
+            let Some(included) = included_file(file, &arguments, index) else {
+                return true;
+            };
+            return depth >= MAX_INCLUDES
+                || included.source.contains(std_type)
+                || editions(&included.source).into_iter().any(|edition| {
+                    may_bind_in(
+                        included.path,
+                        &included.source,
+                        edition,
+                        std_type,
+                        index,
+                        depth + 1,
+                    )
+                });
         }
         if workspace.suspect[slot] {
             return true;
@@ -489,23 +508,39 @@ fn places_names(tokens: &[(SyntaxKind, String)]) -> bool {
         .any(|(kind, _)| matches!(kind, T![use] | T![extern]))
 }
 
-/// Whether an `include!` with these arguments, in `file`, names by a plain
-/// literal path a file the index does not hold. Such a file may define a
-/// macro. A path built by another macro (`concat!(env!("OUT_DIR"), ..)`) is
-/// written at build time and is not read.
-fn include_is_unread(file: &Path, arguments: &[(SyntaxKind, String)], index: &RustIndex) -> bool {
+/// The indexed file an `include!` with these arguments, in `file`, names
+/// by a plain literal path.
+fn included_file<'a>(
+    file: &Path,
+    arguments: &[(SyntaxKind, String)],
+    index: &'a RustIndex,
+) -> Option<Included<'a>> {
     let [_, (SyntaxKind::STRING, literal), _] = arguments else {
-        return !spells_bang(arguments);
+        return None;
     };
-    let Some(path) = literal
+    let path = literal
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
-        .filter(|path| !path.contains('\\'))
-    else {
-        return true;
-    };
+        .filter(|path| !path.contains('\\'))?;
     let target = normalized(&file.parent().unwrap_or(Path::new("")).join(path));
-    index.files().get(&target).is_none()
+    let (path, facts) = index.files().get_key_value(&target)?;
+    Some(Included {
+        path,
+        source: facts.source.to_string(),
+    })
+}
+
+struct Included<'a> {
+    path: &'a Path,
+    source: String,
+}
+
+/// Whether an `include!` with these arguments, in `file`, may bring in a
+/// file the index does not hold. Such a file may define a macro. A path
+/// built by another macro (`concat!(env!("OUT_DIR"), ..)`) is written at
+/// build time and is not read.
+fn include_is_unread(file: &Path, arguments: &[(SyntaxKind, String)], index: &RustIndex) -> bool {
+    included_file(file, arguments, index).is_none() && !spells_bang(arguments)
 }
 
 fn spells_bang(tokens: &[(SyntaxKind, String)]) -> bool {
