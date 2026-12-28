@@ -380,6 +380,10 @@ fn a_bool_annotation_leaves_the_wrapped_operand_readable() -> Result<(), String>
             "def other(size):\n    \"\"\"Say so.\n\n    Returns:\n        bool: True if set.\n    \"\"\"\n    return size\n",
             "weakly_exposed",
         ),
+        (
+            "def flags(values):\n    return [v for v in values if isinstance(v, bool)]\n",
+            "weakly_exposed",
+        ),
     ] {
         let row = (
             "annotated",

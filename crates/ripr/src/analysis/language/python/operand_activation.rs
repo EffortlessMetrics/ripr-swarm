@@ -312,12 +312,7 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
     let documents = statement
         .iter()
         .all(|tok| matches!(tok, Tok::String { kind, .. } if !kind.is_any_fstring()));
-    // `case Flag(bool):` captures; `lambda bool:` and `for bool in` bind.
-    let pattern = matches!(statement.first(), Some(Tok::Case));
-    let binder = statement
-        .iter()
-        .any(|tok| matches!(tok, Tok::Lambda | Tok::For));
-    let last_assignment = {
+    let top_level_eq = {
         let mut depth = 0usize;
         let mut last = None;
         for (index, tok) in statement.iter().enumerate() {
@@ -333,6 +328,14 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
     let mut at = At::Target;
     // The open brackets, and whether each holds a call's arguments.
     let mut open: Vec<bool> = Vec::new();
+    // True while the next names sit in a `for` / comprehension target before `in`.
+    let mut in_for_target = false;
+    // Open `lambda` parameter lists, innermost last.
+    let mut lambda_params: Vec<()> = Vec::new();
+    // `case PAT:` pattern, not the guarded body.
+    let mut case_pattern = matches!(statement.first(), Some(Tok::Case));
+    // `with STMT as TARGET:` binds every name in TARGET.
+    let mut with_as_target = false;
     for (index, tok) in statement.iter().enumerate() {
         let before = index.checked_sub(1).and_then(|at| statement.get(at));
         let after = statement.get(index + 1);
@@ -359,29 +362,69 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
             }
             Tok::Def => at = At::Header,
             Tok::Rarrow => at = At::Annotation,
-            Tok::Colon if at == At::Target => at = At::Annotation,
-            Tok::Colon if at == At::Parameters && open.len() == 1 => at = At::ParameterAnnotation,
-            Tok::Colon | Tok::Equal if at == At::Annotation && open.is_empty() => at = At::Body,
+            Tok::Equal if at == At::Annotation && open.is_empty() => at = At::Body,
+            Tok::As if open.is_empty() && statement.contains(&Tok::With) => with_as_target = true,
+            Tok::Colon => {
+                if at == At::Target {
+                    at = At::Annotation;
+                } else if at == At::Parameters && open.len() == 1 {
+                    at = At::ParameterAnnotation;
+                } else if at == At::Annotation && open.is_empty() {
+                    at = At::Body;
+                }
+                if open.is_empty() {
+                    if case_pattern {
+                        case_pattern = false;
+                    }
+                    with_as_target = false;
+                    let _ = lambda_params.pop();
+                }
+            }
             Tok::Comma | Tok::Equal if at == At::ParameterAnnotation && open.len() == 1 => {
                 at = At::Parameters;
             }
+            Tok::For => in_for_target = true,
+            Tok::In if in_for_target => in_for_target = false,
+            Tok::Lambda => lambda_params.push(()),
+            Tok::Case => case_pattern = true,
             Tok::Name { .. } if is_bool(tok) => {
                 // `flag: bool = False` assigns to `flag`.
-                let rebinds = matches!(after, Some(Tok::ColonEqual))
-                    || (matches!(after, Some(Tok::Equal)) && !annotates);
-                let called = matches!(after, Some(Tok::Lpar))
-                    && !matches!(before, Some(Tok::Def | Tok::Class | Tok::Dot));
-                let argument = open.contains(&true) && !matches!(before, Some(Tok::Dot));
-                let default = at == At::Parameters
-                    && matches!(before, Some(Tok::Equal))
-                    && matches!(after, Some(Tok::Comma | Tok::Rpar));
-                let assigned = last_assignment.is_some_and(|assignment| assignment < index)
-                    && !matches!(before, Some(Tok::Dot));
-                let read = annotates
-                    || (!pattern && called)
-                    || (!pattern && !binder && (argument || assigned))
-                    || (!binder && default);
-                if rebinds || !read {
+                let walrus = matches!(after, Some(Tok::ColonEqual));
+                let assigns = matches!(after, Some(Tok::Equal)) && !annotates;
+                let defines = matches!(before, Some(Tok::Def | Tok::Class));
+                let imports = matches!(before, Some(Tok::Import | Tok::As))
+                    || matches!(
+                        (statement.first(), before),
+                        (Some(Tok::Import), None) if index == 1
+                    );
+                let scoped = matches!(before, Some(Tok::Global | Tok::Nonlocal));
+                let parameter = matches!(at, At::Parameters | At::ParameterAnnotation)
+                    && !annotates
+                    && !matches!(
+                        (before, after),
+                        (Some(Tok::Equal), Some(Tok::Comma | Tok::Rpar))
+                    );
+                let annotated_target = at == At::Target && matches!(after, Some(Tok::Colon));
+                let assignment_target = top_level_eq.is_some_and(|eq| index < eq)
+                    && !annotates
+                    && !matches!(
+                        (before, after),
+                        (Some(Tok::Equal), Some(Tok::Comma | Tok::Rpar))
+                    );
+                let case_capture = case_pattern && !matches!(after, Some(Tok::Lpar));
+                if walrus
+                    || assigns
+                    || defines
+                    || imports
+                    || scoped
+                    || parameter
+                    || annotated_target
+                    || assignment_target
+                    || in_for_target
+                    || with_as_target
+                    || !lambda_params.is_empty()
+                    || case_capture
+                {
                     return false;
                 }
             }
