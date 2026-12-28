@@ -336,10 +336,12 @@ pub(crate) fn table_loop_assertions(
         } else {
             "() =>"
         };
+        let original_callback = format!("{wrapper} {body}");
         assertions.extend(reparse_row_assertions(
             text,
             block.span.start as usize,
             &format!("{wrapper} {substituted}"),
+            &original_callback,
             bindings,
             returns_to_runner,
         )?);

@@ -481,9 +481,17 @@ pub(super) fn only_body_free_members_read(
 /// use the result unseen.
 fn row_writes_the_call(source: &str, line: usize, observed: &str, callees: &[String]) -> bool {
     let masked = ts_mask_literals_and_comments(source);
-    let Some(text) = line.checked_sub(1).and_then(|at| masked.lines().nth(at)) else {
+    let lines: Vec<&str> = masked.lines().collect();
+    let Some(first) = line.checked_sub(1) else {
         return false;
     };
+    let last = first
+        .saturating_add(observed.lines().count().saturating_sub(1))
+        .min(lines.len().saturating_sub(1));
+    let Some(slice) = lines.get(first..=last) else {
+        return false;
+    };
+    let text = slice.join("\n");
     callees.iter().any(|callee| {
         let call = format!("{callee}(");
         observed.find(&call).is_some_and(|at| {
