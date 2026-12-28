@@ -190,16 +190,16 @@ fn without_message(text: &str) -> &str {
     let message = match module.body.as_slice() {
         [Stmt::Assert(assertion)] => assertion.msg.as_deref().map(|message| message.range()),
         [Stmt::Expr(expr)] => match expr.value.as_ref() {
-            Expr::Call(call) if equality_arguments(call).is_some() => {
-                let named = call
-                    .keywords
-                    .iter()
-                    .find(|keyword| keyword.arg.as_deref() == Some("msg"));
-                call.args
+            Expr::Call(call) => equality_arguments(call).and_then(|(first, second)| {
+                let message = call
+                    .args
                     .get(2)
-                    .map(|message| message.range())
-                    .or(named.map(|message| message.range()))
-            }
+                    .or_else(|| keyword_argument(call, "msg"))?
+                    .range();
+                // `msg=` may be written before the values it goes with.
+                (first.range().end() <= message.start() && second.range().end() <= message.start())
+                    .then_some(message)
+            }),
             _ => None,
         },
         _ => None,
@@ -209,8 +209,16 @@ fn without_message(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-/// The two values a `self.assertEqual`-like call compares.
-fn equality_arguments(call: &ExprCall) -> Option<&[Expr]> {
+fn keyword_argument<'a>(call: &'a ExprCall, name: &str) -> Option<&'a Expr> {
+    call.keywords
+        .iter()
+        .find(|keyword| keyword.arg.as_deref() == Some(name))
+        .map(|keyword| &keyword.value)
+}
+
+/// The two values a `self.assertEqual`-like call compares, by position or as
+/// `first=` and `second=`.
+fn equality_arguments(call: &ExprCall) -> Option<(&Expr, &Expr)> {
     const EQUALITY: [&str; 9] = [
         "assertEqual",
         "assertIs",
@@ -225,9 +233,11 @@ fn equality_arguments(call: &ExprCall) -> Option<&[Expr]> {
     let Expr::Attribute(method) = call.func.as_ref() else {
         return None;
     };
-    (is_unittest_assertion(&call.func) && EQUALITY.contains(&method.attr.as_str()))
-        .then(|| call.args.get(..2))
-        .flatten()
+    if !is_unittest_assertion(&call.func) || !EQUALITY.contains(&method.attr.as_str()) {
+        return None;
+    }
+    let value = |at: usize, name: &str| call.args.get(at).or_else(|| keyword_argument(call, name));
+    Some((value(0, "first")?, value(1, "second")?))
 }
 
 /// Whether the call is made only by an assertion's failure message.
@@ -310,7 +320,7 @@ fn compares_every_operand(text: &str, owner_names: &[String]) -> bool {
         let ordered = !matches!(call.func.as_ref(), Expr::Attribute(method)
             if matches!(method.attr.as_str(), "assertCountEqual" | "assertSetEqual"));
         return ordered
-            && matches!(equality_arguments(call), Some([left, right])
+            && matches!(equality_arguments(call), Some((left, right))
                 if written(left) != written(right)
                     && keeps_calls_apart(left, right, text, owner_names));
     }
@@ -369,8 +379,12 @@ fn holds_whole_calls(item: &Expr, text: &str, owner_names: &[String]) -> bool {
     }
 }
 
-/// How many times the expression's text calls the owner.
+/// How many times the expression's text calls the owner. A written value that
+/// spells the owner's name (`"pick(9)"`) calls nothing.
 fn owner_calls_in(expr: &Expr, text: &str, owner_names: &[String]) -> usize {
+    if is_written_value(expr) {
+        return 0;
+    }
     let range = expr.range();
     text.get(usize::from(range.start())..usize::from(range.end()))
         .map_or(0, |text| count_calls(text, owner_names))
@@ -439,7 +453,7 @@ fn each_statement_checks_its_calls(
                 },
                 Stmt::Expr(expr) => match expr.value.as_ref() {
                     Expr::Call(call) => match equality_arguments(call) {
-                        Some(compared) => direct(&mut compared.iter()),
+                        Some((first, second)) => direct(&mut [first, second].into_iter()),
                         None => return false,
                     },
                     _ => return false,

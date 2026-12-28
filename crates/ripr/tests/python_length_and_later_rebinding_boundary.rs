@@ -1280,6 +1280,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "self.assertEqual(pick(9), \"big\", \"pick(9) is big\")\n        self.assertEqual(pick(3), \"small\")",
             "self.assertEqual(pick(9), \"big\", msg=f\"{pick(9)}\")\n        self.assertEqual(pick(3), \"small\")",
             "self.assertEqual((pick(9), pick(3)), (\"big\", \"small\"))",
+            "self.assertEqual(first=[pick(9), pick(3)], second=[\"big\", \"small\"])",
         ] {
             let tests = if noticed.starts_with("self.") {
                 unittest(noticed)
@@ -1340,6 +1341,27 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         )?;
         assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
     }
+    // The same when the bound moves as well.
+    let source = source.replace("value >= 5", "value >= 6");
+    for (check, expected) in [
+        ("self.assertEqual(pick(9) + pick(3), 5)", "weakly_exposed"),
+        ("self.assertEqual([pick(9), pick(3)], [4, 1])", "exposed"),
+    ] {
+        let found = finding(
+            &source,
+            "    if value < 5:",
+            "    if value >= 6:",
+            &unittest(check),
+        )?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    // An expected value may spell the owner's name.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 5:\n        value = 0\n        return \"pick(big)\"\n    return \"pick(small)\"\n";
+    let tests = text(
+        "assert (pick(9), pick(3)) == (\"pick(big)\", \"pick(small)\")\n    assert pick(None) == \"none\"",
+    );
+    let found = finding(source, "    if value < 5:", "    if value >= 5:", &tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     // A check of the error's message reads the call it wraps.
     for guard in ["", "    if value is None:\n        return 0\n"] {
         let source = format!(
@@ -1390,6 +1412,24 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
                 "    return \"v\" + value\n",
             ),
             "TypeError",
+            "weakly_exposed",
+        ),
+        (
+            below(
+                "        raise NameError(\"big\")\n",
+                "    return missing_name\n",
+            ),
+            "NameError",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return int(\"too big\")\n"),
+            "ValueError, match=\"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return check(value)\n"),
+            "ValueError, match=\"too big\"",
             "weakly_exposed",
         ),
         (

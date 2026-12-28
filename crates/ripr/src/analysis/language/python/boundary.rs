@@ -617,6 +617,8 @@ fn boundary_evidence_from_test_calls(
     let mut off_boundary: Vec<CallRow> = Vec::new();
     let mut boundary_is_reachable = true;
     let mut below_guards = false;
+    // The edit swaps the results of calls on the two sides of the bound.
+    let mut swaps_results = false;
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
@@ -677,6 +679,7 @@ fn boundary_evidence_from_test_calls(
                         });
                     }
                     below_guards = true;
+                    swaps_results |= split_off_boundary;
                     rows = reach.reaching;
                     off_boundary = reach.off_boundary;
                     gaps |= !reach.unknown.is_empty();
@@ -973,6 +976,10 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    let reads_the_result = |row: &CallRow| {
+        discarded_call::strong_assertion_reads(row, owner, related_candidates)
+            || one_sided_raise::is_checked(row, owner, owner_source, line_text, related_candidates)
+    };
     // A moved constant (`score >= 70` -> `score >= 71`) differs on the
     // inputs between the two constants, not where the operands are equal
     // (#18250). A unit-step walk passes every value up to the bound, so it
@@ -1024,7 +1031,8 @@ fn boundary_evidence_from_test_calls(
             unread |= found.is_empty();
             for value in &found {
                 match moved.splits(value) {
-                    Some(true) => {
+                    // Two results that trade places keep their sum.
+                    Some(true) if !swaps_results || reads_the_result(row) => {
                         observed = true;
                         record(&mut observed_calls, row);
                         observed_values.push(ValueFact {
@@ -1039,7 +1047,7 @@ fn boundary_evidence_from_test_calls(
                             context: ValueContext::FunctionArgument,
                         });
                     }
-                    Some(false) => {}
+                    Some(_) => {}
                     None => unread = true,
                 }
             }
@@ -1109,10 +1117,6 @@ fn boundary_evidence_from_test_calls(
     {
         return Some(verdict.with_calls(observed_calls));
     }
-    let reads_the_result = |row: &CallRow| {
-        discarded_call::strong_assertion_reads(row, owner, related_candidates)
-            || one_sided_raise::is_checked(row, owner, owner_source, line_text, related_candidates)
-    };
     let mut same_result = false;
     for row in &rows {
         // A call whose result no strong assertion reads places an input the

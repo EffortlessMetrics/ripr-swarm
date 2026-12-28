@@ -12,7 +12,7 @@
 //! below it), the check can pass on both versions, so it reads nothing here.
 
 use super::super::admission::mentions_word;
-use super::super::module_constants::visit_statements;
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::super::owner_method_result::with_owner_body;
 use super::super::raising_calls::ExpectedRaises;
 use super::super::related_tests::PythonRelatedCandidate;
@@ -20,7 +20,10 @@ use super::super::{PythonOwner, PythonTest, expr_full_name};
 use super::CallRow;
 use super::discarded_call::weak_read::is_inert;
 use crate::domain::OracleKind;
-use rustpython_parser::ast::{Expr, Operator, Ranged, Stmt, StmtRaise};
+use rustpython_parser::ast::{Constant, Expr, Operator, Ranged, Stmt, StmtRaise};
+
+/// What names, sums and orderings may still raise on the other side.
+const UNLIKE_VALUES: [&str; 3] = ["TypeError", "NameError", "UnboundLocalError"];
 
 /// Whether the call is the whole body of a check for the error that exactly one
 /// side of the changed condition raises.
@@ -50,9 +53,9 @@ pub(super) fn is_checked(
                     if reads_message {
                         catch_all || names(&raised)
                     } else {
-                        // A sum or an ordering of two unlike values raises
-                        // `TypeError` on the other side.
-                        names(&raised) && !catch_all && !names("TypeError")
+                        names(&raised)
+                            && !catch_all
+                            && !UNLIKE_VALUES.iter().any(|class| names(class))
                     }
                 })
             })
@@ -142,10 +145,32 @@ fn always_raises(block: &[Stmt]) -> Option<String> {
     (!returns).then_some(last)
 }
 
+/// Whether nothing in the block can raise an error with the checked message:
+/// it holds no `raise` or `assert`, and calls only builtins, on no written text
+/// (`int("too big")` quotes it).
 fn holds_no_raise(block: &[Stmt]) -> bool {
+    const QUOTING_NO_MESSAGE: [&str; 14] = [
+        "abs", "bool", "float", "int", "len", "list", "max", "min", "repr", "round", "sorted",
+        "str", "sum", "tuple",
+    ];
     let mut raises = false;
     visit_statements(block, &mut |stmt| {
         raises |= matches!(stmt, Stmt::Raise(_) | Stmt::Assert(_));
+    });
+    visit_exprs_in_statements(block, &mut |expr| {
+        if let Expr::Call(call) = expr {
+            let builtin = matches!(call.func.as_ref(), Expr::Name(name)
+                if QUOTING_NO_MESSAGE.contains(&name.id.as_str()));
+            let mut quotes = !call.keywords.is_empty();
+            for argument in &call.args {
+                walk_expr(argument, &mut |part| {
+                    quotes |= matches!(part, Expr::JoinedStr(_))
+                        || matches!(part, Expr::Constant(constant)
+                            if matches!(constant.value, Constant::Str(_) | Constant::Bytes(_)));
+                });
+            }
+            raises |= !builtin || quotes;
+        }
     });
     !raises
 }

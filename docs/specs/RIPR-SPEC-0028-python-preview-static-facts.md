@@ -2540,22 +2540,24 @@ the raised error (`pytest.raises`, `self.assertRaises`,
 `self.assertRaisesRegex`) whose whole body is the call reads it too when one
 side of the changed `if`, at the top of the function's body, always ends in a
 `raise`, the test names that class, `Exception` or `BaseException`, and the
-other side holds no `raise` or `assert`. Unless the check reads the message, the
-other side must hold nothing but `return`, `pass`, assignments to names and
-`if`, over names, literals, comparisons and their sums, differences and
-products, and the test must name the raised class and none of `TypeError`,
-`Exception` and `BaseException`, which an unlike pair there would raise. When
-the assertion also calls the owner, that name must be compared with a constant
-by `==` or `is`, be bound to exactly the call and appear nowhere else in the
-test. When several statements share the call's line, each one that calls the
-owner must be a strong assertion that compares one owner call directly. A call
-inside the failure message of an `assert` or of such a `self.assert*` call is
-not read. When the edit rewrites an operand, a call with the new operands equal
-is no witness if the old comparison, read with the module constants as they are
-now, gives it the same result. A withheld repair quotes an assertion that calls
-the owner on the boundary, or where a moved bound gives the two versions
-different results. Beside a call the reader cannot see, a call on the boundary
-counts only when a strong assertion reads it in that sense.
+other side holds no `raise` or `assert`. When the check reads the message, the
+other side may call only builtins such as `int` and `len`, on no string literal.
+Otherwise the other side must hold nothing but `return`, `pass`, assignments to
+names and `if`, over names, literals, comparisons and their sums, differences
+and products, and the test must name the raised class and none of `TypeError`,
+`NameError`, `UnboundLocalError`, `Exception` and `BaseException`, which a name
+or an unlike pair there may still raise. When the assertion also calls the
+owner, that name must be compared with a constant by `==` or `is`, be bound to
+exactly the call and appear nowhere else in the test. When several statements
+share the call's line, each one that calls the owner must be a strong assertion
+that compares one owner call directly. A call inside the failure message of an
+`assert` or of such a `self.assert*` call is not read. When the edit rewrites an
+operand, a call with the new operands equal is no witness if the old comparison,
+read with the module constants as they are now, gives it the same result. A
+withheld repair quotes an assertion that calls the owner on the boundary, or
+where a moved bound gives the two versions different results. Beside a call the
+reader cannot see, a call on the boundary counts only when a strong assertion
+reads it in that sense.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
