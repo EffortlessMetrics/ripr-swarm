@@ -1090,8 +1090,8 @@ wrong credits.
      The file that roots the test's crate must be one ripr indexed and Cargo
      builds, and the library's manifest must not make it only a `cdylib` or
      `staticlib`, which Cargo links to no test. A module of the library that
-     passes the type on by a glob must hold no item macro call and no attribute
-     or derive of another crate. A `mod util;` that several test files mount is
+     passes the type on by a glob must hold no item macro call and no such
+     attribute or derive. A `mod util;` that several test files mount is
      read from its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`,
      documentation tests and a nested module of edition 2015 keep the earlier
      reading, and so does `assert!(T::f(..).unwrap().name())`: this rule reads

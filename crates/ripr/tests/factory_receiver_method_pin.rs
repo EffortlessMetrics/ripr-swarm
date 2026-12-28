@@ -937,7 +937,7 @@ fn a_constructor_unwrapped_in_the_assertion_pins_the_method() -> Result<(), Stri
         ),
         (
             util,
-            "use std::fmt::Debug;\n    let v = factory_receiver::Version::parse(\"1.0.0-a\").unwrap();\n    assert_eq!(v.is_prerelease(), true);",
+            "#[derive(Debug)]\n    struct Row;\n    use std::fmt::Debug;\n    let v = factory_receiver::Version::parse(\"1.0.0-a\").unwrap();\n    assert_eq!(v.is_prerelease(), true);",
         ),
     ] {
         let class = class_beside_util(items, body, "pub fn noise() -> u32 {\n    1\n}\n")?;
@@ -1147,7 +1147,14 @@ fn a_crate_renamed_to_the_library_at_the_root_is_not_credited() -> Result<(), St
         )?
         .class()
     };
-    assert_eq!(by_glob("", "")?, ExposureClass::Exposed);
+    for kept in [
+        "",
+        "#[derive(Debug, Clone)]\npub struct Row;\n",
+        "#[macro_export]\nmacro_rules! row {\n    () => {};\n}\n",
+    ] {
+        assert_eq!(by_glob(kept, "")?, ExposureClass::Exposed, "{kept}");
+        assert_eq!(by_glob("", kept)?, ExposureClass::Exposed, "{kept}");
+    }
     for written in [
         "elsewhere::items!();\n",
         "#[derive(elsewhere::Write)]\npub struct Row;\n",

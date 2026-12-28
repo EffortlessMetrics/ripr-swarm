@@ -29,7 +29,7 @@
 //! function does not share, and, for a glob, whatever may take the name first
 //! (an item of the module, an `include!`, a macro whose text spells the name).
 //! A type or import that an attribute or a dependency's macro emits stays
-//! unseen.
+//! unseen, except on a path `krate::Type`, where either one refuses.
 
 use super::factory_receiver::{derives_are_std, known_crate_aliases, known_crate_path};
 use super::{
@@ -526,7 +526,17 @@ impl NameWalk<'_> {
             {
                 return true;
             }
-            let plain = matches!(name.as_str(), "test" | "should_panic" | "ignore")
+            let plain = matches!(
+                name.as_str(),
+                "test"
+                    | "should_panic"
+                    | "ignore"
+                    | "macro_export"
+                    | "no_mangle"
+                    | "used"
+                    | "target_feature"
+                    | "link_section"
+            ) || name.starts_with("diagnostic::")
                 || attribute_preserves_entry_items(&text)
                 || attr.meta().is_some_and(|meta| !meta_may_rewrite(&meta));
             !plain
