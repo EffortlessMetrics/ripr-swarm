@@ -47,13 +47,18 @@ struct Part {
 }
 
 impl SetupReplacements {
-    /// Whether the setup may replace `owner`, a method, on its class.
+    /// Whether the setup may replace `owner`, a method, on its class. For a
+    /// function nested in a method, replacing that method counts too.
     fn may_replace(&self, owner: &PythonOwner) -> bool {
-        let mut names = owner.qualified_name.rsplit('.');
-        let method = names.next().unwrap_or_default();
-        let class = names.next();
+        let names: Vec<&str> = owner.qualified_name.split('.').collect();
+        let written = names
+            .iter()
+            .skip(1)
+            .chain(names.first().filter(|_| names.len() == 1));
+        let holders = names.iter().rev().skip(1);
         [self.shared.as_ref(), &self.own].into_iter().any(|part| {
-            part.replaced.may_name(method) || class.is_some_and(|class| part.handed.contains(class))
+            written.clone().any(|name| part.replaced.may_name(name))
+                || holders.clone().any(|name| part.handed.contains(*name))
         })
     }
 }

@@ -174,33 +174,51 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
-/// A stand-in that returns the changed text repeats a word of the changed line.
+/// A stand-in that returns the changed text repeats a word of the changed line,
+/// also when that line is in a function nested in the method.
 #[test]
 fn a_replacement_that_returns_the_changed_text_withholds() -> Result<(), String> {
-    const COUNTER: &str =
-        "class Counter:\n    def state(self):\n        return \"limit exceeded\"\n";
-    let owners = extract_owners(Path::new("src/counter.py"), COUNTER);
-    let class = |setup: &str| -> Result<ExposureClass, String> {
-        let source = format!(
-            "from src.counter import Counter\n\n{setup}\ndef test_state():\n    counter = Counter()\n    states = [counter.state() for _ in range(2)]\n    assert states == [\"limit exceeded\"] * 2\n"
-        );
-        let tests = extract_tests(Path::new("tests/test_counter.py"), &source);
-        classify_change_with_source(
-            Path::new("src/counter.py"),
+    for (counter, line, indent) in [
+        (
+            "class Counter:\n    def state(self):\n        return \"limit exceeded\"\n",
             3,
-            "        return \"limit exceeded\"",
-            Some("        return \"limit reached\""),
-            &owners,
-            &tests,
-            Some(COUNTER),
-        )
-        .map(|finding| finding.class)
-        .ok_or_else(|| "the change should classify".to_string())
-    };
-    assert_eq!(class("")?, ExposureClass::Exposed);
-    let replaced = class(
-        "def setup_module():\n    target = Counter\n    target.state = lambda self: \"limit exceeded\"\n",
-    )?;
-    assert_eq!(replaced, ExposureClass::WeaklyExposed);
+            "        ",
+        ),
+        (
+            "class Counter:\n    def state(self):\n        def inner():\n            return \"limit exceeded\"\n        return inner()\n",
+            4,
+            "            ",
+        ),
+    ] {
+        let owners = extract_owners(Path::new("src/counter.py"), counter);
+        let class = |setup: &str| -> Result<ExposureClass, String> {
+            let source = format!(
+                "from src.counter import Counter\nfrom tests.other import install\n\n{setup}\ndef test_state():\n    counter = Counter()\n    assert counter.state() == \"limit exceeded\"\n"
+            );
+            let tests = extract_tests(Path::new("tests/test_counter.py"), &source);
+            classify_change_with_source(
+                Path::new("src/counter.py"),
+                line,
+                &format!("{indent}return \"limit exceeded\""),
+                Some(&format!("{indent}return \"limit reached\"")),
+                &owners,
+                &tests,
+                Some(counter),
+            )
+            .map(|finding| finding.class)
+            .ok_or_else(|| "the change should classify".to_string())
+        };
+        assert_eq!(class("")?, ExposureClass::Exposed, "{counter}");
+        for setup in [
+            "def setup_module():\n    target = Counter\n    target.state = lambda self: \"limit exceeded\"\n",
+            "install(Counter)\n",
+        ] {
+            assert_eq!(
+                class(setup)?,
+                ExposureClass::WeaklyExposed,
+                "{setup}{counter}"
+            );
+        }
+    }
     Ok(())
 }
