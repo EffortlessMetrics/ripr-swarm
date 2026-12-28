@@ -4,4 +4,5 @@ id = "RIPR-SPEC-0186"
 tests = [
   "crates/ripr/tests/moved_constant_boundary_20914.rs::only_the_new_bound_value_passes_on_both_versions",
   "crates/ripr/tests/moved_constant_boundary_20914.rs::an_input_between_the_old_and_new_bound_keeps_exposed",
+  "crates/ripr/tests/moved_constant_boundary_20914.rs::an_unreadable_owner_argument_is_not_a_separating_row",
 ]

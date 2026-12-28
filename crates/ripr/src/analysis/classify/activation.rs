@@ -4610,10 +4610,9 @@ impl MovedConstant {
         {
             return MovedConstantRows::Unreadable;
         }
-        let agrees = |value: &str| {
-            plain_integer(value).is_some_and(|value| {
-                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
-            })
+        let classify_integer = |value: &str| -> Option<bool> {
+            let value = plain_integer(value)?;
+            Some(holds(old_operator, value, self.before) == holds(new_operator, value, self.after))
         };
         let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
             return MovedConstantRows::Unreadable;
@@ -4627,7 +4626,6 @@ impl MovedConstant {
             return MovedConstantRows::Unreadable;
         }
         let mut separates = false;
-        let mut all_agree = true;
         // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
         // counts as unread instead of vanishing.
         for call in calls {
@@ -4635,12 +4633,20 @@ impl MovedConstant {
             // calls is read by itself and has to pass a plain integer.
             let written = owner_calls_written(&call.text, &owner.name);
             let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
-            let row_agrees = if written > 1 {
+            if written > 1 {
                 if read.len() != written {
                     return MovedConstantRows::Unreadable;
                 }
-                read.iter()
-                    .all(|row| row.get(position).is_some_and(|cell| agrees(cell)))
+                for row in &read {
+                    let Some(cell) = row.get(position) else {
+                        return MovedConstantRows::Unreadable;
+                    };
+                    match classify_integer(cell) {
+                        None => return MovedConstantRows::Unreadable,
+                        Some(true) => {}
+                        Some(false) => separates = true,
+                    }
+                }
             } else {
                 let rows = owner_call_parameter_values_where(
                     related_tests,
@@ -4670,21 +4676,22 @@ impl MovedConstant {
                 if rows.is_empty() || !reads_every_case {
                     return MovedConstantRows::Unreadable;
                 }
-                rows.iter()
-                    .all(|row| parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value)))
-            };
-            if row_agrees {
-                continue;
+                for row in &rows {
+                    let Some(cell) = parameter_value(row, tested) else {
+                        return MovedConstantRows::Unreadable;
+                    };
+                    match classify_integer(&cell.value) {
+                        None => return MovedConstantRows::Unreadable,
+                        Some(true) => {}
+                        Some(false) => separates = true,
+                    }
+                }
             }
-            all_agree = false;
-            separates = true;
         }
         if separates {
             MovedConstantRows::Separates
-        } else if all_agree {
-            MovedConstantRows::AllAgree
         } else {
-            MovedConstantRows::Unreadable
+            MovedConstantRows::AllAgree
         }
     }
 

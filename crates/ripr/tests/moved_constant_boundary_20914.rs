@@ -75,6 +75,14 @@ fn only_the_new_bound_value_passes_on_both_versions() -> Result<(), String> {
 }
 
 #[test]
+fn an_unreadable_owner_argument_is_not_a_separating_row() -> Result<(), String> {
+    for body in ["assert!(!over(7 + 8));", "assert!(over(1 + 2));"] {
+        assert_ne!(class_with(10, 20, body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_input_between_the_old_and_new_bound_keeps_exposed() -> Result<(), String> {
     for (old, new, body) in [
         (10, 12, "assert!(!over(11));"),
