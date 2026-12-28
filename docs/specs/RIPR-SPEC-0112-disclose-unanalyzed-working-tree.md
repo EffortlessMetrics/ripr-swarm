@@ -163,23 +163,22 @@ linked worktrees and nested repositories, and it lists a deleted regular file.
 source or a directory that could hold a target was added or removed, or a
 `members` glob matches a directory `HEAD` lacks, it runs in a temporary copy of
 the committed Cargo files, with an empty file for each Rust source. The copy is
-removed when the run ends. It goes to the temporary directory, or to `~/.cache`,
-where no other user can write to a directory above it and none holds a Cargo or
-toolchain file. A `members` glob with `**` uses it on a clean tree too.
+removed when the run ends, unless that is killed. It goes to the temporary
+directory, or to `~/.cache`, where no other user can write to a directory above
+it and none holds a Cargo or toolchain file. A `members` glob with `**` uses it
+on a clean tree too.
 
 Limits. In these cases a finding can differ from a clean checkout's, in either
 direction, and can credit a test the commit does not run:
 
 - `cargo metadata` runs in the working tree when the copy would be incomplete:
-  the workspace is declared above the analysis root, a manifest or source is a
-  link, a link leads to a directory outside the tree, a submodule is checked
-  out, a manifest or configuration names a path that climbs out of the root or
-  the root's own absolute path, a Cargo configuration includes another, the
-  toolchain file names a toolchain by path, there are more than 20,000 files, or
-  no private directory is writable. On Windows any committed link has this
-  effect. It also runs there when Cargo refuses the copy, as it can when the
-  toolchain is chosen for the directory (a `rustup` override). The second probe,
-  which identifies an assertion crate such as `anyhow`, withholds credit instead.
+  the workspace is declared above the root, a manifest, source or directory is
+  behind a link, a submodule is checked out, a manifest or configuration names a
+  path outside the root or includes another configuration, the toolchain file
+  names a toolchain by path, there are more than 20,000 files, or no private
+  directory is writable. On Windows any committed link has this effect. So does
+  a copy Cargo refuses, as under a `rustup` override. The second probe, which
+  identifies an assertion crate such as `anyhow`, withholds credit instead.
 - Cargo and toolchain files above the analysis root are read from the disk, and
   do not apply to the copy. A configuration file that a Cargo configuration
   includes, and files inside a checked-out submodule, are read from the disk.
@@ -194,7 +193,6 @@ direction, and can credit a test the commit does not run:
 
 Other behavior:
 
-- A run that is killed can leave the copy in the temporary directory.
 - A git-ignored `Cargo.lock` is read from the disk, as in a clean run beside it.
 - Whether a custom `cfg` is set in the default build is accepted only when the
   committed and the local Cargo configuration agree, which can withhold credit.

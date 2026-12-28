@@ -995,21 +995,22 @@ fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
 }
 
 /// A tracked source file replaced by a FIFO in the working tree is never
-/// opened under `--committed`, and the run says it is incomplete rather than
-/// reporting a clean zero.
+/// opened under `--committed`: the run answers for the committed bytes
+/// (#21936), and must not report a clean zero.
 #[cfg(unix)]
 #[test]
-fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<(), String> {
+fn fifo_replacing_a_tracked_source_keeps_the_committed_findings() -> Result<(), String> {
     let scratch = Scratch::new("fifo-tracked")?;
     let root = scratch.path.join("r");
     repo(&root, change_lib)?;
+    let clean = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
     fs::remove_file(root.join("src/lib.rs")).map_err(|e| format!("remove failed: {e}"))?;
     plant_fifo(&root.join("src/lib.rs"))?;
     let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
     assert_sane(&ran, "FIFO tracked lib.rs")?;
-    if ran.code != Some(0) || !ran.stdout.contains("not a clean result") {
+    if ran.code != Some(0) || ran.stdout != clean.stdout || !ran.stdout.contains("src/lib.rs:") {
         return Err(format!(
-            "expected an incomplete, not clean, committed run\n{:?}\n{}\n{}",
+            "expected the findings of the clean committed run\n{:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
     }

@@ -55,8 +55,7 @@ impl HeadCargoRoot {
         &self.path
     }
 
-    /// Rename every path below the copy in a `cargo metadata` document to the
-    /// analysis root it stands for.
+    /// Rename the paths below the copy in Cargo's answer to the analysis root.
     pub(crate) fn relocate(&self, value: &mut serde_json::Value) {
         let escaped = |path: &Path| {
             let text = serde_json::to_string(path).ok()?;
@@ -72,12 +71,11 @@ impl HeadCargoRoot {
 
 /// Where to run `cargo metadata` for `root` under the installed overlay.
 pub(crate) fn cargo_metadata_root(root: &Path) -> CargoMetadataRoot {
-    let Some(overlay) = super::current_overlay().filter(|overlay| overlay.serves(root)) else {
+    let differs = |overlay: &Arc<CommittedSourceOverlay>| overlay.cargo_layout_differs();
+    let overlay = super::current_overlay().filter(|overlay| overlay.serves(root));
+    let Some(overlay) = overlay.filter(differs) else {
         return CargoMetadataRoot::Worktree;
     };
-    if !overlay.cargo_layout_differs() {
-        return CargoMetadataRoot::Worktree;
-    }
     overlay
         .head_cargo_root
         .get_or_init(|| build(&overlay).map(Arc::new))

@@ -238,8 +238,7 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
     Some(files)
 }
 
-/// Whether the listed file at `path` is past the scan's size bound, or its
-/// size cannot be read.
+/// Whether the file at `path` is past the scan's size bound or cannot be read.
 fn over_size(path: &Path) -> bool {
     let size = match crate::analysis::committed_source::committed_bytes_at(path) {
         Some(bytes) => bytes.map(|bytes| bytes.len() as u64),
