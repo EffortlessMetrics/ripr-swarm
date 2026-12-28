@@ -178,8 +178,17 @@ fn is_std_length(text: &str, seam: &RepoSeam, signature: &OwnerSignature, source
                         let import = ast::Use::cast(node.clone()).and_then(|it| it.use_tree());
                         if let Some(path) = import.map(|tree| tree.to_string()) {
                             let root = path.split("::").next();
+                            // A glob may bring in a type of this name, unless
+                            // it is in a module the function is not in.
+                            let glob = head != "str"
+                                && path.contains('*')
+                                && node.parent().is_some_and(|scope| {
+                                    let range = scope.text_range();
+                                    usize::from(range.start()) <= seam.byte_offset()
+                                        && seam.byte_offset() < usize::from(range.end())
+                                });
                             return !matches!(root, Some("std" | "alloc" | "core"))
-                                && !super::word_offsets(&path, head).is_empty();
+                                && (glob || !super::word_offsets(&path, head).is_empty());
                         }
                         ast::Name::cast(node).is_some_and(|declared| declared.text() == head)
                     })
@@ -442,6 +451,10 @@ impl Operand {
             Self::Count(_) => (0, i128::MAX),
             _ => (i128::MIN, i128::MAX),
         }
+    }
+
+    fn writable(&self) -> bool {
+        matches!(self, Self::Param { .. } | Self::Length { .. })
     }
 }
 
@@ -821,7 +834,15 @@ impl Question<'_> {
                 Some((op, other)) if *other == pair.right => {
                     Box::new(move |left, right| op.holds(left, right))
                 }
-                _ => return None,
+                Some((op, other)) => {
+                    let number = other.number().filter(|_| pair.right.writable())?;
+                    return self.two_inputs(pair, number, |left, _| op.holds(left, number));
+                }
+                None => {
+                    let (op, other) = self.old_about(&pair.right)?;
+                    let number = other.number()?;
+                    return self.two_inputs(pair, number, |_, right| op.holds(right, number));
+                }
             },
         };
         let mut points = Vec::new();
@@ -829,7 +850,14 @@ impl Question<'_> {
             if pair.op.holds(offset, 0) == old(offset, 0) {
                 continue;
             }
-            if offset == 0 {
+            // The boundary the stub writes gives a value to the parameter only,
+            // so it separates nothing when the other side is a local.
+            let local = matches!(
+                (&pair.left, &pair.right),
+                (Operand::Param { .. }, Operand::Text(text)) | (Operand::Text(text), Operand::Param { .. })
+                    if text.chars().all(|c| c.is_alphanumeric() || c == '_')
+            );
+            if offset == 0 && !local {
                 points.push(None);
                 continue;
             }
@@ -866,6 +894,54 @@ impl Question<'_> {
             )));
         }
         Some(points)
+    }
+
+    /// Two integer parameters compared with each other, where the old
+    /// condition compared one of them with `number`.
+    fn two_inputs(
+        &self,
+        pair: &Pair,
+        number: i128,
+        old: impl Fn(i128, i128) -> bool,
+    ) -> Option<Vec<Option<Separation>>> {
+        let (
+            Operand::Param { name, range },
+            Operand::Param {
+                name: other,
+                range: same,
+            },
+        ) = (&pair.left, &pair.right)
+        else {
+            return None;
+        };
+        if range != same {
+            return None;
+        }
+        // The pair the stub writes today comes first and keeps its text. The
+        // others stay candidates, for when another operand decides that one.
+        let written = (pair.op.holds(100, 100) != old(100, 100)).then_some(None);
+        let around = (-2..=2)
+            .filter_map(|step| number.checked_add(step))
+            .filter(|value| (range.0..=range.1).contains(value))
+            .collect::<Vec<_>>();
+        let others = around
+            .iter()
+            .flat_map(|left| around.iter().map(move |right| (*left, *right)))
+            .filter(|(left, right)| pair.op.holds(*left, *right) != old(*left, *right))
+            .map(|(left, right)| {
+                Some(self.separation(
+                    vec![
+                        (name.clone(), left.to_string()),
+                        (other.clone(), right.to_string()),
+                    ],
+                    self.condition(format!(
+                        "{} == {left} and {} == {right}",
+                        pair.left_text, pair.right_text
+                    )),
+                ))
+            });
+        let points = written.into_iter().chain(others).collect::<Vec<_>>();
+        (!points.is_empty()).then_some(points)
     }
 
     fn condition(&self, code: String) -> Condition {

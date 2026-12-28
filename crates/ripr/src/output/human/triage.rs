@@ -744,6 +744,17 @@ pub(crate) fn render_human_triage(
                             "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
                         ));
                     }
+                    // #22023: a readable exact check exists, but the owner
+                    // computes the compared value. Another test ripr could not
+                    // read must not stand in for it.
+                    Some(finding)
+                        if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
+                    {
+                        let blocker = super::sections::name_finding_language(finding, blocker);
+                        out.push_str(&format!(
+                            "  Safe next action: {blocker}; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
+                    }
                     // An unresolved expected value (a named TypeScript limitation)
                     // is worded for the person who must act on it: which test line
                     // and matcher, why ripr cannot tell, and what to do. The raw
@@ -1112,26 +1123,32 @@ pub(crate) fn render_human_triage(
                         line,
                         kind,
                         preview,
+                        was,
                     }) => {
-                        let command = navigation.stub_command(file, *line, kind);
+                        let command = navigation.stub_command(file, *line, kind, was.as_deref());
                         out.push_str(test_heading);
                         push_stub_preview(out, preview);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id }) => {
-                        let command = navigation.stub_seam_command(seam_id);
+                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
+                        let command = navigation.stub_seam_command(seam_id, was.as_deref());
                         out.push_str(test_heading);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
-                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
+                    Some(StubRouteDecision::Ambiguous {
+                        reason,
+                        seam_ids,
+                        was,
+                    }) => {
                         push_ambiguous_stub_choices(
                             out,
                             navigation,
                             &finding.id,
                             reason,
                             seam_ids,
+                            was,
                             "",
                         );
                     }
@@ -1292,21 +1309,27 @@ pub(crate) fn render_human_triage(
                 && let Some(FindingDrillIn::Commands(navigation)) = drill_in
             {
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Ambiguous { reason, seam_ids }) => {
+                    Some(StubRouteDecision::Ambiguous {
+                        reason,
+                        seam_ids,
+                        was,
+                    }) => {
                         push_ambiguous_stub_choices(
                             &mut row,
                             navigation,
                             &finding.id,
                             reason,
                             seam_ids,
+                            was,
                             "      ",
                         );
                     }
-                    Some(StubRouteDecision::SeamStub { seam_id }) => {
+                    Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                         // One command template below serves every listed row;
-                        // only the row's id repeats here.
-                        row.push_str(&format!("      Test id: {seam_id}\n"));
-                        stub_template = Some(navigation.stub_seam_command("TEST_ID"));
+                        // only the row's id repeats here, with the old
+                        // condition when this row's test depends on it.
+                        row.push_str(&test_id_lines(seam_id, was.as_deref()));
+                        stub_template = Some(navigation.stub_seam_command("TEST_ID", None));
                     }
                     _ => {}
                 }
@@ -1675,7 +1698,10 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
+    if TestStubRefusal::INDISTINGUISHABLE
+        .iter()
+        .any(|refusal| refusal.reason() == stub_refusal)
+    {
         return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
     }
     let shape = hand_written_test_shape(finding, stub_refusal);
@@ -1962,6 +1988,7 @@ fn push_ambiguous_stub_choices(
     finding_id: &str,
     reason: &str,
     seam_ids: &[String],
+    was: &std::collections::BTreeMap<String, String>,
     indent: &str,
 ) {
     out.push_str(&format!(
@@ -1974,10 +2001,23 @@ fn push_ambiguous_stub_choices(
         "{child}They do not establish a repair binding or close a static limitation.\n"
     ));
     for seam_id in seam_ids {
-        let command = navigation.stub_seam_command(seam_id);
+        let command = navigation.stub_seam_command(seam_id, was.get(seam_id).map(String::as_str));
         out.push_str(&format!("{child}{command}\n"));
         super::push_powershell_variant(out, &child, &command);
     }
+}
+
+/// The `Test id` line of a listed row, with the old condition when the row's
+/// test depends on it. The command template is shared, so its PowerShell line
+/// cannot carry a condition that PowerShell quotes another way.
+fn test_id_lines(seam_id: &str, was: Option<&str>) -> String {
+    let was = crate::terminal_text::single_line(&crate::app::stub_was_args(was));
+    let mut lines = format!("      Test id: {seam_id}{was}\n");
+    if let Some(form) = crate::output::markdown::powershell_text_variant(&format!("ripr{was}")) {
+        let form = form.strip_prefix("ripr").unwrap_or(&form);
+        lines.push_str(&format!("      (PowerShell) Test id: {seam_id}{form}\n"));
+    }
+    lines
 }
 
 fn hidden_finding_reason(finding: &Finding) -> String {
@@ -2772,6 +2812,16 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
 }
 
+fn typescript_local_boundary_blocker_for(finding: &Finding) -> Option<String> {
+    if !matches!(
+        finding.language,
+        Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
+    ) {
+        return None;
+    }
+    crate::output::typescript_packet_projection::typescript_local_boundary_blocker(finding)
+}
+
 /// #20451: the classifier's own next step for a finding it stopped on, with
 /// the advisory preamble and the packet disclaimer removed, since the Safe
 /// next action line states both in its own words.
@@ -3409,17 +3459,23 @@ pub(crate) fn finding_routes_json(
     if offers_test_stub(finding) {
         match navigation.stub_route_for(&finding.id) {
             Some(StubRouteDecision::Stub {
-                file, line, kind, ..
+                file,
+                line,
+                kind,
+                was,
+                ..
             }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_command(file, *line, kind).into(),
+                    navigation
+                        .stub_command(file, *line, kind, was.as_deref())
+                        .into(),
                 );
             }
-            Some(StubRouteDecision::SeamStub { seam_id }) => {
+            Some(StubRouteDecision::SeamStub { seam_id, was }) => {
                 routes.insert(
                     "stub_command".to_string(),
-                    navigation.stub_seam_command(seam_id).into(),
+                    navigation.stub_seam_command(seam_id, was.as_deref()).into(),
                 );
             }
             _ => {}
