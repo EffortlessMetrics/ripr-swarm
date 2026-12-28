@@ -2501,13 +2501,20 @@ and must not read the spied object by a key that is not written out
 (`cart[name]`) or give any member read that way a value
 (`proto[name].mockReturnValue(..)`). A spy whose member is not a plain
 string (`vi.spyOn(cart, name)`) may be on any name, so it withholds unless it
-calls through or is on another object. So do, wherever they stand, a `stub`, a
-three-argument `replace`, a `replaceProperty`, `defineProperty` or `Reflect.set`
-that does not write its member out, a write `cart[name] = ..` to anything but
-such another object, a name bound to `cart[name]` or by a function's
-parameters that is given a mock value, and `spyOn` read as a value. `defineProperties` and
-`Reflect.get` count as such calls. Not seen: a method faked after a computed
-destructuring (`const { [name]: one } = cart`).
+calls through or is on another object. So do, wherever they stand:
+
+- a `sinon.stub(..)`, a `replace` or `set` with three arguments, a
+  `replaceProperty`, `defineProperty`, `defineProperties` or two-argument
+  `Reflect.get`, when it names this member or does not write its member out,
+  unless its first argument is a string;
+- a function, a mock or a value read by key that is written by key
+  (`cart[name] = () => 1`) to anything but such another object;
+- a mock value given to a name that is bound to `cart[name]` or by a function's
+  parameters;
+- `spyOn` read as a value.
+
+Not seen: a method that is read by key and passed on in another way before it is
+faked (`const { [name]: one } = cart`, `for (const one of [proto[name]])`).
 
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read

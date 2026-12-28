@@ -150,7 +150,7 @@ struct Spies {
     /// Spies whose value goes nowhere, or to this name.
     settled: BTreeMap<u32, Option<String>>,
     bindings: BTreeMap<String, usize>,
-    /// Names that hold an object or array literal (`const`) or a Node module.
+    /// Names that hold an object literal (`const`) or a Node module.
     other_objects: BTreeSet<String>,
     /// Objects read by a key that is not written out: `cart[name]`.
     read_by_key: BTreeSet<String>,
@@ -159,7 +159,7 @@ struct Spies {
     /// Names bound to `cart[name]` or by a function's parameters, and names
     /// that are given a mock value.
     bound_elsewhere: BTreeSet<String>,
-    /// Roots of `cart[name] = ..`.
+    /// Objects a function is written into by key: `cart[name] = () => 1`.
     written_by_key: BTreeSet<String>,
     given_a_value: BTreeSet<String>,
     /// Members named in a [`REPLACES`] call that is not a known spy.
@@ -209,7 +209,13 @@ impl Spies {
         let known = match name {
             // `text.replace(a, b)` has two arguments, sinon's `replace` three.
             "replace" => call.arguments.len() > 2,
-            "set" | "get" => matches!(root(&call.callee).as_deref(), Some("Reflect")),
+            // A proxy trap passes `Reflect.get` a receiver as well.
+            "get" if call.arguments.len() > 2 => false,
+            "get" => matches!(root(&call.callee).as_deref(), Some("Reflect")),
+            // `Reflect.set` or lodash's `set`; a `Map` takes two arguments.
+            "set" => call.arguments.len() > 2,
+            // `const stub = vi.fn(); stub(cart)`
+            "stub" => !matches!(call.callee, Expression::Identifier(_)),
             _ => REPLACES.contains(&name),
         };
         if !known {
@@ -359,6 +365,22 @@ fn reads_by_key(value: &Expression<'_>) -> bool {
     )
 }
 
+/// A function, a mock, or a value read by key: `cart[name] = fakes[name]`.
+fn may_be_a_replacement(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+        Expression::CallExpression(call) => match &call.callee {
+            Expression::StaticMemberExpression(callee) => {
+                callee.property.name == "fn"
+                    || callee.property.name.starts_with("mock")
+                    || callee.property.name == "stub"
+            }
+            _ => false,
+        },
+        value => reads_by_key(value),
+    }
+}
+
 /// `expect(..)` with any matchers after it.
 fn is_check(callee: &Expression<'_>) -> bool {
     match callee {
@@ -429,10 +451,13 @@ impl<'a> Visit<'a> for Spies {
                 if !matches!(
                     member.expression,
                     Expression::StringLiteral(_) | Expression::NumericLiteral(_)
-                ) =>
+                ) && may_be_a_replacement(&assignment.right) =>
             {
-                self.written_by_key
-                    .insert(root(&member.object).unwrap_or_default());
+                let object = match member.object.get_inner_expression() {
+                    Expression::Identifier(name) => name.name.to_string(),
+                    _ => String::new(),
+                };
+                self.written_by_key.insert(object);
             }
             _ => {}
         }
@@ -476,7 +501,7 @@ impl<'a> Visit<'a> for Spies {
             if declarator.kind == VariableDeclarationKind::Const
                 && matches!(
                     value.get_inner_expression(),
-                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
+                    Expression::ObjectExpression(_)
                 )
             {
                 self.other_objects.insert(name.name.to_string());
