@@ -12,14 +12,15 @@
 //! below it), the check can pass on both versions, so it reads nothing here.
 
 use super::super::admission::mentions_word;
-use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::module_constants::visit_statements;
 use super::super::owner_method_result::with_owner_body;
 use super::super::raising_calls::ExpectedRaises;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::{PythonOwner, PythonTest, expr_full_name};
 use super::CallRow;
+use super::discarded_call::weak_read::is_inert;
 use crate::domain::OracleKind;
-use rustpython_parser::ast::{Expr, Ranged, Stmt, StmtRaise};
+use rustpython_parser::ast::{Expr, Operator, Ranged, Stmt, StmtRaise};
 
 /// Whether the call is the whole body of a check for the error that exactly one
 /// side of the changed condition raises.
@@ -51,24 +52,28 @@ pub(super) fn is_checked(
             })
 }
 
-/// Whether the error check around the line reads the message too.
+/// Whether the error check around the line reads the message too. When several
+/// checks share a line, each must.
 fn checks_the_message(test: &PythonTest, line: usize) -> bool {
-    test.assertions
-        .iter()
-        .filter(|assertion| {
+    let checks = || {
+        test.assertions.iter().filter(|assertion| {
             assertion.line <= line
                 && matches!(
                     assertion.oracle_kind,
                     OracleKind::ExactErrorVariant | OracleKind::BroadError
                 )
         })
-        .max_by_key(|assertion| assertion.line)
-        .is_some_and(|assertion| assertion.oracle_kind == OracleKind::ExactErrorVariant)
+    };
+    let last = checks().map(|assertion| assertion.line).max();
+    last.is_some()
+        && checks()
+            .filter(|assertion| Some(assertion.line) == last)
+            .all(|assertion| assertion.oracle_kind == OracleKind::ExactErrorVariant)
 }
 
 /// The class one side of the changed `if` always raises while the other side
-/// raises nothing. The other side may still call something that raises, which
-/// matters unless the check reads the message.
+/// holds no `raise`. A check that does not read the message also needs the other
+/// side to hold nothing else that can raise.
 fn raised_on_one_side(
     owner: &PythonOwner,
     source: &str,
@@ -87,8 +92,15 @@ fn raised_on_one_side(
             return None;
         };
         let below = &body[at + 1..];
-        let quiet =
-            |parts: &[&[Stmt]]| parts.iter().all(|part| raises_nothing(part, reads_message));
+        let quiet = |parts: &[&[Stmt]]| {
+            parts.iter().all(|part| {
+                if reads_message {
+                    holds_no_raise(part)
+                } else {
+                    part.iter().all(cannot_raise)
+                }
+            })
+        };
         if let Some(raised) = always_raises(&branch.body) {
             return quiet(&[&branch.orelse, below]).then_some(raised);
         }
@@ -124,15 +136,45 @@ fn always_raises(block: &[Stmt]) -> Option<String> {
     (!returns).then_some(last)
 }
 
-fn raises_nothing(block: &[Stmt], calls_are_fine: bool) -> bool {
+fn holds_no_raise(block: &[Stmt]) -> bool {
     let mut raises = false;
     visit_statements(block, &mut |stmt| {
         raises |= matches!(stmt, Stmt::Raise(_) | Stmt::Assert(_));
     });
-    if !calls_are_fine {
-        visit_exprs_in_statements(block, &mut |expr| {
-            raises |= matches!(expr, Expr::Call(_) | Expr::Subscript(_));
-        });
-    }
     !raises
+}
+
+/// A `return`, a plain assignment to a name, `pass`, or an `if` of these, whose
+/// values are names, literals and sums, differences and products of them.
+fn cannot_raise(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Pass(_) => true,
+        Stmt::Return(returned) => returned.value.as_deref().is_none_or(is_plain),
+        Stmt::Assign(assign) => {
+            let to_name = |target: &Expr| matches!(target, Expr::Name(_));
+            assign.targets.iter().all(to_name) && is_plain(&assign.value)
+        }
+        Stmt::AugAssign(assign) => {
+            matches!(assign.target.as_ref(), Expr::Name(_))
+                && is_arithmetic(assign.op)
+                && is_plain(&assign.value)
+        }
+        Stmt::If(branch) => {
+            is_plain(&branch.test) && branch.body.iter().chain(&branch.orelse).all(cannot_raise)
+        }
+        _ => false,
+    }
+}
+
+fn is_plain(value: &Expr) -> bool {
+    match value {
+        Expr::BinOp(operation) => {
+            is_arithmetic(operation.op) && is_plain(&operation.left) && is_plain(&operation.right)
+        }
+        value => is_inert(value),
+    }
+}
+
+fn is_arithmetic(operator: Operator) -> bool {
+    matches!(operator, Operator::Add | Operator::Sub | Operator::Mult)
 }

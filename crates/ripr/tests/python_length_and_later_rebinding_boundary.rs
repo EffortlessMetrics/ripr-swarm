@@ -1279,7 +1279,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "self.assertEqual(pick(9), \"big\"); self.assertEqual(pick(3), \"small\")",
             "self.assertEqual(pick(9), \"big\", \"pick(9) is big\")\n        self.assertEqual(pick(3), \"small\")",
             "self.assertEqual(pick(9), \"big\", msg=f\"{pick(9)}\")\n        self.assertEqual(pick(3), \"small\")",
-            "self.assertEqual(pick(9) + pick(3), \"bigsmall\")",
+            "self.assertEqual((pick(9), pick(3)), (\"big\", \"small\"))",
         ] {
             let tests = if noticed.starts_with("self.") {
                 unittest(noticed)
@@ -1318,7 +1318,15 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "self.assertCountEqual([pick(9), pick(3)], [4, 1])",
             "weakly_exposed",
         ),
+        (
+            "self.assertEqual((abs(pick(9)), pick(None)), (4, \"none\"))",
+            "weakly_exposed",
+        ),
         ("self.assertEqual([pick(9), pick(3)], [4, 1])", "exposed"),
+        (
+            "self.assertEqual({\"a\": pick(9), \"b\": pick(3)}, {\"a\": 4, \"b\": 1})",
+            "exposed",
+        ),
     ] {
         let found = finding(
             source,
@@ -1369,6 +1377,11 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         ),
         (
             below(big, "    return int(value)\n"),
+            "ValueError",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return 1 << value\n"),
             "ValueError",
             "weakly_exposed",
         ),

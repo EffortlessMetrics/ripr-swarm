@@ -26,7 +26,7 @@ use super::super::{PythonAssertion, PythonOwner, PythonTest};
 use super::{CallRow, PARAMETRIZE_ROW_MARKER, owner_call_names};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{
-    BoolOp, CmpOp, Constant, Expr, ExprCall, ExprCompare, Mod, Operator, Ranged, Stmt, StmtAssert,
+    BoolOp, CmpOp, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
 };
 use std::path::Path;
 
@@ -337,39 +337,35 @@ fn compares_every_operand(text: &str, owner_names: &[String]) -> bool {
 /// (`f(9) == -f(3)`).
 fn keeps_calls_apart(left: &Expr, right: &Expr, text: &str, owner_names: &[String]) -> bool {
     let calls = |side: &Expr| owner_calls_in(side, text, owner_names);
-    calls(right) == 0 && keeps_each_call(left, right, text, owner_names)
-        || calls(left) == 0 && keeps_each_call(right, left, text, owner_names)
+    calls(right) == 0 && keeps_each_call(left, text, owner_names)
+        || calls(left) == 0 && keeps_each_call(right, text, owner_names)
 }
 
 /// Whether one side of an equality keeps the result of each owner call apart,
-/// so that two results that trade places are noticed. `f(9) + f(3) == 5` does
-/// not, nor does `f(None) if f(9) else 0`. Joined text keeps its order.
-fn keeps_each_call(side: &Expr, other: &Expr, text: &str, owner_names: &[String]) -> bool {
-    let calls = owner_calls_in(side, text, owner_names);
-    let keeps = |item: &Expr| keeps_each_call(item, other, text, owner_names);
-    let is_text = |expr: &Expr| {
-        matches!(expr, Expr::JoinedStr(_))
-            || matches!(expr, Expr::Constant(constant)
-                if matches!(constant.value, Constant::Str(_) | Constant::Bytes(_)))
-    };
-    calls <= 1
-        || match side {
-            Expr::Tuple(tuple) => tuple.elts.iter().all(keeps),
-            Expr::List(list) => list.elts.iter().all(keeps),
-            Expr::Dict(dict) => {
-                // Two equal values under swapped keys are the same dict.
-                let in_a_key = |key: &Expr| owner_calls_in(key, text, owner_names) > 0;
-                !dict.keys.iter().flatten().any(in_a_key) && dict.values.iter().all(keeps)
-            }
-            Expr::BinOp(sum) => {
-                matches!(sum.op, Operator::Add)
-                    && is_text(other)
-                    && keeps(&sum.left)
-                    && keeps(&sum.right)
-            }
-            Expr::JoinedStr(_) => is_text(other),
-            _ => false,
+/// so that two results that trade places are noticed: the side makes one call,
+/// or is a tuple, list or dict that holds each call as a whole item.
+/// `f(9) + f(3) == 5` does not, nor does `[*f(9), *f(3)] == [1]`.
+fn keeps_each_call(side: &Expr, text: &str, owner_names: &[String]) -> bool {
+    owner_calls_in(side, text, owner_names) <= 1 || holds_whole_calls(side, text, owner_names)
+}
+
+fn holds_whole_calls(item: &Expr, text: &str, owner_names: &[String]) -> bool {
+    let calls = |expr: &Expr| owner_calls_in(expr, text, owner_names);
+    let holds = |item: &Expr| holds_whole_calls(item, text, owner_names);
+    match item {
+        item if calls(item) == 0 => true,
+        Expr::Tuple(tuple) => tuple.elts.iter().all(holds),
+        Expr::List(list) => list.elts.iter().all(holds),
+        // Two equal values under swapped keys are the same dict, and `**f(9)`
+        // has no key.
+        Expr::Dict(dict) => {
+            dict.keys
+                .iter()
+                .all(|key| key.as_ref().is_some_and(|key| calls(key) == 0))
+                && dict.values.iter().all(holds)
         }
+        item => calls(item) == 1 && is_owner_call(item, owner_names),
+    }
 }
 
 /// How many times the expression's text calls the owner.
