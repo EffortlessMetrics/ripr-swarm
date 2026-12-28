@@ -186,6 +186,7 @@ pub(super) fn declaration_bound_in_scope(
         index,
         syntax,
         strict: false,
+        careful: false,
     };
     walk.visibility_in(walk.from, HOPS).is_some()
 }
@@ -270,6 +271,7 @@ pub(super) fn crate_path_names_type(
             index,
             syntax,
             strict: true,
+            careful: false,
         };
         let key = (
             test.file.clone(),
@@ -286,13 +288,16 @@ pub(super) fn crate_path_names_type(
 
 /// Whether a bare call `name(..)` in `test` means `function`, by the names in
 /// scope alone; the test's own bindings are the caller's to rule out.
+/// `careful` also refuses where a macro that ripr cannot read may write another
+/// item of the name ([`NameWalk::may_write_the_name`]).
 pub(super) fn call_names_function(
     test: &TestSummary,
     function: &FunctionSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    careful: bool,
 ) -> bool {
-    call_target_visibility(test, function, index, syntax).is_some()
+    call_target_visibility(test, function, index, syntax, careful).is_some()
 }
 
 fn call_target_visibility(
@@ -300,6 +305,7 @@ fn call_target_visibility(
     function: &FunctionSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    careful: bool,
 ) -> Option<Visible> {
     // A documentation test's imports are not the file's.
     if index.doctest_source(test).is_some() {
@@ -326,6 +332,7 @@ fn call_target_visibility(
         index,
         syntax,
         strict: false,
+        careful,
     }
     .module_items(declaration.place())?;
     let mut named = items.iter().filter_map(|item| match item {
@@ -346,6 +353,7 @@ fn call_target_visibility(
         index,
         syntax,
         strict: false,
+        careful,
     };
     match walk.body_import(test)? {
         Some(import) => {
@@ -378,6 +386,9 @@ struct NameWalk<'a> {
     /// Whether a glob gives way to any macro, attribute or derive beside it
     /// that may write an item, seen to spell the name or not.
     strict: bool,
+    /// Whether a glob of the called name gives way to a macro ripr did not
+    /// index, or a derive, beside it, and the test's body to any of the kind.
+    careful: bool,
 }
 
 impl Declaration {
@@ -408,6 +419,14 @@ impl NameWalk<'_> {
             return (!contains_as_whole_word(&masked, "use")).then_some(None);
         };
         let body = item.body()?;
+        if self.careful
+            && body
+                .syntax()
+                .descendants()
+                .any(|node| self.attribute_may_emit(&node, self.from.file))
+        {
+            return None;
+        }
         let mut found = Vec::new();
         for node in body.syntax().descendants() {
             let Some(item) = ast::Use::cast(node.clone()) else {
@@ -553,6 +572,28 @@ impl NameWalk<'_> {
     /// another item beside it.
     fn item_may_write(self, item: &ast::Item, file: &Path) -> bool {
         matches!(item, ast::Item::MacroCall(_)) || self.attribute_may_emit(item.syntax(), file)
+    }
+
+    /// Whether a macro call that no indexed `macro_rules!` defines, or an
+    /// attribute or derive, may write another item of the name beside `item`.
+    /// An attribute of a function is taken for one that makes a test of it.
+    fn may_write_the_name(self, item: &ast::Item, file: &Path) -> bool {
+        match item {
+            ast::Item::Fn(_) => false,
+            ast::Item::MacroCall(call) => {
+                let callee = call
+                    .path()
+                    .and_then(|path| path.segment()?.name_ref())
+                    .map(|name| format!("macro_rules! {}", strip_raw(name.text().trim())));
+                callee.is_none_or(|definition| {
+                    !self.index.files().values().any(|facts| {
+                        let source = facts.data().source.as_ref();
+                        contains_as_whole_word(source, &definition)
+                    })
+                })
+            }
+            item => self.attribute_may_emit(item.syntax(), file),
+        }
     }
 
     /// Whether the file that roots the crate of the spelling module is one that
@@ -731,6 +772,7 @@ impl NameWalk<'_> {
                 let hidden = |item: &ast::Item| {
                     self.item_may_take_name(item)
                         || (self.strict && self.item_may_write(item, place.file))
+                        || (self.careful && self.may_write_the_name(item, place.file))
                 };
                 if items.iter().any(hidden) {
                     return None;

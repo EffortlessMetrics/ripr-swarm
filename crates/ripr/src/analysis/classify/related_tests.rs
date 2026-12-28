@@ -8597,7 +8597,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                     // #20447: `mod tests { use crate::test_util::version; .. }`,
                     // where the import itself leads to the one function.
                     return super::owner_pin::factory_receiver::called_function_builds(
-                        head, impl_type, test, index,
+                        head, impl_type, test, index, true,
                     );
                 }
                 // #18914: `use super::Name;` names this file's own tuple
@@ -8614,7 +8614,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 // settled by the call's own binding in this test.
                 if free_fn_returns_type(index, head, impl_type)
                     || super::owner_pin::factory_receiver::called_function_builds(
-                        head, impl_type, test, index,
+                        head, impl_type, test, index, false,
                     )
                 {
                     return true;

@@ -1200,8 +1200,8 @@ wrong credits.
      import of the name (`use util::version;`) binds, with no binding of the
      name in the test's body. The function is free, has a body, is not
      `async`, and carries only attributes the compiler resolves to nothing
-     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
-     test. Its declared return type is one
+     (`track_caller`, `inline`, `allow`, ..) or a `cfg` that its tests always
+     satisfy, as below; the test is no documentation test. Its declared return type is one
      plain name, not one of its type parameters, that leads from the
      function's own module to the workspace's one declaration of a type of
      that name, which no `cfg` may drop. A module reaches the declaration by
@@ -1221,13 +1221,20 @@ wrong credits.
      name is followed to its function in the same way, from the test's module
      or its own top-level import; in the test's own crate `#[cfg(test)]` drops
      nothing. So a helper in a file that only tests compile
-     (`#[cfg(test)] mod test_util;`) types its receiver in the tests of every
-     other file of that crate. Each `cfg` on the function, its file, the files
+     (`#[cfg(test)] mod test_util;`) types its receiver in the tests of
+     another file of that crate that import it by name at a module's top
+     level, or by a glob that is that module's only one. Each `cfg` on the function, its file, the files
      above it and the `mod` items that mount them must hold in a test build
-     whatever the features and the target are: `cfg(test)` and
+     whatever the features and the target are (Miri aside): `cfg(test)` and
      `cfg(any(test, feature = "x"))` do, `cfg(all(test, feature = "x"))`
      does not. An integration test, a binary or another package links the
-     library without those files, so there they stay refused. An attribute
+     library without those files, so there they stay refused. For such a
+     helper, and for any in a test module that imports the name or holds a
+     glob, a macro ripr cannot read may write a second item of the name: a
+     derive other than the standard ones or an attribute that may be a macro
+     in the test's body refuses, and beside a glob so do those two on an item
+     other than a function and a macro call that no indexed `macro_rules!`
+     defines. An attribute
      that may be a macro on an import or a module, and an inner attribute in
      the function's body, refuse. A name no declaration or import is seen to
      bind types nothing: `String` of the prelude and `Duration` of `use std::time::*`

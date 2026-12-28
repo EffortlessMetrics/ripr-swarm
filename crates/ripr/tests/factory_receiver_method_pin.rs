@@ -1283,6 +1283,14 @@ fn a_helper_in_a_file_only_tests_compile_types_its_receiver() -> Result<(), Stri
             None,
         ),
         (gated, BUILT, "use crate::test_util::*;", ASSERTED, None),
+        // Nothing here can write a second `built`.
+        (
+            gated,
+            BUILT,
+            "use crate::test_util::*;\n    #[derive(Debug, Clone)]\n    struct Made;\n    macro_rules! make {\n        ($name:ident) => {\n            struct $name;\n        };\n    }\n    make!(Other);\n    #[tokio::test]\n    async fn waits() {}",
+            ASSERTED,
+            None,
+        ),
         (
             "pub mod clock;\npub mod test_util;\n",
             BUILT,
@@ -1381,6 +1389,28 @@ fn a_helper_file_the_tests_may_leave_out_is_not_credited() -> Result<(), String>
     );
     if class_beside_test_util(root, &util, NAMED, ASSERTED, &[])? == ExposureClass::Exposed {
         credited.push("a gate on the function".to_string());
+    }
+    // A macro that ripr cannot read may write a `static built`.
+    for root in [
+        "pub mod clock;\n#[cfg(test)]\nmod test_util;\n",
+        "pub mod clock;\npub mod test_util;\n",
+    ] {
+        for (uses, before) in [
+            (
+                "use crate::test_util::*;\n    #[derive(maker::Emit)]\n    struct Made;",
+                "",
+            ),
+            ("use crate::test_util::*;\n    maker::emit!();", ""),
+            (
+                NAMED,
+                "#[derive(maker::Emit)]\n        struct Made;\n        ",
+            ),
+        ] {
+            let body = format!("{before}{ASSERTED}");
+            if class_beside_test_util(root, BUILT, uses, &body, &[])? == ExposureClass::Exposed {
+                credited.push(format!("{root}{uses}{body}"));
+            }
+        }
     }
     // An integration test links the library without its test modules.
     let answer = "use factory_receiver::clock::version_of;\nuse factory_receiver::test_util::built;\n\n#[test]\nfn answers() {\n    let _ = version_of(\"\").is_zero();\n    assert_eq!(built().is_zero(), true);\n}\n";

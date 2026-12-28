@@ -57,7 +57,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub(super) struct FactoryMemo {
     /// By the test's file and first line and the called name.
-    calls: BTreeMap<(PathBuf, usize, String), Option<String>>,
+    calls: BTreeMap<(PathBuf, usize, String, bool), Option<String>>,
     /// By the function's file, first line and name.
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// The workspace's one declaration of a type name.
@@ -82,30 +82,43 @@ pub(super) fn factory_receiver_type(
     test: &TestSummary,
     index: &RustIndex,
 ) -> Option<ReceiverType> {
-    called_function_type(bare_call_name(initializer)?, test, index).map(ReceiverType::Named)
+    called_function_type(bare_call_name(initializer)?, test, index, false).map(ReceiverType::Named)
 }
 
 /// Whether a bare call `name(..)` in `test` builds a `type_name`. The relation
 /// of a test to a method asks this for a helper whose name another item of the
 /// workspace shares: a second test file's copy of it, or the constructor it
-/// wraps (`fn parse(..) -> V { V::parse(..).unwrap() }`).
+/// wraps (`fn parse(..) -> V { V::parse(..).unwrap() }`). `careful` is for a
+/// test whose module may bind the name: it also refuses where a macro ripr
+/// cannot read may write a second item of it.
 pub(in crate::analysis::classify) fn called_function_builds(
     name: &str,
     type_name: &str,
     test: &TestSummary,
     index: &RustIndex,
+    careful: bool,
 ) -> bool {
-    called_function_type(name, test, index).as_deref() == Some(type_name)
+    called_function_type(name, test, index, careful).as_deref() == Some(type_name)
 }
 
 /// The workspace type a bare call `name(..)` in `test` builds.
-fn called_function_type(name: &str, test: &TestSummary, index: &RustIndex) -> Option<String> {
+fn called_function_type(
+    name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+    careful: bool,
+) -> Option<String> {
     let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
-    let key = (test.file.clone(), test.start_line, name.to_string());
+    let key = (
+        test.file.clone(),
+        test.start_line,
+        name.to_string(),
+        careful,
+    );
     if let Some(known) = memo.borrow().calls.get(&key) {
         return known.clone();
     }
-    let built = called_function(name, test, index).and_then(|function| {
+    let built = called_function(name, test, index, careful).and_then(|function| {
         let key = (
             function.file.clone(),
             function.start_line,
@@ -132,6 +145,7 @@ fn called_function<'i>(
     name: &str,
     test: &TestSummary,
     index: &'i RustIndex,
+    careful: bool,
 ) -> Option<&'i FunctionSummary> {
     // A name outside ASCII has several spellings that mean the same.
     if !name.is_ascii() || body_declares_unset(&test.body, name) {
@@ -151,16 +165,17 @@ fn called_function<'i>(
     if let Some(beside) = free().find(|function| {
         function.file == test.file
             && same_file_free_helper_call_reaches_owner(test, function, None, index, syntax)
-            && call_names_function(test, function, index, syntax)
+            && call_names_function(test, function, index, syntax, careful)
     }) {
         return Some(beside);
     }
     let mut elsewhere = free().filter(|function| function.file != test.file);
     if let (Some(only), None) = (elsewhere.next(), free().nth(1))
-        && (free_call_reaches_definition(test, only, None, index, syntax, false)
+        && ((free_call_reaches_definition(test, only, None, index, syntax, false)
+            && call_names_function(test, only, index, syntax, careful))
             || (in_the_test_build(only, test, index, syntax)
-                && free_call_reaches_definition(test, only, None, index, syntax, true)))
-        && call_names_function(test, only, index, syntax)
+                && free_call_reaches_definition(test, only, None, index, syntax, true)
+                && call_names_function(test, only, index, syntax, true)))
     {
         return Some(only);
     }
