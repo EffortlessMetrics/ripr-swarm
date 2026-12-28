@@ -28,6 +28,8 @@ fn reference_current(definition: &str, name: &str) -> Option<ClosedChange> {
     Some(ClosedChange {
         before: owner.clone(),
         after: owner,
+        changed_line: None,
+        definition: None,
     })
 }
 
@@ -45,6 +47,8 @@ fn reference_change(
     Some(ClosedChange {
         after: ClosedOwner::read(definition, name)?,
         before: ClosedOwner::read(&lines.join("\n"), name)?,
+        changed_line: Some(changed_line),
+        definition: Some(definition.to_string()),
     })
 }
 

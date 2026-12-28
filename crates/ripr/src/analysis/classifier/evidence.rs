@@ -1804,7 +1804,8 @@ impl ClassifiedProbeEvidence {
                     sole_change,
                     context.index,
                 )
-            });
+            })
+            .map(|pin| pin.with_forwarding_chain(context.helper_chain.clone()));
         // RIPR-SPEC-0229: which owner-call input selects a changed arm.
         // A same-named function elsewhere (a trait method on another enum
         // with the same variant names) makes a direct call ambiguous; a
@@ -2190,42 +2191,71 @@ impl ClassifiedProbeEvidence {
                 assertion,
             )
         };
+        let withhold_same_variant_err_pin = |_test: &TestSummary, assertion: &OracleFact| {
+            context.owner_fn.is_some_and(|owner| {
+                let changed_line = context.probe.location.line.saturating_sub(owner.start_line);
+                crate::analysis::classify::withhold_same_variant_exact_err_pin(
+                    &owner.body,
+                    changed_line,
+                    &context.probe.expression,
+                    &owner.name,
+                    context.helper_chain.as_ref(),
+                    assertion,
+                )
+            })
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if withhold_same_variant_err_pin(test, assertion) {
+                return false;
+            }
             if !range_input_may_pin(test, assertion) {
                 return false;
             }
             owner_return_pin.as_ref().is_some_and(|pin| {
-                pin.admits(
-                    test,
-                    assertion,
-                    context.index,
-                    &|file, name| {
-                        context.index.files().get(file).is_some_and(|facts| {
-                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
-                        })
-                    },
-                    pin_syntax,
-                ) || pin.admits_claims_payload_eq(
-                    test,
-                    assertion,
-                    context.index,
-                    &|file, name| {
-                        context.index.files().get(file).is_some_and(|facts| {
-                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
-                        })
-                    },
-                    pin_syntax,
-                ) || pin.admits_tolerance_macro(
-                    test,
-                    assertion,
-                    context.index,
-                    &|file, name| {
-                        context.index.files().get(file).is_some_and(|facts| {
-                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
-                        })
-                    },
-                    pin_syntax,
-                )
+                !pin.refuses_same_variant_other_exit_pin(assertion)
+                    && (pin.admits(
+                        test,
+                        assertion,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
+                    ) || pin.admits_claims_payload_eq(
+                        test,
+                        assertion,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
+                    ) || pin.admits_tolerance_macro(
+                        test,
+                        assertion,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
+                    ))
             })
         };
         // RIPR-SPEC-0197 (#19534): the same-file tolerance macro calls the
@@ -2247,6 +2277,9 @@ impl ClassifiedProbeEvidence {
                 .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if withhold_same_variant_err_pin(test, assertion) {
+                return false;
+            }
             if !range_input_may_pin(test, assertion) {
                 return false;
             }
@@ -2262,6 +2295,7 @@ impl ClassifiedProbeEvidence {
             // the owner's returned value when every observed hop
             // forwards it (the entry form of the owner-return pin).
             let entry_pinned = matches!(context.probe.family, ProbeFamily::ReturnValue)
+                && !withhold_same_variant_err_pin(test, assertion)
                 && context.owner_fn.is_some_and(|owner| {
                     context.helper_chain.as_ref().is_some_and(|chain| {
                         chain_entry_pin_admits(
@@ -2605,6 +2639,17 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let crediting_relations = oracle_crediting_relations(&context.related_tests);
+        let same_variant_other_exit_pin_required =
+            context.related_tests.iter().any(|(test, reason)| {
+                crediting_relations(*reason)
+                    && test.assertions.iter().any(|assertion| {
+                        matches!(
+                            assertion.kind,
+                            OracleKind::ExactErrorVariant | OracleKind::ExactValue
+                        ) && withhold_same_variant_err_pin(test, assertion)
+                    })
+            });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2641,7 +2686,9 @@ impl ClassifiedProbeEvidence {
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
+                owner_return_pin_required: map_callback_pin_required
+                    || early_err_pin_required
+                    || same_variant_other_exit_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {

@@ -555,6 +555,64 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
 }
 
 #[test]
+fn built_receiver_changed_line_index_finds_the_guard() {
+    use super::exact_err_pin_skips_changed_return;
+    let owner = "    pub fn check(&self, x: i32) -> Result<i32, E> {\n        if x == 98 {\n            return Err(E::Bad);\n        }\n        if x == 2 {\n            return Err(E::Bad);\n        }\n        Ok(x)\n    }";
+    assert!((0..12).any(|line| {
+        exact_err_pin_skips_changed_return(
+            owner,
+            line,
+            "return Err(E::Bad);",
+            "check",
+            "P::default().check(98)",
+            "Err(E::Bad)",
+        )
+    }));
+}
+
+#[test]
+fn forward_lib_skips_with_probe_expression_spelling() {
+    use super::exact_err_pin_skips_changed_return;
+    let owner = "pub fn check(x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
+    const CHANGED_LINE: usize = 5;
+    for expr in ["return Err(E::Bad);", "Err(E::Bad)", "E::Bad"] {
+        assert!(
+            exact_err_pin_skips_changed_return(
+                owner,
+                CHANGED_LINE,
+                expr,
+                "check",
+                "check(98)",
+                "Err(E::Bad)",
+            ),
+            "expr={expr:?}"
+        );
+    }
+}
+
+#[test]
+fn an_err_pin_at_another_exit_is_not_credited() {
+    use super::exact_err_pin_skips_changed_return;
+    let owner = "fn check(&self, x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
+    assert!(exact_err_pin_skips_changed_return(
+        owner,
+        4,
+        "return Err(E::Bad);",
+        "check",
+        "P::default().check(98)",
+        "Err(E::Bad)"
+    ));
+    assert!(!exact_err_pin_skips_changed_return(
+        owner,
+        4,
+        "return Err(E::Bad);",
+        "check",
+        "check(2)",
+        "Err(E::Bad)"
+    ));
+}
+
+#[test]
 fn an_error_payload_must_agree_here_and_differ_in_the_same_reachable_variant() {
     for (guard, old, input, agrees) in [
         ("count > 50", "count - 58", 60, true),

@@ -100,6 +100,25 @@ fn lex(text: &str) -> Option<Vec<Token>> {
     lex_range(text, None, 0..text.len())
 }
 
+/// Step past `&self`, `&mut self`, `mut self` or `self,` in a signature.
+fn skip_method_receiver(signature: &[Token], mut at: usize) -> usize {
+    if signature.get(at) == Some(&Token::Sym("&")) {
+        at += 1;
+        if signature.get(at) == Some(&Token::Ident("mut".to_string())) {
+            at += 1;
+        }
+    } else if signature.get(at) == Some(&Token::Ident("mut".to_string())) {
+        at += 1;
+    }
+    if signature.get(at) == Some(&Token::Ident("self".to_string())) {
+        at += 1;
+        if signature.get(at) == Some(&Token::Sym(",")) {
+            at += 1;
+        }
+    }
+    at
+}
+
 /// `lex` for the `&str` reading: `text` is the unmasked source, whose string
 /// literals come back as [`Token::Str`], and a byte the grammar does not name
 /// is [`Token::Other`] instead of refusing, so an opaque tail still lexes.
@@ -970,6 +989,7 @@ impl ClosedOwner {
             return None;
         }
         let mut at = fn_at + 3;
+        at = skip_method_receiver(&signature, at);
         let mut parameters = Vec::new();
         let mut parameter_type: Option<String> = None;
         while signature.get(at) != Some(&Token::Sym(")")) {
@@ -982,7 +1002,7 @@ impl ClosedOwner {
             };
             range_of(ty)?;
             // Mixed integer types need casts, which the subset does not read.
-            if parameter_type.as_ref().is_some_and(|seen| seen != ty) || parameter == "self" {
+            if parameter_type.as_ref().is_some_and(|seen| seen != ty) {
                 return None;
             }
             parameter_type = Some(ty.clone());
@@ -1737,7 +1757,7 @@ impl ClosedOwner {
         if self.strings {
             call_string_arguments(call, name)
         } else {
-            call_arguments(call, name)
+            call_arguments(call, name).or_else(|| integer_call_arguments_at_name(call, name))
         }
     }
 
@@ -1757,7 +1777,9 @@ impl ClosedOwner {
         if self.opaque() {
             return false;
         }
-        let Some(arguments) = call_arguments(call, name) else {
+        let Some(arguments) =
+            call_arguments(call, name).or_else(|| integer_call_arguments_at_name(call, name))
+        else {
             return false;
         };
         let (Some(returned), Some(pinned)) = (self.run(&arguments), literal_outcome(expected))
@@ -1802,6 +1824,8 @@ fn outcome_differs(returned: Outcome, pinned: Outcome) -> bool {
 pub(super) struct ClosedChange {
     after: ClosedOwner,
     before: ClosedOwner,
+    changed_line: Option<usize>,
+    definition: Option<String>,
 }
 
 impl ClosedChange {
@@ -1843,7 +1867,12 @@ impl ClosedChange {
         if after.int_guards && !after.differs_in_one_guard_return(&before) {
             return None;
         }
-        Some(Self { after, before })
+        Some(Self {
+            after,
+            before,
+            changed_line: Some(changed_line),
+            definition: Some(definition.to_string()),
+        })
     }
 
     /// Whether this is the `&str` reading (RIPR-SPEC-0197 early-return literal
@@ -1900,6 +1929,8 @@ impl ClosedChange {
         let change = Self {
             after: read(definition)?,
             before: read(&lines.join("\n"))?,
+            changed_line: Some(changed_line),
+            definition: Some(definition.to_string()),
         };
         // The same-variant witness must exist in a reachable branch. An
         // equivalent rewrite, or a guard admitting only the coincident input,
@@ -1921,7 +1952,9 @@ impl ClosedChange {
     /// Both owner versions selected this variant at this exact call and
     /// returned the same payload. Unknown tags or argument values are inconclusive.
     pub(super) fn selected_err_agrees_at(&self, name: &str, call: &str) -> bool {
-        let Some(arguments) = call_arguments(call, name) else {
+        let Some(arguments) =
+            call_arguments(call, name).or_else(|| integer_call_arguments_at_name(call, name))
+        else {
             return false;
         };
         matches!((self.before.run(&arguments), self.after.run(&arguments)),
@@ -1939,6 +1972,8 @@ impl ClosedChange {
         Some(Self {
             after: ClosedOwner::read_current(definition, name)?,
             before: ClosedOwner::read(old_definition, name)?,
+            changed_line: None,
+            definition: None,
         })
     }
 
@@ -2077,6 +2112,8 @@ impl ClosedChange {
                 field,
                 field_ty,
             )?,
+            changed_line: None,
+            definition: None,
         })
     }
 
@@ -2124,6 +2161,8 @@ impl ClosedChange {
         Some(Self {
             after: ClosedOwner::read(&lower_tuple_owner(after_definition, name, tuple)?, name)?,
             before: ClosedOwner::read(&lower_tuple_owner(before_definition, name, tuple)?, name)?,
+            changed_line: None,
+            definition: None,
         })
     }
 
@@ -2239,7 +2278,48 @@ impl ClosedChange {
         Some(Self {
             before: owner.clone(),
             after: owner,
+            changed_line: None,
+            definition: None,
         })
+    }
+
+    /// An exact `Err(..)` pin at `call` when both versions agree there but
+    /// the changed line sits on another exit (#22209).
+    pub(super) fn err_pin_misses_changed_exit(
+        &self,
+        name: &str,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        if !matches!(literal_outcome(expected), Some(Outcome::Err)) {
+            return false;
+        }
+        let (Some(changed_line), Some(definition)) =
+            (self.changed_line, self.definition.as_deref())
+        else {
+            return false;
+        };
+        let Some(arguments) =
+            call_arguments(call, name).or_else(|| integer_call_arguments_at_name(call, name))
+        else {
+            return false;
+        };
+        let (Some((test_exit, test_after)), Some((_, test_before))) = (
+            self.after.run_with_exit(&arguments),
+            self.before.run_with_exit(&arguments),
+        ) else {
+            return false;
+        };
+        if test_after != test_before || !matches!(test_after, Outcome::Err) {
+            return false;
+        }
+        let Some(changed_input) = literal_guard_input_for_line(definition, changed_line) else {
+            return false;
+        };
+        let Some((changed_exit, _)) = self.after.run_with_exit(&[changed_input]) else {
+            return false;
+        };
+        test_exit != changed_exit
     }
 
     /// #14387: whether an exact pin of `expected` on `call` provably tells the
@@ -2979,9 +3059,136 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// Integer arguments of the rightmost `name(..)` in `call`, for example
+/// `P::default().check(98)` (#22209).
+pub(super) fn integer_call_arguments_at_name(call: &str, name: &str) -> Option<Vec<i128>> {
+    let needle = format!("{name}(");
+    let at = call.rfind(&needle)?;
+    call_arguments(&call[at..], name)
+}
+
 /// `name(17, 5)` (optionally with a trailing comma and line breaks) as
 /// integer arguments. Anything else, a method receiver, a path, a name or an
 /// expression argument included, is not read.
+/// Whether an exact `Err(..)` pin names a variant both versions already return
+/// from another exit at this call (#22209).
+pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
+    owner_body: &str,
+    changed_line_in_body: usize,
+    changed_exit_expression: &str,
+    name: &str,
+    call: &str,
+    expected: &str,
+) -> bool {
+    let Some(variant) = err_variant_in_return(expected) else {
+        return false;
+    };
+    let Some(test_input) =
+        integer_call_arguments_at_name(call, name).and_then(|args| args.first().copied())
+    else {
+        return false;
+    };
+    let Some(changed_input) =
+        guard_input_for_changed_exit(owner_body, changed_line_in_body, changed_exit_expression)
+    else {
+        return false;
+    };
+    if test_input == changed_input {
+        return false;
+    }
+    return_err_variant_for_input(owner_body, test_input).as_deref() == Some(variant.as_str())
+        && return_err_variant_for_input(owner_body, changed_input).as_deref()
+            == Some(variant.as_str())
+}
+
+fn err_variant_in_return(expected: &str) -> Option<String> {
+    let inner = expected
+        .trim()
+        .strip_prefix("Err(")?
+        .trim_end_matches(')')
+        .trim();
+    (!inner.is_empty()).then(|| inner.to_string())
+}
+
+fn return_err_variant_for_input(body: &str, input: i128) -> Option<String> {
+    let lines: Vec<_> = body.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if eq_literal_guard_on_line(line) != Some(input) {
+            continue;
+        }
+        for next in lines.iter().skip(index + 1).take(5) {
+            if let Some(variant) = return_err_variant_on_line(next) {
+                return Some(variant);
+            }
+            if next.contains('}') {
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn return_err_variant_on_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("return") {
+        return None;
+    }
+    let rest = trimmed.strip_prefix("return")?.trim().trim_end_matches(';');
+    err_variant_in_return(rest)
+}
+
+fn guard_input_for_changed_exit(
+    owner_body: &str,
+    changed_line_in_body: usize,
+    changed_exit_expression: &str,
+) -> Option<i128> {
+    let needle = changed_exit_expression.trim().trim_end_matches(';');
+    if needle.is_empty() {
+        return literal_guard_input_for_line(owner_body, changed_line_in_body);
+    }
+    let mut matches = Vec::new();
+    for (index, line) in owner_body.lines().enumerate() {
+        let trimmed = line.trim();
+        if (trimmed == needle || trimmed.contains(needle))
+            && let Some(input) = literal_guard_input_for_line(owner_body, index)
+        {
+            matches.push((index, input));
+        }
+    }
+    match matches.as_slice() {
+        [] => literal_guard_input_for_line(owner_body, changed_line_in_body),
+        [(_, input)] => Some(*input),
+        _ => matches
+            .iter()
+            .find(|(index, _)| *index == changed_line_in_body)
+            .or_else(|| {
+                matches
+                    .iter()
+                    .min_by_key(|(index, _)| index.abs_diff(changed_line_in_body))
+            })
+            .map(|(_, input)| *input),
+    }
+}
+
+/// The `== N` literal on a guard line that encloses `changed_line`.
+fn literal_guard_input_for_line(definition: &str, changed_line: usize) -> Option<i128> {
+    for index in (0..=changed_line).rev() {
+        let line = definition.lines().nth(index)?;
+        if let Some(input) = eq_literal_guard_on_line(line) {
+            return Some(input);
+        }
+    }
+    None
+}
+
+fn eq_literal_guard_on_line(line: &str) -> Option<i128> {
+    let trimmed = line.trim();
+    let without_if = trimmed.strip_prefix("if").unwrap_or(trimmed).trim();
+    let eq = without_if.find("==")?;
+    let right = without_if[eq + 2..].trim().trim_end_matches('{').trim();
+    right.parse().ok()
+}
+
 fn call_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
     let tokens = lex(call)?;
     let mut tokens = tokens.iter().peekable();

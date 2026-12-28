@@ -224,6 +224,11 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
     /// that enclosing construction and the line's own text holds no `Err(`.
     err_payload_line: bool,
+    /// A helper chain whose entry forwards the owner's result (#22209).
+    forwarding_chain: Option<super::helper_transfer::HelperChain>,
+    owner_body: String,
+    changed_line_in_body: usize,
+    changed_exit_expression: String,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -7692,7 +7697,10 @@ impl OwnerReturnPin {
     ) -> Self {
         if sole_change
             || !has_old_line
-            || !matches!(self.call, PinCall::Bare)
+            || !matches!(
+                self.call,
+                PinCall::Bare | PinCall::Method { .. } | PinCall::Associated { .. }
+            )
             || !owner_file_keeps_integer_names(owner, index)
             || super::owner_value::ClosedChange::current(&owner.body, &self.name).is_none()
         {
@@ -7750,6 +7758,14 @@ impl OwnerReturnPin {
         Some(self)
     }
 
+    pub(in crate::analysis) fn with_forwarding_chain(
+        mut self,
+        chain: Option<super::helper_transfer::HelperChain>,
+    ) -> Self {
+        self.forwarding_chain = chain;
+        self
+    }
+
     /// Validate the old owner for an error-variant pin (#15274). Its
     /// gate shows the changed arm is the new owner's only source of the
     /// variant; when the diff also removes other lines of the owner
@@ -7787,7 +7803,10 @@ impl OwnerReturnPin {
             {
                 return None;
             }
-            if matches!(self.call, PinCall::Bare) && !owner_uses_rebound_integer_name(owner, index)
+            if matches!(
+                self.call,
+                PinCall::Bare | PinCall::Method { .. } | PinCall::Associated { .. }
+            ) && !owner_uses_rebound_integer_name(owner, index)
             {
                 *selected_change = super::owner_value::ClosedChange::selected_err(
                     &owner.body,
@@ -7913,6 +7932,10 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            forwarding_chain: None,
+            owner_body: owner.body.to_string(),
+            changed_line_in_body: 0,
+            changed_exit_expression: String::new(),
         })
     }
 
@@ -8279,7 +8302,12 @@ impl OwnerReturnPin {
         let closed_owner = probe
             .before
             .as_deref()
-            .filter(|_| matches!(call, PinCall::Bare))
+            .filter(|_| {
+                matches!(
+                    call,
+                    PinCall::Bare | PinCall::Method { .. } | PinCall::Associated { .. }
+                )
+            })
             .filter(|_| owner_file_keeps_integer_names(owner, index))
             .and_then(|before| {
                 super::owner_value::ClosedChange::read(&owner.body, name, changed_line, before)
@@ -8350,6 +8378,10 @@ impl OwnerReturnPin {
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
+            forwarding_chain: None,
+            owner_body: owner.body.to_string(),
+            changed_line_in_body: changed_line,
+            changed_exit_expression: probe.expression.clone(),
         })
     }
 
@@ -8480,6 +8512,10 @@ impl OwnerReturnPin {
             trait_scope_by_file: SyncMemo::default(),
             root_glob_trait: SyncMemo::default(),
             identity: None,
+            forwarding_chain: None,
+            owner_body: owner.body.to_string(),
+            changed_line_in_body: 0,
+            changed_exit_expression: String::new(),
         })
     }
 
@@ -8652,6 +8688,10 @@ impl OwnerReturnPin {
             trait_scope_by_file: SyncMemo::default(),
             root_glob_trait: SyncMemo::default(),
             identity: None,
+            forwarding_chain: None,
+            owner_body: owner.body.to_string(),
+            changed_line_in_body: 0,
+            changed_exit_expression: String::new(),
         })
     }
 
@@ -8779,6 +8819,10 @@ impl OwnerReturnPin {
             trait_scope_by_file: SyncMemo::default(),
             root_glob_trait: SyncMemo::default(),
             identity: None,
+            forwarding_chain: None,
+            owner_body: owner.body.to_string(),
+            changed_line_in_body: 0,
+            changed_exit_expression: String::new(),
         })
     }
 
@@ -9537,6 +9581,62 @@ impl OwnerReturnPin {
         let probe = HelperCallProbe::new("assert_eq");
         !self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe)
             && probe.uncomputed_field.get()
+    }
+
+    /// Call texts to evaluate [`super::owner_value::ClosedChange::selected_err_agrees_at`]
+    /// against, including a forwarding entry mapped to the owner (#22209).
+    fn evaluation_call_texts(&self, call: &str) -> Vec<String> {
+        let mut texts = vec![call.to_string()];
+        let Some(chain) = &self.forwarding_chain else {
+            return texts;
+        };
+        let Some(entry) = chain.hops.last() else {
+            return texts;
+        };
+        if !super::helper_transfer::chain_forwards_owner_result(&self.name, chain) {
+            return texts;
+        }
+        let entry_name = entry.caller.name.as_str();
+        if let Some(arguments) = super::activation::call_arguments(call, entry_name) {
+            texts.push(format!("{}({})", self.name, arguments.join(", ")));
+        }
+        texts
+    }
+
+    pub(in crate::analysis) fn refuses_same_variant_other_exit_pin(
+        &self,
+        assertion: &OracleFact,
+    ) -> bool {
+        withhold_same_variant_exact_err_pin(
+            &self.owner_body,
+            self.changed_line_in_body,
+            &self.changed_exit_expression,
+            &self.name,
+            self.forwarding_chain.as_ref(),
+            assertion,
+        )
+    }
+
+    fn exact_err_pin_skips_changed_return(&self, call: &str, expected: &str) -> bool {
+        self.evaluation_call_texts(call)
+            .into_iter()
+            .any(|candidate| {
+                let call = self.closed_call_text(&candidate).trim_end_matches(".await");
+                let text_misses = super::owner_value::exact_err_pin_skips_changed_return(
+                    &self.owner_body,
+                    self.changed_line_in_body,
+                    &self.changed_exit_expression,
+                    &self.name,
+                    call,
+                    expected,
+                );
+                if text_misses {
+                    return true;
+                }
+                self.closed_owner.as_ref().is_some_and(|closed| {
+                    closed.err_pin_misses_changed_exit(&self.name, call, expected)
+                })
+            })
     }
 
     fn admits_candidate(
@@ -10489,11 +10589,24 @@ impl OwnerReturnPin {
                 .map(str::to_string)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
             // #15397 review: an awaited call evaluates like its bare call.
-            && closed.provably_unpinned(
-                &self.name,
-                self.closed_call_text(&call).trim_end_matches(".await"),
-                expected,
-            )
+            && self
+                .evaluation_call_texts(&call)
+                .iter()
+                .any(|candidate| {
+                    closed.provably_unpinned(
+                        &self.name,
+                        self.closed_call_text(candidate).trim_end_matches(".await"),
+                        expected,
+                    )
+                })
+        {
+            return false;
+        }
+        if let Some(call) = call_text
+            .map(str::to_string)
+            .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
+            .or_else(|| method_call_in_assertion(&assertion.text, &self.name))
+            && self.exact_err_pin_skips_changed_return(&call, expected)
         {
             return false;
         }
@@ -10513,7 +10626,10 @@ impl OwnerReturnPin {
             && helper.is_none()
             && substituted.is_none()
             && let Some(call) = call_text
-            && change.selected_err_agrees_at(&self.name, call)
+            && self
+                .evaluation_call_texts(call)
+                .iter()
+                .any(|candidate| change.selected_err_agrees_at(&self.name, candidate))
         {
             return false;
         }
@@ -12722,6 +12838,55 @@ fn strip_module_path<'a>(call: &'a str, name: &str) -> &'a str {
 /// reading kept no call text (`assert_eq!(owner(..).unwrap(), 4)`). It must be
 /// the only spelling of the owner and, for an unwrapped pin, be followed by
 /// exactly `.unwrap()`; the text through that suffix is returned.
+/// The rightmost `name(..)` in an assertion (#22209 built receivers).
+fn method_call_in_assertion(assertion: &str, name: &str) -> Option<String> {
+    let masked = mask_comments_and_strings(assertion);
+    let needle = format!("{name}(");
+    let start = masked.rfind(&needle)?;
+    let open = start + name.len();
+    let close = matching_close(&masked, open, b'(', b')')?;
+    Some(masked[start..=close].to_string())
+}
+
+/// Whether an exact `Err(..)` assertion must not credit the changed return
+/// because the test's input reaches another exit that already returns the same
+/// variant (#22209). Applies with or without an established owner pin.
+pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
+    owner_body: &str,
+    changed_line_in_body: usize,
+    changed_exit_expression: &str,
+    name: &str,
+    forwarding_chain: Option<&super::helper_transfer::HelperChain>,
+    assertion: &OracleFact,
+) -> bool {
+    let Some(operands) = assertion_comparison_operands(&assertion.text) else {
+        return false;
+    };
+    let expected = operands[1].trim();
+    let call = operands[0].trim().to_string();
+    let call = method_call_in_assertion(&assertion.text, name).unwrap_or(call);
+    let mut texts = vec![call];
+    if let Some(chain) = forwarding_chain
+        && let Some(entry) = chain.hops.last()
+        && super::helper_transfer::chain_forwards_owner_result(name, chain)
+    {
+        let entry_name = entry.caller.name.as_str();
+        if let Some(arguments) = super::activation::call_arguments(&texts[0], entry_name) {
+            texts.push(format!("{name}({})", arguments.join(", ")));
+        }
+    }
+    texts.iter().any(|candidate| {
+        super::owner_value::exact_err_pin_skips_changed_return(
+            owner_body,
+            changed_line_in_body,
+            changed_exit_expression,
+            name,
+            candidate,
+            expected,
+        )
+    })
+}
+
 fn owner_call_in(assertion: &str, name: &str, unwrapped: bool) -> Option<String> {
     let masked = mask_comments_and_strings(assertion);
     let mut found = None;
