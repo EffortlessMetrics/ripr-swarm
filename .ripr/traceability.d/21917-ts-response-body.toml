@@ -13,5 +13,6 @@ tests = [
   "crates/ripr/tests/typescript_response_body.rs::a_changed_choice_of_one_type_earns_no_credit",
   "crates/ripr/tests/typescript_response_body.rs::a_body_built_another_way_keeps_the_reading",
   "crates/ripr/tests/typescript_response_body.rs::other_spellings_of_the_owner_and_the_test_read_the_same",
+  "crates/ripr/tests/typescript_response_body.rs::a_status_check_in_a_table_row_reads_the_same",
   "fixtures/typescript_vitest_response_status_only",
 ]

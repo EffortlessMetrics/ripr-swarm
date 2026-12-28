@@ -427,8 +427,14 @@ pub(super) fn only_body_free_members_read(
         let observed = assertion.observed_expression.as_deref()?;
         // Inside `.then((r) => { .. })` the reader writes the owner call for
         // `r`, and other uses of `r` in the callback stay unseen.
-        let written = text_of(&candidate.test.file)?.get(assertion.observed_start? as usize..)?;
-        if !written.starts_with(observed) {
+        let source = text_of(&candidate.test.file)?;
+        let written = match assertion.observed_start {
+            Some(start) => source.get(start as usize..)?.starts_with(observed),
+            // A table row is read from a copy with its values filled in, so
+            // only the line it stands on is known in the file.
+            None => row_writes_the_call(source, assertion.line, observed, &callees),
+        };
+        if !written {
             return None;
         }
         body_free_member(&candidate.test.file, observed, &callees)
@@ -466,6 +472,25 @@ pub(super) fn only_body_free_members_read(
             .map(|member| format!("`{member}`"))
             .collect();
         members.into_iter().collect::<Vec<_>>().join(", ")
+    })
+}
+
+/// Whether the line of a table row's check writes the owner call right inside
+/// `expect(`, as `observed` has it up to the arguments, which hold the row's
+/// values there and the parameter names in the file. A callback after it may
+/// use the result unseen.
+fn row_writes_the_call(source: &str, line: usize, observed: &str, callees: &[String]) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    let Some(text) = line.checked_sub(1).and_then(|at| masked.lines().nth(at)) else {
+        return false;
+    };
+    callees.iter().any(|callee| {
+        let call = format!("{callee}(");
+        observed.find(&call).is_some_and(|at| {
+            let written = format!("expect({}", &observed[..at + call.len()]);
+            text.split_once(&written)
+                .is_some_and(|(_, rest)| !rest.contains("=>") && !rest.contains("function"))
+        })
     })
 }
 

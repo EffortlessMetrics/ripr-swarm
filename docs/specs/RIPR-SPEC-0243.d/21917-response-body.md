@@ -45,7 +45,9 @@ body. All of this must be read:
    `etag` may come from the body. The closed form is the one of #18936
    (`owner_result_reaches_only`): any other mention of the owner, in a hook, a
    helper, a local, another test or another source, keeps the reading, and so
-   does a status compared inside a `.then((r) => { .. })` block.
+   does a status compared inside a `.then((r) => { .. })` block. In a table
+   whose rows are read (`it.each([1, 2])`), the check must write the owner call
+   right inside `expect(`, on one line and with no callback after it.
 
 Any other shape keeps its reading. Not covered: a test file that mocks a module
 (`vi.mock`), an `export default` owner, an owner whose name another file also
@@ -58,7 +60,7 @@ held in a local before it is returned. Owner:
 ## Tests
 
 `crates/ripr/tests/typescript_response_body.rs` runs `ripr check` on each
-read form, a synchronous owner and `Response.json`, and on the controls that
+read form, a table row, a synchronous owner and `Response.json`, and on the controls that
 keep `exposed` (a body read in any form, a changed status, a status without a
 body, a body built another way, another `Response`). Fixture
 `typescript_vitest_response_status_only` is a RIPR-SPEC-0108 honesty-corpus

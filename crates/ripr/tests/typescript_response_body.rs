@@ -537,3 +537,42 @@ fn other_spellings_of_the_owner_and_the_test_read_the_same() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// The rows of a table are read from a copy of the test with the values
+/// filled in, and a status check there decides no more than one outside.
+#[test]
+fn a_status_check_in_a_table_row_reads_the_same() -> Result<(), String> {
+    let status = "expect((await load(2)).status).toBe(200);";
+    for (rows, body, class) in [
+        (
+            "[1, 2]",
+            "async (n) => {\n  expect((await load(n)).status).toBe(200);\n",
+            "weakly_exposed",
+        ),
+        (
+            "[1, 2]",
+            "async (n) => { expect((await load(n)).status).toBe(200); ",
+            "weakly_exposed",
+        ),
+        (
+            "[1, 2]",
+            "async (n) => {\n  expect((await load(n)).status).toBe(200);\n  expect(await (await load(n)).text()).toContain('total');\n",
+            "exposed",
+        ),
+        (
+            "[1, 2]",
+            "async (n) => {\n  await load(n).then(async (r) => { expect(r.status).toBe(200); if ((await r.text()) !== 'total 6') throw new Error('x'); });\n",
+            "exposed",
+        ),
+        (
+            "[1, 2]",
+            "async (n) => {\n  const res = await load(n);\n  expect(res.status).toBe(200);\n  if ((await res.text()) !== 'total 6') throw new Error('x');\n",
+            "exposed",
+        ),
+    ] {
+        let table = format!("{status} }});\nit.each({rows})('row %i', {body}");
+        let (found, missing) = reading(LOAD, OLD, NEW, &table)?;
+        assert_eq!(found, class, "{body}: {missing}");
+    }
+    Ok(())
+}
