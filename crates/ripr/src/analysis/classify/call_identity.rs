@@ -2513,6 +2513,10 @@ pub(super) fn definition_module_path(function: &FunctionSummary) -> Option<Vec<S
     module_path_of(function, false)
 }
 
+pub(super) fn impl_holder_module_path(function: &FunctionSummary) -> Option<Vec<String>> {
+    module_path_of(function, true)
+}
+
 /// Shared reader: with `through_impl`, the module path of a method is the
 /// path of the module that holds its `impl` block (the segments before the
 /// first `impl ` segment); otherwise an impl member has no module-level path.
@@ -7880,7 +7884,7 @@ fn module_reexports_owner(
 /// rules are [`module_reexports_owner`]'s: a top-level `pub use` leaf, not
 /// renamed, resolving to `owner_path::C`. A package with a `#[path]` remap
 /// reads `false`.
-fn module_reexports_self_type(
+pub(in crate::analysis) fn module_reexports_self_type(
     index: &RustIndex,
     owner: &FunctionSummary,
     owner_path: &[String],
@@ -8106,6 +8110,17 @@ fn exports_binding(
     } else {
         explicit.iter().all(|owns| *owns)
     }
+}
+
+/// Whether a type-path qualifier (`a::C`, `crate::r::C`, `h::V`, …) names
+/// the owner's definition (#22216 UFCS disambiguation).
+pub(in crate::analysis) fn type_path_qualifier_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    qualifier: &[String],
+) -> bool {
+    qualified_call_names_owner(index, owner, test, qualifier)
 }
 
 fn qualified_call_names_owner(

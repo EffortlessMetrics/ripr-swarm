@@ -6030,7 +6030,9 @@ fn ufcs_type_path_segments(text: &str, method_at: usize) -> Option<Vec<&str>> {
         let ident = ident_ending_at(text, colons)?;
         segments.push(ident);
         let start = colons.checked_sub(ident.len())?;
-        let before = start.checked_sub(2)?;
+        let Some(before) = start.checked_sub(2) else {
+            break;
+        };
         if text.as_bytes().get(before) != Some(&b':')
             || text.as_bytes().get(before + 1) != Some(&b':')
         {
@@ -6044,9 +6046,56 @@ fn ufcs_type_path_segments(text: &str, method_at: usize) -> Option<Vec<&str>> {
 
 /// Optional anchor for whether a module-qualified UFCS path names the owner's
 /// inherent type (#22216).
-pub(in crate::analysis) struct UfcsInherentAnchor<'a> {
-    pub owner_module: &'a [String],
-    pub library_name: Option<&'a str>,
+pub(in crate::analysis) struct UfcsInherentAnchor {
+    pub owner_module: Vec<String>,
+    pub library_name: Option<String>,
+}
+
+pub(in crate::analysis) fn ufcs_inherent_anchor_for_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> Option<UfcsInherentAnchor> {
+    let owner_module = super::call_identity::impl_holder_module_path(owner)
+        .or_else(|| super::call_identity::definition_module_path_in(index, owner))
+        .unwrap_or_default();
+    let library_name = own_crate_qualifier(index, test, owner)
+        .map(str::to_string)
+        .or_else(|| {
+            index.root_library_name.as_deref().and_then(|krate| {
+                root_library_name_is_unshadowed(index, test, krate).then(|| krate.to_string())
+            })
+        });
+    Some(UfcsInherentAnchor {
+        owner_module,
+        library_name,
+    })
+}
+
+fn module_prefix_names_owner(prefix: &[&str], anchor: &UfcsInherentAnchor) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let owner_prefix: Vec<&str> = anchor.owner_module.iter().map(String::as_str).collect();
+    let mut rest = prefix;
+    if matches!(rest.first(), Some(&"crate" | &"self" | &"super")) {
+        rest = &rest[1..];
+        if rest.is_empty() {
+            return true;
+        }
+    }
+    if let Some(library) = anchor.library_name.as_deref()
+        && rest.first() == Some(&library)
+    {
+        rest = &rest[1..];
+    }
+    if rest == owner_prefix {
+        return true;
+    }
+    !owner_prefix.is_empty()
+        && anchor.library_name.is_none()
+        && rest.len() > owner_prefix.len()
+        && rest[rest.len() - owner_prefix.len()..] == owner_prefix[..]
 }
 
 /// Whether a `Type::method` / `path::Type::method` spelling names the owner's
@@ -6055,7 +6104,8 @@ fn ufcs_path_names_inherent_type(
     text: &str,
     method_at: usize,
     impl_type: &str,
-    anchor: Option<&UfcsInherentAnchor<'_>>,
+    anchor: Option<&UfcsInherentAnchor>,
+    ufcs_owner: Option<(&RustIndex, &FunctionSummary, &TestSummary)>,
 ) -> bool {
     let Some(segments) = ufcs_type_path_segments(text, method_at) else {
         return false;
@@ -6066,31 +6116,44 @@ fn ufcs_path_names_inherent_type(
     if *ty != impl_type {
         return false;
     }
-    let prefix: Vec<&str> = prefix.to_vec();
     if prefix.is_empty() {
         return true;
     }
-    if prefix.len() == 1 {
-        let head = prefix[0];
-        if matches!(head, "crate" | "self" | "super") {
+    if anchor.is_some_and(|anchor| module_prefix_names_owner(prefix, anchor)) {
+        return true;
+    }
+    ufcs_owner.is_some_and(|(index, owner, test)| {
+        let mut module: Vec<String> = prefix.iter().map(|segment| segment.to_string()).collect();
+        if let Some(anchor) = anchor {
+            if matches!(
+                module.first().map(String::as_str),
+                Some("crate" | "self" | "super")
+            ) {
+                module.remove(0);
+            }
+            if let Some(library) = anchor.library_name.as_deref()
+                && module.first().map(String::as_str) == Some(library)
+            {
+                module.remove(0);
+            }
+        }
+        if let Some(owner_path) = super::call_identity::impl_holder_module_path(owner)
+            && super::call_identity::module_reexports_self_type(
+                index,
+                owner,
+                &owner_path,
+                &module,
+                impl_type,
+            )
+        {
             return true;
         }
-        if let Some(anchor) = anchor {
-            let owner_prefix: Vec<&str> = anchor.owner_module.iter().map(String::as_str).collect();
-            if prefix == owner_prefix {
-                return true;
-            }
-            if anchor.owner_module.is_empty()
-                && anchor.library_name.is_some_and(|library| library == head)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-    anchor.is_some_and(|anchor| {
-        let owner_prefix: Vec<&str> = anchor.owner_module.iter().map(String::as_str).collect();
-        prefix == owner_prefix
+        let qualifier: Vec<String> = prefix
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .chain(std::iter::once(impl_type.to_string()))
+            .collect();
+        super::call_identity::type_path_qualifier_names_owner(index, owner, test, &qualifier)
     })
 }
 
@@ -7161,6 +7224,8 @@ fn text_resolves_method_to_type(
     body_for_lets: &str,
     scope_body: &str,
     whole_body: bool,
+    ufcs_anchor: Option<&UfcsInherentAnchor>,
+    ufcs_owner: Option<(&RustIndex, &FunctionSummary, &TestSummary)>,
 ) -> bool {
     method_call_sites(text, method).any(|at| {
         call_site_resolves_to_type(
@@ -7172,7 +7237,8 @@ fn text_resolves_method_to_type(
             body_for_lets,
             scope_body,
             whole_body,
-            None,
+            ufcs_anchor,
+            ufcs_owner,
         )
     })
 }
@@ -7471,7 +7537,8 @@ fn call_site_resolves_to_type(
     body_for_lets: &str,
     scope_body: &str,
     whole_body: bool,
-    ufcs_anchor: Option<&UfcsInherentAnchor<'_>>,
+    ufcs_anchor: Option<&UfcsInherentAnchor>,
+    ufcs_owner: Option<(&RustIndex, &FunctionSummary, &TestSummary)>,
 ) -> bool {
     let bytes = text.as_bytes();
     let after = at + method.len();
@@ -7489,10 +7556,13 @@ fn call_site_resolves_to_type(
         ""
     };
     if at >= 2 && bytes[at - 2] == b':' && bytes[at - 1] == b':' {
-        if ufcs_path_names_inherent_type(text, at, impl_type, ufcs_anchor) {
+        if ufcs_path_names_inherent_type(text, at, impl_type, ufcs_anchor, ufcs_owner) {
             return true;
         }
         let qualifier = ident_ending_at(text, at - 2);
+        if ufcs_anchor.is_none() && qualifier.is_some_and(|ty| ty == impl_type) {
+            return true;
+        }
         // `<f64 as Render>::render(..)` names the impl outright;
         // `Render::render(&-0.0f64)` dispatches on its first
         // argument's type. A raw call line is unmasked, so a form
@@ -8362,7 +8432,36 @@ pub(in crate::analysis) fn method_call_resolves_to_impl(
         return false;
     }
     let masked_body = mask_comments_and_strings(&test.body);
-    method_call_resolves_to_impl_in(test, &masked_body, method, impl_type, impl_trait)
+    method_call_resolves_to_impl_in(
+        test,
+        &masked_body,
+        method,
+        impl_type,
+        impl_trait,
+        None,
+        None,
+    )
+}
+
+pub(in crate::analysis) fn method_call_resolves_to_impl_for_owner(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    method: &str,
+    impl_type: &str,
+    impl_trait: Option<&str>,
+) -> bool {
+    let masked_body = mask_comments_and_strings(&test.body);
+    let anchor = ufcs_inherent_anchor_for_owner(index, owner, test);
+    method_call_resolves_to_impl_in(
+        test,
+        &masked_body,
+        method,
+        impl_type,
+        impl_trait,
+        anchor.as_ref(),
+        Some((index, owner)),
+    )
 }
 
 /// [`method_call_resolves_to_impl`] with no trait and the test body already masked
@@ -8374,7 +8473,7 @@ pub(in crate::analysis) fn method_call_resolves_to_impl_type_in(
     method: &str,
     impl_type: &str,
 ) -> bool {
-    method_call_resolves_to_impl_in(test, masked_body, method, impl_type, None)
+    method_call_resolves_to_impl_in(test, masked_body, method, impl_type, None, None, None)
 }
 
 /// Whether the call of `method` at byte `at` of `masked_body` resolves its
@@ -8403,6 +8502,7 @@ pub(in crate::analysis) fn method_call_site_resolves_to_impl_type_and_trait_in(
         &test.body,
         true,
         None,
+        None,
     )
 }
 
@@ -8429,7 +8529,9 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
             false,
             Some(assertion),
         ) || assertion_line_owner_calls_resolve_to_impl(
+            index,
             test,
+            owner,
             assertion,
             &owner.name,
             &impl_type,
@@ -8439,27 +8541,44 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
 }
 
 fn assertion_line_owner_calls_resolve_to_impl(
+    index: &RustIndex,
     test: &TestSummary,
+    owner: &FunctionSummary,
     assertion: &OracleFact,
     method: &str,
     impl_type: &str,
     impl_trait: Option<&str>,
 ) -> bool {
     let masked_body = mask_comments_and_strings(&test.body);
-    test.calls
+    let anchor = ufcs_inherent_anchor_for_owner(index, owner, test);
+    let ufcs_resolution = Some((index, owner, test));
+    let resolves = |text: &str| {
+        text_resolves_method_to_type(
+            text,
+            method,
+            impl_type,
+            impl_trait,
+            &masked_body,
+            &test.body,
+            false,
+            anchor.as_ref(),
+            ufcs_resolution,
+        )
+    };
+    if test
+        .calls
         .iter()
         .filter(|call| call.line == assertion.line && call.name == method)
-        .any(|call| {
-            text_resolves_method_to_type(
-                &call.text,
-                method,
-                impl_type,
-                impl_trait,
-                &masked_body,
-                &test.body,
-                false,
-            )
-        })
+        .any(|call| resolves(&call.text))
+    {
+        return true;
+    }
+    let line_text = assertion
+        .line
+        .checked_sub(test.start_line)
+        .and_then(|offset| test.body.lines().nth(offset))
+        .unwrap_or(assertion.text.as_ref());
+    resolves(line_text)
 }
 
 fn method_call_resolves_to_impl_in(
@@ -8468,10 +8587,13 @@ fn method_call_resolves_to_impl_in(
     method: &str,
     impl_type: &str,
     impl_trait: Option<&str>,
+    ufcs_anchor: Option<&UfcsInherentAnchor>,
+    ufcs_owner: Option<(&RustIndex, &FunctionSummary)>,
 ) -> bool {
     if method.is_empty() || impl_type.is_empty() {
         return false;
     }
+    let ufcs_resolution = ufcs_owner.map(|(index, owner)| (index, owner, test));
     if text_resolves_method_to_type(
         masked_body,
         method,
@@ -8480,6 +8602,8 @@ fn method_call_resolves_to_impl_in(
         masked_body,
         &test.body,
         true,
+        ufcs_anchor,
+        ufcs_resolution,
     ) {
         return true;
     }
@@ -8493,6 +8617,8 @@ fn method_call_resolves_to_impl_in(
                 masked_body,
                 &test.body,
                 false,
+                ufcs_anchor,
+                ufcs_resolution,
             )
     })
 }
@@ -8530,7 +8656,18 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         && !rivals.is_empty()
         && sites.all(|at| {
             rivals.iter().any(|rival| {
-                call_site_resolves_to_type(text, at, &owner.name, rival, None, "", "", false, None)
+                call_site_resolves_to_type(
+                    text,
+                    at,
+                    &owner.name,
+                    rival,
+                    None,
+                    "",
+                    "",
+                    false,
+                    None,
+                    None,
+                )
             })
         })
 }
@@ -12320,7 +12457,9 @@ pub(in crate::analysis) fn resolves_method_in_prefix(
     if method.is_empty() || impl_type.is_empty() {
         return false;
     }
-    text_resolves_method_to_type(prefix, method, impl_type, impl_trait, prefix, prefix, true)
+    text_resolves_method_to_type(
+        prefix, method, impl_type, impl_trait, prefix, prefix, true, None, None,
+    )
 }
 
 /// Whether `owner` is `drop` of a plain `impl Drop for T` of the standard
@@ -12796,10 +12935,7 @@ fn owner_call_relation_reason_gated(
     // module other than the owner's defines it, so the test never runs the
     // owner.
     if indexed_same_name_count > 1
-        && (super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
-            || super::call_identity::every_assertion_type_path_call_names_a_rival_impl(
-                index, owner, test,
-            ))
+        && super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
     {
         return RelationReason::WeakTokenSubstring;
     }
@@ -12813,33 +12949,17 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     if requires_inherent_receiver_identity(owner) {
-        let impl_trait = owner_dispatch_trait(owner);
-        let assertion_credits_owner = test.assertions.iter().any(|assertion| {
-            inherent_receiver_call_resolves_with(
-                test,
-                owner_name,
-                &impl_type,
-                Some(index),
-                Some(owner),
-                trust_unplaced_standard_root,
-                Some(assertion),
-            ) || assertion_line_owner_calls_resolve_to_impl(
-                test,
-                assertion,
-                owner_name,
-                &impl_type,
-                impl_trait.as_deref(),
+        if indexed_same_name_count > 1
+            && super::call_identity::every_assertion_type_path_call_names_a_rival_impl(
+                index, owner, test,
             )
-        });
-        if assertion_credits_owner {
+        {
+            return RelationReason::WeakTokenSubstring;
+        }
+        if test_assertion_observes_inherent_owner(index, owner, test) {
             return RelationReason::DirectOwnerCall;
         }
-        let assertion_names_owner = test.assertions.iter().any(|assertion| {
-            test.calls
-                .iter()
-                .any(|call| call.line == assertion.line && call.name == owner_name)
-        });
-        if indexed_same_name_count > 1 && assertion_names_owner {
+        if indexed_same_name_count > 1 && !test.assertions.is_empty() {
             return RelationReason::WeakTokenSubstring;
         }
         return if inherent_receiver_call_resolves_with(
@@ -12877,7 +12997,20 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     let impl_trait = owner_dispatch_trait(owner);
-    if method_call_resolves_to_impl(test, owner_name, &impl_type, impl_trait.as_deref())
+    if method_call_resolves_to_impl_for_owner(
+        index,
+        test,
+        owner,
+        owner_name,
+        &impl_type,
+        impl_trait.as_deref(),
+    ) || (!requires_inherent_receiver_identity(owner)
+        && method_call_resolves_to_impl(
+            test,
+            owner_name,
+            &impl_type,
+            impl_trait.as_deref(),
+        ))
         || (!owner.item.has_self_param
             && impl_trait_name(&owner.id.0).is_some_and(|impl_trait| {
                 fully_qualified_call_names_impl(test, owner_name, &impl_type, &impl_trait)

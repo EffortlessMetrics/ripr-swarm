@@ -169,7 +169,8 @@ fn a_function_item_of_a_rival_module_free_fn_stays_weak() -> Result<(), String> 
     let _ = name(&v);
     let f = p::name;
     assert_eq!(f(&v), \"ab\");";
-    let (_class, reason) = finding_root_free_name(FREE_FN_LIB, FREE_FN_DIFF, body)?;
+    let (class, reason) = finding_root_free_name(FREE_FN_LIB, FREE_FN_DIFF, body)?;
+    assert_ne!(class, ExposureClass::Exposed);
     assert_ne!(reason, RelationReason::DirectOwnerCall);
     Ok(())
 }
@@ -179,7 +180,8 @@ fn a_function_item_of_the_owner_free_fn_stays_exposed() -> Result<(), String> {
     let body = "let v = V { size: 2, cap: 5, name: \"ab\".to_string() };
     let f = name;
     assert_eq!(f(&v), \"ab\");";
-    let (_class, reason) = finding_root_free_name(FREE_FN_LIB, FREE_FN_DIFF, body)?;
+    let (class, reason) = finding_root_free_name(FREE_FN_LIB, FREE_FN_DIFF, body)?;
+    assert_ne!(class, ExposureClass::WeaklyExposed);
     assert_eq!(reason, RelationReason::DirectOwnerCall);
     Ok(())
 }
