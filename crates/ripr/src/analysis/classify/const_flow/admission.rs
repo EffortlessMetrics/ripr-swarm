@@ -241,9 +241,7 @@ fn reader_call_prefixes_in_test(test: &TestSummary, name: &str) -> Option<Vec<Op
     let mut prefixes = call_prefixes(&test.body, name)?;
     for oracle in &test.assertions {
         if mentions_call(&oracle.text, name) {
-            let Some(more) = call_prefixes(&oracle.text, name) else {
-                return None;
-            };
+            let more = call_prefixes(&oracle.text, name)?;
             prefixes.extend(more);
         }
     }

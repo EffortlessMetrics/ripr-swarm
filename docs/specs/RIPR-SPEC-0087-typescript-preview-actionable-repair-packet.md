@@ -347,6 +347,8 @@ that ineligibility and remains the sole packet-readiness authority.
   evidence, #20482) also fails closed with the placeholder: an argument equal
   to the boundary literal is not shown to reach the comparison
   (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  So does an input beside a changed operator that has no boundary-input fact
+  (`typescript_boundary_unconfirmed` evidence, #22276).
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is

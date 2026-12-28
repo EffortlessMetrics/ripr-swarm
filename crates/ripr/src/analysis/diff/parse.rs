@@ -168,6 +168,8 @@ pub(crate) struct ParsedDiff {
     pub(crate) renamed_file_count: usize,
     pub(crate) pure_rename_file_count: usize,
     pub(crate) pure_rename_paths: Vec<PathBuf>,
+    /// #21350: the old and the new path of every renamed file, pure or edited.
+    pub(crate) renames: Vec<(PathBuf, PathBuf)>,
     /// #15121: destinations of `copy from`/`copy to` sections, pure or
     /// edited. A copy leaves its source in place, so every line of the
     /// destination is new code the patch does not carry; the diff intake
@@ -494,6 +496,7 @@ mod parser_state {
         pure_rename_counted: bool,
         pure_rename_file_count: usize,
         pure_rename_paths: Vec<PathBuf>,
+        renames: Vec<(PathBuf, PathBuf)>,
         copy_from_path: Option<PathBuf>,
         copy_destination_paths: Vec<PathBuf>,
         /// Set while an n-way (`@@@`) hunk body is being skipped. Cleared at the
@@ -634,6 +637,10 @@ mod parser_state {
 
         pub(super) fn pure_rename_paths(&self) -> Vec<PathBuf> {
             self.pure_rename_paths.clone()
+        }
+
+        pub(super) fn renames(&self) -> Vec<(PathBuf, PathBuf)> {
+            self.renames.clone()
         }
 
         pub(super) fn copy_destination_paths(&self) -> Vec<PathBuf> {
@@ -838,6 +845,9 @@ mod parser_state {
                 if self.rename_section && !self.rename_counted && valid_rename_pair {
                     self.renamed_file_count = self.renamed_file_count.saturating_add(1);
                     self.rename_counted = true;
+                    if let Some(old) = self.rename_from_path.clone() {
+                        self.renames.push((old, path.clone()));
+                    }
                     if self.pure_rename_section && !self.pure_rename_counted {
                         self.pure_rename_file_count = self.pure_rename_file_count.saturating_add(1);
                         self.pure_rename_paths.push(path.clone());

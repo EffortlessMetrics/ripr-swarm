@@ -11,9 +11,9 @@
 //! lookup follows none of them to a reader today.
 
 use super::admission::{enclosing, is_inert, test_replay_calls_the_readers, tokens};
-use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::call_identity::{integration_test_root, prime_call_identity_shapes};
 use crate::analysis::classify::related_tests::normalize_path;
+use crate::analysis::classify::{EditedFiles, OwnerPinSyntax};
 use crate::analysis::committed_source;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::cfg_predicates::attributes_require_test;
@@ -592,7 +592,8 @@ fn old_index(
         .ok()?
         .index;
     old.adopt_doctests_of(index);
-    let syntax = OwnerPinSyntax::default();
+    // Nothing is edited in the old project, so a followed name counts there.
+    let syntax = OwnerPinSyntax::default().with_edited_files(EditedFiles::none());
     syntax.prime_workspace_macro_scan(&old);
     prime_call_identity_shapes(&old);
     Some((old, syntax))

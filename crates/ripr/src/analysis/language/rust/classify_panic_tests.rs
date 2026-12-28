@@ -3,7 +3,7 @@
 //! The run keeps every other file's result, the failed probe becomes a
 //! fail-closed `static_unknown` stand-in (never `exposed`, never actionable),
 //! and the analysis outcome names the file.
-use super::{RustAdapter, injected_classify_panic};
+use super::{DiffCoverage, RustAdapter, injected_classify_panic};
 use crate::analysis::classifier::CLASSIFICATION_INCOMPLETE_EVIDENCE;
 use crate::analysis::language::{LanguageDiffResult, LanguageId};
 use crate::analysis::{AnalysisMode, AnalysisOptions, diff};
@@ -71,7 +71,7 @@ impl Fixture {
                 &OraclePolicy::default(),
                 &changed,
                 false,
-                false,
+                &DiffCoverage::default(),
                 &|| Some(changed.clone()),
                 &[],
                 &[LanguageId::Rust],
