@@ -22,8 +22,14 @@ are not guaranteed. A finding-level `observed_values` or `missing_discriminators
 array is omitted only when it is non-empty and equal to the same array in that
 finding's `activation`, and each omitted alias name is listed once in
 `dropped_aliases` so the value is restored from `activation`; unequal, empty or
-activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the basis-free five rows `ripr` yields; both are listed in `dropped_aliases`. The precise fields, alias behavior, and decoding rules are
-specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
+activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted
+when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the
+basis-free five rows `ripr` yields; both are listed in `dropped_aliases`.
+Exact observed-value or flow-sink object rows repeated at least twice within or
+across findings may be emitted once in document-level tables when the
+integer-index encoding is byte-profitable; each use is the row's zero-based
+table index and restores by lookup. The precise fields, alias behavior, table
+admission, and decoding rules are specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
 
 Given a Rust/Cargo workspace and a diff, `ripr` identifies changed Rust behavior,
 creates mutation-shaped probes, and reports whether current tests appear to
@@ -1510,6 +1516,74 @@ appended item's identical closer as context. All of the following must hold:
 
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
+
+Before probes are seeded, `check` also re-pairs the unchanged end of an edited
+function (#21997). When code is appended after the function, Git may match the
+function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
+end of the appended code, and report the function's own end as added. The match
+is swapped, so the end reads as unchanged and the appended lines as added, when
+all of the following hold:
+
+- below the last unchanged line above the function's end, the first old line
+  that Git matched further down starts the rest of the same old function. The
+  same function means that the two stand in the same modules and the same `impl`
+  or trait, and one of two things. Either they have one name, and the new file
+  has no more functions there under that name than the old one. Or the unchanged
+  line above is inside the function on both sides, and no function of the new
+  file has the old name. A helper pulled out above `scaled` is not `scaled`, a
+  second `store` is not the first, and neither is a `store` of another type or a
+  test named `store`. Limits: two functions of one name and place that trade
+  places are not told apart; a function emptied and renamed below an edited copy
+  in the same `impl` or module (or nested in functions of it) reads as a new
+  empty function beside the edited one; and beside an added twin (another
+  `#[cfg]`) or in an `impl` that changed its type, the function's end stays as
+  Git showed it;
+- every old line from there to the old function's end is unchanged text, and the
+  new function ends with exactly those lines;
+- both files parse, and the old file can be rebuilt from the diff.
+
+The result is a diff of the same two files with as many added and removed lines
+as Git's. No line is dropped: an appended production function's own end is
+probed as new code. When a statement was deleted just before the end and the
+appended test repeats it, Git shows no removed line, so the second condition
+fails and the function's end keeps its probe as the only sign of the deletion.
+
+A removed line inside a function whose last line is unchanged is not paired, by
+a shared word or by equal characters, with an added line below that last line.
+A value deleted at the end of one function therefore keeps its probe when the
+next function uses the same name (`self`), and so does a statement moved into a
+helper right below the function. A tail expression replaced by a call to a new
+helper that holds it keeps its own rule (#17432).
+
+An added line that only opens a container whose contents carry their own probes
+gets no finding for its opening text (#22053, #22051). There are two:
+
+- the header of an inherent `impl` block with no attribute but doc comments and
+  no computed const argument, when every line of the block is added;
+- the opening line of a `match` that is a statement or the last value of a
+  block, whose scrutinee only names a value (`*self`, or a path or a field read,
+  behind `&` or parentheses, with no type or const argument), when every line of the
+  enclosing function is added and the old file neither declares a function of
+  that name nor spells the same arms. Git can match an edited function's old text
+  with a copy beside it, so an added function is not new when either was there.
+
+In both, the opening must fill its line or lines. No two items or arms may share
+a line, each item must hold a probe of added code, and each arm must hold a
+`match_arm` probe on the lines of its pattern, other than one for the opening of
+another `match`. A probe in an arm's body says nothing about choosing the arm. A
+blank line or a lone closer may read as unchanged.
+Both sides of the file must parse. The later lines of a header wrapped over
+several lines keep their own probes.
+
+An `impl Trait for V {` header, a scrutinee that computes something and an
+opening line with an old text keep their probes. So does a `match` that something
+around it uses (`total += match k {`, `let x = match k {`, `0 => match k {`,
+`match k { .. }?`), because that probe can be the only one the rest of the line
+has. Limits: a field read through a type's own `Deref` counts as naming a value;
+a function moved from another file with its scrutinee edited on the
+way reads as new here, and so does one in this file that was renamed, with its
+scrutinee edited and any difference in the text of its arms, beside a copy of
+the old one.
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header
