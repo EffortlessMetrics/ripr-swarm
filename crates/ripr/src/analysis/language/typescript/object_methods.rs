@@ -15,17 +15,24 @@ use oxc_ast::ast::{
     UnaryOperator, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
 
+use super::ChangedFile;
 use super::classifier::ts_mask_literals_and_comments;
+use super::comment_whitespace_only::reconstruct_old_source;
+use super::loaded_module_prototype_writes::may_change_through_load;
 use super::owners::{
     default_exported_locals, extract_imports_from_statements, member_root_name,
     module_export_name_text, owner_from_function,
 };
+use super::parse::parse_on_worker;
 use super::paths::SourceText;
 use super::result_reach::assertions_that_run;
 use super::returned_value_witness::strict_primitive_equality;
+use super::source_type_for;
 use super::types::{TypeScriptOwner, TypeScriptTest};
-use super::version_run::{Observed, ObservingFile, seen};
+use super::version_run::seen::{self, MethodVersions};
+use super::version_run::{Observed, ObservingFile};
 use crate::domain::{ExposureClass, Finding, OwnerKind};
 
 /// The methods of every top-level `const` object literal of the file that
@@ -97,6 +104,19 @@ pub(crate) fn object_method_owners(
         }
     }
     owners
+}
+
+/// The methods [`object_method_owners`] finds in `source`, read on its own.
+fn extract_object_methods(file: &Path, source: &str) -> Vec<TypeScriptOwner> {
+    parse_on_worker(file, source, |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.errors.is_empty() {
+            object_method_owners(&parsed.program, file, source)
+        } else {
+            Vec::new()
+        }
+    })
+    .unwrap_or_default()
 }
 
 /// Whether the file loads a module named like itself: `me.def` is then `def`.
@@ -200,6 +220,7 @@ pub(crate) fn finding_of_line<'o>(
 
 /// The changed line, and the tests that may see it.
 pub(crate) struct Edit<'e> {
+    pub(crate) file: &'e ChangedFile,
     pub(crate) line: usize,
     pub(crate) new: &'e str,
     /// The line it replaces.
@@ -211,8 +232,8 @@ pub(crate) struct Edit<'e> {
 }
 
 impl Edit<'_> {
-    /// Whether an exact assertion of a related test holds with one version of the
-    /// changed line of `method` and not with the other.
+    /// Whether an exact assertion of a related test holds with one version of
+    /// `method` and not with the other.
     fn is_seen(&self, method: &TypeScriptOwner, finding: &Finding) -> bool {
         self.tests
             .iter()
@@ -226,17 +247,80 @@ impl Edit<'_> {
     }
 
     fn is_seen_by(&self, test: &TypeScriptTest, method: &TypeScriptOwner) -> Option<bool> {
-        let versions = seen::method_versions(method, self.module?, self.line, self.new, self.old?)?;
+        let source = self.sources.get(&test.file)?;
+        let object = called_object(&test.body_text, &method.name)?;
+        let import = test
+            .imports_in_file
+            .iter()
+            .find(|import| import.local == object)?;
+        // `import other, { def } from "./m"`: both may be the one object.
+        let again = test.imports_in_file.iter().any(|other| {
+            let whole = other.namespace || other.imported.as_deref().is_none_or(|n| n == "default");
+            other.local != object
+                && (whole && other.source == import.source
+                    || other.namespace && other.source.starts_with('.')
+                    || other.imported.is_some() && other.imported == import.imported)
+        });
+        if again
+            || !only_calls_members(&ts_mask_literals_and_comments(source), &object)
+            || may_change_through_load(self.sources, &test.file, &method.file, &import.source)
+        {
+            return Some(false);
+        }
+        let versions = self.versions(method)?;
         let (observed, expected) = exact_assertions(test).into_iter().unzip();
         let file = ObservingFile {
             path: test.file.clone(),
-            source: self.sources.get(&test.file)?.clone(),
-            receivers: vec![called_object(&test.body_text, &method.name)?],
+            source: source.clone(),
+            receivers: vec![object],
             in_object: true,
             observed,
         };
         Some(seen::change_is_seen(versions, file, expected))
     }
+
+    fn versions(&self, method: &TypeScriptOwner) -> Option<MethodVersions> {
+        let module = self.module?;
+        let (added, removed) = (&self.file.added_lines, &self.file.removed_lines);
+        let old_file = if added.len() == 1 && removed.len() == 1 {
+            None
+        } else {
+            let source = reconstruct_old_source(module, added, removed)?;
+            let mut same = extract_object_methods(&method.file, &source)
+                .into_iter()
+                .filter(|old| (&old.name, &old.class_name) == (&method.name, &method.class_name));
+            let text = same.next()?.source_text?;
+            same.next().is_none().then_some((source, text)).map(Some)?
+        };
+        let old_file = old_file
+            .as_ref()
+            .map(|(source, text)| (source.as_str(), text.as_str()));
+        MethodVersions::read(method, module, self.line, (self.new, self.old?), old_file)
+    }
+}
+
+/// Whether masked `code` names `object` once, in its import, and otherwise only
+/// calls its members. Another use reads or changes what the run does not know.
+fn only_calls_members(code: &str, object: &str) -> bool {
+    let is_call = |end: usize| {
+        let rest = code[end..].trim_start();
+        let rest = rest.strip_prefix(['!', '?']).unwrap_or(rest);
+        let Some(member) = rest.strip_prefix('.').map(str::trim_start) else {
+            return false;
+        };
+        let after = member.trim_start_matches(in_name);
+        let name = &member[..member.len() - after.len()];
+        let after = after.trim_start();
+        let after = after.strip_prefix("?.").unwrap_or(after);
+        !name.is_empty()
+            && name != "valueOf"
+            && !name.starts_with("__")
+            && after.starts_with(['(', '<'])
+    };
+    mentions(code, object)
+        .filter(|(_, end)| !is_call(*end))
+        .count()
+        == 1
 }
 
 /// The exact assertions that `test` always runs, with their expected text.

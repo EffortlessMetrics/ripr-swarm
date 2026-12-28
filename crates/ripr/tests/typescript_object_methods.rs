@@ -55,6 +55,15 @@ fn finding_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Val
 
 /// The findings for each line `old` of `module` becoming `new`.
 fn findings_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
+    findings_of_edits(module, &[(old, new)], test)
+}
+
+/// The findings for each line of `module` that `pairs` gives a new text.
+fn findings_of_edits(
+    module: &str,
+    pairs: &[(&str, &str)],
+    test: &str,
+) -> Result<Vec<Value>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-object-methods-{}-{}",
@@ -64,17 +73,19 @@ fn findings_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Ve
     std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
     let workspace = Workspace(root);
     let root = &workspace.0;
-    let edits: Vec<usize> = module
-        .lines()
-        .zip(1..)
-        .filter_map(|(line, at)| (line == old).then_some(at))
-        .collect();
-    let hunks: String = edits
-        .iter()
-        .map(|at| format!("@@ -{at} +{at} @@\n-{old}\n+{new}\n"))
-        .collect();
+    let mut edits: Vec<usize> = Vec::new();
+    let mut hunks = String::new();
+    for (line, at) in module.lines().zip(1..) {
+        if let Some((old, new)) = pairs.iter().find(|(old, _)| *old == line) {
+            edits.push(at);
+            hunks.push_str(&format!("@@ -{at} +{at} @@\n-{old}\n+{new}\n"));
+        }
+    }
+    let edited_module = pairs.iter().fold(module.to_string(), |text, (old, new)| {
+        text.replace(old, new)
+    });
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
-    write_file(root, "src/m.ts", &module.replace(old, new))?;
+    write_file(root, "src/m.ts", &edited_module)?;
     write_file(
         root,
         "src/m.test.ts",
@@ -85,6 +96,11 @@ fn findings_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Ve
         root,
         "src/patch.ts",
         "import { def } from \"./m\";\n(def as any).code = () => true;\n",
+    )?;
+    write_file(
+        root,
+        "src/alias.ts",
+        "import { def } from \"./m\";\nconst other: any = def;\nother.code = () => true;\n",
     )?;
     write_file(
         root,
@@ -452,11 +468,68 @@ fn a_result_that_both_versions_give_earns_no_exact_credit() -> Result<(), String
 #[test]
 fn a_method_that_a_loaded_module_replaces_earns_no_exact_credit() -> Result<(), String> {
     let module = format!("export const def = {OBJECT};");
-    let patched = format!("{NAMED}import \"./patch\";\n");
-    assert_eq!(
-        class_of(&module, &test_file(&patched, AT_LIMIT))?,
-        "weakly_exposed"
-    );
+    for loaded in ["patch", "alias"] {
+        let patched = format!("{NAMED}import \"./{loaded}\";\n");
+        assert_eq!(
+            class_of(&module, &test_file(&patched, AT_LIMIT))?,
+            "weakly_exposed",
+            "{loaded}"
+        );
+    }
     assert_eq!(class_of(&module, &test_file(NAMED, AT_LIMIT))?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn what_the_run_of_a_method_does_not_know_earns_no_exact_credit() -> Result<(), String> {
+    let returns = "    return data <= limit;";
+    let method = |first: &str, after: &str| {
+        format!(
+            "export const def = {{\n  code(data: number, limit = 4) {{\n{first}\n{returns}\n  }},\n  most: 9,\n}};\n{after}"
+        )
+    };
+    // `limit` is 9, not the default that an unread member would leave.
+    let of_member = format!(
+        "{NAMED}const most = def.most;\nit(\"reads\", () => {{ expect(def.code(4, most)).toBe(true); }});"
+    );
+    assert_eq!(class_of(&method("", ""), &of_member)?, "weakly_exposed");
+    // `off()` changes the state through an inner object.
+    let state = "const state = { on: { yes: 1 } };\nexport function off() { const on = state.on; on.yes = 0; }\n";
+    let of_state = format!(
+        "import {{ def, off }} from \"./m\";\nit(\"reads\", () => {{ off(); {AT_LIMIT} }});"
+    );
+    let module = method("    if (state.on.yes === 0) return true;", state);
+    assert_eq!(class_of(&module, &of_state)?, "weakly_exposed");
+    assert_eq!(
+        class_of(&method("", ""), &test_file(NAMED, AT_LIMIT))?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn two_changed_lines_are_seen_by_the_whole_edit() -> Result<(), String> {
+    // Either line alone changes what `code(3, 3)` returns; together they do
+    // not, and `code(3, 4)` sees neither.
+    let module = "export const def = {
+  code(data: number, limit: number) {
+    const one = data <= limit;
+    const two = data <= limit + 0;
+    return one === two;
+  },
+};
+";
+    let first = (
+        "    const one = data <= limit;",
+        "    const one = data < limit;",
+    );
+    let second = (
+        "    const two = data <= limit + 0;",
+        "    const two = data < limit + 0;",
+    );
+    let test = test_file(NAMED, AT_LIMIT);
+    for finding in findings_of_edits(module, &[first, second], &test)? {
+        assert_ne!(class_in(&finding)?, "exposed", "{finding}");
+    }
     Ok(())
 }

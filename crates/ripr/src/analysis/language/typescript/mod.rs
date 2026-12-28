@@ -2283,6 +2283,7 @@ impl TypeScriptAdapter {
                     line_owner,
                     method,
                     &object_methods::Edit {
+                        file: changed,
                         line: added.line,
                         new: &added.text,
                         old: old_line_text,

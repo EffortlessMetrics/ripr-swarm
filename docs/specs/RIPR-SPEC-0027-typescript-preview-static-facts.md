@@ -116,11 +116,16 @@ Owners the adapter must recognise:
   anything but calls of the method, or also calls another function of its name,
   and one that is not `exposed` where the constant reads a higher class or
   relates to a further test. A method raises the class of the constant to
-  `exposed` only with a proof: both versions of the changed line, run on the
-  inputs of an exact assertion that always runs (RIPR-SPEC-0243, the reader of
-  small functions), return different simple values, and the assertion expects
-  one of them. A line with no old counterpart, an `async` method, an error, an
-  effect and a method that reads its own object have no such proof. The finding
+  `exposed` only with a proof: the new file, that file with the old line, and
+  the old file, run on the inputs of an exact assertion that always runs
+  (RIPR-SPEC-0243, the reader of small functions), give the new version another
+  simple value than each old one, and the assertion expects one of the two. A
+  line with no old counterpart, an `async` method, an error, an effect, and a
+  run that reads the object itself or any other array or object of the module or
+  the test have no such proof. Neither has a test file that uses the object for
+  more than calls, or that loads another module which imports the object and
+  does more than export it again. A setup file of the runner counts only where
+  it writes the method by name (RIPR-SPEC-0243 rule 29). The finding
   keeps the id it has under the constant in every case
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
