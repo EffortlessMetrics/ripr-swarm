@@ -784,8 +784,8 @@ argument, a text added to a variable, decoded bytes, or a literal split in the
 default of a `lambda` or the guard of a `case`. An old raise whose own
 arguments failed, as `"a" + 1` does, is read as the error it names. A file that
 cannot be parsed is searched for the longest word of the message only. A module
-the edit deletes, or a name an added import replaces, is not compared with the
-old code. And ripr refuses a raise that visibly cannot run (after a statement
+the edit deletes, adds without code or renames, a data file it changes, or a
+name an added import replaces, is not compared with the old code. And ripr refuses a raise that visibly cannot run (after a statement
 that always leaves or an `assert`, under a constant, version or platform test,
 or under a test that already left), but does not prove that some input reaches
 it.
