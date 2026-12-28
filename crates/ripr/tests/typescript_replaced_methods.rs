@@ -538,6 +538,7 @@ fn a_value_for_the_method_of_another_class_keeps_the_relation() -> Result<(), St
         format!("const fake = {{ apply: vi.fn() }};\nbeforeEach(async () => {{ const m = build([{{ provide: Other, useValue: fake }}]); const repo = m.get(Other); {set} }});\n"),
         "beforeEach(() => { const repo = new Other(); vi.mocked(repo.apply).mockReturnValue(1); });\n".to_string(),
         format!("beforeEach(() => {{ const first = new Other(); const repo = first; {set} }});\n"),
+        format!("beforeEach(() => {{ const repo: Other = build(Other); {set} }});\nit('b', () => {{ const repo = new Other(); }});\n"),
         "beforeEach(() => { const c = new Cart(); vi.spyOn(c['repo'], 'apply').mockReturnValue(1); vi.spyOn((c as any).repo, 'apply').mockReturnValue(1); });\n".to_string(),
         "let repo: Other;\nbeforeEach(() => { repo = new Other(); repo.apply = vi.fn(); vi.mocked(repo.apply).mockReturnValue(1); });\n".to_string(),
         "let repo: Other;\nbeforeEach(() => { repo = new Other(); (repo.apply as any).mockReturnValue(1); vi.spyOn(Cart.prototype, 'apply'); });\n".to_string(),
@@ -587,6 +588,9 @@ fn a_value_for_the_method_of_an_unplaced_object_withholds() -> Result<(), String
         "beforeEach(() => { for (const C of [Cart]) C.prototype.apply = vi.fn(() => 90); });\n".to_string(),
         format!("const use = (C: any) => {{ const repo = new C(); {set} }};\nbeforeEach(() => use(Cart));\n"),
         format!("beforeEach(() => {{ for (const repo of [cart]) {{ {set} }} }});\nit('b', () => {{ const repo = {{}}; }});\n"),
+        format!("it('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ const repo = pick(cart); {set} }});\n"),
+        format!("it('b', () => {{ const repo: Other = new Other(); }});\nbeforeEach(() => {{ let repo; repo = pick(cart); {set} }});\n"),
+        format!("beforeEach(() => {{ const c = new Cart(); build({{ providers: [Other] }}).overrideProvider(Other, {{ useValue: c }}); const repo = m.get(Other); {set} }});\n"),
         format!("beforeEach(() => {{ const repo: Applies<Other> = pick(cart); {set} }});\nit('b', () => {{ new Other(); }});\n"),
     ]
     .iter()

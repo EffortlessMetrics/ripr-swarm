@@ -56,6 +56,9 @@ struct Held {
     /// The types it is declared as: `Repo` for `jest.Mocked<Repo>`, `Store`
     /// for `Store<Item>`.
     declared: Vec<String>,
+    /// One of its declarations has no type and shows no fixed value, so the
+    /// type of another declaration of the name says nothing about it.
+    untyped: bool,
     /// It holds an object literal or a module at some point.
     plain: bool,
     /// It is given a value that names no class.
@@ -103,8 +106,9 @@ impl Holders {
         {
             held.types.extend(classes);
         }
-        if let Some(annotation) = &declarator.type_annotation {
-            declared_types(&annotation.type_annotation, &mut held.declared);
+        match &declarator.type_annotation {
+            Some(annotation) => declared_types(&annotation.type_annotation, &mut held.declared),
+            None => held.untyped |= !shows_fixed_value(declarator),
         }
         if let Some(value) = &declarator.init {
             held.give(value);
@@ -142,37 +146,36 @@ impl Holders {
 
     /// Reads `{ providers: [Repo] }` and `{ provide: Repo, useClass: Fake }`.
     pub(super) fn provide(&mut self, provider: &ObjectExpression<'_>) {
-        let property = |key: &str| {
-            provider.properties.iter().find_map(|property| {
-                let ObjectPropertyKind::ObjectProperty(property) = property else {
-                    return None;
-                };
-                (property.key.static_name()? == key).then(|| property.value.get_inner_expression())
-            })
-        };
-        if let Some(Expression::ArrayExpression(providers)) = property("providers") {
+        if let Some(Expression::ArrayExpression(providers)) = property_value(provider, "providers")
+        {
             for provider in &providers.elements {
                 if let ArrayExpressionElement::Identifier(class) = provider {
                     self.listed.insert(class.name.to_string());
                 }
             }
         }
-        let Some(Expression::Identifier(class)) = property("provide") else {
+        let Some(Expression::Identifier(class)) = property_value(provider, "provide") else {
             return;
         };
-        let given = property("useClass")
-            .or_else(|| property("useExisting"))
-            .map(given_class)
-            .or_else(|| property("useValue").map(given_value))
-            .unwrap_or(Some(Provided::Unread));
-        self.give_for(&class.name, given);
+        self.give_for(&class.name, given_by_provider(provider));
     }
 
-    /// Reads `.overrideProvider(Repo).useValue(repo)`.
+    /// Reads `.overrideProvider(Repo).useValue(repo)` and Angular's
+    /// `.overrideProvider(Repo, { useValue: repo })`.
     pub(super) fn override_provider(&mut self, call: &CallExpression<'_>) {
         let Expression::StaticMemberExpression(given) = &call.callee else {
             return;
         };
+        if given.property.name == "overrideProvider"
+            && let [Argument::Identifier(class), provider] = &call.arguments[..]
+        {
+            let given = match provider {
+                Argument::ObjectExpression(provider) => given_by_provider(provider),
+                _ => Some(Provided::Unread),
+            };
+            self.give_for(&class.name, given);
+            return;
+        }
         let Expression::CallExpression(overridden) = &given.object else {
             return;
         };
@@ -285,7 +288,8 @@ impl Holders {
         }
         // The owner may implement the interface a variable is declared as, so
         // the type alone places a value only when it is a class.
-        let declared = !held.declared.is_empty()
+        let declared = !held.untyped
+            && !held.declared.is_empty()
             && held.declared.iter().all(|name| self.values.contains(name));
         let valued = held.plain || !held.classes.is_empty() || !held.given.is_empty();
         // A provider in another file may give the object under test for `Repo`.
@@ -294,6 +298,40 @@ impl Holders {
             && (declared || known && valued);
         Some((classes, placed))
     }
+}
+
+/// `const repo = new Repo()` or `const repo = { .. }`.
+fn shows_fixed_value(declarator: &VariableDeclarator<'_>) -> bool {
+    let mut held = Held::default();
+    if let Some(value) = &declarator.init {
+        held.give(value);
+    }
+    declarator.kind.is_const()
+        && !held.unknown
+        && held.given.is_empty()
+        && (held.plain || !held.classes.is_empty())
+}
+
+fn property_value<'b, 'a>(
+    object: &'b ObjectExpression<'a>,
+    key: &str,
+) -> Option<&'b Expression<'a>> {
+    object.properties.iter().find_map(|property| {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        (property.key.static_name()? == key).then(|| property.value.get_inner_expression())
+    })
+}
+
+/// What `{ useClass: Fake }` or `{ useValue: repo }` gives, `None` as for
+/// `given_value`.
+fn given_by_provider(provider: &ObjectExpression<'_>) -> Option<Provided> {
+    property_value(provider, "useClass")
+        .or_else(|| property_value(provider, "useExisting"))
+        .map(given_class)
+        .or_else(|| property_value(provider, "useValue").map(given_value))
+        .unwrap_or(Some(Provided::Unread))
 }
 
 fn given_class(class: &Expression<'_>) -> Option<Provided> {

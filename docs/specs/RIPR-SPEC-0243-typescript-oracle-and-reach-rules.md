@@ -2553,7 +2553,9 @@ variable whose every binding of that name in the file is one of:
 - given another variable that is placed;
 - declared as a class which the file also uses as a value (`Repo`,
   `jest.Mocked<Repo>`, `Repo | undefined`; not `Store<Repo>`). An interface
-  places nothing, since the changed class may implement it.
+  places nothing, since the changed class may implement it. The type of one
+  declaration says nothing about another declaration of the same name that has
+  no type.
 
 Every binding of a named class in the file is an import or a class declaration: a
 parameter or a destructured `C` in `C.prototype` or `new C()` may be any class.
@@ -2561,6 +2563,10 @@ None of the named classes may be the changed one, another import from its module
 a subclass the test builds or a `const` alias. A member of the object under test
 (`users["repo"]`) is taken to be another object. A parameter, a destructured name, a
 loop variable, a `Proxy` and a member of anything else are not placed, and the test stays withheld.
+
+Not seen: the changed class when another module exports it again as its default
+and the test imports it from there under another name, and a variable declared as
+one class that is given an instance of another through an untyped value.
 
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
