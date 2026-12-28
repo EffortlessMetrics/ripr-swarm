@@ -80,6 +80,12 @@ fn findings_of_edit(module: &str, old: &str, new: &str, test: &str) -> Result<Ve
         "src/m.test.ts",
         &format!("import {{ expect, it, vi }} from \"vitest\";\n{test}\n"),
     )?;
+    // It takes effect only in a test that loads it.
+    write_file(
+        root,
+        "src/patch.ts",
+        "import { def } from \"./m\";\n(def as any).code = () => true;\n",
+    )?;
     write_file(
         root,
         "change.diff",
@@ -416,5 +422,41 @@ fn a_value_only_handed_on_keeps_the_reading_of_the_object() -> Result<(), String
         let class = class_of_edit(&module, old, new, &test)?;
         assert_eq!(class, "weakly_exposed", "{new}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_result_that_both_versions_give_earns_no_exact_credit() -> Result<(), String> {
+    // `3 <= 3` and `3 < 3` differ, and the method still returns the same.
+    for body in [
+        "    data += 1;\n    return data <= limit;",
+        "    if (data === limit) return true;\n    return data <= limit;",
+        "    if (data <= limit) return true;\n    return true;",
+        "    return data <= limit ? limit : data;",
+    ] {
+        let module = format!(
+            "export const def = {{\n  code(data: number, limit: number) {{\n{body}\n  }},\n}};\n"
+        );
+        let result = match body {
+            _ if body.contains("+=") => "false",
+            _ if body.contains('?') => "3",
+            _ => "true",
+        };
+        let check = format!("expect(def.code(3, 3)).toBe({result});");
+        let class = class_of(&module, &test_file(NAMED, &check))?;
+        assert_eq!(class, "weakly_exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_that_a_loaded_module_replaces_earns_no_exact_credit() -> Result<(), String> {
+    let module = format!("export const def = {OBJECT};");
+    let patched = format!("{NAMED}import \"./patch\";\n");
+    assert_eq!(
+        class_of(&module, &test_file(&patched, AT_LIMIT))?,
+        "weakly_exposed"
+    );
+    assert_eq!(class_of(&module, &test_file(NAMED, AT_LIMIT))?, "exposed");
     Ok(())
 }

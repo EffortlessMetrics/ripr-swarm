@@ -5,8 +5,8 @@
 //! each method is read as one. The constant stays the owner of every other
 //! line, and of a method no test calls through it.
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
     AssignmentTarget, BindingPattern, Declaration, Expression, Function, ObjectExpression,
@@ -22,8 +22,11 @@ use super::owners::{
     module_export_name_text, owner_from_function,
 };
 use super::paths::SourceText;
+use super::result_reach::assertions_that_run;
+use super::returned_value_witness::strict_primitive_equality;
 use super::types::{TypeScriptOwner, TypeScriptTest};
-use crate::domain::{ExposureClass, Finding, OwnerKind, ProbeFamily};
+use super::version_run::{Observed, ObservingFile, seen};
+use crate::domain::{ExposureClass, Finding, OwnerKind};
 
 /// The methods of every top-level `const` object literal of the file that
 /// nothing in the file can replace.
@@ -159,22 +162,34 @@ pub(crate) fn method_at<'o>(
 ///
 /// A test of the object's state, or one that reaches the method through another
 /// member, relates to the constant alone: the method never lowers what the
-/// constant earns.
+/// constant earns. It raises that only where the versions, run on the inputs of
+/// a test, show it: the readers that find a test blind to a change follow plain
+/// functions alone.
 pub(crate) fn finding_of_line<'o>(
     constant: Option<(usize, &'o TypeScriptOwner)>,
     method: Option<(usize, &'o TypeScriptOwner)>,
-    tests: &[TypeScriptTest],
+    edit: &Edit<'_>,
     mut classify: impl FnMut((usize, &'o TypeScriptOwner)) -> Option<Finding>,
 ) -> Option<Finding> {
     let of_method = method.and_then(|(at, method)| {
         let finding = classify((at, method))?;
         let usable = !finding.related_tests.is_empty()
             && (finding.class != ExposureClass::Exposed
-                || !is_effect(&finding) && only_calls_the_method(method, &finding, tests));
+                || only_calls_the_method(method, &finding, edit.tests));
         usable.then_some(finding)
     });
     match of_method {
-        Some(finding) if finding.class == ExposureClass::Exposed => Some(finding),
+        Some(finding) if finding.class == ExposureClass::Exposed => {
+            let constant = constant.and_then(classify);
+            let agrees = constant
+                .as_ref()
+                .is_some_and(|constant| constant.class == ExposureClass::Exposed);
+            if agrees || method.is_some_and(|(_, method)| edit.is_seen(method, &finding)) {
+                Some(finding)
+            } else {
+                constant
+            }
+        }
         Some(finding) => match constant.and_then(classify) {
             Some(constant) if constant_says_more(&constant, &finding) => Some(constant),
             _ => Some(finding),
@@ -183,15 +198,77 @@ pub(crate) fn finding_of_line<'o>(
     }
 }
 
-/// Whether the changed line hands something on (`cb(n + 1);`, `out.push(n);`).
-///
-/// A check can pass on both versions there, and the readers that notice it
-/// follow calls of a plain function alone (#22043).
-fn is_effect(finding: &Finding) -> bool {
-    matches!(
-        finding.probe.family,
-        ProbeFamily::SideEffect | ProbeFamily::CallDeletion
-    )
+/// The changed line, and the tests that may see it.
+pub(crate) struct Edit<'e> {
+    pub(crate) line: usize,
+    pub(crate) new: &'e str,
+    /// The line it replaces.
+    pub(crate) old: Option<&'e str>,
+    /// The text of the changed file.
+    pub(crate) module: Option<&'e str>,
+    pub(crate) tests: &'e [TypeScriptTest],
+    pub(crate) sources: &'e HashMap<PathBuf, String>,
+}
+
+impl Edit<'_> {
+    /// Whether an exact assertion of a related test holds with one version of the
+    /// changed line of `method` and not with the other.
+    fn is_seen(&self, method: &TypeScriptOwner, finding: &Finding) -> bool {
+        self.tests
+            .iter()
+            .filter(|test| {
+                finding
+                    .related_tests
+                    .iter()
+                    .any(|related| test.line == related.line && test.file == related.file)
+            })
+            .any(|test| self.is_seen_by(test, method).unwrap_or(false))
+    }
+
+    fn is_seen_by(&self, test: &TypeScriptTest, method: &TypeScriptOwner) -> Option<bool> {
+        let versions = seen::method_versions(method, self.module?, self.line, self.new, self.old?)?;
+        let (observed, expected) = exact_assertions(test).into_iter().unzip();
+        let file = ObservingFile {
+            path: test.file.clone(),
+            source: self.sources.get(&test.file)?.clone(),
+            receivers: vec![called_object(&test.body_text, &method.name)?],
+            in_object: true,
+            observed,
+        };
+        Some(seen::change_is_seen(versions, file, expected))
+    }
+}
+
+/// The exact assertions that `test` always runs, with their expected text.
+fn exact_assertions(test: &TypeScriptTest) -> Vec<(Observed, String)> {
+    let run = assertions_that_run(test);
+    test.assertions
+        .iter()
+        .filter(|assertion| strict_primitive_equality(assertion))
+        .filter_map(|assertion| {
+            let text = assertion.observed_expression.clone()?;
+            let expected = assertion.expected_value_or_variant.clone()?;
+            let runs = run
+                .iter()
+                .any(|run| run.contains(text.trim()) && run.contains(expected.trim()));
+            let observed = Observed {
+                text,
+                start: assertion.observed_start,
+                by_content: false,
+            };
+            runs.then_some((observed, expected))
+        })
+        .collect()
+}
+
+/// The object of `def.code(..)`, when the test names it by one name.
+fn called_object(body: &str, method: &str) -> Option<String> {
+    let code = ts_mask_literals_and_comments(body);
+    let (start, _) = mentions(&code, method).next()?;
+    match receiver_chain(&code[..start])?.as_slice() {
+        [object] => Some((*object).to_string()),
+        _ => None,
+    }
 }
 
 /// Whether the related tests of `finding` use the object for nothing but calls

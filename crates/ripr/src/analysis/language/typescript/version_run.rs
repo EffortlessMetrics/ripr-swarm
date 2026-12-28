@@ -16,7 +16,8 @@
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
 //! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit.
+//! state, a name the test rebinds. It never grants credit;
+//! [`seen`] shows the opposite, for a method of an object.
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -29,6 +30,7 @@ use values::{Value, text};
 mod budget;
 mod facts;
 mod interpreter;
+pub(super) mod seen;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,9 @@ pub(super) struct ObservingFile {
     pub(super) source: String,
     /// Names the owner's module is imported under as a whole.
     pub(super) receivers: Vec<String>,
+    /// The owner is a method of an object that the test imports under one of
+    /// `receivers`, whichever way.
+    pub(super) in_object: bool,
     pub(super) observed: Vec<Observed>,
 }
 

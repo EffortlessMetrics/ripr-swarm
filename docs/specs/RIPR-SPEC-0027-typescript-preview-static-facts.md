@@ -113,11 +113,15 @@ Owners the adapter must recognise:
   the method. An object exported both by name and as the default relates by
   name only. A method that no test calls this way keeps the constant as its
   owner. So does one that is `exposed` where a related test uses the object for
-  anything but calls of the method, or also calls another function of its name.
-  So does one that is `exposed` on a line that only hands something on
-  (`cb(n);`, `out.push(n);`), and one that is not `exposed` where the constant
-  reads a higher class or relates to a further test. The finding keeps the id
-  it has under the constant in every case
+  anything but calls of the method, or also calls another function of its name,
+  and one that is not `exposed` where the constant reads a higher class or
+  relates to a further test. A method raises the class of the constant to
+  `exposed` only with a proof: both versions of the changed line, run on the
+  inputs of an exact assertion that always runs (RIPR-SPEC-0243, the reader of
+  small functions), return different simple values, and the assertion expects
+  one of them. A line with no old counterpart, an `async` method, an error, an
+  effect and a method that reads its own object have no such proof. The finding
+  keeps the id it has under the constant in every case
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
 - module-scope `const` initializers that participate in changed behavior

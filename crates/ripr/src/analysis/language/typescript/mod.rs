@@ -974,6 +974,7 @@ impl TypeScriptAdapter {
             .map(|changed| normalized_path(&changed.path))
             .collect::<Vec<_>>();
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
+        let mut changed_object_methods: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
         let workspace_vitest = WorkspaceVitest::discover(&options.root);
@@ -1522,6 +1523,9 @@ impl TypeScriptAdapter {
                 }
                 export_facts_by_file.insert(relative.clone(), facts.export_facts.clone());
                 all_owners.extend(facts.owners.clone());
+                if changed_paths.contains(&normalized_path(relative)) {
+                    changed_object_methods.extend(facts.phase_two.object_methods.clone());
+                }
             }
         }
 
@@ -1593,7 +1597,7 @@ impl TypeScriptAdapter {
             &options.root,
             &workspace_files,
             &source_cache,
-            &all_owners,
+            all_owners.iter().chain(&changed_object_methods),
             &changed_paths,
             &mut all_tests,
         );
@@ -2277,7 +2281,16 @@ impl TypeScriptAdapter {
                 let resolved_finding = object_methods::finding_of_line(
                     line_owner,
                     method,
-                    &all_tests,
+                    &object_methods::Edit {
+                        line: added.line,
+                        new: &added.text,
+                        old: old_line_text,
+                        module: source_by_normalized
+                            .get(&changed_norm)
+                            .map(|source| source.as_str()),
+                        tests: &all_tests,
+                        sources: &source_cache,
+                    },
                     |(owner_idx, owner)| {
                         // Memoize per-owner line context by the owner's plan
                         // index: unique within this changed file, so the key
