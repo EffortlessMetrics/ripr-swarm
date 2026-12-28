@@ -2557,10 +2557,15 @@ side of the changed `if`, at the top of the function's body, always ends in a
 other side holds no `raise` or `assert`. When the check reads the message, the
 other side may call only builtins such as `int` and `len` (`max` and `min` only
 of two or more arguments, since they have a message for one empty argument),
-with no keyword argument and no string literal, and may pass `int`, `float` or
-an index only numbers, since their error quotes the text they are given: written
-numbers, parameters the call passes a number for and the other side leaves
-alone, and arithmetic on these (#22326). Otherwise the other side must
+with no keyword argument and no string literal, and may pass `int` and `float`
+only numbers, since their error quotes the text they are given. The same holds
+for the key of a lookup (`table[key]`, `table[key] += 1`) when the test names
+`KeyError`, `LookupError`, `Exception` or `BaseException`. A number is a written
+one, a comparison, the result of `abs`, `bool`, `float`, `int`, `len`, `round`
+or `sum`, arithmetic on numbers, or a name that holds one: a parameter the call
+or its default gives a number, a numeric module constant, a local or a loop
+variable over `range`, when no statement outside the raising side binds the name to
+anything else (#22326). Otherwise the other side must
 hold nothing but `return`, `pass`, assignments to names and `if`, over names,
 literals, comparisons and their sums, differences and products, and the test
 must name the raised class and none of `TypeError`, `NameError`,

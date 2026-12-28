@@ -12,17 +12,22 @@
 //! below it), the check can pass on both versions, so it reads nothing here.
 
 use super::super::admission::mentions_word;
-use super::super::guard_activation::owner_binding_lines;
-use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
+use super::super::module_constants::{
+    PythonModuleConstant, visit_exprs_in_statements, visit_statement_exprs, visit_statements,
+    walk_expr,
+};
 use super::super::owner_method_result::with_owner_body;
 use super::super::raising_calls::ExpectedRaises;
 use super::super::related_tests::PythonRelatedCandidate;
+use super::super::sink_alignment::{argument_names, pattern_binds_name};
 use super::super::{PythonOwner, PythonTest, expr_full_name};
 use super::discarded_call::weak_read::is_inert;
 use super::{CallRow, canonical_decimal};
 use crate::domain::OracleKind;
-use rustpython_parser::ast::{Constant, Expr, ExprContext, Operator, Ranged, Stmt, StmtRaise};
-use rustpython_parser::text_size::TextSize;
+use rustpython_parser::ast::{
+    Constant, ExceptHandler, Expr, ExprContext, ExprSubscript, MatchCase, Operator, Ranged, Stmt,
+    StmtRaise, UnaryOp,
+};
 use std::collections::BTreeSet;
 
 /// What names, sums and orderings may still raise on the other side.
@@ -33,6 +38,7 @@ const UNLIKE_VALUES: [&str; 3] = ["TypeError", "NameError", "UnboundLocalError"]
 pub(super) fn is_checked(
     row: &CallRow,
     owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
     owner_source: Option<&str>,
     line_text: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -52,17 +58,24 @@ pub(super) fn is_checked(
                 let reads_message = checks_the_message(test, row.line);
                 let names = |class: &str| mentions_word(&test.body_text, class);
                 let catch_all = names("Exception") || names("BaseException");
-                raised_on_one_side(row, owner, source, line_text, reads_message).is_some_and(
-                    |raised| {
-                        if reads_message {
-                            catch_all || names(&raised)
-                        } else {
-                            names(&raised)
-                                && !catch_all
-                                && !UNLIKE_VALUES.iter().any(|class| names(class))
-                        }
-                    },
+                raised_on_one_side(
+                    row,
+                    owner,
+                    constants,
+                    source,
+                    line_text,
+                    reads_message,
+                    catch_all || names("KeyError") || names("LookupError"),
                 )
+                .is_some_and(|raised| {
+                    if reads_message {
+                        catch_all || names(&raised)
+                    } else {
+                        names(&raised)
+                            && !catch_all
+                            && !UNLIKE_VALUES.iter().any(|class| names(class))
+                    }
+                })
             })
 }
 
@@ -91,9 +104,11 @@ fn checks_the_message(test: &PythonTest, line: usize) -> bool {
 fn raised_on_one_side(
     row: &CallRow,
     owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
     source: &str,
     line_text: &str,
     reads_message: bool,
+    expects_a_lookup_error: bool,
 ) -> Option<String> {
     with_owner_body(source, owner, |body| {
         let mut changed = body.iter().enumerate().filter_map(|(at, stmt)| {
@@ -108,14 +123,13 @@ fn raised_on_one_side(
         };
         let below = &body[at + 1..];
         let quiet = |raising: &[Stmt], parts: &[&[Stmt]]| {
-            let numbers = || numeric_parameters(row, owner, source, raising);
-            let numbers = reads_message.then(numbers).unwrap_or_default();
-            parts.iter().all(|part| {
-                if reads_message {
-                    holds_no_raise(part, &numbers)
-                } else {
-                    part.iter().all(cannot_raise)
-                }
+            let numbers = reads_message.then(|| Numbers {
+                expects_a_lookup_error,
+                ..Numbers::read(row, owner, constants, body, raising)
+            });
+            parts.iter().all(|part| match &numbers {
+                Some(numbers) => holds_no_raise(part, numbers),
+                None => part.iter().all(cannot_raise),
             })
         };
         if let Some(raised) = always_raises(&branch.body) {
@@ -153,75 +167,249 @@ fn always_raises(block: &[Stmt]) -> Option<String> {
     (!returns).then_some(last)
 }
 
-/// The parameters the call passes a number for and only the raising side sets
-/// again, so that they still hold that number on the other side.
-fn numeric_parameters<'a>(
-    row: &'a CallRow,
-    owner: &PythonOwner,
-    source: &str,
-    raising: &[Stmt],
-) -> BTreeSet<&'a str> {
-    let line_of = |offset: TextSize| {
-        source
-            .get(..usize::from(offset))
-            .map_or(0, |text| text.bytes().filter(|byte| *byte == b'\n').count())
-    };
-    let lines = match (raising.first(), raising.last()) {
-        (Some(first), Some(last)) => {
-            line_of(first.range().start())..line_of(last.range().end()) + 1
-        }
-        _ => 0..0,
-    };
-    row.bindings
-        .iter()
-        .filter(|(name, binding)| {
-            canonical_decimal(&binding.value).is_some()
-                && owner_binding_lines(source, owner, name)
-                    .iter()
-                    .all(|(line, _)| lines.contains(line))
-        })
-        .map(|(name, _)| name.as_str())
-        .collect()
+/// The names that hold a number wherever the side with no `raise` reads them,
+/// and whether the test expects an error a lookup raises.
+#[derive(Default)]
+struct Numbers {
+    held: BTreeSet<String>,
+    expects_a_lookup_error: bool,
 }
 
-/// Whether the value is a number, whose spelling in an error is no text a test
-/// would look for: a written number, one of `numbers`, a builtin that returns a
-/// number, or arithmetic on these.
-fn is_number(value: &Expr, numbers: &BTreeSet<&str>) -> bool {
-    match value {
-        Expr::Constant(constant) => matches!(
-            constant.value,
-            Constant::Int(_) | Constant::Float(_) | Constant::Bool(_)
-        ),
-        Expr::Name(name) => numbers.contains(name.id.as_str()),
-        Expr::UnaryOp(operation) => is_number(&operation.operand, numbers),
-        Expr::BinOp(operation) => {
-            is_number(&operation.left, numbers) && is_number(&operation.right, numbers)
+impl Numbers {
+    /// A parameter the call gives a number, a module constant that is one, or a
+    /// local, each bound outside `raising` only to other numbers. Any binding
+    /// not read here (a loop over items, `as`, an unpacking, a `match` capture)
+    /// takes the name out.
+    fn read(
+        row: &CallRow,
+        owner: &PythonOwner,
+        constants: &[PythonModuleConstant],
+        body: &[Stmt],
+        raising: &[Stmt],
+    ) -> Self {
+        let mut held: BTreeSet<String> = constants
+            .iter()
+            .filter(|constant| canonical_decimal(&constant.value).is_some())
+            .map(|constant| constant.name.clone())
+            .collect();
+        for parameter in &owner.parameters {
+            held.remove(&parameter.name);
         }
-        Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(name)
-            if matches!(name.id.as_str(), "abs" | "bool" | "float" | "int" | "len" | "round")),
-        _ => false,
+        let given = row.bindings.iter();
+        held.extend(
+            given
+                .filter(|(_, binding)| canonical_decimal(&binding.value).is_some())
+                .map(|(name, _)| name.clone()),
+        );
+        let apart = |stmt: &Stmt| {
+            let at = stmt.range().start();
+            !raising.iter().any(|raised| raised.range().contains(at))
+        };
+        let given_text: BTreeSet<&str> = owner
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .filter(|name| !held.contains(*name))
+            .collect();
+        visit_statements(body, &mut |stmt| {
+            if let Some((name, _)) = plain_binding(stmt).filter(|_| apart(stmt))
+                && !given_text.contains(name)
+            {
+                held.insert(name.to_string());
+            }
+        });
+        let mut numbers = Self {
+            held,
+            ..Self::default()
+        };
+        // Taking one name out can take out another that is computed from it.
+        loop {
+            let mut other: BTreeSet<String> = BTreeSet::new();
+            visit_statements(body, &mut |stmt| {
+                if apart(stmt) {
+                    numbers.other_bindings(stmt, &mut other);
+                }
+            });
+            let before = numbers.held.len();
+            numbers.held.retain(|name| !other.contains(name));
+            if numbers.held.len() == before {
+                return numbers;
+            }
+        }
     }
+
+    /// The names the statement itself binds to what may be no number.
+    fn other_bindings(&self, stmt: &Stmt, other: &mut BTreeSet<String>) {
+        let plain = plain_binding(stmt);
+        if let Some((name, value)) = plain
+            && !self.is_number_bound(value)
+        {
+            other.insert(name.to_string());
+        }
+        let mut stores: Vec<String> = Vec::new();
+        visit_statement_exprs(stmt, &mut |expr| match expr {
+            Expr::Name(name) if !matches!(name.ctx, ExprContext::Load) => {
+                stores.push(name.id.to_string());
+            }
+            Expr::Lambda(lambda) => stores.extend(argument_names(&lambda.args)),
+            _ => {}
+        });
+        if let Some(at) = plain.and_then(|(name, _)| stores.iter().position(|bound| bound == name))
+        {
+            stores.remove(at);
+        }
+        other.extend(stores);
+        let mut named = |name: &str| {
+            other.insert(name.to_string());
+        };
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                named(function.name.as_str());
+                argument_names(&function.args)
+                    .iter()
+                    .for_each(|name| named(name));
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                named(function.name.as_str());
+                argument_names(&function.args)
+                    .iter()
+                    .for_each(|name| named(name));
+            }
+            Stmt::ClassDef(class) => named(class.name.as_str()),
+            Stmt::Global(declared) => declared.names.iter().for_each(|name| named(name.as_str())),
+            Stmt::Nonlocal(declared) => declared.names.iter().for_each(|name| named(name.as_str())),
+            Stmt::Import(import) => import.names.iter().for_each(|alias| {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                named(name.split('.').next().unwrap_or(name));
+            }),
+            Stmt::ImportFrom(import) => import
+                .names
+                .iter()
+                .for_each(|alias| named(alias.asname.as_ref().unwrap_or(&alias.name).as_str())),
+            Stmt::Try(tried) => handler_names(&tried.handlers).for_each(named),
+            Stmt::TryStar(tried) => handler_names(&tried.handlers).for_each(named),
+            Stmt::Match(matched) => {
+                for name in &self.held {
+                    let captures = |case: &MatchCase| pattern_binds_name(&case.pattern, name);
+                    if matched.cases.iter().any(captures) {
+                        named(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_number_bound(&self, value: Bound<'_>) -> bool {
+        match value {
+            Bound::To(value) => self.is_number(value),
+            Bound::ItemsOf(Expr::Call(call)) => {
+                matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "range")
+            }
+            Bound::ItemsOf(_) => false,
+        }
+    }
+
+    /// Whether the value is a number, whose spelling in an error is no text a
+    /// test would look for.
+    fn is_number(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Constant(constant) => matches!(
+                constant.value,
+                Constant::Int(_) | Constant::Float(_) | Constant::Bool(_)
+            ),
+            Expr::Name(name) => self.held.contains(name.id.as_str()),
+            Expr::Compare(_) => true,
+            Expr::UnaryOp(operation) => {
+                matches!(operation.op, UnaryOp::Not) || self.is_number(&operation.operand)
+            }
+            Expr::BinOp(operation) => {
+                self.is_number(&operation.left) && self.is_number(&operation.right)
+            }
+            Expr::BoolOp(joined) => joined.values.iter().all(|value| self.is_number(value)),
+            Expr::IfExp(chosen) => self.is_number(&chosen.body) && self.is_number(&chosen.orelse),
+            Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(name)
+            if matches!(
+                name.id.as_str(),
+                "abs" | "bool" | "float" | "int" | "len" | "round" | "sum"
+            )),
+            _ => false,
+        }
+    }
+
+    /// Whether the lookup can quote its key in the error the test expects.
+    fn quotes_the_key(&self, lookup: &ExprSubscript) -> bool {
+        self.expects_a_lookup_error
+            && !matches!(lookup.slice.as_ref(), Expr::Slice(_))
+            && !self.is_number(&lookup.slice)
+    }
+}
+
+/// What a statement binds one name to.
+#[derive(Clone, Copy)]
+enum Bound<'a> {
+    To(&'a Expr),
+    ItemsOf(&'a Expr),
+}
+
+/// `name = value`, `name: int = value`, `name += value` or `for name in items`.
+fn plain_binding(stmt: &Stmt) -> Option<(&str, Bound<'_>)> {
+    let (target, value) = match stmt {
+        Stmt::Assign(assign) => match assign.targets.as_slice() {
+            [target] => (target, Bound::To(&assign.value)),
+            _ => return None,
+        },
+        Stmt::AnnAssign(assign) => (assign.target.as_ref(), Bound::To(assign.value.as_deref()?)),
+        Stmt::AugAssign(assign) => (assign.target.as_ref(), Bound::To(&assign.value)),
+        Stmt::For(looped) => (looped.target.as_ref(), Bound::ItemsOf(&looped.iter)),
+        _ => return None,
+    };
+    let Expr::Name(name) = target else {
+        return None;
+    };
+    Some((name.id.as_str(), value))
+}
+
+fn handler_names(handlers: &[ExceptHandler]) -> impl Iterator<Item = &str> {
+    handlers.iter().filter_map(|handler| {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        handler.name.as_ref().map(|name| name.as_str())
+    })
 }
 
 /// Whether the block's own text raises nothing with a message: it holds no
 /// `raise` or `assert`, and calls only builtins, by position and on no written
 /// text. `int`, `float` and a lookup quote the text they are given
 /// (`int(message)`, `table[key]`), so they may take only numbers.
-fn holds_no_raise(block: &[Stmt], numbers: &BTreeSet<&str>) -> bool {
+fn holds_no_raise(block: &[Stmt], numbers: &Numbers) -> bool {
     const QUOTING_NO_MESSAGE: [&str; 12] = [
         "abs", "bool", "float", "int", "len", "list", "repr", "round", "sorted", "str", "sum",
         "tuple",
     ];
     let mut raises = false;
+    // A function's own annotated name evaluates no annotation.
+    let mut annotations = BTreeSet::new();
     visit_statements(block, &mut |stmt| {
         raises |= matches!(stmt, Stmt::Raise(_) | Stmt::Assert(_));
+        match stmt {
+            Stmt::AnnAssign(assign) if matches!(assign.target.as_ref(), Expr::Name(_)) => {
+                walk_expr(&assign.annotation, &mut |part| {
+                    annotations.insert(part.range().start());
+                });
+            }
+            // `table[key] += 1` reads the key first.
+            Stmt::AugAssign(assign) => {
+                raises |= matches!(assign.target.as_ref(), Expr::Subscript(lookup)
+                    if numbers.quotes_the_key(lookup));
+            }
+            _ => {}
+        }
     });
     visit_exprs_in_statements(block, &mut |expr| {
         if let Expr::Subscript(lookup) = expr {
             raises |= !matches!(lookup.ctx, ExprContext::Store)
-                && !matches!(lookup.slice.as_ref(), Expr::Slice(_))
-                && !is_number(&lookup.slice, numbers);
+                && !annotations.contains(&lookup.range().start())
+                && numbers.quotes_the_key(lookup);
         }
         if let Expr::Call(call) = expr {
             let builtin = matches!(call.func.as_ref(), Expr::Name(name)
@@ -233,7 +421,7 @@ fn holds_no_raise(block: &[Stmt], numbers: &BTreeSet<&str>) -> bool {
             let converts = matches!(call.func.as_ref(), Expr::Name(name)
                 if matches!(name.id.as_str(), "float" | "int"));
             let mut quotes = !call.keywords.is_empty()
-                || converts && !call.args.iter().all(|value| is_number(value, numbers));
+                || converts && !call.args.iter().all(|value| numbers.is_number(value));
             for argument in &call.args {
                 walk_expr(argument, &mut |part| {
                     quotes |= matches!(part, Expr::JoinedStr(_))

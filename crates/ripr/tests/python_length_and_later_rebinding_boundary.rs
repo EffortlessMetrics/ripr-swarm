@@ -1954,7 +1954,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
 fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
     let pick = |rest: &str| {
         format!(
-            "TEXT = \"too big\"\n\n\ndef pick(value, items=\"1\", scale=2):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"value too big\")\n{rest}"
+            "TEXT = \"too big\"\nLIMIT = 10\n\n\ndef pick(value, items=\"1\", scale=2):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"value too big\")\n{rest}"
         )
     };
     for (rest, call, expected) in [
@@ -1984,6 +1984,33 @@ fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
         ("    return int(len(items) / 2)\n", "9, \"ab\"", "exposed"),
         ("    return items[value - 9]\n", "9, \"ab\"", "exposed"),
         ("    return items[1:]\n", "9, \"ab\"", "exposed"),
+        // Prose about the parameter binds nothing.
+        (
+            "    # value: the count, value = 5 or more\n    return int(value)\n",
+            "9",
+            "exposed",
+        ),
+        ("    out: list[int] = []\n    return out\n", "9", "exposed"),
+        (
+            "    total = value * 2\n    total += LIMIT\n    return int(total)\n",
+            "9",
+            "exposed",
+        ),
+        (
+            "    total = value\n    total = items\n    twice = total\n    return int(twice)\n",
+            "9, \"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            "    return [int(value) for value in [\"too big\"]]\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    match [\"too big\"]:\n        case [value]:\n            return int(value)\n",
+            "9",
+            "weakly_exposed",
+        ),
     ] {
         let tests = format!(
             "def test_pick():\n    with pytest.raises(ValueError, match=\"too big\"):\n        pick({call})\n    assert pick(None) == 0\n\n"
@@ -1997,10 +2024,22 @@ fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
         assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
     }
     // A lookup quotes a missing key.
-    let source = "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise KeyError(\"too big\")\n    return table[key]\n";
-    let tests = "def test_pick():\n    with pytest.raises(KeyError, match=\"too big\"):\n        pick(9, {}, \"too big\")\n    assert pick(None, {}, \"\") == 0\n\n";
-    let found = finding(source, "    if value < 5:", "    if value >= 5:", tests)?;
-    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
+    for (rest, key, expected) in [
+        ("return table[key]", "\"too big\"", "weakly_exposed"),
+        ("table[key] += 1", "\"too big\"", "weakly_exposed"),
+        ("return table[key]", "4", "exposed"),
+        ("table[key] = 1", "\"too big\"", "exposed"),
+        ("out: dict[str, int] = {}", "\"too big\"", "exposed"),
+    ] {
+        let source = format!(
+            "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise KeyError(\"too big\")\n    {rest}\n"
+        );
+        let tests = format!(
+            "def test_pick():\n    with pytest.raises(KeyError, match=\"too big\"):\n        pick(9, {{}}, {key})\n    assert pick(None, {{}}, \"\") == 0\n\n"
+        );
+        let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+        assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
+    }
     Ok(())
 }
 
