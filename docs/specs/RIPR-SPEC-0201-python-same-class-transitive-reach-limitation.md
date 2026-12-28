@@ -258,7 +258,8 @@ this walk finds no test. The walk does not arrive
 - for module-level code, which has no name to follow.
 
 It still arrives at a test file through a few uses that may not run: a helper
-with a decorator, a helper method of a test class, and a fixture no test takes.
+with a decorator, a helper method of a test class, a fixture no test takes, and
+the `setUp` of a skipped class that has a base class of the project.
 
 ### When not found
 
