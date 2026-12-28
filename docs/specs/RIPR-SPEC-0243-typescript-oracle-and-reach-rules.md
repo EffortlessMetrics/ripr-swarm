@@ -2949,9 +2949,9 @@ it was made on is the owner's class and the module it was imported from leads
 to the owner's file through its loads. A default import or a whole-module
 `require` does not show that name; its write counts when its module leads to
 the owner's file and the class is a default export or has the local name. A
-module that cannot be followed (a package, an alias) is judged by the name
-alone. `Object.defineProperties`,
-`Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
+module that cannot be followed (a package, an alias), or that loads one and
+does not otherwise lead to the owner's file, is judged by the name alone.
+`Object.defineProperties`, `Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
 member as a string, and a binding from `await import('...')` are read for
 prototypes and static members alike.
 
@@ -2967,8 +2967,10 @@ call on a target of another name replaces nothing here.
 
 Not read: a computed key, a spread source, a bare, aliased or computed
 specifier, a local name or a parameter that aliases the class
-(`const D = Cart`, `patch(Cart)`), and a class a barrel exports under another
-name when the writer imports that name.
+(`const D = Cart`, `patch(Cart)`), a binding from `vi.importActual` or
+`jest.requireActual`, a write through `vi.mocked(Cart)`, a cast or a
+destructuring pattern on the written member itself, and a class a barrel
+exports under another name when the writer imports that name.
 
 ### Observation guard
 
