@@ -12321,6 +12321,13 @@ pub(crate) fn classify_resolved_owner(
     // #11034: the condition shares the changed line and does run, so an
     // unentered one-line guard is reported for its `throw`, not its line.
     finding.map(|mut finding| {
+        // No guided repair starts here (RIPR-SPEC-0087): the pins rest on the
+        // braced rules, so the repaired check can fail on the new code, or
+        // earn no credit under `entry_is_witnessed` and never close.
+        finding.evidence.retain(|fact| {
+            !fact.starts_with("typescript_error_message_pin: ")
+                && !fact.starts_with("typescript_error_class_pin: ")
+        });
         for note in &mut finding.missing {
             *note = note
                 .replace(
@@ -15669,15 +15676,7 @@ fn classify_resolved_owner_once(
         && context
             .removed_throw_candidates
             .iter()
-            // A one-line guard's removed line is read as its `throw`
-            // statement (#20478), as `old_line_text` is then.
-            .all(|removed| {
-                old_line_text.is_some_and(|old| {
-                    old.trim() == removed
-                        || super::one_line_guard_throw::guarded_throw_statement(file, removed)
-                            == Some(old)
-                })
-            })
+            .all(|removed| old_line_text.is_some_and(|old| old.trim() == removed))
         && let Some(message) = error_facts.pinnable_generic_error_message()
     {
         evidence.push(format!("typescript_error_message_pin: {message}"));

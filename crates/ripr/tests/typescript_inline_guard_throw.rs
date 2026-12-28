@@ -156,6 +156,53 @@ fn inline_guarded_throw_reads_as_the_braced_throw() -> Result<(), Box<dyn Error>
     Ok(())
 }
 
+/// A repair that pins the new error would fail on the new code when the call
+/// never runs the `throw`, and would never close where the one-line form gives
+/// no credit. So a one-line guard starts none; the braced spelling does.
+/// `typescript_throw_class_repair.rs` checks the same for a changed class.
+#[test]
+fn inline_guarded_throw_starts_no_guided_repair() -> Result<(), Box<dyn Error>> {
+    let nested =
+        "export function guard(id: string): string {\n  if (id) {\n    @G\n  }\n  return id;\n}\n";
+    let starts = |row: &Value| row["typescript_repair_packet"].is_object();
+    for (template, condition, assertion) in [
+        (
+            FUNCTION,
+            "id.length > 0",
+            "expect(() => guard(null as any)).toThrow();",
+        ),
+        (
+            FUNCTION,
+            CONDITION,
+            r#"expect(() => guard("constructor")).toThrow();"#,
+        ),
+        (
+            nested,
+            CONDITION,
+            r#"expect(() => guard("constructor")).toThrow();"#,
+        ),
+    ] {
+        let one = single(
+            template,
+            &inline(condition, OLD),
+            &inline(condition, NEW),
+            assertion,
+        )?;
+        assert_eq!(one["classification"], "weakly_exposed", "{assertion}");
+        let block = single(
+            template,
+            &braced(condition, OLD),
+            &braced(condition, NEW),
+            assertion,
+        )?;
+        assert!(starts(&block), "{assertion}: {block}");
+        assert!(!starts(&one), "{assertion}: {one}");
+        let one = one.to_string();
+        assert!(!one.contains("_pin: "), "{assertion}: {one}");
+    }
+    Ok(())
+}
+
 #[test]
 fn inline_guarded_throw_gives_no_credit_the_braced_throw_does_not() -> Result<(), Box<dyn Error>> {
     for assertion in [

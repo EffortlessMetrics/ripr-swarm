@@ -13,6 +13,8 @@ tests = [
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_a_pin_that_passes_on_one_version",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_built_in_error_classes",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_credits_total_conditions",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_starts_no_guided_repair",
+  "crates/ripr/tests/typescript_throw_class_repair.rs::no_start_for_a_guard_on_the_line_of_its_throw",
 ]
 fixtures = [
   "fixtures/typescript_unentered_guard_owner_named_in_comment",

@@ -874,12 +874,6 @@ fn sole_owner_call(observed: &str, name: &str, receivers: &[String]) -> Option<V
     (calls.len() == 1).then(|| calls.remove(0))
 }
 
-/// The `throw` statement of a one-line guard, for matching a removed line
-/// against its braced reading.
-pub(crate) fn guarded_throw_statement<'a>(file: &Path, line: &'a str) -> Option<&'a str> {
-    guard_throw(file, line.trim()).map(|parts| parts.statement)
-}
-
 fn guard_throw<'a>(file: &Path, line: &'a str) -> Option<GuardThrow<'a>> {
     if !line.starts_with("if") || !line.contains("throw") {
         return None;

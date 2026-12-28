@@ -269,8 +269,9 @@ that ineligibility and remains the sole packet-readiness authority.
     `return`, and a rejection check is awaited where it stands.
 
   Two common edits do not start. A guard on the same line as its `throw`
-  (`if (w < 0) throw new TypeError(m)`) is read as a changed condition, not as
-  a changed error. A comment changed in the same file, such as `@throws`, stops
+  (`if (w < 0) throw new TypeError(m)`) earns credit by stricter rules than
+  the braced form (RIPR-SPEC-0027), so a repaired check could fail or never
+  close; it gets no pin. A comment changed in the same file, such as `@throws`, stops
   ripr from pairing the old lines with the new ones.
 
   Whether a call runs the `throw` is worked out, not guessed from the text,
