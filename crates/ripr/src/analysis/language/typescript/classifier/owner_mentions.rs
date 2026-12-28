@@ -49,19 +49,10 @@ pub(super) struct Read<'a> {
 /// and the like turned to spaces: what stands there never runs. The text stays
 /// as it is where the file gives such a word a meaning of its own.
 fn without_skipped_tests(source: &str) -> Cow<'_, str> {
-    const SKIPPED: [&str; 10] = [
-        "it.skip",
-        "test.skip",
-        "specify.skip",
-        "describe.skip",
-        "suite.skip",
-        "context.skip",
-        "xit",
-        "xtest",
-        "xdescribe",
-        "xcontext",
-    ];
-    if !SKIPPED.iter().any(|call| source.contains(call)) {
+    const SKIPPED: &str = "it.skip test.skip test.fixme specify.skip describe.skip suite.skip \
+        context.skip test.describe.skip test.describe.fixme xit xtest xdescribe xcontext";
+    let calls = || SKIPPED.split_whitespace();
+    if !calls().any(|call| source.contains(call)) {
         return Cow::Borrowed(source);
     }
     let code = ts_mask_keeping_byte_offsets(source);
@@ -70,8 +61,8 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
     }
     let imports = import_spans(&code);
     let mut skipped: Vec<Range<usize>> = Vec::new();
-    for call in SKIPPED {
-        let runner = call.strip_suffix(".skip").unwrap_or(call);
+    for call in calls() {
+        let runner = call.split('.').next().unwrap_or(call);
         let is_its_own = identifier_offsets(&code, runner).into_iter().any(|at| {
             let before = code.get(..at).unwrap_or_default().trim_end();
             let after = code.get(at + runner.len()..).unwrap_or_default();

@@ -14,6 +14,7 @@ use super::{
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, change_is_unseen,
 };
@@ -204,6 +205,35 @@ fn checks_nothing(test: &TypeScriptTest, owner: &str) -> bool {
         && calls_only_the_owner(&test.body_text, owner)
 }
 
+/// Whether `test` starts by ending itself as skipped (`t.skip("why")`), so no
+/// check in it fails the run. `test.skip(slow)` may not be taken.
+fn skips_itself(test: &TypeScriptTest) -> bool {
+    let text = test.body_text.as_str();
+    let start = ["=> {", ") {"]
+        .iter()
+        .filter_map(|open| text.find(open).map(|at| at + open.len()))
+        .min();
+    let Some((head, body)) = start.and_then(|start| text.split_at_checked(start)) else {
+        return false;
+    };
+    let Some((call, reason)) = body.trim_start().split_once('(') else {
+        return false;
+    };
+    let reason = reason
+        .split_once(')')
+        .map_or("?", |(reason, _)| reason.trim());
+    let receiver = call.split('.').next().unwrap_or(call);
+    test.conditional_registration
+        .as_deref()
+        .is_some_and(|guard| guard.contains(SKIPPED_IN_BODY))
+        && matches!(call.rsplit('.').next(), Some("skip" | "todo" | "fixme"))
+        && (receiver == "this" || !identifier_offsets(head, receiver).is_empty())
+        && (reason.is_empty()
+            || ['"', '\'', '`'].iter().any(|&quote| {
+                reason.len() > 1 && reason.starts_with(quote) && reason.ends_with(quote)
+            }))
+}
+
 /// Whether a test may run the owner outside the assertions of `candidates`.
 /// A reading that judged those assertions alone then has no answer.
 pub(super) fn ts_another_use_may_notice(
@@ -227,7 +257,7 @@ pub(super) fn ts_another_use_may_notice(
             None => judged.push((&test.file, reads.collect())),
         }
         // `f(0); expect("a").toBe("a")` passes whatever `f` returns.
-        if checks_nothing(test, &owner.name)
+        if (checks_nothing(test, &owner.name) || skips_itself(test))
             && let Some(source) = sources.get(&test.file)
             && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
             && let Some(start) = offset_from_line(source, &test.body_text, test.line)

@@ -165,17 +165,31 @@ const FACTOR: Edit = Edit {
     new: "n * 3",
 };
 
+/// `src/g.ts`, which imports the changed function.
+macro_rules! g_ts {
+    ($body:literal) => {
+        ("src/g.ts", concat!("import { f } from \"./m\";\n", $body))
+    };
+}
+
+/// `src/g.test.ts`, which imports the caller.
+macro_rules! g_test {
+    ($body:literal) => {
+        (
+            "src/g.test.ts",
+            concat!(
+                "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\n",
+                $body
+            ),
+        )
+    };
+}
+
 /// A module whose function calls the changed one.
-const CALLER: (&str, &str) = (
-    "src/g.ts",
-    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
-);
+const CALLER: (&str, &str) = g_ts!("export function g(n: number) { return f(n) + 1; }\n");
 
 /// A test that runs the caller and checks nothing.
-const BARE_RUN: (&str, &str) = (
-    "src/g.test.ts",
-    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3);\n});\n",
-);
+const BARE_RUN: (&str, &str) = g_test!("it(\"b\", () => {\n  g(3);\n});\n");
 
 /// A component that calls the function.
 const COMPONENT: (&str, &str) = (
@@ -184,16 +198,10 @@ const COMPONENT: (&str, &str) = (
 );
 
 /// The same, handing the value on as it is.
-const PLAIN_CALLER: (&str, &str) = (
-    "src/g.ts",
-    "import { f } from \"./m\";\nexport function g(n: number) { return f(n); }\n",
-);
+const PLAIN_CALLER: (&str, &str) = g_ts!("export function g(n: number) { return f(n); }\n");
 
 /// A test that checks the caller where the versions differ.
-const CALLER_TEST: (&str, &str) = (
-    "src/g.test.ts",
-    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
-);
+const CALLER_TEST: (&str, &str) = g_test!("it(\"b\", () => { expect(g(3)).toBe(7); });\n");
 
 /// The module of the function also calls it through another module.
 const CYCLE: Edit = Edit {
@@ -440,9 +448,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "import { f } from \"./m\";\n",
             vec![
                 CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nimport { verify } from \"./verify\";\nit(\"b\", () => { verify(g(3), 7); });\n",
+                g_test!(
+                    "import { verify } from \"./verify\";\nit(\"b\", () => { verify(g(3), 7); });\n"
                 ),
             ],
         ),
@@ -452,9 +459,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "import { f } from \"./m\";\n",
             vec![
                 CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nvi.mock(\"./m\", async (load) => ({ ...(await load<any>()), other: 1 }));\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                g_test!(
+                    "vi.mock(\"./m\", async (load) => ({ ...(await load<any>()), other: 1 }));\nit(\"b\", () => { expect(g(3)).toBe(7); });\n"
                 ),
             ],
         ),
@@ -463,14 +469,10 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport function g(n: number) { if (f(n) !== n * 2) throw new Error(\"bad\"); }\n",
+                g_ts!(
+                    "export function g(n: number) { if (f(n) !== n * 2) throw new Error(\"bad\"); }\n"
                 ),
-                (
-                    "src/g.test.ts",
-                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(5);\n});\n",
-                ),
+                g_test!("it(\"b\", () => {\n  g(5);\n});\n"),
             ],
         ),
         (
@@ -479,10 +481,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "import { f } from \"./m\";\n",
             vec![
                 CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(() => {\n  g(5);\n}).not.toThrow(); });\n",
-                ),
+                g_test!("it(\"b\", () => { expect(() => {\n  g(5);\n}).not.toThrow(); });\n"),
             ],
         ),
         (
@@ -490,14 +489,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport function g(n: number, done: any) { done(f(n) + 1); }\n",
-                ),
-                (
-                    "src/g.test.ts",
-                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3, (r) => { expect(r).toBe(7); });\n});\n",
-                ),
+                g_ts!("export function g(n: number, done: any) { done(f(n) + 1); }\n"),
+                g_test!("it(\"b\", () => {\n  g(3, (r) => { expect(r).toBe(7); });\n});\n"),
             ],
         ),
         (
@@ -506,9 +499,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "import { f } from \"./m\";\n",
             vec![
                 CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nvi.mock(\"./m\", () => real());\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                g_test!(
+                    "vi.mock(\"./m\", () => real());\nit(\"b\", () => { expect(g(3)).toBe(7); });\n"
                 ),
             ],
         ),
@@ -517,9 +509,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nimport { limit } from \"./limit\";\nexport function g(n: number) { return limit(f(n)); }\n",
+                g_ts!(
+                    "import { limit } from \"./limit\";\nexport function g(n: number) { return limit(f(n)); }\n"
                 ),
                 BARE_RUN,
                 (
@@ -533,9 +524,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nconst LABELS: any = { 6: \"six\" };\nexport function g(n: number) { return LABELS[f(n)].length; }\n",
+                g_ts!(
+                    "const LABELS: any = { 6: \"six\" };\nexport function g(n: number) { return LABELS[f(n)].length; }\n"
                 ),
                 BARE_RUN,
             ],
@@ -545,9 +535,8 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nimport { limit } from \"./limit\";\nexport function g(n: number) { return limit<number>(f(n)); }\n",
+                g_ts!(
+                    "import { limit } from \"./limit\";\nexport function g(n: number) { return limit<number>(f(n)); }\n"
                 ),
                 BARE_RUN,
             ],
@@ -557,10 +546,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport function g(n: number) { const { a }: any = f(n); return a; }\n",
-                ),
+                g_ts!("export function g(n: number) { const { a }: any = f(n); return a; }\n"),
                 BARE_RUN,
             ],
         ),
@@ -627,10 +613,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "import { f } from \"./m\";\n",
             vec![
                 CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nconst xit = it;\nxit(\"b\", () => { expect(g(3)).toBe(7); });\n",
-                ),
+                g_test!("const xit = it;\nxit(\"b\", () => { expect(g(3)).toBe(7); });\n"),
             ],
         ),
         (
@@ -662,10 +645,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport function g(n: number) { return require(\"./data/\" + f(n)); }\n",
-                ),
+                g_ts!("export function g(n: number) { return require(\"./data/\" + f(n)); }\n"),
                 BARE_RUN,
             ],
         ),
@@ -699,10 +679,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &FACTOR,
             "import { f } from \"./m\";\n",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport = { g: (n: number) => f(n) + 1 };\n",
-                ),
+                g_ts!("export = { g: (n: number) => f(n) + 1 };\n"),
                 (
                     "src/g.test.ts",
                     "import { expect, it } from \"vitest\";\nimport api = require(\"./g\");\nit(\"b\", () => { expect(api.g(3)).toBe(7); });\n",
@@ -758,10 +735,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "a caller that is the default export",
             &FACTOR,
             "import { f } from \"./m\";\nimport h from \"./g\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
-            vec![(
-                "src/g.ts",
-                "import { f } from \"./m\";\nexport default (n: number) => f(n) + 1;\n",
-            )],
+            vec![g_ts!("export default (n: number) => f(n) + 1;\n")],
         ),
         (
             "a caller from a package of the workspace",
@@ -811,19 +785,15 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "a member of an object that calls it",
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
-            vec![(
-                "src/g.ts",
-                "import { f } from \"./m\";\nconst api = {\n  g(n: number) {\n    return f(n) + 1;\n  },\n};\nexport const { g } = api;\n",
+            vec![g_ts!(
+                "const api = {\n  g(n: number) {\n    return f(n) + 1;\n  },\n};\nexport const { g } = api;\n"
             )],
         ),
         (
             "a global that calls it",
             &FACTOR,
             "import { f } from \"./m\";\nimport \"./g\";\nit(\"b\", () => { expect((globalThis as any).g(3)).toBe(7); });\n",
-            vec![(
-                "src/g.ts",
-                "import { f } from \"./m\";\n(globalThis as any).g = (n: number) => f(n) + 1;\n",
-            )],
+            vec![g_ts!("(globalThis as any).g = (n: number) => f(n) + 1;\n")],
         ),
         (
             "a caller that takes the whole of an alias",
@@ -1046,19 +1016,13 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
     for (name, files) in [
         (
             "a library function of the same name",
-            vec![(
-                "src/g.ts",
-                "import { f } from \"./m\";\nexport function join(n: number) { return f(n); }\n",
-            )],
+            vec![g_ts!("export function join(n: number) { return f(n); }\n")],
         ),
         (
             "a test that runs the caller and checks nothing",
             vec![
                 PLAIN_CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"g\", () => {\n  g(5);\n  expect(1 + 1).toBe(2);\n});\n",
-                ),
+                g_test!("it(\"g\", () => {\n  g(5);\n  expect(1 + 1).toBe(2);\n});\n"),
             ],
         ),
         (
@@ -1078,14 +1042,8 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         (
             "a test that runs a generic caller and checks nothing",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport function g<T>(n: number) { return !!(f(n) > 2); }\n",
-                ),
-                (
-                    "src/g.test.ts",
-                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"g\", () => {\n  g(5);\n});\n",
-                ),
+                g_ts!("export function g<T>(n: number) { return !!(f(n) > 2); }\n"),
+                g_test!("it(\"g\", () => {\n  g(5);\n});\n"),
             ],
         ),
         (
@@ -1105,9 +1063,8 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
             "a test that replaces the function's module",
             vec![
                 PLAIN_CALLER,
-                (
-                    "src/g.test.ts",
-                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nvi.mock(\"./m\", () => ({ f: () => 1 }));\nit(\"g\", () => { expect(g(5)).toBe(1); });\n",
+                g_test!(
+                    "vi.mock(\"./m\", () => ({ f: () => 1 }));\nit(\"g\", () => { expect(g(5)).toBe(1); });\n"
                 ),
             ],
         ),
@@ -1132,10 +1089,7 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         (
             "a type of the caller's module",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nexport type R = number;\nexport function g(n: number) { return f(n); }\n",
-                ),
+                g_ts!("export type R = number;\nexport function g(n: number) { return f(n); }\n"),
                 (
                     "src/r.test.ts",
                     "import { expect, it } from \"vitest\";\nimport type { R } from \"./g\";\nit(\"r\", () => { const r: R = 1; expect(r).toBe(1); });\n",
@@ -1250,9 +1204,8 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         (
             "a neighbour of the caller, in a module that prints",
             vec![
-                (
-                    "src/g.ts",
-                    "import { f } from \"./m\";\nconsole.log(f(1));\nexport function g(n: number) { return f(n); }\nexport const h = () => 1;\n",
+                g_ts!(
+                    "console.log(f(1));\nexport function g(n: number) { return f(n); }\nexport const h = () => 1;\n"
                 ),
                 (
                     "src/h.test.ts",
@@ -1317,11 +1270,34 @@ fn a_skipped_check_is_no_reason_to_keep_credit() -> Result<(), String> {
             "a result only a skipped test checks",
             "it.skip(\"b\", () => { const r = f(3); check(r); });\n",
         ),
+        (
+            "a check in a test that Playwright skips",
+            "test.fixme(\"b\", () => { expect(f(3)).toBe(6); });\n",
+        ),
     ]
     .into_iter()
     .map(|(name, rest)| (name, &FACTOR, file(&format!("{blind}{rest}"))))
     .collect();
-    assert_class(&cases, "weakly_exposed")
+    assert_class(&cases, "weakly_exposed")?;
+    for (test, expected) in [
+        ("(t) => { t.skip(\"later\"); @@ }", "weakly_exposed"),
+        ("({ skip }) => { skip(); @@ }", "weakly_exposed"),
+        ("function () { this.skip(); @@ }", "weakly_exposed"),
+        ("(t) => { t.skip(slow, \"later\"); @@ }", "exposed"),
+        ("(t) => { if (slow) t.skip(); @@ }", "exposed"),
+        ("(t) => { @@ t.skip(); }", "exposed"),
+        (
+            "(t) => { db.skip(\"x\"); if (slow) t.skip(); @@ }",
+            "exposed",
+        ),
+    ] {
+        let test = test.replace("@@", "expect(f(3)).toBe(6);");
+        let found = class_of(&BLOCK, &file(&format!("{blind}it(\"b\", {test});\n")))?;
+        if found != expected {
+            return Err(format!("{test}: {found}"));
+        }
+    }
+    Ok(())
 }
 
 /// #21629 beside #22003: a test whose assertions always pass checks nothing
