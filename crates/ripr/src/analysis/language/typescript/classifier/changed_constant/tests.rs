@@ -111,13 +111,7 @@ fn other_edits_are_not_a_constant_change() {
 fn beside(old: &str, new: &str, answer: &dyn Fn(i64) -> Option<bool>) -> Option<TsChangedConstant> {
     let family = ProbeFamily::Predicate;
     let new_text = typescript_changed_boundary_text(Path::new("src/a.ts"), &family, Some(old), new);
-    typescript_changed_operator(
-        Some(old),
-        new,
-        &new_text,
-        &["x".to_string()],
-        &|arguments| answer(arguments.first()?.parse().ok()?),
-    )
+    typescript_changed_operator(Some(old), new, &new_text, &|_, input| answer(input))
 }
 
 fn at(input: i64, finished: bool) -> Option<TsChangedConstant> {

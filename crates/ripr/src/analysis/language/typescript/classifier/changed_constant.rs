@@ -55,6 +55,19 @@ impl TsChangedConstant {
         }
     }
 
+    /// The compared name when an input is named that no reading has shown to
+    /// change the result.
+    pub(crate) fn unconfirmed_subject(&self) -> Option<&str> {
+        match self {
+            Self::Discriminated {
+                boundary_text,
+                fact_value: None,
+                ..
+            } => boundary_text.split_once(" == ").map(|(subject, _)| subject),
+            _ => None,
+        }
+    }
+
     /// The module boundary-input fact for this edit: the fact re-pointed at
     /// the single discriminating integer, or dropped.
     pub(crate) fn adjust_fact(
@@ -127,16 +140,15 @@ pub(crate) fn typescript_changed_constant(
 /// sides for `<` to `>`. `None` when the two disagree at the value itself, which
 /// is then the input to name, or when anything else on the line changed.
 ///
-/// `differs` runs both versions on the arguments of one call. An earlier guard
-/// can keep the comparison from deciding (`if (x > 10) return 2;`), so an input
-/// that a call shows to change nothing is not named, and only one that a call
-/// shows to change the result is offered as a finished repair.
+/// `differs` runs both versions with the compared value at an input. An earlier
+/// guard can keep the comparison from deciding (`if (x > 10) return 2;`), so an
+/// input shown to change nothing is not named, and only one shown to change the
+/// result is offered as a finished repair.
 pub(crate) fn typescript_changed_operator(
     old_line: Option<&str>,
     new_line: &str,
     new_text: &str,
-    params: &[String],
-    differs: &dyn Fn(&[String]) -> Option<bool>,
+    differs: &dyn Fn(&str, i64) -> Option<bool>,
 ) -> Option<TsChangedConstant> {
     let old_line = old_line?;
     let (left, new_operator, right) = comparison_operands(new_text)?;
@@ -168,9 +180,7 @@ pub(crate) fn typescript_changed_operator(
     if old[below] != new[below] && value > 0 {
         inputs.push(value - 1);
     }
-    // The input is the whole call only for a function of that one parameter.
-    let whole_call = matches!(params, [only] if *only == subject);
-    let shown = |input: &i64| whole_call.then(|| differs(&[input.to_string()])).flatten();
+    let shown = |input: &i64| differs(&subject, *input);
     let finished = inputs
         .iter()
         .copied()

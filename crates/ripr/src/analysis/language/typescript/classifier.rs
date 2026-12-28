@@ -5639,6 +5639,38 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     pub(crate) operator_differs: Option<TsCallDiffers<'a>>,
 }
 
+/// #22276: whether every tested call returns another value on the old line than
+/// on the new one once its `subject` argument is `input`: the call a repair would
+/// ask for. `None` when the calls disagree, or one of them is not read.
+fn differs_beside_tested_calls(
+    subject: &str,
+    input: i64,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    differs: TsCallDiffers<'_>,
+) -> Option<bool> {
+    let position = owner.params.iter().position(|name| name == subject)?;
+    let mut calls: Vec<Vec<String>> = if owner.params.len() == 1 {
+        vec![vec![input.to_string()]]
+    } else {
+        candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .flat_map(|candidate| &candidate.test.assertions)
+            .filter_map(|assertion| assertion.observed_expression.as_deref())
+            .flat_map(|observed| owner_call_arguments(observed, &owner.name, &[]))
+            .collect()
+    };
+    for call in &mut calls {
+        *call.get_mut(position)? = input.to_string();
+    }
+    calls.sort();
+    calls.dedup();
+    let mut answers = calls.iter().map(|call| differs(call));
+    let first = answers.next()??;
+    answers.all(|answer| answer == Some(first)).then_some(first)
+}
+
 /// Runs both versions of the owner on the arguments of one written call.
 pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 
@@ -12994,8 +13026,15 @@ fn classify_resolved_owner_once(
                 old_line_text,
                 line_text,
                 boundary_text,
-                &owner.params,
-                &call_differs,
+                &|subject, input| {
+                    differs_beside_tested_calls(
+                        subject,
+                        input,
+                        owner,
+                        related_candidates,
+                        &call_differs,
+                    )
+                },
             )
         })
         .flatten();
@@ -15307,6 +15346,14 @@ fn classify_resolved_owner_once(
         })
     {
         evidence.push(fact.evidence_line());
+    }
+    if !missing_discriminators.is_empty()
+        && operator_differs.is_some()
+        && let Some(subject) = changed_constant
+            .as_ref()
+            .and_then(TsChangedConstant::unconfirmed_subject)
+    {
+        evidence.push(format!("typescript_boundary_unconfirmed: {subject}"));
     }
     if probe_shape.family == ProbeFamily::Predicate
         && context.single_line_replacement

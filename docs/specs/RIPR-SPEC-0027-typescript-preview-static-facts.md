@@ -715,10 +715,11 @@ function, run on that call's written arguments, return different values. A
 function or an argument that this reading does not follow to the end (an import, a
 loop, a method, a write through a cast) earns nothing. The named
 boundary is the next integer on a side where the operators differ (`x == 11`), the
-upper one first. For a function of that one parameter, an input shown to return
-the same value on both versions (`if (x > 10) return 2;` stands above) is not
-named, and the module boundary-input fact is kept only for an input shown to
-return different ones, so no finished repair asks for an input that shows nothing.
+upper one first. Both versions run on every tested call with that input in the
+compared parameter's place. An input on which they always agree (`if (x > 10)
+return 2;` stands above) is not named. The module boundary-input fact is kept only
+for one on which they always differ; otherwise
+`typescript_boundary_unconfirmed: <name>` is emitted and the repair stays open.
 A compared value that is not an unsigned decimal integer, and a side that would
 need a negative input, name no boundary. Where the versions disagree at the value
 itself, that value stays the boundary, and an edit between `==` and `===` is not
