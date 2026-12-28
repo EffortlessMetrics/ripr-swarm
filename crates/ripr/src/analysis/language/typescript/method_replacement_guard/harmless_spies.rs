@@ -1,0 +1,450 @@
+//! Spies that leave a class method running (#22372).
+//!
+//! ```ts
+//! const spy = vi.spyOn(Cart.prototype, 'apply');       // calls through
+//! vi.spyOn(repo, 'apply').mockReturnValue(1);          // const repo = { .. }
+//! ```
+//!
+//! [`harmless_spy_members`] names the methods whose every spy in the file is
+//! one of these. A spy counts as calling through only when the file shows all
+//! that happens to it: it is a statement of its own or bound to a name, and
+//! that name is read only for its record (`expect(spy)`, `spy.mock.calls`) or
+//! to restore it. Any other use of the method as a value
+//! (`vi.mocked(cart.apply)`, `(cart.apply as Mock)`) may give it a value too.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use oxc_ast::ast::{
+    Argument, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
+    BindingProperty, CallExpression, ComputedMemberExpression, Expression, ExpressionStatement,
+    IdentifierReference, ImportDeclaration, Program, Statement, StaticMemberExpression,
+    VariableDeclarationKind, VariableDeclarator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::{GetSpan, Span};
+
+use super::super::tests_extract::member_replacement_names;
+
+/// Globals whose members no class method can be.
+const GLOBAL_OBJECTS: [&str; 14] = [
+    "globalThis",
+    "global",
+    "console",
+    "Math",
+    "Date",
+    "JSON",
+    "process",
+    "performance",
+    "window",
+    "document",
+    "localStorage",
+    "sessionStorage",
+    "crypto",
+    "navigator",
+];
+
+/// Node modules imported without the `node:` prefix.
+const NODE_MODULES: [&str; 7] = [
+    "fs",
+    "fs/promises",
+    "path",
+    "os",
+    "crypto",
+    "http",
+    "https",
+];
+
+/// Reads of what a spy recorded.
+const RECORD: [&str; 11] = [
+    "calls",
+    "results",
+    "settledResults",
+    "lastCall",
+    "instances",
+    "contexts",
+    "invocationCallOrder",
+    "callCount",
+    "resetCalls",
+    "restore",
+    "length",
+];
+
+/// Methods of a spy that keep or bring back the real method. All but the first
+/// and the last return the spy.
+const KEEPS_REAL: [&str; 4] = ["mockRestore", "mockClear", "mockName", "getMockName"];
+
+/// Registrars that ignore what a callback returns, but for a promise.
+const REGISTRARS: [&str; 8] = [
+    "beforeEach",
+    "beforeAll",
+    "before",
+    "afterEach",
+    "afterAll",
+    "after",
+    "it",
+    "test",
+];
+
+pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<String> {
+    let spies = source.contains(".spyOn") || source.contains("mock.method");
+    if !spies || source.contains("getOwnPropertyDescriptor") {
+        return Vec::new();
+    }
+    let mut spies = Spies::default();
+    spies.visit_program(program);
+    let mut members: BTreeMap<&str, Vec<&Spy>> = BTreeMap::new();
+    for spy in &spies.found {
+        members.entry(&spy.member).or_default().push(spy);
+    }
+    members
+        .into_iter()
+        .filter(|(member, found)| {
+            !spies.used_as_value.contains(*member)
+                && found.iter().all(|spy| spies.is_harmless(spy))
+                && !named_without(source, found, member)
+        })
+        .map(|(member, _)| member.to_string())
+        .collect()
+}
+
+/// Whether the file still names `member` as replaced once these spies are
+/// taken out of it.
+fn named_without(source: &str, spies: &[&Spy], member: &str) -> bool {
+    let mut rest = source.as_bytes().to_vec();
+    for spy in spies {
+        let range = spy.span.start as usize..spy.span.end as usize;
+        if let Some(call) = rest.get_mut(range) {
+            call.fill(b' ');
+        }
+    }
+    String::from_utf8(rest).map_or(true, |rest| {
+        member_replacement_names(&rest)
+            .iter()
+            .any(|name| name == member)
+    })
+}
+
+struct Spy {
+    member: String,
+    span: Span,
+    /// The identifier spied on, when the target is one.
+    target: Option<String>,
+    /// `Cart` for a spy on `Cart` or on `Cart.prototype`.
+    root: Option<String>,
+}
+
+#[derive(Default)]
+struct Spies {
+    found: Vec<Spy>,
+    /// Spies whose value goes nowhere, or to this name.
+    settled: BTreeMap<u32, Option<String>>,
+    bindings: BTreeMap<String, usize>,
+    /// Names that hold an object literal (`const`) or a Node module.
+    other_objects: BTreeSet<String>,
+    /// Objects read by a key that is not written out: `cart[name]`.
+    read_by_key: BTreeSet<String>,
+    /// `cart[name].mockReturnValue(..)`: any spy may be the one given a value.
+    given_a_value_by_key: bool,
+    /// References that only read or restore a spy.
+    record_reads: HashSet<Span>,
+    /// Names with any other reference.
+    used: BTreeSet<String>,
+    /// Members read other than to call them or to assert on them.
+    used_as_value: BTreeSet<String>,
+    calls_or_checks: HashSet<Span>,
+    /// Arrow bodies whose value a caller gets.
+    returned: HashSet<Span>,
+    ignored_callbacks: HashSet<Span>,
+}
+
+impl Spies {
+    fn is_harmless(&self, spy: &Spy) -> bool {
+        let on_other_object =
+            spy.target
+                .as_ref()
+                .is_some_and(|target| match self.bindings.get(target) {
+                    None => GLOBAL_OBJECTS.contains(&target.as_str()),
+                    Some(count) => *count == 1 && self.other_objects.contains(target),
+                });
+        let read_by_key = spy
+            .root
+            .as_ref()
+            .is_none_or(|root| self.read_by_key.contains(root));
+        on_other_object
+            || !(read_by_key || self.given_a_value_by_key)
+                && match self.settled.get(&spy.span.start) {
+                    Some(Some(name)) => !self.used.contains(name),
+                    Some(None) => true,
+                    None => false,
+                }
+    }
+
+    /// Notes a spy that is the whole value of `expression`, or a spy's name that
+    /// the expression only clears.
+    fn settle(&mut self, expression: &Expression<'_>, name: Option<&str>) {
+        let mut value = expression.get_inner_expression();
+        while let Expression::CallExpression(call) = value {
+            if let Some(spied) = spied_member(call) {
+                if spied.runs_real {
+                    self.settled
+                        .insert(call.span.start, name.map(str::to_string));
+                }
+                return;
+            }
+            let Expression::StaticMemberExpression(member) = &call.callee else {
+                return;
+            };
+            if !KEEPS_REAL.contains(&member.property.name.as_str()) {
+                return;
+            }
+            value = member.object.get_inner_expression();
+        }
+        if name.is_none()
+            && let Expression::Identifier(spy) = value
+        {
+            self.record_reads.insert(spy.span);
+        }
+    }
+
+    fn check_arguments(&mut self, call: &CallExpression<'_>) {
+        for argument in &call.arguments {
+            self.calls_or_checks.insert(argument.span());
+        }
+    }
+}
+
+struct Spied<'c, 'a> {
+    member: &'c str,
+    target: &'c Expression<'a>,
+    /// The call gives the spy no value of its own.
+    runs_real: bool,
+}
+
+/// What `vi.spyOn(target, 'member')`, `jest.spyOn(..)` or node:test's
+/// `mock.method(..)` spies on.
+fn spied_member<'c, 'a>(call: &'c CallExpression<'a>) -> Option<Spied<'c, 'a>> {
+    let Expression::StaticMemberExpression(callee) = &call.callee else {
+        return None;
+    };
+    let runs_real = match (&callee.object, callee.property.name.as_str()) {
+        (Expression::Identifier(runner), "spyOn")
+            if matches!(runner.name.as_str(), "vi" | "vitest" | "jest") =>
+        {
+            true
+        }
+        (Expression::Identifier(mock), "method") if mock.name == "mock" => {
+            call.arguments.len() == 2
+        }
+        (Expression::StaticMemberExpression(mock), "method") if mock.property.name == "mock" => {
+            call.arguments.len() == 2
+        }
+        _ => return None,
+    };
+    let [target, Argument::StringLiteral(member), ..] = call.arguments.as_slice() else {
+        return None;
+    };
+    Some(Spied {
+        member: member.value.as_str(),
+        target: target.as_expression()?.get_inner_expression(),
+        runs_real,
+    })
+}
+
+/// `cart` for `cart` and `cart.prototype`.
+fn root(target: &Expression<'_>) -> Option<String> {
+    match target.get_inner_expression() {
+        Expression::Identifier(name) => Some(name.name.to_string()),
+        Expression::StaticMemberExpression(member) => root(&member.object),
+        _ => None,
+    }
+}
+
+/// `vi.mocked` or an imported `mocked`.
+fn names_mocked(callee: &Expression<'_>) -> bool {
+    match callee {
+        Expression::Identifier(name) => name.name == "mocked",
+        Expression::StaticMemberExpression(member) => member.property.name == "mocked",
+        _ => false,
+    }
+}
+
+/// `cart[name]`, with or without a cast.
+fn reads_by_key(value: &Expression<'_>) -> bool {
+    matches!(
+        value.get_inner_expression(),
+        Expression::ComputedMemberExpression(member)
+            if !matches!(member.expression, Expression::StringLiteral(_) | Expression::NumericLiteral(_))
+    )
+}
+
+/// `expect(..)` with any matchers after it.
+fn is_check(callee: &Expression<'_>) -> bool {
+    match callee {
+        Expression::StaticMemberExpression(member) => is_check(&member.object),
+        Expression::CallExpression(call) => is_expect(&call.callee),
+        _ => false,
+    }
+}
+
+fn is_expect(callee: &Expression<'_>) -> bool {
+    match callee {
+        Expression::Identifier(name) => name.name == "expect",
+        Expression::StaticMemberExpression(member) => {
+            matches!(&member.object, Expression::Identifier(name) if name.name == "expect")
+        }
+        _ => false,
+    }
+}
+
+impl<'a> Visit<'a> for Spies {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Some(spied) = spied_member(call) {
+            let target = match spied.target {
+                Expression::Identifier(name) => Some(name.name.to_string()),
+                _ => None,
+            };
+            self.found.push(Spy {
+                member: spied.member.to_string(),
+                span: call.span,
+                target,
+                root: root(spied.target),
+            });
+        }
+        self.calls_or_checks.insert(call.callee.span());
+        if is_expect(&call.callee)
+            && let Some(checked) = call.arguments.first()
+        {
+            self.calls_or_checks.insert(checked.span());
+            self.record_reads.insert(checked.span());
+        }
+        if names_mocked(&call.callee) {
+            self.given_a_value_by_key |= call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .is_some_and(reads_by_key);
+        }
+        if is_check(&call.callee) {
+            self.check_arguments(call);
+        }
+        if let Expression::Identifier(name) = &call.callee
+            && REGISTRARS.contains(&name.name.as_str())
+        {
+            self.ignored_callbacks
+                .extend(call.arguments.iter().map(GetSpan::span));
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        if !self.returned.contains(&statement.span) {
+            match &statement.expression {
+                Expression::AssignmentExpression(assignment) => {
+                    if let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left {
+                        let before = self.settled.len();
+                        self.settle(&assignment.right, Some(&name.name));
+                        if self.settled.len() > before {
+                            self.record_reads.insert(name.span);
+                        }
+                    }
+                }
+                expression => self.settle(expression, None),
+            }
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if arrow.expression && !self.ignored_callbacks.contains(&arrow.span) {
+            self.returned
+                .extend(arrow.body.statements.iter().map(Statement::span));
+        }
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(name), Some(value)) =
+            (&declarator.id, &declarator.init)
+        {
+            self.settle(value, Some(&name.name));
+            if declarator.kind == VariableDeclarationKind::Const
+                && matches!(
+                    value.get_inner_expression(),
+                    Expression::ObjectExpression(_)
+                )
+            {
+                self.other_objects.insert(name.name.to_string());
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        let property = member.property.name.as_str();
+        if !self.calls_or_checks.contains(&member.span) {
+            self.used_as_value.insert(property.to_string());
+        }
+        match &member.object {
+            Expression::Identifier(spy) if matches!(property, "mockRestore" | "getMockName") => {
+                self.record_reads.insert(spy.span);
+            }
+            Expression::StaticMemberExpression(record) if RECORD.contains(&property) => {
+                if let Expression::Identifier(spy) = &record.object
+                    && record.property.name == "mock"
+                {
+                    self.record_reads.insert(spy.span);
+                }
+            }
+            _ => {}
+        }
+        // `user.name.length` reads a value; `cart.apply.mockReturnValue` sets one.
+        if property.starts_with("mock") || property == "withImplementation" {
+            self.given_a_value_by_key |= reads_by_key(&member.object);
+        } else {
+            self.calls_or_checks.insert(member.object.span());
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        match &member.expression {
+            Expression::StringLiteral(key) => {
+                self.used_as_value.insert(key.value.to_string());
+            }
+            Expression::NumericLiteral(_) => {}
+            _ => self.read_by_key.extend(root(&member.object)),
+        }
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        let source = import.source.value.as_str();
+        if source.starts_with("node:") || NODE_MODULES.contains(&source) {
+            self.other_objects.extend(
+                import
+                    .specifiers
+                    .iter()
+                    .flatten()
+                    .map(|specifier| specifier.local().name.to_string()),
+            );
+        }
+        walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        if let Some(key) = property.key.static_name() {
+            self.used_as_value.insert(key.to_string());
+        }
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        *self.bindings.entry(name.name.to_string()).or_default() += 1;
+    }
+
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        if !self.record_reads.contains(&name.span) {
+            self.used.insert(name.name.to_string());
+        }
+    }
+}

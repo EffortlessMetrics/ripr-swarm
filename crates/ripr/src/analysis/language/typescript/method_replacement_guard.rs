@@ -14,15 +14,17 @@
 //!
 //! [`method_replaced_in_test`] refuses the relation, fail-closed, when the
 //! file names the member in a replacement call or a member assignment. A spy
-//! that only calls through is refused as well: telling it from a fabricating
-//! one across hooks is not attempted here, and a withheld relation is the
-//! safe side.
+//! keeps the relation only when [`harmless_spies`] shows that the method runs
+//! as written.
 
 use super::class_entries;
 use super::classifier::balanced_close_offset;
 use super::related_tests::is_javascript_identifier_char;
 use super::tests_extract::second_argument_literal;
 use super::types::TypeScriptTest;
+
+mod harmless_spies;
+pub(crate) use harmless_spies::harmless_spy_members;
 
 /// Calls whose second argument names the member they replace or wrap:
 /// `spyOn(obj, 'm')`, sinon `stub` / `replace` / `replaceGetter` /
@@ -50,9 +52,17 @@ const REPLACEMENT_CALLS: [&str; 7] = [
 ///   prototype `delete` naming it, or a replacement call whose member
 ///   argument is the literal name. The body is read directly because the
 ///   any-name marker hides the file's names.
+///
+/// A member whose every spy is harmless (`harmless_spies_in_file`) is not
+/// refused for those spies.
 pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
+    let spies_are_harmless = test
+        .harmless_spies_in_file
+        .iter()
+        .any(|member| member == name);
     if test.member_replacements_in_file.iter().any(|replaced| {
-        replaced == name || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
+        (replaced == name && !spies_are_harmless)
+            || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
     }) {
         return true;
     }
@@ -60,7 +70,7 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
     // string, and a match inside a comment or string only withholds.
     class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
-        || replacement_call_names_member(&test.body_text, name)
+        || replacement_call_names_member(&test.body_text, name, spies_are_harmless)
 }
 
 /// An indirect same-class call keeps a call-through spy (#9942). Use the
@@ -97,9 +107,13 @@ fn bracket_assigns_member_named(body: &str, name: &str) -> bool {
 }
 
 /// `true` when `body` holds a [`REPLACEMENT_CALLS`] call whose second
-/// argument is the string literal `name`.
-fn replacement_call_names_member(body: &str, name: &str) -> bool {
+/// argument is the string literal `name`. The spying calls do not count when
+/// `spies_are_harmless`.
+fn replacement_call_names_member(body: &str, name: &str, spies_are_harmless: bool) -> bool {
     REPLACEMENT_CALLS.iter().any(|word| {
+        if spies_are_harmless && matches!(*word, "spyOn" | "method") {
+            return false;
+        }
         body.match_indices(word).any(|(idx, _)| {
             if body[..idx]
                 .chars()

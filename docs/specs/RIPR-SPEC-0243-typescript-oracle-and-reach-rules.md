@@ -2464,8 +2464,23 @@ a `spyOn`, `stub`, `replace`, `mock`, `doMock`, `stubGlobal`,
 hooks included); or the test body assigns the member (`c.apply =`, `c['apply'] =`), names it in a
 `defineProperty` or a prototype `delete`, or calls `spyOn`, `stub`,
 `replace`, `replaceGetter`, `replaceSetter`, `method` or `replaceProperty`
-with the literal name as second argument. A call-through spy is withheld as
-well. The file's any-name marker alone does not withhold an ordinary method
+with the literal name as second argument. A spy that leaves the method running
+does not withhold it (#22372). That needs every spy on the name in the file to
+be one of these:
+
+- `vi.spyOn(target, "name")`, `jest.spyOn(..)` or a two-argument `mock.method(..)`
+  that is a statement of its own, or is bound to a name the file reads only for
+  its record (`expect(spy)`, `spy.mock.calls`) or to clear or restore it;
+- a spy on another object: a global such as `console`, a Node module, or a
+  `const` the file binds once to an object literal.
+
+The file must also read the member only to call it, to check it with `expect` or
+to read a member of it, since `vi.mocked(cart.apply)` may give the spy a value,
+and must not read the spied object by a key that is not written out
+(`cart[name]`) or give any member read that way a value
+(`proto[name].mockReturnValue(..)`).
+
+The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
 directly because that marker hides the file's names, so a hook-level
 replacement in such a file is not seen. A receiver the body declares with

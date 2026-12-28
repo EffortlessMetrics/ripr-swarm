@@ -390,3 +390,86 @@ fn a_static_method_relates_unless_the_file_replaces_it() -> Result<(), String> {
         false,
     )
 }
+
+/// #22372: sibling tests and hooks whose spy leaves `Cart.apply` running.
+#[test]
+fn a_spy_that_leaves_the_method_running_keeps_the_relation() -> Result<(), String> {
+    let body = format!("    const c = new Cart();\n{CALL}");
+    let sibling = |code: &str| format!("it('other', () => {{ {code} }});\n");
+    let preambles = [
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); });\n".to_string(),
+        "beforeEach(() => vi.spyOn(Cart.prototype, 'apply'));\n".to_string(),
+        "let spy: any;\nbeforeEach(() => { spy = vi.spyOn(Cart.prototype, 'apply'); });\nafterEach(() => { spy.mockRestore(); });\n".to_string(),
+        sibling("const spy = vi.spyOn(Cart.prototype, 'apply'); new Cart().apply(1, 2); expect(spy).toHaveBeenCalledTimes(1); expect(spy.mock.calls[0]).toEqual([1, 2]);"),
+        sibling("const c = new Cart(); vi.spyOn(c, 'apply'); c.apply(1, 2); expect(c.apply).toHaveBeenCalled();"),
+        sibling("const repo = { apply: () => 1 }; vi.spyOn(repo, 'apply').mockReturnValue(2); repo.apply();"),
+        sibling("const spy = vi.spyOn(Cart.prototype, 'apply'); spy.mockClear(); const row = { apply: 'x' }; expect('x').toBe(row.apply); expect(row.apply.length).toBe(1);"),
+        "import fs from 'node:fs';\nbeforeEach(() => { vi.spyOn(fs as any, 'apply').mockReturnValue(1); mock.method(console, 'apply', () => 1); });\n".to_string(),
+        sibling("const spy = mock.method(Cart.prototype, 'apply'); new Cart().apply(1, 2); expect(spy.mock.callCount()).toBe(1);"),
+    ];
+    for (index, preamble) in preambles.iter().enumerate() {
+        assert_all(
+            Owner::Apply,
+            &[(&format!("m-runs-{index}"), preamble, &body)],
+            true,
+        )?;
+    }
+    assert_all(
+        Owner::Apply,
+        &[(
+            "m-runs-own-body",
+            "",
+            &format!(
+                "    const c = new Cart();\n    const spy = vi.spyOn(c, 'apply');\n{CALL}\n    expect(spy).toHaveBeenCalledTimes(1);"
+            ),
+        )],
+        true,
+    )?;
+    assert_all(
+        Owner::Make,
+        &[(
+            "s-runs",
+            "",
+            "    const spy = vi.spyOn(Cart, 'make');\n    expect(Cart.make(100, 100)).toBe(90);\n    expect(spy).toHaveBeenCalled();",
+        )],
+        true,
+    )
+}
+
+/// Each of these can give `Cart.apply` a value after the spy is made.
+#[test]
+fn a_spy_that_may_be_given_a_value_withholds() -> Result<(), String> {
+    let body = format!("    const c = new Cart();\n{CALL}");
+    for (index, preamble) in [
+        "let spy: any;\nbeforeEach(() => { spy = vi.spyOn(Cart.prototype, 'apply'); spy.mockReturnValue(90); });\n",
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply').mockClear().mockReturnValue(90); });\n",
+        "beforeEach(() => { fix(vi.spyOn(Cart.prototype, 'apply')); });\n",
+        "let spy: any;\nbeforeEach(() => { spy = vi.spyOn(Cart.prototype, 'apply'); fix(spy); });\n",
+        "const spied = () => vi.spyOn(Cart.prototype, 'apply');\nbeforeEach(() => { spied().mockReturnValue(90); });\n",
+        "const spies: any = {};\nbeforeEach(() => { spies.apply = vi.spyOn(Cart.prototype, 'apply'); spies.apply.mockReturnValue(90); });\n",
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); vi.mocked(Cart.prototype.apply).mockReturnValue(90); });\n",
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); (Cart.prototype.apply as any).mockReturnValue(90); });\n",
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); const { apply } = Cart.prototype as any; apply.mockReturnValue(90); });\n",
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); vi.spyOn(Cart.prototype, 'apply').mockReturnValue(90); });\n",
+        "const repo = new Cart();\nbeforeEach(() => { vi.spyOn(repo, 'apply').mockReturnValue(90); });\n",
+        "beforeEach(() => { mock.method(Cart.prototype, 'apply', () => 90); vi.spyOn(Cart.prototype, 'apply'); });\n",
+        "beforeEach(() => { const spy = vi.spyOn(Cart.prototype, 'apply'); spy.mockClear().mockReturnValue(90); });\n",
+        "let spy: any;\nbeforeEach(() => { const also = spy = vi.spyOn(Cart.prototype, 'apply'); also.mockReturnValue(90); });\n",
+        "let spy: any;\nbeforeEach(() => { (spy = vi.spyOn(Cart.prototype, 'apply')).mockReturnValue(90); });\n",
+        "let spy: any;\nconst make = () => spy = vi.spyOn(Cart.prototype, 'apply');\nbeforeEach(() => { make().mockReturnValue(90); });\n",
+        "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); vi.mocked(Cart.prototype[`apply`]).mockReturnValue(90); });\n",
+        "const key = 'apply';\nbeforeEach(() => { vi.spyOn(Cart.prototype, 'apply'); vi.mocked(Cart.prototype[key]).mockReturnValue(90); });\n",
+        "beforeEach(() => { const proto: any = Cart.prototype; vi.spyOn(Cart.prototype, 'apply'); for (const key of ['apply']) proto[key].mockReturnValue(90); });\n",
+        "import { spyOn } from './spies';\nbeforeEach(() => { spyOn(Cart.prototype, 'apply'); });\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_all(
+            Owner::Apply,
+            &[(&format!("m-given-{index}"), preamble, &body)],
+            false,
+        )?;
+    }
+    Ok(())
+}
