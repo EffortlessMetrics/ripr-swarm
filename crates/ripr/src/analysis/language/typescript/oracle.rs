@@ -1888,6 +1888,7 @@ pub(crate) fn expect_assertion_from_expression(
         context.projection_scope,
         matcher,
         async_modifier == Some("resolves"),
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -2096,6 +2097,7 @@ pub(crate) fn ava_assertion_from_expression(
         projection_scope,
         method,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -3196,6 +3198,7 @@ fn assert_call_assertion(
         context.projection_scope,
         method,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -3610,6 +3613,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         context.projection_scope,
         terminal,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,

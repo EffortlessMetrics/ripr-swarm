@@ -51,7 +51,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let promoted: Vec<(PythonTest, PythonRelationKind, Option<&str>)> = related_candidates
+    let promoted: Vec<(PythonTest, PythonRelationKind, _)> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter_map(|candidate| {

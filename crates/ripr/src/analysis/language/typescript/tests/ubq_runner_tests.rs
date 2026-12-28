@@ -265,6 +265,28 @@ fn a_static_method_ubq_replaces_anywhere_in_the_file_is_not_credited() -> Result
     Ok(())
 }
 
+#[test]
+fn a_getter_ubq_replaces_by_a_computed_key_is_not_credited() -> Result<(), String> {
+    let source = "export class C { get big(): boolean {\n  return 10 >= 10;\n} }\n";
+    let file = |setup: &str| {
+        format!(
+            "import {{ assert, stub, test }} from 'ubqtest'\nimport {{ C }} from '../src/t.ts'\nconst k = 'big'\n{setup}\ntest('b', () => {{\n  assert.equal(new C().big, true)\n}})\n"
+        )
+    };
+    let (plain, _) = analyze(PACKAGE, source, &file(""))?;
+    assert!(plain.related_tests.len() == 1, "{plain:?}");
+    let (stubbed, _) = analyze(PACKAGE, source, &file("stub(C.prototype, k, true)"))?;
+    assert!(
+        !matches!(
+            stubbed.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "{:?}",
+        stubbed.class
+    );
+    Ok(())
+}
+
 /// A Vitest file that only mentions ubq keeps its own runner.
 #[test]
 fn a_comment_that_names_ubq_changes_no_runner() -> Result<(), String> {

@@ -1594,11 +1594,15 @@ impl TypeScriptAdapter {
             &options.root,
         );
 
-        // A prototype member a loaded module replaces on a class it imports
-        // is replaced for every test of the loading file, exactly like a
-        // replacement in the test's own file (#18873).
+        // A member a loaded module replaces on a class it imports is replaced
+        // for every test of the loading file, exactly like a replacement in
+        // the test's own file (#18873, #22263).
         loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
+            &options.root,
+            &workspace_files,
             &source_cache,
+            &all_owners,
+            &changed_paths,
             &mut all_tests,
         );
 

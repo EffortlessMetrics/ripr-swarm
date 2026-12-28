@@ -78,6 +78,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         projection_scope,
         method,
         false,
+        source,
     ) != exact
     {
         return None;
