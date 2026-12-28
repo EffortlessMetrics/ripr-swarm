@@ -57,7 +57,12 @@ fn asked_answer(assertion: &TypeScriptAssertion) -> Option<bool> {
         .iter()
         .find(|(name, _)| *name == matcher)
     {
-        return Some(*answer);
+        // `expect(f(1)).not.toBeTruthy()`, chai's `expect(f(1)).to.not.be.ok`.
+        let turned = assertion
+            .rendered_call
+            .as_deref()
+            .is_some_and(|call| call.contains(".not."));
+        return Some(*answer != turned);
     }
     if !EQUALITY_MATCHERS.contains(&matcher) {
         return None;

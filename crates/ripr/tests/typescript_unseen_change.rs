@@ -1419,7 +1419,7 @@ const UNDECLARED: Edit = Edit {
 /// A test of `both` with `body`.
 fn both_test(body: &str) -> String {
     format!(
-        "import assert from \"node:assert\";\nimport {{ expect, it }} from \"vitest\";\nimport {{ both }} from \"./m\";\nit(\"checks\", () => {{\n  {body}\n}});\n"
+        "import assert from \"node:assert\";\nimport * as chai from \"chai\";\nimport {{ expect, it }} from \"vitest\";\nimport {{ both }} from \"./m\";\nit(\"checks\", () => {{\n  {body}\n}});\n"
     )
 }
 
@@ -1437,6 +1437,11 @@ fn a_negated_boolean_answer_is_judged_like_the_plain_one() -> Result<(), String>
         "expect(!!both(@)).toEqual(true);",
         "assert.strictEqual(!both(@), false);",
         "assert.ok(both(@));",
+        "expect(both(@)).not.toBeFalsy();",
+        "expect(!both(@)).not.toBeTruthy();",
+        "chai.expect(both(@)).to.be.ok;",
+        "chai.expect(!both(@)).to.not.be.ok;",
+        "const bad = !both(@);\n  expect(bad).not.toBeTruthy();",
         "const bad = !both(@); expect(bad).toBe(false);",
         "let bad = !both(@);\n  expect(bad).toBe(false);",
         "const r = both(@); expect(!r).toBe(false);",
@@ -1489,6 +1494,7 @@ fn other_edits_judge_a_negated_answer_like_the_plain_one() -> Result<(), String>
     let forms = [
         "expect(!both(@)).toBe(NOT);",
         "assert.ok(%both(@));",
+        "expect(%both(@)).not.toBeFalsy();",
         "const bad = !both(@);\n  expect(bad).toBe(NOT);",
         "const good = %both(@);\n  assert.ok(good);",
         "expect(both(@)).toBe(IS);\n  expect(!both(@)).toBe(NOT);",
@@ -1508,7 +1514,7 @@ fn other_edits_judge_a_negated_answer_like_the_plain_one() -> Result<(), String>
         blind.push(row(form, &AT_LEAST, "30, 0", true));
         blind.push(row(form, &TEXT, "\"x\"", true));
     }
-    for form in &forms[..2] {
+    for form in &forms[..3] {
         blind.push(row(form, &WHOLE, "1.5, 1", false));
         blind.push(row(form, &LOOSE, "3", true));
     }

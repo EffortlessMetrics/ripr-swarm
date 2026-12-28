@@ -416,7 +416,14 @@ Each such check is judged as the plain check it is equal to:
 plain check does and loses it where the plain check does. In particular the
 rules of RIPR-SPEC-0243 that withdraw credit apply, so `assert.ok(f(2, 2))`
 for `n > 1 && m > 1` becoming `n > 1 || m > 1` passes on both versions and
-earns nothing.
+earns nothing. The evidence lines name the plain check that was judged
+(`typescript_oracle_observed: f(1)`, `typescript_oracle_expected: false`); the
+related test keeps the assertion as written. `not` turns the answer around:
+`expect(f(1)).not.toBeTruthy()` is `f(1)` compared with `false`.
+
+The forms read are the ones above. A negated call in parentheses (`!(f(1))`),
+with a type suffix (`!f(1) as boolean`), after a comment, or held in a local
+with a type annotation or a second mention stays weak.
 
 Anything else stays `smoke_only` / weak: a non-literal argument, a wrapper
 (`Boolean(f(1))`, `f(1) && x`, `f(1).valueOf()`), an unannotated or
