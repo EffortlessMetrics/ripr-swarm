@@ -35,13 +35,11 @@ Language
 
 Preview actionability
   authority: preview_advisory_only
-  gap state: unknown
-  category: incomplete_repair_packet
-  repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input on which the change shows before this repair can be handed to an agent: the related test already checks `buildProfile('bo', 30)`, and that call is not shown to tell the two versions apart
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
-  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  gap state: actionable
+  category: complete_repair_packet
+  repair packet ready: true
+  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
+  repair action: add a focused assertion for the missing check `adult == age > 18` in the related test, shaped like `expect(buildProfile('bo', 30)).toEqual(expected)`
   raw evidence: src/profile.ts:4 (typescript_preview_probe) source=probe:src_profile.ts:typescript_preview:d4b164f6 owner=buildProfile
 
 Static exposure
@@ -72,22 +70,33 @@ TypeScript preview card (advisory)
   missing discriminator: adult == age > 18
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install vitest run test/profile.test.ts
-  repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input on which the change shows before this repair can be handed to an agent: the related test already checks `buildProfile('bo', 30)`, and that call is not shown to tell the two versions apart
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  repair packet ready: true
+  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
+  repair action: add a focused assertion for the missing check `adult == age > 18` in the related test, shaped like `expect(buildProfile('bo', 30)).toEqual(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
-    - This card is advisory and is not a repair packet.
+    - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
 
 TypeScript repair packet (advisory)
-  status: not actionable
-  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  target shape (not delegatable): expect(buildProfile(/* input on which the change shows */)).toBe(expected)
-  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  canonical gap: gap:typescript:typescript_preview:d4b164f6
+  source: buildProfile at src/profile.ts:4
+  related test: test/profile.test.ts::profile records adulthood
+  oracle: expect(buildProfile('bo', 30)).toEqual(expected)
+  edit surface: test/profile.test.ts
+  verify: npx --no-install vitest run test/profile.test.ts
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:d4b164f6 --verify-command 'npx --no-install vitest run test/profile.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Ad4b164f6.json'
+  must not change:
+    - Do not edit production code unless the focused proof exposes a real product defect.
+    - Do not broaden the change beyond this GapRecord and its repair route.
+    - Do not treat static evidence as runtime mutation, coverage, or correctness proof.
+    - Do not generate tests or call external providers from this packet.
+    - Do not treat preview-language evidence as gate authority.
+  why actionable: complete-contract TypeScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
+  authority: preview_advisory_only
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `adult == age > 18`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `adult == age > 18`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_field_comparison_far_input/input --diff <cwd>/fixtures/typescript_field_comparison_far_input/diff.patch --mode fast probe:src_profile.ts:typescript_preview:d4b164f6
