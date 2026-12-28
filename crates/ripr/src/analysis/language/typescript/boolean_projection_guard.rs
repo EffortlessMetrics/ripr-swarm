@@ -16,8 +16,8 @@ enum Projection {
     /// A known boolean that can still pin the value. Comparing it with
     /// `false` using `!==` affirms it, unlike excluding one unknown value.
     Preserve,
-    /// Joined exact comparisons (`every_clause_pins`). A checked local that
-    /// holds them stays smoke: the readers that withdraw a check passing on
+    /// Joined exact comparisons (`every_clause_pins`). A checked local or a
+    /// callback that holds them stays smoke: the readers that withdraw a check passing on
     /// both versions do not look into that local.
     Joined,
 }
@@ -467,7 +467,12 @@ fn predicate(call: &CallExpression<'_>, want: bool, depth: u8) -> Option<Project
                 && let [Statement::ExpressionStatement(stmt)] = callback.body.statements.as_slice()
                 && let Some(kind) = projection(&stmt.expression, want, depth + 1)
             {
-                return Some(kind);
+                // Like a local that holds the join, a callback is not looked
+                // into by the readers that withdraw blind checks.
+                return Some(match kind {
+                    Projection::Joined => Projection::Truthiness,
+                    other => other,
+                });
             }
             // `.some(Boolean)` and its like project each element.
             if let Some(name) = single_argument(call)

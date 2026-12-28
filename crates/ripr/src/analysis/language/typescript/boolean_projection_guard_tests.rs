@@ -323,6 +323,10 @@ fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
         ("Boolean(String(get(1)) === '2' && get(2) === 3)", "true"),
         ("Boolean(parseInt(get(1)) === 2 && get(2) === 3)", "true"),
         ("Boolean(pick(get(1)) === 2 && get(2) === 3)", "true"),
+        (
+            "[1].some(() => Boolean(get(1) === 2 && get(2) === 3))",
+            "true",
+        ),
         ("Boolean(1 === 1 && get(1) === 2)", "true"),
     ] {
         assert_ne!(read(observed, expected), EXACT, "{observed}");

@@ -1396,8 +1396,9 @@ For a fixed boolean expectation, regrade these actual expressions.
   && get(2) === 3)` against `true`, `!(get(1) !== 2 || get(2) !== 3)` against
   `true` (#21991). One clause of another form (`get(1) > 0 && n === 2`, `get(1)
   === get(1)`, `get(1).length === 2`), or an outcome one clause alone can give,
-  reads smoke. So does a wrapped join held in a `const` of the test callback:
-  the readings that withdraw a check passing on both versions do not follow it.
+  reads smoke. So does a wrapped join held in a `const` of the test callback
+  or returned by a `.some(..)` or `.every(..)` callback: the readings that
+  withdraw a check passing on both versions do not follow it there.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after
