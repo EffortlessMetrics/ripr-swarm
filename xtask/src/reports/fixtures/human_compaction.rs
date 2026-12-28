@@ -54,6 +54,8 @@ const TEST_HEADING: &str = "Write a test for it:";
 const LOOK_FIRST_HEADING: &str = "If no existing test covers it, start one:";
 const UNCONFIRMED: &str = " could not confirm that this assertion observes the changed behavior)";
 const SETTLE_STEP: &str = "  To settle it: undo only this change and run that test; if its assertion fails, the test already covers the change";
+/// How the gate writes the line of a test-file citation.
+const MASKED_LINE: &str = ":<line>";
 const LOWER_PRIORITY: &str = ", lower-priority candidate)";
 
 /// `expected` in the compact wording. A golden that already has it comes back
@@ -138,6 +140,27 @@ fn compact_next_step(lines: &[&str]) -> Option<(String, usize)> {
     let width = |text: &str| text.chars().count();
     if width(prefix) + width(head) <= LINE_BUDGET {
         return Some((format!("{prefix}{head}"), used));
+    }
+    // The gate masks a cited test line (`:<line>`) before this runs, so the
+    // printed width is unknown here. The renderer wraps from the left, so the
+    // golden's own breaks before the cut are the ones it still makes.
+    if head.contains(MASKED_LINE) {
+        let mut words = head.split(' ');
+        let kept: Vec<String> = lines[..used]
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let text = if index == 0 {
+                    line.strip_prefix(prefix).unwrap_or(line)
+                } else {
+                    line.trim_start()
+                };
+                let count = text.split(' ').count();
+                words.by_ref().take(count).collect::<Vec<_>>().join(" ")
+            })
+            .filter(|line| !line.is_empty())
+            .collect();
+        return Some((format!("{prefix}{}", kept.join("\n    ")), used));
     }
     let mut wrapped = prefix.to_string();
     let (mut column, mut start) = (width(prefix), true);

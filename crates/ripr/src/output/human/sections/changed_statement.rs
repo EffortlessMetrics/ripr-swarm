@@ -8,8 +8,9 @@
 //! Joining two statements would be a false claim, so a line whose brackets
 //! cannot be counted for certain (a comment, a regular expression, a template,
 //! a prefixed or triple-quoted string or an unclosed quote) joins nothing, nor
-//! does a call that takes a block. Only Python, TypeScript and JavaScript lines
-//! are read: a Rust finding can hold part of its line.
+//! does a line with `{` or `;` that leaves a bracket open. Only Python,
+//! TypeScript and JavaScript lines are read: a Rust finding can hold part of
+//! its line.
 
 use crate::domain::Finding;
 use std::fmt::Write as _;

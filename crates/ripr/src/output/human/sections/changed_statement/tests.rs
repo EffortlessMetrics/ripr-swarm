@@ -106,6 +106,7 @@ fn a_line_that_cannot_be_counted_joins_nothing() {
     let callback = ["it(", "\"adds\",", "async () => {", "const a = 1;"];
     assert_eq!(joined("src/a.ts", &callback), None);
     assert_eq!(joined("src/a.ts", &["each(", "(a) => { run(a);"]), None);
+    assert_eq!(joined("src/a.ts", &["for (let i = 0;", "i < n;"]), None);
     // Python's `//` divides, and a quoted bracket or comment is text.
     assert_eq!(
         joined("src/a.py", &["a = n // max(", "2, \"# (\")"]),

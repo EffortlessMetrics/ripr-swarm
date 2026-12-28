@@ -180,3 +180,17 @@ fn a_next_step_drops_the_refusal_the_screen_already_gives() {
     let cause = "  Next step: add a check; no actionable repair packet is emitted until the target shape is explicit";
     assert_eq!(compact(cause), cause);
 }
+
+/// The gate masks the cited test line first, so the golden's own breaks stand
+/// for the printed width. Any other word still counts.
+#[test]
+fn a_masked_citation_keeps_the_breaks_of_the_golden() {
+    let head = "  Next step — TypeScript preview advisory: check by hand whether the test at `tests/lib.test.ts:<line>`\n    already covers this change; only if it does not, add or strengthen a focused assertion for the\n    missing check `return value == amount - 20`";
+    let old = format!(
+        "{head}; no actionable repair packet is emitted until\n    verify, receipt, and edit-boundary fields are available\n  Evidence: reach yes"
+    );
+    let new = format!("{head}\n  Evidence: reach yes");
+    assert_eq!(compact(&old), new);
+    assert_eq!(compact(&new), new);
+    assert_ne!(compact(&old.replace("- 20", "- 21")), new);
+}

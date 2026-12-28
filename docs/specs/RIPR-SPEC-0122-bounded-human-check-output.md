@@ -135,8 +135,8 @@ isinstance(src, Set) and chain ):`). The text holds only lines ripr analyzed;
 a statement whose next line has no finding ends with `…`. Only Python,
 TypeScript and JavaScript lines are joined, and only when the brackets of every
 line can be counted: a comment, a regular expression, a template, a prefixed
-or triple-quoted string, an unclosed quote or a call that takes a block leaves
-the first line as it is (#21212).
+or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
+leaves a bracket open keeps the first line as it is (#21212).
 
 When the action line says ripr cannot tell whether the test at one location
 covers the change, `Related test` shows the row holding that location, so both
