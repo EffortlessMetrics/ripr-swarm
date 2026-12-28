@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: when a package lists Vitest as a devDependency but `scripts.test` explicitly runs `node --test` on a `node:test` file, the preview verify command now matches that Node route instead of `npx vitest run` (which reported “No test suite found”). Packages whose script names a different file withhold the conflicting runner command; Vitest files and script-only Node layouts are unchanged (#22346).

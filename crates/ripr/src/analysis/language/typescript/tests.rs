@@ -15843,6 +15843,135 @@ fn node_direct_file_script_resolves_framework_hint_and_verify_command() -> Resul
     Ok(())
 }
 
+/// #22346: Vitest in `devDependencies` must not steal the verify command from
+/// an explicitly scripted `node:test` file that `scripts.test` already selects.
+#[test]
+fn vitest_dependency_does_not_override_explicit_node_test_script_verify() -> Result<(), String> {
+    let root = ts_unique_tempdir("vitest-node-script-verify")?;
+    ts_write_file(
+        &root.join("package.json"),
+        r#"{"name":"integration","private":true,"scripts":{"test":"node --test test/s.test.js"},"devDependencies":{"vitest":"4.1.11"}}"#,
+    )?;
+    ts_write_file(
+        &root.join("lib/s.js"),
+        "'use strict'\nfunction pick (code) {\n  if (code >= 400 && code <= 599) return code\n  return 500\n}\nmodule.exports = { pick }\n",
+    )?;
+    ts_write_file(
+        &root.join("test/s.test.js"),
+        "'use strict'\nconst { test } = require('node:test')\nconst assert = require('node:assert')\nconst { pick } = require('../lib/s')\ntest('keeps 599', () => { assert.strictEqual(pick(599), 599) })\n",
+    )?;
+
+    let changed = ChangedFile {
+        path: PathBuf::from("lib/s.js"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 3,
+            new_side_line: 3,
+            text: "  if (code >= 400 && code < 599) return code".to_string(),
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 3,
+            new_side_line: 3,
+            text: "  if (code >= 400 && code <= 599) return code".to_string(),
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+
+    let finding = result
+        .findings
+        .first()
+        .ok_or_else(|| format!("expected a finding; changed_files={}", result.changed_files))?;
+    let verify = finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+    assert_eq!(
+        verify,
+        Some("node --test test/s.test.js"),
+        "evidence={:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_framework_hint: vitest"),
+        "framework hint stays dependency-backed: {:?}",
+        finding.evidence
+    );
+
+    let card = crate::output::typescript_preview_card::typescript_preview_card(finding)
+        .ok_or_else(|| "expected preview card".to_string())?;
+    assert_eq!(
+        card.verify_command.as_deref(),
+        Some("node --test test/s.test.js")
+    );
+    let json = crate::output::typescript_preview_card::typescript_preview_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], "node --test test/s.test.js");
+
+    Ok(())
+}
+
+/// #22346 sibling integration package: working directory stays the package
+/// that owns the scripted `node:test` route.
+#[test]
+fn vitest_dep_sibling_integration_package_keeps_node_verify_cwd() -> Result<(), String> {
+    let root = ts_unique_tempdir("vitest-node-sibling")?;
+    ts_write_file(
+        &root.join("package.json"),
+        r#"{"name":"workspace","private":true,"workspaces":["packages/*"]}"#,
+    )?;
+    ts_write_file(&root.join("package-lock.json"), "{}")?;
+    ts_write_file(
+        &root.join("packages/integration/package.json"),
+        r#"{"name":"integration","scripts":{"test":"node --test test/s.test.js"},"devDependencies":{"vitest":"4.1.11"}}"#,
+    )?;
+    ts_write_file(
+        &root.join("packages/integration/lib/s.js"),
+        "'use strict'\nfunction pick (code) {\n  if (code >= 400 && code <= 599) return code\n  return 500\n}\nmodule.exports = { pick }\n",
+    )?;
+    ts_write_file(
+        &root.join("packages/integration/test/s.test.js"),
+        "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst { pick } = require('../lib/s');\ntest('keeps 599', () => { assert.strictEqual(pick(599), 599); });\n",
+    )?;
+
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[ChangedFile {
+            path: PathBuf::from("packages/integration/lib/s.js"),
+            added_lines: vec![crate::analysis::diff::ChangedLine {
+                line: 3,
+                new_side_line: 3,
+                text: "  if (code >= 400 && code < 599) return code".to_string(),
+            }],
+            removed_lines: vec![crate::analysis::diff::ChangedLine {
+                line: 3,
+                new_side_line: 3,
+                text: "  if (code >= 400 && code <= 599) return code".to_string(),
+            }],
+        }],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result.findings.first().ok_or("expected finding")?;
+    let verify = finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+    assert_eq!(verify, Some("node --test test/s.test.js"));
+
+    let card = crate::output::typescript_preview_card::typescript_preview_card(finding)
+        .ok_or_else(|| "expected preview card".to_string())?;
+    let json = crate::output::typescript_preview_card::typescript_preview_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], "node --test test/s.test.js");
+    assert_eq!(json["verify"]["cwd"], "packages/integration");
+    Ok(())
+}
+
 #[test]
 fn verify_command_keeps_package_route_for_node_imports_in_test_files() -> Result<(), String> {
     let root = ts_unique_tempdir("node-test-import-verify")?;

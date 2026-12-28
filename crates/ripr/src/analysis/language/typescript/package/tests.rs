@@ -2296,3 +2296,71 @@ fn a_vitest_projects_file_gets_no_root_command() -> std::io::Result<()> {
     assert!(root_command_names("ws-other", test, Some("projects.ts"))?);
     Ok(())
 }
+
+// ── Per-file verify when Vitest is installed (#22346) ──────────────────────
+
+fn vitest_with_node_test_script_discovery(_script: &str) -> PackageDiscovery {
+    PackageDiscovery {
+        package_root: Some(PathBuf::from(".")),
+        workspace_root: Some(PathBuf::from(".")),
+        framework_hint: Some(TsFramework::Vitest),
+        node_test_from_typings_only: false,
+        runner_hint: Some(TsRunner::Npm),
+        test_script_rejects_file_arg: false,
+        own_manifest_framework: Some(TsFramework::Vitest),
+        own_config_framework: None,
+        own_test_script_runs_file: true,
+        confidence: TsPackageConfidence::High,
+        limitations: Vec::new(),
+    }
+}
+
+#[test]
+fn verify_command_prefers_node_when_script_selects_node_test_file() {
+    let discovery = vitest_with_node_test_script_discovery("node --test test/s.test.js");
+    let test_file = PathBuf::from("test/s.test.js");
+    let cmd = verify_command_for_test_file(
+        &discovery,
+        &test_file,
+        Some("node --test test/s.test.js"),
+        || true,
+    );
+    assert_eq!(cmd.as_deref(), Some("node --test test/s.test.js"));
+}
+
+#[test]
+fn verify_command_keeps_vitest_for_real_vitest_file() {
+    let discovery = vitest_with_node_test_script_discovery("vitest run");
+    let test_file = PathBuf::from("test/api.test.ts");
+    let cmd = verify_command_for_test_file(&discovery, &test_file, Some("vitest run"), || false);
+    assert_eq!(
+        cmd.as_deref(),
+        Some("npx --no-install vitest run test/api.test.ts")
+    );
+}
+
+#[test]
+fn verify_command_withholds_vitest_when_node_script_skips_target() {
+    let discovery = vitest_with_node_test_script_discovery("node --test test/other.test.js");
+    let test_file = PathBuf::from("test/s.test.js");
+    let cmd = verify_command_for_test_file(
+        &discovery,
+        &test_file,
+        Some("node --test test/other.test.js"),
+        || true,
+    );
+    assert_eq!(cmd, None);
+}
+
+#[test]
+fn node_script_explicit_paths_extracts_direct_and_flagged_invocations() {
+    assert_eq!(
+        node_script_explicit_test_file_paths("node --test test/a.test.js"),
+        vec!["test/a.test.js".to_string()]
+    );
+    assert_eq!(
+        node_script_explicit_test_file_paths("node test/b.test.mjs"),
+        vec!["test/b.test.mjs".to_string()]
+    );
+    assert!(node_script_explicit_test_file_paths("node --test").is_empty());
+}

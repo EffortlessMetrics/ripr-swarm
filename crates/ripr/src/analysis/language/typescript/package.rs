@@ -385,6 +385,18 @@ pub(crate) fn resolve_package_discovery(
     }
 }
 
+/// Read this package's `scripts.test` for per-file verify routing (#22346).
+pub(crate) fn package_test_script(
+    workspace_root: &Path,
+    discovery: &PackageDiscovery,
+) -> Option<String> {
+    let pkg_root = discovery.package_root.as_ref()?;
+    let manifest_path = workspace_root.join(pkg_root).join("package.json");
+    read_config_capped(workspace_root, &manifest_path)
+        .ok()
+        .and_then(|text| parse_manifest_facts(&text).and_then(|facts| facts.test_script))
+}
+
 /// The limitations of a manifest that matched `framework_signals` distinct
 /// frameworks and did or did not resolve a package manager.
 fn resolution_limitations(
@@ -1489,6 +1501,79 @@ fn node_script_targets_test_file(test_script: &str) -> bool {
     false
 }
 
+/// Paths to test files that an explicit `node --test <file>` or direct
+/// `node <test-file>` invocation in `scripts.test` names. Empty when the
+/// script only starts Node's runner without selecting a file (for example
+/// bare `node --test`).
+fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
+    let tokens: Vec<&str> = test_script.split_whitespace().collect();
+    let mut files = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if tokens[index] != "node" && tokens[index] != "node.exe" {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let mut pending_option_value = false;
+        let mut saw_test_flag = false;
+        while index < tokens.len() {
+            let arg = tokens[index];
+            if arg == "node" || arg == "node.exe" {
+                break;
+            }
+            if arg.starts_with('-') {
+                if arg == "--test" {
+                    saw_test_flag = true;
+                }
+                pending_option_value = NODE_VALUE_CONSUMING_OPTIONS.contains(&arg);
+                index += 1;
+                continue;
+            }
+            if pending_option_value {
+                pending_option_value = false;
+                index += 1;
+                continue;
+            }
+            if script_token_names_test_file(arg)
+                || saw_test_flag && node_script_plain_js_ts_path(arg)
+            {
+                files.push(arg.to_string());
+                if !saw_test_flag {
+                    index += 1;
+                    break;
+                }
+            } else if !saw_test_flag {
+                index += 1;
+                break;
+            }
+            index += 1;
+        }
+    }
+    files
+}
+
+/// Plain relative path to a JS/TS file (no shell metacharacters).
+fn node_script_plain_js_ts_path(token: &str) -> bool {
+    const JS_TS_EXTENSIONS: [&str; 8] =
+        [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"];
+    let is_plain_path = !token.is_empty()
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | '_'));
+    is_plain_path && JS_TS_EXTENSIONS.iter().any(|ext| token.ends_with(ext))
+}
+
+/// Package-relative normalized path for comparing a test file to script tokens.
+fn package_relative_normalized_path(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+) -> Option<String> {
+    let pkg_root = discovery.package_root.as_deref()?;
+    let rel = test_file.strip_prefix(pkg_root).unwrap_or(test_file);
+    Some(super::paths::normalized_path(rel))
+}
+
 /// Conservative shape check for a `scripts.test` token that may name a test
 /// file: only plain relative/absolute POSIX-style paths (no shell syntax,
 /// quotes, or globs) with a JS/TS extension qualify, and the file must carry a
@@ -1827,7 +1912,8 @@ fn verify_command_for_discovery_on(
 pub(crate) fn verify_command_for_test_file(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    registered_with_node: impl FnOnce() -> bool,
+    test_script: Option<&str>,
+    mut registered_with_node: impl FnMut() -> bool,
 ) -> Option<String> {
     if discovery.framework_hint.is_none()
         && discovery.test_script_rejects_file_arg
@@ -1838,6 +1924,28 @@ pub(crate) fn verify_command_for_test_file(
         }
         let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
         return Some(format!("node --test {file_str}"));
+    }
+    if let Some(script) = test_script {
+        let explicit_paths = node_script_explicit_test_file_paths(script);
+        if !explicit_paths.is_empty() && registered_with_node() {
+            let target = package_relative_normalized_path(discovery, test_file)?;
+            let script_selects_file = explicit_paths
+                .iter()
+                .any(|path| super::paths::normalized_path_eq(Path::new(path), &target));
+            if script_selects_file {
+                if node_test_cannot_load(test_file) {
+                    return None;
+                }
+                let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
+                return Some(format!("node --test {file_str}"));
+            }
+            if discovery
+                .framework_hint
+                .is_some_and(|fw| fw != TsFramework::NodeTest)
+            {
+                return None;
+            }
+        }
     }
     verify_command_for_discovery(discovery, test_file)
 }
