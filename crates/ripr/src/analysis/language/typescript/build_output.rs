@@ -215,7 +215,9 @@ impl BuildOutputLayouts {
             .as_ref()
             .zip(bases.as_ref())
             .filter(|_| config_path != "tsconfig.json")
-            .map(|(config, bases)| merged_project_config(config, bases));
+            .map(|(config, bases)| {
+                finalize_merged_layout_config(merged_project_config(config, bases), config_path)
+            });
         let inferred = match (&config, &merged) {
             (_, Some(merged)) => InferredOutDir::read(merged.clone(), config_path.to_string()),
             (Some(config), None) => InferredOutDir::read(config.clone(), config_path.to_string()),
@@ -410,21 +412,30 @@ impl InferredOutDir {
 
     fn read_roots(&self, workspace: &Path, directory: &str) -> Result<Vec<String>, UnmappedCause> {
         let options = &self.config["compilerOptions"];
-        let bases = LocalBases::read(workspace, directory, &self.config, &self.config_path);
+        // Merged alternate-project configs drop `extends`; package `tsconfig.json` still uses bases.
+        let bases = if self.config.get("extends").is_some() {
+            LocalBases::read(workspace, directory, &self.config, &self.config_path)
+        } else {
+            LocalBases {
+                found: Vec::new(),
+                complete: true,
+            }
+        };
         // A `rootDir` read as explicit never gets here.
         if options.get("rootDir").is_some() || !bases.leave_layout_unset(options) {
             return Err(UnmappedCause::InputsUnknown);
         }
         if options.get("composite") == Some(&serde_json::Value::Bool(true)) {
             // `composite` puts `rootDir` where the config is.
-            return Ok(vec![directory.to_string()]);
+            return Ok(vec![config_file_directory(directory, &self.config_path)]);
         }
+        let config_home = config_file_directory(directory, &self.config_path);
         let common =
-            sure_common_directory(workspace, directory, &self.config, &bases, &self.out_dir)
+            sure_common_directory(workspace, &config_home, &self.config, &bases, &self.out_dir)
                 .ok_or(UnmappedCause::InputsUnknown)?;
         Ok(with_ancestors(match common.as_str() {
-            "" => directory.to_string(),
-            common => join(directory, common),
+            "" => config_home,
+            common => join(&config_home, common),
         }))
     }
 }
@@ -501,6 +512,75 @@ fn merged_list(
     Some(None)
 }
 
+/// Joins path segments relative to the workspace without escaping above it.
+fn canonicalize_relative_path(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    if path.starts_with('/') || path.contains(':') {
+        return None;
+    }
+    let mut stack: Vec<&str> = Vec::new();
+    for part in path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        match part {
+            ".." => {
+                stack.pop()?;
+            }
+            part => stack.push(part),
+        }
+    }
+    Some(stack.join("/"))
+}
+
+/// `outDir` / `rootDir` relative to the package root for a project file path.
+pub(super) fn relocate_dir_from_project(project: &str, dir: &str) -> Option<String> {
+    let home = project.rsplit_once('/').map_or("", |(home, _)| home);
+    let combined = if home.is_empty() {
+        dir.replace('\\', "/")
+    } else {
+        format!("{home}/{}", dir.replace('\\', "/"))
+    };
+    canonicalize_relative_path(&combined)
+}
+
+fn config_file_directory(package: &str, config_path: &str) -> String {
+    let parent = config_path
+        .rsplit_once('/')
+        .map_or("", |(parent, _)| parent);
+    if package.is_empty() {
+        parent.to_string()
+    } else if parent.is_empty() {
+        package.to_string()
+    } else {
+        join(package, parent)
+    }
+}
+
+fn finalize_merged_layout_config(
+    mut config: serde_json::Value,
+    config_path: &str,
+) -> serde_json::Value {
+    if let Some(object) = config.as_object_mut() {
+        object.remove("extends");
+        object.remove("references");
+    }
+    if let Some(options) = config
+        .get_mut("compilerOptions")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for name in ["outDir", "rootDir"] {
+            let Some(raw) = options.get(name).and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if let Some(relocated) = relocate_dir_from_project(config_path, raw) {
+                options.insert(name.to_string(), serde_json::Value::String(relocated));
+            }
+        }
+    }
+    config
+}
+
 fn merged_project_config(config: &serde_json::Value, bases: &LocalBases) -> serde_json::Value {
     let mut merged = config.clone();
     if let Some(options) = merged.get_mut("compilerOptions") {
@@ -556,7 +636,7 @@ pub(super) fn project_out_dir(
         merged
             .get("outDir")
             .and_then(serde_json::Value::as_str)
-            .and_then(normalize_config_dir),
+            .and_then(|out_dir| relocate_dir_from_project(project, out_dir)),
     )
 }
 
@@ -580,6 +660,17 @@ pub(super) fn project_layout_unreadable(workspace: &Path, directory: &str, proje
         return true;
     }
     !LocalBases::read(workspace, directory, &config, project).complete
+}
+
+/// Whether `tsc -b` would also build other projects listed in `references`.
+pub(super) fn project_builds_references(workspace: &Path, directory: &str, project: &str) -> bool {
+    let Some(config) = read_json(workspace, &join(directory, project)) else {
+        return false;
+    };
+    config
+        .get("references")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|references| !references.is_empty())
 }
 
 pub(super) fn project_emits_javascript(
@@ -614,7 +705,7 @@ pub(super) fn project_root_dir(
         merged
             .get("rootDir")
             .and_then(serde_json::Value::as_str)
-            .and_then(normalize_config_dir),
+            .and_then(|root_dir| relocate_dir_from_project(project, root_dir)),
     )
 }
 

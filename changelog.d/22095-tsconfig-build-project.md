@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-TypeScript build-output imports now follow `tsc -p`, `tsc -b`, and matching CLI `outDir`/`rootDir` when a single project file writes the directory and no other build step can have produced the file.
+- TypeScript: build-output imports now follow `tsc -p`, `tsc -b`, and matching CLI `outDir`/`rootDir` when a single project file writes the directory and no other build step can have produced the file (#22095).

@@ -7,8 +7,8 @@
 //! text names another place.
 
 use super::{
-    UnmappedCause, join, normalize_project_file, project_emits_javascript,
-    project_layout_unreadable, project_out_dir, project_root_dir, under,
+    UnmappedCause, join, normalize_project_file, project_builds_references,
+    project_emits_javascript, project_layout_unreadable, project_out_dir, project_root_dir, under,
 };
 use crate::analysis::language::typescript::bounded_read::read_config_capped;
 use crate::analysis::language::typescript::related_tests::strip_typescript_module_extension;
@@ -252,9 +252,15 @@ impl BuildScripts {
 
     /// Which project file's layout [`super::BuildOutputLayouts::load`] reads.
     pub(super) fn layout_config_path(&self) -> &str {
-        match self.tsc_targets.as_slice() {
-            [only] => only.project.as_str(),
-            _ => "tsconfig.json",
+        let unique: std::collections::BTreeSet<&str> = self
+            .tsc_targets
+            .iter()
+            .map(|target| target.project.as_str())
+            .collect();
+        if let Some(only) = unique.iter().next().filter(|_| unique.len() == 1) {
+            only
+        } else {
+            "tsconfig.json"
         }
     }
 
@@ -300,6 +306,11 @@ impl BuildScripts {
     fn note_tsc(&mut self, workspace: &Path, directory: &str, mut target: TscTarget) {
         if target.out_dir.is_none() {
             target.out_dir = known_out_dir(workspace, directory, &target.project);
+        }
+        if self.tsc_targets.iter().any(|existing| {
+            existing.project == target.project && existing.out_dir == target.out_dir
+        }) {
+            return;
         }
         self.tsc_targets.push(target);
     }
@@ -710,10 +721,14 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
             },
             "-b" | "--build" => builds_references = true,
             "-p" | "--project" => {
-                if let Some(name) = words.next().copied() {
-                    named_project = true;
-                    project = Some(normalize_project_file(name));
+                let Some(name) = words.next().copied() else {
+                    return other(Reach::Anywhere);
+                };
+                if literal(name).is_none() {
+                    return other(Reach::Anywhere);
                 }
+                named_project = true;
+                project = Some(normalize_project_file(name));
             }
             option if option.starts_with('-') => {}
             _ if builds_references => {
@@ -766,10 +781,13 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
         Some(false) => return None,
         Some(true) => {}
     }
-    if named_project || !build_projects.is_empty() {
+    if named_project || !build_projects.is_empty() || builds_references {
         match project_out_dir(workspace, directory, &project_path) {
             None | Some(None) => return other(Reach::Anywhere),
             Some(Some(_)) => {}
+        }
+        if project_builds_references(workspace, directory, &project_path) {
+            return other(Reach::Anywhere);
         }
     }
     let target = TscTarget {

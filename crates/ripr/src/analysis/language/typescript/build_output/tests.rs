@@ -9,6 +9,8 @@ const EXPLICIT: &str = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src"}}"
 const INFERRED: &str = r#"{"include":["src"],"compilerOptions":{"outDir":"dist"}}"#;
 const BASE: &str = r#"{"include":["src"],"compilerOptions":{"strict":true,"rootDir":"src"}}"#;
 const BUILD: &str = r#"{"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist"},"exclude":["**/*.test.ts"]}"#;
+const BASE_OUT: &str = r#"{"include":["src"],"compilerOptions":{"outDir":"dist"}}"#;
+const BUILD_INHERIT: &str = r#"{"extends":"./tsconfig.json","exclude":["**/*.test.ts"]}"#;
 
 /// Check a table with one case per line: `import | answer | file ; file`. The
 /// answer is the source module, the candidates, or the cause's name with the
@@ -28,6 +30,8 @@ fn check(table: &str) -> Result<(), String> {
                 "INFERRED" => INFERRED,
                 "BASE" => BASE,
                 "BUILD" => BUILD,
+                "BASE_OUT" => BASE_OUT,
+                "BUILD_INHERIT" => BUILD_INHERIT,
                 text => text,
             };
             ts_write_file(&root.join(path), text)?;
@@ -332,6 +336,11 @@ fn alternate_project_files_tie_build_output() -> Result<(), String> {
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && cp hand/index.js dist"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p missing.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = {"extends":"@org/config","include":["src"],"compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.json"}}
+        dist/index.js | src/index | tsconfig.json = BASE_OUT ; tsconfig.build.json = BUILD_INHERIT ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json"}}
+        dist/index.js | src/index | tsconfig.json = BASE_OUT ; tsconfig.build.json = BUILD_INHERIT ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json","test":"tsc -p tsconfig.build.json"}}
+        config/dist/index.js | src/index | config/tsconfig.build.json = {"compilerOptions":{"outDir":"dist","rootDir":"../src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p config/tsconfig.build.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = {"references":[{"path":"./other"}],"include":["src"],"compilerOptions":{"outDir":"dist","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b tsconfig.json"}}
+        dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p"}}
         "#,
     )
 }
