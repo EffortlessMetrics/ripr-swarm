@@ -12,15 +12,18 @@
 //! below it), the check can pass on both versions, so it reads nothing here.
 
 use super::super::admission::mentions_word;
+use super::super::guard_activation::owner_binding_lines;
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::super::owner_method_result::with_owner_body;
 use super::super::raising_calls::ExpectedRaises;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::{PythonOwner, PythonTest, expr_full_name};
-use super::CallRow;
 use super::discarded_call::weak_read::is_inert;
+use super::{CallRow, canonical_decimal};
 use crate::domain::OracleKind;
-use rustpython_parser::ast::{Constant, Expr, Operator, Ranged, Stmt, StmtRaise};
+use rustpython_parser::ast::{Constant, Expr, ExprContext, Operator, Ranged, Stmt, StmtRaise};
+use rustpython_parser::text_size::TextSize;
+use std::collections::BTreeSet;
 
 /// What names, sums and orderings may still raise on the other side.
 const UNLIKE_VALUES: [&str; 3] = ["TypeError", "NameError", "UnboundLocalError"];
@@ -49,15 +52,17 @@ pub(super) fn is_checked(
                 let reads_message = checks_the_message(test, row.line);
                 let names = |class: &str| mentions_word(&test.body_text, class);
                 let catch_all = names("Exception") || names("BaseException");
-                raised_on_one_side(owner, source, line_text, reads_message).is_some_and(|raised| {
-                    if reads_message {
-                        catch_all || names(&raised)
-                    } else {
-                        names(&raised)
-                            && !catch_all
-                            && !UNLIKE_VALUES.iter().any(|class| names(class))
-                    }
-                })
+                raised_on_one_side(row, owner, source, line_text, reads_message).is_some_and(
+                    |raised| {
+                        if reads_message {
+                            catch_all || names(&raised)
+                        } else {
+                            names(&raised)
+                                && !catch_all
+                                && !UNLIKE_VALUES.iter().any(|class| names(class))
+                        }
+                    },
+                )
             })
 }
 
@@ -84,6 +89,7 @@ fn checks_the_message(test: &PythonTest, line: usize) -> bool {
 /// holds no `raise`. A check that does not read the message also needs the other
 /// side to hold nothing else that can raise.
 fn raised_on_one_side(
+    row: &CallRow,
     owner: &PythonOwner,
     source: &str,
     line_text: &str,
@@ -101,24 +107,26 @@ fn raised_on_one_side(
             return None;
         };
         let below = &body[at + 1..];
-        let quiet = |parts: &[&[Stmt]]| {
+        let quiet = |raising: &[Stmt], parts: &[&[Stmt]]| {
+            let numbers = || numeric_parameters(row, owner, source, raising);
+            let numbers = reads_message.then(numbers).unwrap_or_default();
             parts.iter().all(|part| {
                 if reads_message {
-                    holds_no_raise(part)
+                    holds_no_raise(part, &numbers)
                 } else {
                     part.iter().all(cannot_raise)
                 }
             })
         };
         if let Some(raised) = always_raises(&branch.body) {
-            return quiet(&[&branch.orelse, below]).then_some(raised);
+            return quiet(&branch.body, &[&branch.orelse, below]).then_some(raised);
         }
         if !branch.orelse.is_empty() {
             let raised = always_raises(&branch.orelse)?;
-            return quiet(&[&branch.body, below]).then_some(raised);
+            return quiet(&branch.orelse, &[&branch.body, below]).then_some(raised);
         }
         let raised = always_raises(below)?;
-        (matches!(branch.body.last(), Some(Stmt::Return(_))) && quiet(&[&branch.body]))
+        (matches!(branch.body.last(), Some(Stmt::Return(_))) && quiet(below, &[&branch.body]))
             .then_some(raised)
     })
     .flatten()
@@ -145,10 +153,62 @@ fn always_raises(block: &[Stmt]) -> Option<String> {
     (!returns).then_some(last)
 }
 
+/// The parameters the call passes a number for and only the raising side sets
+/// again, so that they still hold that number on the other side.
+fn numeric_parameters<'a>(
+    row: &'a CallRow,
+    owner: &PythonOwner,
+    source: &str,
+    raising: &[Stmt],
+) -> BTreeSet<&'a str> {
+    let line_of = |offset: TextSize| {
+        source
+            .get(..usize::from(offset))
+            .map_or(0, |text| text.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let lines = match (raising.first(), raising.last()) {
+        (Some(first), Some(last)) => {
+            line_of(first.range().start())..line_of(last.range().end()) + 1
+        }
+        _ => 0..0,
+    };
+    row.bindings
+        .iter()
+        .filter(|(name, binding)| {
+            canonical_decimal(&binding.value).is_some()
+                && owner_binding_lines(source, owner, name)
+                    .iter()
+                    .all(|(line, _)| lines.contains(line))
+        })
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// Whether the value is a number, whose spelling in an error is no text a test
+/// would look for: a written number, one of `numbers`, a builtin that returns a
+/// number, or arithmetic on these.
+fn is_number(value: &Expr, numbers: &BTreeSet<&str>) -> bool {
+    match value {
+        Expr::Constant(constant) => matches!(
+            constant.value,
+            Constant::Int(_) | Constant::Float(_) | Constant::Bool(_)
+        ),
+        Expr::Name(name) => numbers.contains(name.id.as_str()),
+        Expr::UnaryOp(operation) => is_number(&operation.operand, numbers),
+        Expr::BinOp(operation) => {
+            is_number(&operation.left, numbers) && is_number(&operation.right, numbers)
+        }
+        Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(name)
+            if matches!(name.id.as_str(), "abs" | "bool" | "float" | "int" | "len" | "round")),
+        _ => false,
+    }
+}
+
 /// Whether the block's own text raises nothing with a message: it holds no
 /// `raise` or `assert`, and calls only builtins, by position and on no written
-/// text (`int("too big")` quotes it).
-fn holds_no_raise(block: &[Stmt]) -> bool {
+/// text. `int`, `float` and a lookup quote the text they are given
+/// (`int(message)`, `table[key]`), so they may take only numbers.
+fn holds_no_raise(block: &[Stmt], numbers: &BTreeSet<&str>) -> bool {
     const QUOTING_NO_MESSAGE: [&str; 12] = [
         "abs", "bool", "float", "int", "len", "list", "repr", "round", "sorted", "str", "sum",
         "tuple",
@@ -158,6 +218,11 @@ fn holds_no_raise(block: &[Stmt]) -> bool {
         raises |= matches!(stmt, Stmt::Raise(_) | Stmt::Assert(_));
     });
     visit_exprs_in_statements(block, &mut |expr| {
+        if let Expr::Subscript(lookup) = expr {
+            raises |= !matches!(lookup.ctx, ExprContext::Store)
+                && !matches!(lookup.slice.as_ref(), Expr::Slice(_))
+                && !is_number(&lookup.slice, numbers);
+        }
         if let Expr::Call(call) = expr {
             let builtin = matches!(call.func.as_ref(), Expr::Name(name)
                 if QUOTING_NO_MESSAGE.contains(&name.id.as_str())
@@ -165,7 +230,10 @@ fn holds_no_raise(block: &[Stmt]) -> bool {
                     || matches!(name.id.as_str(), "max" | "min")
                         && call.args.len() > 1
                         && !call.args.iter().any(|item| matches!(item, Expr::Starred(_))));
-            let mut quotes = !call.keywords.is_empty();
+            let converts = matches!(call.func.as_ref(), Expr::Name(name)
+                if matches!(name.id.as_str(), "float" | "int"));
+            let mut quotes = !call.keywords.is_empty()
+                || converts && !call.args.iter().all(|value| is_number(value, numbers));
             for argument in &call.args {
                 walk_expr(argument, &mut |part| {
                     quotes |= matches!(part, Expr::JoinedStr(_))
