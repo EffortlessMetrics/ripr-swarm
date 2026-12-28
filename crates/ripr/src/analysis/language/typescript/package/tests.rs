@@ -2408,6 +2408,8 @@ fn verify_command_withholds_bare_node_when_script_names_loader_flags() {
     for script in [
         "node --import tsx --test test/s.test.js",
         "node --require ./test/setup.cjs --test test/s.test.js",
+        "node --import=tsx --test test/s.test.js",
+        "node --require=./test/setup.cjs --test test/s.test.js",
     ] {
         let cmd = verify_command_for_test_file(&discovery, &test_file, Some(script), || true);
         assert_eq!(cmd, None, "{script}");

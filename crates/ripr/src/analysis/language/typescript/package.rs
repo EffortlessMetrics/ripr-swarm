@@ -1555,10 +1555,18 @@ fn node_script_unquote_literal_token(token: &str) -> Option<&str> {
     (!token.contains(['\'', '"'])).then_some(token)
 }
 
+/// Whether a flag token names a Node preload/loader option, including
+/// `--import=tsx` / `-r=...` equals forms.
+fn node_script_loader_option_token(token: &str) -> bool {
+    let flag = token.split_once('=').map_or(token, |(name, _)| name);
+    NODE_VALUE_CONSUMING_OPTIONS.contains(&flag)
+}
+
 /// Paths to test files that an explicit `node --test <file>` or direct
 /// `node <test-file>` invocation in `scripts.test` names. Empty when the
 /// script only starts Node's runner without selecting a file (for example
 /// bare `node --test`).
+#[cfg(test)]
 fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
     node_script_explicit_test_targets(test_script)
         .into_iter()
@@ -1607,10 +1615,11 @@ fn node_script_explicit_test_targets(test_script: &str) -> Vec<NodeScriptExplici
                 if path_token == "--test" {
                     saw_test_flag = true;
                 }
-                if NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token) {
+                if node_script_loader_option_token(path_token) {
                     loader_options_seen = true;
                 }
-                pending_option_value = NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token);
+                pending_option_value = path_token.split_once('=').is_none()
+                    && NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token);
                 index += 1;
                 if ends_command {
                     break;
