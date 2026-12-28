@@ -465,35 +465,7 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
     let named = "mod rates;\npub mod tw;\npub use rates::scale;\n";
     let import = "use fx::scale;";
     // (case, library root, test file items, call, credited)
-    let cases: [(&str, String, &str, &str, bool); 21] = [
-        (
-            "attribute macro beside a glob re-export",
-            format!("{glob}#[m::twin]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "derive macro beside a glob re-export",
-            format!("{glob}#[derive(m::Twin)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "conditional attribute macro beside a glob re-export",
-            format!("{glob}#[cfg_attr(all(), m::twin)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "derive macro imported under a standard name",
-            format!("{glob}use m::Debug;\n#[derive(Debug)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
+    let cases: [(&str, String, &str, &str, bool); 9] = [
         (
             "attribute macro beside a glob in a module",
             "mod rates;\npub mod tw;\npub mod api {\n    pub use crate::rates::*;\n    #[m::twin]\n    pub struct Z;\n}\n".to_string(),
@@ -523,29 +495,8 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
             false,
         ),
         (
-            "attribute macro outside test builds",
-            format!("{glob}#[cfg_attr(not(test), m::twin)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
             "standard derive name from macro_use",
             format!("#[macro_use]\nextern crate m;\n{glob}#[derive(Debug)]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "harness crate name from an import",
-            format!("{glob}use m as tokio;\n#[tokio::test]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "harness crate name from extern crate",
-            format!("{glob}extern crate m as tokio;\n#[tokio::test]\npub struct Z;\n"),
             import,
             "scale(2)",
             false,
@@ -558,37 +509,9 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
             false,
         ),
         (
-            "harness name from another macro",
-            format!("{glob}use m::twin;\nuse twin as serial;\n#[serial]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "harness name from a rebound crate",
-            format!("{glob}use m as serial_test;\nuse serial_test::serial;\n#[serial]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
-            "test attribute from another crate",
-            format!("{glob}use m::test;\n#[test]\npub struct Z;\n"),
-            import,
-            "scale(2)",
-            false,
-        ),
-        (
             "documented items",
             format!("//! Rates.\n{glob}/// A type (see [`Debug`]).\n#[derive(Debug)]\npub struct Z;\n"),
             "use fx::scale;\n/// Checks the factor.\n#[inline]\npub fn helper() {}",
-            "scale(2)",
-            true,
-        ),
-        (
-            "standard derives and built-ins beside a glob re-export",
-            format!("{glob}use std::fmt::Debug;\n#[must_use]\n#[derive(Clone, Debug)]\npub struct Z;\npub fn d(_: &dyn Debug) {{}}\n"),
-            import,
             "scale(2)",
             true,
         ),
@@ -608,16 +531,31 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
             "scale(2)",
             true,
         ),
-        (
-            "attribute macro in another module of the library",
-            format!("{glob}pub mod deep {{\n    #[m::twin]\n    pub struct Z;\n}}\n"),
-            import,
-            "scale(2)",
-            true,
-        ),
     ];
     for (case, lib, items, call, credited) in cases {
         confirm(case, credited, reading(&lib, items, call, &more)?)?;
+    }
+    // What stands beside the glob re-export.
+    let refused = [
+        "#[m::twin]\npub struct Z;\n",
+        "#[derive(m::Twin)]\npub struct Z;\n",
+        "#[cfg_attr(all(), m::twin)]\npub struct Z;\n",
+        "use m::Debug;\n#[derive(Debug)]\npub struct Z;\n",
+        "#[cfg_attr(not(test), m::twin)]\npub struct Z;\n",
+        "use m as tokio;\n#[tokio::test]\npub struct Z;\n",
+        "extern crate m as tokio;\n#[tokio::test]\npub struct Z;\n",
+        "use m::twin;\nuse twin as serial;\n#[serial]\npub struct Z;\n",
+        "use m as serial_test;\nuse serial_test::serial;\n#[serial]\npub struct Z;\n",
+        "use m::test;\n#[test]\npub struct Z;\n",
+    ];
+    let credited = [
+        "use std::fmt::Debug;\n#[must_use]\n#[derive(Clone, Debug)]\npub struct Z;\npub fn d(_: &dyn Debug) {}\n",
+        "pub mod deep {\n    #[m::twin]\n    pub struct Z;\n}\n",
+    ];
+    let refused = refused.iter().map(|items| (items, false));
+    for (items, wanted) in refused.chain(credited.iter().map(|items| (items, true))) {
+        let lib = format!("{glob}{items}");
+        confirm(items, wanted, reading(&lib, import, "scale(2)", &more)?)?;
     }
     Ok(())
 }
