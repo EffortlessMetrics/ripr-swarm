@@ -696,6 +696,21 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #21430: per (name, test file), the answer of [`unit_struct_value`],
     /// which reads every file that spells the name.
     unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
+    /// #20766: [`test_receiver_named_type`] answers per (test, receiver,
+    /// owner scope), shared when every same-named inherent method is tried.
+    pub(in crate::analysis) test_receiver_named_types:
+        SyncMemo<BTreeMap<TestReceiverNamedKey, Option<String>>>,
+    /// #20766: whether [`super::other_receiver_method::assertion_calls_bind_other_type`]
+    /// withdraws credit, per (owner, test, assertion).
+    pub(in crate::analysis) other_receiver_bind_other:
+        SyncMemo<BTreeMap<OtherReceiverBindKey, bool>>,
+    /// #20766: [`related_tests::assertion_inherent_owner_calls_resolve`] per
+    /// (candidate, test, assertion).
+    pub(in crate::analysis) inherent_owner_calls_resolve:
+        SyncMemo<BTreeMap<InherentResolveKey, bool>>,
+    /// #20766: other-type inherent method candidates keyed by self type name.
+    pub(in crate::analysis) inherent_candidates_by_type:
+        SyncMemo<BTreeMap<(String, String), std::collections::BTreeMap<String, String>>>,
     /// #15277: the Deref wrapper reading's workspace verdict, computed once
     /// per run (see `deref_receiver`).
     deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
@@ -736,6 +751,9 @@ type BareCallKey = (PathBuf, usize, String, PathBuf, usize);
 /// RIPR-SPEC-0225 decision 9: a field-integer key: owner file, owner name,
 /// record type name, field name.
 type FieldIntegerKey = (PathBuf, String, String, String);
+type TestReceiverNamedKey = (PathBuf, usize, String, PathBuf, usize, String);
+type OtherReceiverBindKey = (String, PathBuf, usize, usize);
+type InherentResolveKey = (String, PathBuf, usize, usize);
 
 /// #6974: run-scoped answers for [`OwnerReturnPin::path_reaches_owner`].
 #[derive(Clone, Debug, Default)]
@@ -23085,6 +23103,31 @@ fn binds_outside_let(masked: &str, name: &str) -> bool {
     })
 }
 
+/// A path whose last segment is a unit struct value, such as `p::S5` in an
+/// integration test where `p` names the library crate.
+fn qualified_unit_struct_path(path: &str, index: &RustIndex) -> Option<String> {
+    let path = path.trim();
+    let segments: Vec<&str> = path
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let type_name = segments.last()?.trim();
+    if !type_name.starts_with(|character: char| character.is_ascii_uppercase()) {
+        return None;
+    }
+    if workspace_type_name_count(type_name, index) != 1 {
+        return None;
+    }
+    let root = segments.first()?.trim();
+    if matches!(root, "self" | "crate" | "super") || index.package_names.contains(root) {
+        return Some(type_name.to_string());
+    }
+    None
+}
+
 /// The type of one `let <receiver> ...;` binding: its annotation, or a
 /// constructor-shaped initializer.
 fn binding_type(
@@ -23152,6 +23195,9 @@ fn binding_type(
             imports_foreign,
             owner,
         );
+    }
+    if let Some(type_name) = qualified_unit_struct_path(initializer, index) {
+        return named_or_slice(&type_name, test, test_source, index, imports_foreign, owner);
     }
     let type_end = initializer.find(|character: char| {
         !(crate::analysis::is_name_letter(character) || character == '_')
@@ -24084,6 +24130,34 @@ pub(in crate::analysis) fn test_receiver_named_type(
     receiver: &str,
     owner: OwnerScope<'_>,
     index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> Option<String> {
+    let receiver = receiver.trim().to_string();
+    let key = (
+        test.file.clone(),
+        test.start_line,
+        receiver.clone(),
+        owner.file.to_path_buf(),
+        owner.start_line,
+        owner.name.to_string(),
+    );
+    if let Some(known) = syntax.test_receiver_named_types.borrow().get(&key) {
+        return known.clone();
+    }
+    let value = test_receiver_named_type_uncached(test, &receiver, owner, index, syntax);
+    syntax
+        .test_receiver_named_types
+        .borrow_mut()
+        .insert(key, value.clone());
+    value
+}
+
+fn test_receiver_named_type_uncached(
+    test: &TestSummary,
+    receiver: &str,
+    owner: OwnerScope<'_>,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
 ) -> Option<String> {
     let files = index.files();
     let test_source: Option<&str> = files
@@ -24099,7 +24173,6 @@ pub(in crate::analysis) fn test_receiver_named_type(
             )
         })
     };
-    let syntax = OwnerPinSyntax::default();
     let receiver = receiver.trim();
     let typed = if is_plain_identifier(receiver) {
         test_receiver_type(
@@ -24110,7 +24183,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
             index,
             &imports_foreign,
             owner,
-            &syntax,
+            syntax,
         )
     } else {
         binding_type(
@@ -24120,7 +24193,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
             index,
             &imports_foreign,
             owner,
-            &syntax,
+            syntax,
         )
     };
     match typed? {
@@ -24145,6 +24218,7 @@ pub(in crate::analysis) fn helper_receiver_named_type(
     receiver: &str,
     owner: OwnerScope<'_>,
     index: &RustIndex,
+    syntax: &OwnerPinSyntax,
 ) -> Option<String> {
     // A parameter types the receiver only when its declared type is one
     // plain identifier after one optional borrow. The shared reader below
@@ -24167,7 +24241,7 @@ pub(in crate::analysis) fn helper_receiver_named_type(
     if bare.is_some_and(|bare| !is_plain_identifier(bare)) {
         return None;
     }
-    if let Some(named) = test_receiver_named_type(helper, receiver, owner, index) {
+    if let Some(named) = test_receiver_named_type(helper, receiver, owner, index, syntax) {
         return Some(named);
     }
     let bare = bare?;

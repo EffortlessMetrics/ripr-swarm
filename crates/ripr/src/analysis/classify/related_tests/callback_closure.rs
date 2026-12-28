@@ -259,6 +259,7 @@ impl<'a> Callbacks<'a> {
                 Some(function),
                 false,
                 None,
+                None,
             )
         });
         match (typed.next(), typed.next()) {

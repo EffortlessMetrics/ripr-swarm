@@ -22,6 +22,7 @@
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
+use super::owner_pin::OwnerPinSyntax;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
@@ -48,6 +49,7 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     assertion: &OracleFact,
     assertion_text: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
         return false;
@@ -55,7 +57,15 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     let Some(owner_type) = impl_self_type(owner) else {
         return false;
     };
-    if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
+    if assertion_calls_bind_other_type(
+        index,
+        test,
+        owner,
+        &owner_type,
+        assertion,
+        reaches_owner,
+        syntax,
+    ) {
         return true;
     }
     let masked = mask_comments_and_strings(assertion_text);
@@ -84,7 +94,8 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         let Some(receiver) = receiver_expression(&masked, dot) else {
             return false;
         };
-        let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
+        let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver, syntax)
+        else {
             // #20159: a receiver the test wrote as a primitive number runs
             // that primitive's own method, which wins over any trait's.
             // The names are read in the test function, so the assertion
@@ -124,11 +135,46 @@ fn assertion_calls_bind_other_type(
     owner_type: &str,
     assertion: &OracleFact,
     reaches_owner: &dyn Fn(&str) -> bool,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let bind_key = (
+        owner.id.0.to_string(),
+        test.file.clone(),
+        test.start_line,
+        assertion.line,
+    );
+    if let Some(known) = syntax.other_receiver_bind_other.borrow().get(&bind_key) {
+        return *known;
+    }
+    let verdict = assertion_calls_bind_other_type_uncached(
+        index,
+        test,
+        owner,
+        owner_type,
+        assertion,
+        reaches_owner,
+        syntax,
+    );
+    syntax
+        .other_receiver_bind_other
+        .borrow_mut()
+        .insert(bind_key, verdict);
+    verdict
+}
+
+fn assertion_calls_bind_other_type_uncached(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_type: &str,
+    assertion: &OracleFact,
+    reaches_owner: &dyn Fn(&str) -> bool,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     let masked = mask_comments_and_strings(&assertion.text);
     let name = owner.name.as_str();
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-    let mut calls = 0usize;
+    let mut receivers = Vec::new();
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
             || masked[at + name.len()..]
@@ -138,18 +184,23 @@ fn assertion_calls_bind_other_type(
         {
             continue;
         }
-        if !masked[..at].trim_end().ends_with('.')
-            || !masked[at + name.len()..].trim_start().starts_with('(')
-        {
+        let before = masked[..at].trim_end();
+        let Some(dot) = before.strip_suffix('.').map(str::len) else {
+            return false;
+        };
+        if !masked[at + name.len()..].trim_start().starts_with('(') {
             return false;
         }
-        calls += 1;
+        let Some(receiver) = receiver_expression(&masked, dot) else {
+            return false;
+        };
+        receivers.push(receiver);
     }
-    if calls == 0 {
+    if receivers.is_empty() {
         return false;
     }
     let functions = index.functions();
-    index
+    let candidates: Vec<_> = index
         .call_identity_memos
         .function_positions_named(index, &owner.name)
         .iter()
@@ -159,17 +210,97 @@ fn assertion_calls_bind_other_type(
                 && candidate.item.has_self_param
                 && matches!(candidate.item.container, FunctionContainer::Inherent { .. })
         })
-        .any(|candidate| {
-            impl_self_type(candidate).is_some_and(|candidate_type| {
-                candidate_type != owner_type
-                    && sole_method_of_type(index, candidate, &candidate_type)
-                    && !method_may_run_owner(candidate, name, reaches_owner)
-                    && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
-                    && super::related_tests::assertion_inherent_owner_calls_resolve(
-                        test, assertion, candidate, index,
-                    )
-            })
+        .collect();
+    let by_type = inherent_candidates_by_type(syntax, owner, &candidates);
+    let candidate_admits = |candidate: &FunctionSummary| {
+        impl_self_type(candidate).is_some_and(|candidate_type| {
+            candidate_type != owner_type
+                && sole_method_of_type(index, candidate, &candidate_type)
+                && !method_may_run_owner(candidate, name, reaches_owner)
+                && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
+                && assertion_inherent_owner_calls_resolve_memo(
+                    syntax, test, assertion, candidate, index,
+                )
         })
+    };
+    let owner_scope = super::owner_pin::OwnerScope::new(&owner.name, owner.start_line, &owner.file);
+    if receivers.len() == 1
+        && let Some(type_name) = super::owner_pin::test_receiver_named_type(
+            test,
+            &receivers[0],
+            owner_scope,
+            index,
+            syntax,
+        )
+    {
+        if type_name == owner_type {
+            return false;
+        }
+        if let Some(candidate) = by_type.get(&type_name) {
+            return candidate_admits(candidate);
+        }
+    }
+    candidates
+        .iter()
+        .any(|candidate| candidate_admits(candidate))
+}
+
+fn inherent_candidates_by_type<'a>(
+    syntax: &OwnerPinSyntax,
+    owner: &FunctionSummary,
+    candidates: &'a [&FunctionSummary],
+) -> std::collections::BTreeMap<String, &'a FunctionSummary> {
+    let key = (owner.id.0.to_string(), owner.name.clone());
+    if let Some(known) = syntax.inherent_candidates_by_type.borrow().get(&key) {
+        return known
+            .iter()
+            .filter_map(|(type_name, candidate_id)| {
+                candidates
+                    .iter()
+                    .find(|candidate| candidate.id.0 == *candidate_id)
+                    .map(|candidate| (type_name.clone(), *candidate))
+            })
+            .collect();
+    }
+    let mut stored = std::collections::BTreeMap::new();
+    let mut lookup = std::collections::BTreeMap::new();
+    for candidate in candidates {
+        if let Some(type_name) = impl_self_type(candidate) {
+            stored.insert(type_name.clone(), candidate.id.0.to_string());
+            lookup.entry(type_name).or_insert(*candidate);
+        }
+    }
+    syntax
+        .inherent_candidates_by_type
+        .borrow_mut()
+        .insert(key, stored);
+    lookup
+}
+
+fn assertion_inherent_owner_calls_resolve_memo(
+    syntax: &OwnerPinSyntax,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    candidate: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let key = (
+        candidate.id.0.to_string(),
+        test.file.clone(),
+        test.start_line,
+        assertion.line,
+    );
+    if let Some(known) = syntax.inherent_owner_calls_resolve.borrow().get(&key) {
+        return *known;
+    }
+    let verdict = super::related_tests::assertion_inherent_owner_calls_resolve(
+        test, assertion, candidate, index, syntax,
+    );
+    syntax
+        .inherent_owner_calls_resolve
+        .borrow_mut()
+        .insert(key, verdict);
+    verdict
 }
 
 /// The one inherent method named like the owner on the workspace type the
@@ -181,9 +312,10 @@ fn other_type_method<'a>(
     owner: &FunctionSummary,
     owner_type: &str,
     receiver: &str,
+    syntax: &OwnerPinSyntax,
 ) -> Option<&'a FunctionSummary> {
     let functions = index.functions();
-    let mut candidates = index
+    let candidates: Vec<_> = index
         .call_identity_memos
         .function_positions_named(index, &owner.name)
         .iter()
@@ -192,8 +324,21 @@ fn other_type_method<'a>(
             function.id != owner.id
                 && function.item.has_self_param
                 && matches!(function.item.container, FunctionContainer::Inherent { .. })
+        })
+        .collect();
+    let owner_scope = super::owner_pin::OwnerScope::new(&owner.name, owner.start_line, &owner.file);
+    if let Some(resolved) =
+        super::owner_pin::test_receiver_named_type(test, receiver, owner_scope, index, syntax)
+    {
+        if resolved == owner_type {
+            return None;
+        }
+        return candidates.into_iter().find(|candidate| {
+            impl_self_type(candidate).as_deref() == Some(resolved.as_str())
+                && sole_method_of_type(index, candidate, &resolved)
         });
-    candidates.find(|candidate| {
+    }
+    candidates.into_iter().find(|candidate| {
         let Some(candidate_type) = impl_self_type(candidate) else {
             return false;
         };
@@ -207,7 +352,7 @@ fn other_type_method<'a>(
             candidate.start_line,
             &candidate.file,
         );
-        super::owner_pin::test_receiver_named_type(test, receiver, scope, index)
+        super::owner_pin::test_receiver_named_type(test, receiver, scope, index, syntax)
             .is_some_and(|named| named == candidate_type)
             && sole_method_of_type(index, candidate, &candidate_type)
     })
@@ -623,3 +768,6 @@ fn method_may_run_owner(
             .iter()
             .any(|called| called == owner_name || reaches_owner(called))
 }
+
+#[cfg(test)]
+mod tests;

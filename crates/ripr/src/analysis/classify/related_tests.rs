@@ -2250,13 +2250,14 @@ fn find_related_tests_with_candidates<'a>(
             && method_entry_hops.iter().any(|entry| {
                 // #19010: the receiver call sits in a same-file assertion
                 // helper the test calls; the helper's own body types it.
-                helper_borne_method_entry(test, entry, index)
+                helper_borne_method_entry(test, entry, index, pin_syntax)
                     || (method_entry_uses_plain_receiver(
                         test,
                         entry.caller,
                         &entry.self_type,
                         &BTreeSet::new(),
                         index,
+                        pin_syntax,
                     ) && entry.identity.binds_inherent_entry_type(
                         test,
                         index,
@@ -2271,7 +2272,7 @@ fn find_related_tests_with_candidates<'a>(
                             // of the impl (`Req::parse("3")`, `..unwrap()`) is
                             // typed by the shared owner-pin receiver reader the
                             // #9638 method-entry route already uses.
-                            || method_entry_receivers_typed(test, entry.caller, index))
+                            || method_entry_receivers_typed(test, entry.caller, index, pin_syntax))
                         && !impl_identity_is_shadowed(
                             test,
                             entry.caller,
@@ -7795,6 +7796,7 @@ fn method_entry_uses_plain_receiver(
     self_type: &str,
     typed_parameters: &BTreeSet<String>,
     index: &RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
     let method = entry.name.as_str();
@@ -7898,6 +7900,7 @@ fn method_entry_uses_plain_receiver(
                                     &entry.file,
                                 ),
                                 index,
+                                pin_syntax,
                             )
                             .as_deref()
                                 == Some(self_type);
@@ -8005,6 +8008,7 @@ fn helper_borne_method_entry(
     test: &TestSummary,
     entry: &MethodEntryHop<'_>,
     index: &RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let lent: Vec<_> = test
         .calls
@@ -8022,35 +8026,40 @@ fn helper_borne_method_entry(
         .get(&test.file)
         .map(|facts| facts.data().source.as_ref());
     lent.iter().all(|call| {
-        super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry.caller, call)
-            && super::helper_transfer::hosting_helper_for_call(index, test, call).is_some_and(
-                |helper| {
-                    let typed = super::helper_transfer::helper_typed_parameters(
-                        &helper,
-                        entry.caller,
-                        &entry.self_type,
-                        index,
-                    );
-                    method_entry_uses_plain_receiver(
-                        &helper,
-                        entry.caller,
-                        &entry.self_type,
-                        &typed,
-                        index,
-                    ) && entry.identity.binds_inherent_entry_type(
-                        &helper,
-                        index,
-                        &entry.caller.name,
-                    ) && !impl_identity_is_shadowed(
+        super::helper_transfer::receivers_are_entry_type_for_call(
+            index,
+            test,
+            entry.caller,
+            call,
+            pin_syntax,
+        ) && super::helper_transfer::hosting_helper_for_call(index, test, call).is_some_and(
+            |helper| {
+                let typed = super::helper_transfer::helper_typed_parameters(
+                    &helper,
+                    entry.caller,
+                    &entry.self_type,
+                    index,
+                    pin_syntax,
+                );
+                method_entry_uses_plain_receiver(
+                    &helper,
+                    entry.caller,
+                    &entry.self_type,
+                    &typed,
+                    index,
+                    pin_syntax,
+                ) && entry
+                    .identity
+                    .binds_inherent_entry_type(&helper, index, &entry.caller.name)
+                    && !impl_identity_is_shadowed(
                         &helper,
                         entry.caller,
                         &entry.self_type,
                         source,
                         index,
                     )
-                },
-            )
-            && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
+            },
+        ) && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
     })
 }
 
@@ -8194,6 +8203,7 @@ fn method_entry_receivers_typed(
     test: &TestSummary,
     entry: &FunctionSummary,
     index: &RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let mut lines = test
         .calls
@@ -8202,7 +8212,9 @@ fn method_entry_receivers_typed(
         .peekable();
     lines.peek().is_some()
         && lines.all(|call| {
-            super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry, call)
+            super::helper_transfer::receivers_are_entry_type_for_call(
+                index, test, entry, call, pin_syntax,
+            )
         })
 }
 
@@ -8408,12 +8420,16 @@ pub(in crate::analysis) fn inherent_receiver_call_resolves(
     index: Option<&RustIndex>,
     owner: Option<&FunctionSummary>,
 ) -> bool {
-    inherent_receiver_call_resolves_with(test, method, impl_type, index, owner, false, None)
+    inherent_receiver_call_resolves_with(test, method, impl_type, index, owner, false, None, None)
 }
 
 /// `trust_unplaced_standard_root` lifts exactly one input, the target-root
 /// placement a `std`/`core`-rooted assertion macro path needs (RIPR-SPEC-0352).
 /// It is used only to name a limit and never grants the relation.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:api-stability: inherent receiver probes keep their established inputs and optional run-scoped syntax (#20766)"
+)]
 fn inherent_receiver_call_resolves_with(
     test: &TestSummary,
     method: &str,
@@ -8422,6 +8438,7 @@ fn inherent_receiver_call_resolves_with(
     owner: Option<&FunctionSummary>,
     trust_unplaced_standard_root: bool,
     assertion: Option<&OracleFact>,
+    pin_syntax: Option<&super::OwnerPinSyntax>,
 ) -> bool {
     inherent_receiver_call_resolves_with_method_return_proof(
         test,
@@ -8433,6 +8450,7 @@ fn inherent_receiver_call_resolves_with(
         assertion,
         false,
         None,
+        pin_syntax,
     )
 }
 
@@ -8459,6 +8477,7 @@ pub(super) fn inherent_receiver_call_resolution_with_method_returns(
         None,
         true,
         Some(&method_return_proof),
+        None,
     );
     ReceiverCallResolution {
         resolves,
@@ -8480,6 +8499,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     assertion: Option<&OracleFact>,
     method_return_types: bool,
     method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
+    pin_syntax_override: Option<&super::OwnerPinSyntax>,
 ) -> bool {
     let method_return = if method_return_types {
         index
@@ -8499,14 +8519,19 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         return false;
     }
     // The index-owned syntax owner keeps the workspace macro scan to one pass
-    // per run; an index-less probe uses a private owner.
+    // per run; an index-less probe uses a private owner. #20766: callers that
+    // already memoize on a run-scoped [`OwnerPinSyntax`] pass it here so
+    // receiver reads are not rescanned under a fresh syntax owner.
     let private_syntax;
-    let pin_syntax = match index {
-        Some(index) => &index.call_identity_memos.receiver_pin_syntax,
-        None => {
-            private_syntax = super::OwnerPinSyntax::default();
-            &private_syntax
-        }
+    let pin_syntax = match pin_syntax_override {
+        Some(syntax) => syntax,
+        None => match index {
+            Some(index) => &index.call_identity_memos.receiver_pin_syntax,
+            None => {
+                private_syntax = super::OwnerPinSyntax::default();
+                &private_syntax
+            }
+        },
     };
     let unit_struct = |name: &str| {
         index.is_some_and(|index| {
@@ -11997,6 +12022,7 @@ pub(in crate::analysis::classify) fn assertion_inherent_owner_calls_resolve(
     assertion: &OracleFact,
     owner: &FunctionSummary,
     index: &RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
         return false;
@@ -12010,6 +12036,7 @@ pub(in crate::analysis::classify) fn assertion_inherent_owner_calls_resolve(
             Some(owner),
             false,
             Some(assertion),
+            Some(pin_syntax),
         )
 }
 
@@ -12648,6 +12675,7 @@ fn owner_call_relation_reason_gated(
             Some(index),
             Some(owner),
             trust_unplaced_standard_root,
+            None,
             None,
         ) {
             RelationReason::DirectOwnerCall

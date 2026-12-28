@@ -918,8 +918,14 @@ fn receiver_constructor_boundary_facts(
             if owner_calls_on_line != 1 {
                 continue;
             }
+            let pin_syntax = super::owner_pin::OwnerPinSyntax::default();
             let Some((receiver, arguments)) = super::helper_transfer::entry_receiver_and_arguments(
-                index, test, owner, &call.text, &let_bound,
+                index,
+                test,
+                owner,
+                &call.text,
+                &pin_syntax,
+                &let_bound,
             ) else {
                 continue;
             };
@@ -7566,12 +7572,16 @@ fn arm_reading_test_names_owner(
                 .is_empty()
             })
             .all(|line| {
+                let fallback = super::owner_pin::OwnerPinSyntax::default();
+                let syntax = context.owner_pin_syntax.unwrap_or(&fallback);
                 if read_ufcs {
                     super::helper_transfer::receivers_are_entry_type_reading_ufcs(
-                        index, test, owner, line,
+                        index, test, owner, line, syntax,
                     )
                 } else {
-                    super::helper_transfer::receivers_are_entry_type(index, test, owner, line)
+                    super::helper_transfer::receivers_are_entry_type(
+                        index, test, owner, line, syntax,
+                    )
                 }
             });
     identity && !imports_foreign

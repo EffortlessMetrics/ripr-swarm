@@ -30,19 +30,13 @@ pub(in crate::analysis) fn receivers_are_entry_type_for_call(
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     call: &CallFact,
+    syntax: &super::super::owner_pin::OwnerPinSyntax,
 ) -> bool {
     if (test.start_line..=test.end_line).contains(&call.line) {
-        return receivers_are_entry_type(index, test, entry, &call.text);
+        return receivers_are_entry_type(index, test, entry, &call.text, syntax);
     }
     hosting_helper_for_call(index, test, call).is_some_and(|helper| {
-        receivers_are_typed_by(
-            index,
-            &helper,
-            entry,
-            &call.text,
-            super::super::owner_pin::helper_receiver_named_type,
-            false,
-        )
+        receivers_are_typed_by(index, &helper, entry, &call.text, syntax, true, false)
     })
 }
 
@@ -109,6 +103,7 @@ pub(in crate::analysis) fn helper_typed_parameters(
     entry: &FunctionSummary,
     self_type: &str,
     index: &RustIndex,
+    syntax: &super::super::owner_pin::OwnerPinSyntax,
 ) -> std::collections::BTreeSet<String> {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&helper.body) else {
@@ -129,8 +124,10 @@ pub(in crate::analysis) fn helper_typed_parameters(
                     _ => None,
                 })
                 .filter(|name| {
-                    super::super::owner_pin::helper_receiver_named_type(helper, name, scope, index)
-                        .as_deref()
+                    super::super::owner_pin::helper_receiver_named_type(
+                        helper, name, scope, index, syntax,
+                    )
+                    .as_deref()
                         == Some(self_type)
                 })
                 .collect()

@@ -2307,6 +2307,7 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
                 == 1;
         let ignore_private_calls =
             private_entry && PRIVATE_ENTRY_RULE.with(|rule| rule.get().enabled);
+        let syntax = super::owner_pin::OwnerPinSyntax::default();
         index.tests().iter().any(|test| {
             if ignore_private_calls && super::call_identity::is_plain_integration_test(index, test)
             {
@@ -2329,7 +2330,9 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
                         Some(ty) => assoc_hop::call_spells_type_path(&call.text, &entry.name, ty),
                         None => {
                             !by_receiver_type
-                                || receivers_are_entry_type_for_call(index, test, entry, call)
+                                || receivers_are_entry_type_for_call(
+                                    index, test, entry, call, &syntax,
+                                )
                         }
                     }
             })
@@ -2704,24 +2707,29 @@ pub(crate) fn test_calls_method_entry(
                 .chain(&entry.impl_attrs)
                 .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
             && inherent_entry_type_is_unambiguous(index, entry)
-            && test.calls.iter().any(|call| {
-                call.name == entry.name
-                    && mentions_only_as_receiver_call(&call.text, &entry.name)
-                    // #18017: a method name shared with another workspace
-                    // function is not identity, so the uniqueness refusal is
-                    // not applied here; `receivers_are_entry_type_for_call` below
-                    // still requires every receiver to be built as the
-                    // entry's own impl type, and an import or test-local
-                    // binding of the name still shadows.
-                    && !test_call_is_shadowed_ignoring_uniqueness(
-                        index,
-                        test,
-                        &entry.name,
-                        call.line,
-                        &BTreeSet::new(),
-                    )
-                    && receivers_are_entry_type_for_call(index, test, entry, call)
-            })
+            && {
+                let syntax = super::owner_pin::OwnerPinSyntax::default();
+                test.calls.iter().any(|call| {
+                    call.name == entry.name
+                        && mentions_only_as_receiver_call(&call.text, &entry.name)
+                        // #18017: a method name shared with another workspace
+                        // function is not identity, so the uniqueness refusal is
+                        // not applied here; `receivers_are_entry_type_for_call` below
+                        // still requires every receiver to be built as the
+                        // entry's own impl type, and an import or test-local
+                        // binding of the name still shadows.
+                        && !test_call_is_shadowed_ignoring_uniqueness(
+                            index,
+                            test,
+                            &entry.name,
+                            call.line,
+                            &BTreeSet::new(),
+                        )
+                        && receivers_are_entry_type_for_call(
+                            index, test, entry, call, &syntax,
+                        )
+                })
+            }
     })
 }
 
@@ -2777,15 +2785,9 @@ pub(in crate::analysis) fn receivers_are_entry_type(
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
+    syntax: &super::owner_pin::OwnerPinSyntax,
 ) -> bool {
-    receivers_are_typed_by(
-        index,
-        test,
-        entry,
-        line,
-        super::owner_pin::test_receiver_named_type,
-        false,
-    )
+    receivers_are_typed_by(index, test, entry, line, syntax, false, false)
 }
 
 /// [`receivers_are_entry_type`] for a reader that also reads the UFCS call
@@ -2797,32 +2799,18 @@ pub(in crate::analysis) fn receivers_are_entry_type_reading_ufcs(
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
+    syntax: &super::owner_pin::OwnerPinSyntax,
 ) -> bool {
-    receivers_are_typed_by(
-        index,
-        test,
-        entry,
-        line,
-        super::owner_pin::test_receiver_named_type,
-        true,
-    )
+    receivers_are_typed_by(index, test, entry, line, syntax, false, true)
 }
-
-/// The receiver reader a call line is typed by: the test's body, or a
-/// helper's body (#19010).
-type ReceiverTyper = fn(
-    &crate::analysis::facts::TestSummary,
-    &str,
-    super::owner_pin::OwnerScope<'_>,
-    &RustIndex,
-) -> Option<String>;
 
 fn receivers_are_typed_by(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
-    typer: ReceiverTyper,
+    syntax: &super::owner_pin::OwnerPinSyntax,
+    helper_body: bool,
     read_ufcs: bool,
 ) -> bool {
     let Some(entry_type) = impl_self_type(entry) else {
@@ -2852,7 +2840,12 @@ fn receivers_are_typed_by(
     }
     let scope = super::owner_pin::OwnerScope::new(&entry.name, entry.start_line, &entry.file);
     let named_entry_type = |receiver: &str| {
-        typer(test, receiver, scope, index).is_some_and(|named| named == entry_type)
+        let named = if helper_body {
+            super::owner_pin::helper_receiver_named_type(test, receiver, scope, index, syntax)
+        } else {
+            super::owner_pin::test_receiver_named_type(test, receiver, scope, index, syntax)
+        };
+        named.is_some_and(|named| named == entry_type)
     };
     dots.into_iter().all(|dot| {
         receiver_expression(&masked, dot).is_some_and(|receiver| named_entry_type(&receiver))
@@ -2943,9 +2936,10 @@ pub(in crate::analysis::classify) fn entry_receiver_and_arguments(
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
+    syntax: &super::owner_pin::OwnerPinSyntax,
     let_bound: &dyn Fn(&str) -> Option<String>,
 ) -> Option<(String, Vec<String>)> {
-    if !receivers_are_entry_type(index, test, entry, line) {
+    if !receivers_are_entry_type(index, test, entry, line, syntax) {
         return None;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(line);
@@ -3030,7 +3024,7 @@ pub(super) fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
             - before
                 .chars()
                 .rev()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .take_while(|ch| is_path(*ch))
                 .map(char::len_utf8)
                 .sum::<usize>()
     } else {
