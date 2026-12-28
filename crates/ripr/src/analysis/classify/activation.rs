@@ -6784,11 +6784,12 @@ fn unresolved_call_identity(
         || helper_chain
             .and_then(|chain| chain.hops.last())
             .is_some_and(|entry| refused(&entry.caller)))
-    .then(|| {
-        "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs"
-            .to_string()
-    })
+    .then(|| UNRESOLVED_CALL_IDENTITY.to_string())
 }
+
+/// The reason when a call may be another function's.
+pub(super) const UNRESOLVED_CALL_IDENTITY: &str =
+    "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs";
 
 /// Why a changed boundary's inputs cannot be read, when they cannot
 /// (#6674, #6693, #6672): an operand that is neither a parameter, a
@@ -7434,7 +7435,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
 /// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
 /// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
 /// a test that may not run selects no arm.
-fn test_may_be_ignored(test: &TestSummary) -> bool {
+pub(super) fn test_may_be_ignored(test: &TestSummary) -> bool {
     super::gap_admission::is_ignored(test)
         || test.attrs.iter().any(|attr| {
             crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")

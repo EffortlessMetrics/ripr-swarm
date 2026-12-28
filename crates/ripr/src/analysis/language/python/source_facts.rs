@@ -670,19 +670,25 @@ pub(super) fn source_facts_syntax_parse_error(
 /// [`extract_source_facts`] for a workspace file the foreign index will read:
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    let mut facts = extract_source_facts_with(file, source, true);
+    let mut facts = extract_source_facts_with(file, source, true, true);
     facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
     facts
 }
 
 pub(super) fn extract_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    extract_source_facts_with(file, source, false)
+    extract_source_facts_with(file, source, false, true)
 }
 
 /// `workspace` also answers the star-export questions of the file's public
 /// owners from this parse, which the workspace re-export pass would otherwise
-/// parse the file again for.
-fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> PythonSourceFacts {
+/// parse the file again for. `inline` reads a test's calls of its file's own
+/// helpers as the helpers' statements; a source written that way is final.
+fn extract_source_facts_with(
+    file: &Path,
+    source: &str,
+    workspace: bool,
+    inline: bool,
+) -> PythonSourceFacts {
     let mut snapshot = PythonSourceFacts {
         file: file.to_path_buf(),
         language: DomainLanguageId::Python.as_str(),
@@ -740,16 +746,54 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
     // assigned attributes stay those of the original source.
-    if is_test_file(file)
+    if inline
+        && is_test_file(file)
         && let Some(inlined) = super::helper_inline::inline_test_helpers(source, &module.body)
         // Defence in depth: a rewrite that fails to parse degrades to the
         // original source (unknown), never to a file with no tests.
-        && matches!(parse_module_result(file, &inlined), Ok(Mod::Module(_)))
+        && let Ok(Mod::Module(inlined_module)) = parse_module_result(file, &inlined)
     {
-        let mut rewritten = extract_source_facts(file, &inlined);
+        let mut rewritten = extract_source_facts_with(file, &inlined, false, false);
+        // A class of another file that inherits these tests may define their
+        // `self.` helper again.
+        let mixins: std::collections::BTreeSet<String> = rewritten
+            .exported_mixin_tests
+            .iter()
+            .filter_map(|test| test.qualified_name.split_once('.'))
+            .map(|(class, _)| class.to_string())
+            .collect();
+        if !mixins.is_empty() {
+            let kept = super::helper_inline::inline_outside(source, &module.body, &mixins);
+            let kept = kept.as_deref().unwrap_or(source);
+            if kept != inlined {
+                rewritten.exported_mixin_tests =
+                    extract_source_facts_with(file, kept, false, false).exported_mixin_tests;
+            }
+        }
         // A test whose helper call was inlined no longer spells the helper;
         // read the file as written so it keeps the helper reach (#19567).
+        for test in &mut rewritten.tests {
+            test.constant_rebinding.helper_reach_inlined = !test.constant_rebinding.implicit_reach;
+        }
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
+        // The body of a helper read whole into its tests spells their calls again.
+        let read = super::helper_inline::helpers_read_whole(
+            (source, &module.body),
+            (&inlined, &inlined_module.body),
+        );
+        if !read.is_empty() {
+            let names = super::constant_arithmetic::names_outside_tests_and(
+                &inlined,
+                &inlined_module.body,
+                &read,
+            )
+            .map(std::sync::Arc::new);
+            let others = super::admission::module_helpers_but(&inlined_module.body, &read);
+            for test in &mut rewritten.tests {
+                test.constant_rebinding.names_outside_read_helpers = names.clone();
+                test.constant_rebinding.helper_reach_inlined |= !others;
+            }
+        }
         rewritten.assigned_attributes = snapshot.assigned_attributes;
         rewritten.module_attribute_writes = snapshot.module_attribute_writes;
         // The re-export pass reads the file as written.
@@ -766,8 +810,13 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut rewritten.exported_mixin_tests,
             );
+            // The names a helper's statements bind in a test are in the
+            // rewritten source alone.
             rewritten.derived_bindings =
-                Some(super::derived_expectation::FileBindings::read(&module.body));
+                Some(super::derived_expectation::FileBindings::read_inlined(
+                    &inlined_module.body,
+                    inlined,
+                ));
         }
         return rewritten;
     }
@@ -1064,7 +1113,10 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             source,
             &module.body,
         ));
+        let import_parts =
+            std::sync::Arc::new(super::constant_arithmetic::import_parts(file, &module.body));
         for test in &mut snapshot.tests {
+            test.constant_rebinding.import_parts = import_parts.clone();
             test.constant_rebinding.module_route_clients = route_clients.clone();
             test.constant_rebinding.helper_names = helper_names.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;
@@ -1089,6 +1141,14 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module.body,
         &mut snapshot.tests,
     );
+    if !snapshot.tests.is_empty() {
+        super::bound_receiver_guard::attach_setup_replacements(
+            source,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
+    }
     collect_source_facts_from_statements(
         file,
         source,
