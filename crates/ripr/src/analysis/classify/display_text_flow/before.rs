@@ -1,0 +1,151 @@
+//! Whether a type name in the test meant the same `Display` self type before the
+//! diff (#22321).
+
+use super::names::{Builds, Module, ModuleKey, Names};
+use super::raised::{
+    DISPLAY, Raised, called_function, implementing_type, asking_module, plain_type,
+    standard_from_str,
+};
+use crate::analysis::facts::TestSummary;
+use crate::analysis::rust_index::RustIndex;
+use ra_ap_syntax::ast::{self, AstNode};
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::path::Path;
+use std::rc::Rc;
+
+/// Names in the code before the diff.
+pub(super) struct Before<'a> {
+    pub(super) builds: Builds<'a>,
+    /// The file of the changed `fmt`, and its lines there before.
+    pub(super) file: &'a Path,
+    pub(super) lines: RangeInclusive<usize>,
+    /// Whether each path in a test module named the changed type before too.
+    same: BTreeMap<(ModuleKey, Vec<String>), bool>,
+}
+
+impl<'a> Before<'a> {
+    pub(super) fn new(
+        builds: Builds<'a>,
+        file: &'a Path,
+        lines: RangeInclusive<usize>,
+    ) -> Self {
+        Self {
+            builds,
+            file,
+            lines,
+            same: BTreeMap::new(),
+        }
+    }
+
+    /// Whether `path` in the test module `here` was the self type of the
+    /// changed `Display` `impl` before the diff too, or nothing.
+    fn named_the_same(
+        &mut self,
+        path: &[String],
+        here: &Module,
+        names: &Rc<Names<'a>>,
+        index: &'a RustIndex,
+    ) -> bool {
+        let key = (here.key(), path.to_vec());
+        if let Some(same) = self.same.get(&key) {
+            return *same;
+        }
+        let old = self.builds.like(index, names);
+        old.restart();
+        let read = || {
+            let function = old.function_at(self.file, "fmt", self.lines.clone())?;
+            let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
+            let target = implementing_type(&item, self.file, DISPLAY, &old)?;
+            let asking = old.module_like(here)?;
+            old.restart();
+            let named = old.type_named(&asking, path);
+            Some(named.map_or_else(
+                || old.is_test_code(&asking) && old.found_nothing(),
+                |named| named == target,
+            ))
+        };
+        let same = read().unwrap_or(false);
+        self.same.insert(key, same);
+        same
+    }
+
+    /// Whether `path` as spelled from `test` named the same type before the diff.
+    pub(super) fn agrees_on_path(
+        &mut self,
+        path: &[String],
+        test: &TestSummary,
+        names: &Rc<Names<'a>>,
+        index: &'a RustIndex,
+    ) -> bool {
+        let Some(first) = path.first() else {
+            return false;
+        };
+        let Some(here) = asking_module(test, first, names) else {
+            return false;
+        };
+        self.named_the_same(path, &here, names, index)
+    }
+
+    /// Whether an error-producing call reached the same error type before.
+    pub(super) fn raised_reaches_same_error(
+        &mut self,
+        raised: &Raised,
+        test: &TestSummary,
+        display: &ast::Impl,
+        file: &Path,
+        names: &Rc<Names<'a>>,
+        index: &'a RustIndex,
+    ) -> bool {
+        match raised {
+            Raised::Parse(path) | Raised::Call(path) => {
+                let Some(here) = path
+                    .first()
+                    .and_then(|first| asking_module(test, first, names))
+                else {
+                    return false;
+                };
+                let runs = match raised {
+                    Raised::Parse(path) => names
+                        .type_named(&here, path)
+                        .and_then(plain_type)
+                        .and_then(|target| standard_from_str(&target, names, index)),
+                    Raised::Call(path) => called_function(path, &here, names, index),
+                };
+                let Some(runs) = runs else {
+                    return false;
+                };
+                let Some(error) = implementing_type(display, file, DISPLAY, names) else {
+                    return false;
+                };
+                if runs.error(names) != Some(error) {
+                    return false;
+                }
+                let old = self.builds.like(index, names);
+                old.restart();
+                let Some(old_target) = (|| {
+                    let function = old.function_at(self.file, "fmt", self.lines.clone())?;
+                    let item = function.syntax().ancestors().find_map(ast::Impl::cast)?;
+                    implementing_type(&item, self.file, DISPLAY, &old)
+                })() else {
+                    return false;
+                };
+                let Some(old_here) = old.module_like(&here) else {
+                    return false;
+                };
+                old.restart();
+                let old_runs = match raised {
+                    Raised::Parse(path) => old
+                        .type_named(&old_here, path)
+                        .and_then(plain_type)
+                        .and_then(|target| standard_from_str(&target, &old, index)),
+                    Raised::Call(path) => called_function(path, &old_here, &old, index),
+                };
+                let Some(old_runs) = old_runs else {
+                    return false;
+                };
+                old_runs.error(&old) == Some(old_target)
+            }
+        }
+    }
+}
