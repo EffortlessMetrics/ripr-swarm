@@ -16,6 +16,7 @@ tests = [
   "crates/ripr/tests/factory_receiver_method_pin.rs::an_unwrapped_call_that_builds_another_type_is_not_credited",
   "crates/ripr/tests/bool_assertion_of_parsed_value.rs::an_unwrap_that_builds_the_input_keeps_the_bool_pin",
   "crates/ripr/tests/bool_assertion_of_parsed_value.rs::an_unwrap_outside_the_owners_input_stays_a_weak_check",
+  "crates/ripr/tests/bool_assertion_of_parsed_value.rs::an_unwrap_beside_the_boundary_input_pairs_with_the_boundary",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/factory_receiver.rs",

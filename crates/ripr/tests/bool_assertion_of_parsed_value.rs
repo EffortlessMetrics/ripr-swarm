@@ -23,6 +23,9 @@ impl Tag {
 pub fn blank(n: i64) -> bool {
     FREE
 }
+pub fn reaches(n: i64, _tag: Tag) -> bool {
+    BOUND
+}
 pub fn always(_seen: bool) -> bool {
     true
 }
@@ -31,6 +34,7 @@ pub fn always(_seen: bool) -> bool {
 /// The placeholder of each owner's body, with its new and its old text.
 const METHOD: [&str; 3] = ["METHOD", "self.n.is_negative()", "self.n.is_positive()"];
 const OPTION: [&str; 3] = ["OPTION", "Some(self.n > 0)", "Some(self.n < 0)"];
+const BOUND: [&str; 3] = ["BOUND", "n > 10", "n >= 10"];
 const FREE: [&str; 3] = ["FREE", "n.is_negative()", "n.is_positive()"];
 
 struct TempRepo(PathBuf);
@@ -44,6 +48,15 @@ impl Drop for TempRepo {
 /// The class of the change of `owner`'s body, and the kind and strength read
 /// from the crate's one test, whose body is `body`.
 fn reading(owner: [&str; 3], body: &str) -> Result<(ExposureClass, String), String> {
+    family_reading(ProbeFamily::ReturnValue, owner, body)
+}
+
+/// [`reading`] of the finding of `family`.
+fn family_reading(
+    family: ProbeFamily,
+    owner: [&str; 3],
+    body: &str,
+) -> Result<(ExposureClass, String), String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let repo = TempRepo(std::env::temp_dir().join(format!(
         "ripr-bool-parsed-{}-{}",
@@ -56,12 +69,12 @@ fn reading(owner: [&str; 3], body: &str) -> Result<(ExposureClass, String), Stri
         .position(|line| line.trim() == changed)
         .map(|index| index + 1)
         .ok_or("premise: the changed line is in the library")?;
-    let library = [METHOD, OPTION, FREE]
+    let library = [METHOD, OPTION, FREE, BOUND]
         .iter()
         .fold(LIBRARY.to_string(), |text, [slot, current, _]| {
             text.replace(slot, current)
         });
-    let indent = if changed == "FREE" {
+    let indent = if matches!(changed, "FREE" | "BOUND") {
         "    "
     } else {
         "        "
@@ -108,8 +121,8 @@ index 1111111..2222222 100644
     let finding = output
         .findings
         .iter()
-        .find(|finding| finding.probe.family == ProbeFamily::ReturnValue)
-        .ok_or("premise: the changed body is a return-value finding")?;
+        .find(|finding| finding.probe.family == family)
+        .ok_or("premise: the changed body has a finding of that family")?;
     let test = finding
         .related_tests
         .iter()
@@ -191,8 +204,32 @@ fn an_unwrap_outside_the_owners_input_stays_a_weak_check() -> Result<(), String>
         ),
     ] {
         let (class, oracle) = reading(owner, body)?;
-        if class == ExposureClass::Exposed || oracle.ends_with("Strong") {
+        if class == ExposureClass::Exposed || oracle != "SmokeOnly Smoke" {
             return Err(format!("`{body}`: got {class:?}, {oracle}"));
+        }
+    }
+    Ok(())
+}
+
+/// A changed boundary has a `predicate` finding beside its `return_value`
+/// one; both read the assertion on the boundary's own call.
+#[test]
+fn an_unwrap_beside_the_boundary_input_pairs_with_the_boundary() -> Result<(), String> {
+    for (input, expected) in [
+        ("10", ExposureClass::Exposed),
+        // The old and the new operator agree here.
+        ("11", ExposureClass::WeaklyExposed),
+    ] {
+        let not = if input == "10" { "!" } else { "" };
+        let call = format!("reaches({input}, Tag::parse(\"\").unwrap())");
+        for body in [
+            format!("assert!({not}{call});"),
+            format!("assert_eq!({call}, {});", input == "11"),
+        ] {
+            let (class, _) = family_reading(ProbeFamily::Predicate, BOUND, &body)?;
+            if class != expected {
+                return Err(format!("`{body}`: expected {expected:?}, got {class:?}"));
+            }
         }
     }
     Ok(())

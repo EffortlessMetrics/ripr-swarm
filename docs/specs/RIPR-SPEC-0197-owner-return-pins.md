@@ -2704,7 +2704,8 @@ where it only builds an input, as in
 `assert!(Version::parse("1.0.0-a").unwrap().is_prerelease())` and
 `assert!(large("11".parse().unwrap()))`. Where this pin admits such an
 assertion, the condition is the owner's bool result, so for that probe alone it
-is read as `relational_check` / weak and then raised like any other bool pin.
+is read as `relational_check` / weak and then raised like any other bool pin,
+and boundary pairing reads it the same way.
 An assertion the pin refuses keeps `smoke_only`: a condition joined by `&&` or
 `||`, an owner call inside another call, a closure or a message argument, and
 `assert!(owner(..).unwrap())` on an `Option<bool>` owner, which is sound but
