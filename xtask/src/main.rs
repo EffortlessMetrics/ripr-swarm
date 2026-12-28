@@ -15608,7 +15608,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 17] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 18] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15660,6 +15660,11 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // the TypeScript and Python `is_test_file`) and decides no role of
         // its own; it only orders the budget walk.
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
+        // #5334: the old code that a `from_str` test is checked against holds
+        // the diff's test files as they are now, so the base reader leaves
+        // them out of the old sources. The layout authority stays
+        // `is_test_file` and the module decides no role of its own.
+        "crates/ripr/src/analysis/diff/base_owner.rs",
     ];
 
     /// #20854: an expected value moves only when the diff changes a production
