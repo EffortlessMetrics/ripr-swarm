@@ -107,14 +107,25 @@ fn other_edits_are_not_a_constant_change() {
     );
 }
 
-fn beside(old: &str, new: &str) -> Option<TsChangedConstant> {
+/// The operator change as read when `answer` runs both versions.
+fn beside(old: &str, new: &str, answer: &dyn Fn(i64) -> Option<bool>) -> Option<TsChangedConstant> {
     let family = ProbeFamily::Predicate;
     let new_text = typescript_changed_boundary_text(Path::new("src/a.ts"), &family, Some(old), new);
-    typescript_changed_operator(&family, Some(old), new, &new_text)
+    typescript_changed_operator(
+        Some(old),
+        new,
+        &new_text,
+        &["x".to_string()],
+        &|arguments| answer(arguments.first()?.parse().ok()?),
+    )
 }
 
-fn beside_text(old: &str, new: &str) -> Option<String> {
-    beside(old, new).map(|change| change.boundary_text().to_string())
+fn at(input: i64, finished: bool) -> Option<TsChangedConstant> {
+    Some(TsChangedConstant::Discriminated {
+        boundary_text: format!("x == {input}"),
+        witness_literals: Vec::new(),
+        fact_value: finished.then_some(input),
+    })
 }
 
 /// #22276: a side is named exactly where the two operators differ beside the
@@ -136,53 +147,54 @@ fn an_operator_change_that_agrees_at_the_value_names_a_side() {
             if old == new {
                 continue;
             }
-            let read = beside(
-                &format!("  if (x {old} 10) {{"),
-                &format!("  if (x {new} 10) {{"),
-            );
+            let read = |answer: &dyn Fn(i64) -> Option<bool>| {
+                beside(
+                    &format!("  if (x {old} 10) {{"),
+                    &format!("  if (x {new} 10) {{"),
+                    answer,
+                )
+            };
             if was(10) != is(10) {
-                assert_eq!(read, None, "{old} {new}");
+                assert_eq!(read(&|_| None), None, "{old} {new}");
                 continue;
             }
             agreeing += 1;
-            let mut inputs = Vec::new();
-            let mut sides = Vec::new();
-            for (input, side) in [(11, "> 10"), (9, "< 10")] {
-                if was(input) != is(input) {
-                    inputs.push(input);
-                    sides.push(side.to_string());
-                }
-            }
-            let witness_literals = inputs.iter().map(i64::to_string).chain(sides).collect();
+            let first = if was(11) != is(11) { 11 } else { 9 };
+            // Both versions run, neither runs, and no input changes the result.
             assert_eq!(
-                read,
-                inputs
-                    .first()
-                    .map(|first| TsChangedConstant::Discriminated {
-                        boundary_text: format!("x == {first}"),
-                        witness_literals,
-                        fact_value: Some(*first),
-                    }),
+                read(&|x| Some(was(x) != is(x))),
+                at(first, true),
+                "{old} {new}"
+            );
+            assert_eq!(read(&|_| None), at(first, false), "{old} {new}");
+            assert_eq!(
+                read(&|_| Some(false)),
+                Some(TsChangedConstant::Underived),
                 "{old} {new}"
             );
         }
     }
     assert_eq!(agreeing, 12);
+    // A guard that takes 11 away leaves 9.
+    assert_eq!(
+        beside("  if (x < 10) {", "  if (x > 10) {", &|x| Some(x < 10)),
+        at(9, true)
+    );
 }
 
 #[test]
 fn an_operator_change_names_only_what_a_call_can_carry() {
+    let unread = |old: &str, new: &str| beside(old, new, &|_| None);
     // A constant on the left reads mirrored.
-    for (old, new, named) in [
-        ("  if (10 === x) {", "  if (10 >= x) {", "x == 9"),
-        (
-            "  if (xs.length === 0) {",
-            "  if (xs.length >= 0) {",
-            "xs.length == 1",
-        ),
-    ] {
-        assert_eq!(beside_text(old, new).as_deref(), Some(named), "{new}");
-    }
+    assert_eq!(
+        unread("  if (10 === x) {", "  if (10 >= x) {"),
+        at(9, false)
+    );
+    assert_eq!(
+        unread("  if (xs.length === 0) {", "  if (xs.length >= 0) {")
+            .map(|change| change.boundary_text().to_string()),
+        Some("xs.length == 1".to_string())
+    );
     for (old, new) in [
         ("  if (xs.length === 0) {", "  if (xs.length <= 0) {"),
         ("  if (x === limit) {", "  if (x >= limit) {"),
@@ -190,7 +202,7 @@ fn an_operator_change_names_only_what_a_call_can_carry() {
         ("  if (x === 1.5) {", "  if (x >= 1.5) {"),
     ] {
         assert_eq!(
-            beside(old, new),
+            unread(old, new),
             Some(TsChangedConstant::Underived),
             "{new}"
         );
@@ -200,28 +212,8 @@ fn an_operator_change_names_only_what_a_call_can_carry() {
         ("  if (x === 10) return 1;", "  if (x >= 10) return 2;"),
         ("  if (x === 10) {", "  if (x >= 11) {"),
     ] {
-        assert_eq!(beside(old, new), None, "{new}");
+        assert_eq!(unread(old, new), None, "{new}");
     }
-    // Another clause can decide the answer, so no call input is credited.
-    assert_eq!(
-        beside("  if (x === 10 && on) {", "  if (x >= 10 && on) {"),
-        Some(TsChangedConstant::Discriminated {
-            boundary_text: "x == 11".to_string(),
-            witness_literals: Vec::new(),
-            fact_value: None,
-        })
-    );
-}
-
-#[test]
-fn a_named_side_reads_plain_integer_arguments() {
-    let witness = ["11", "> 10"].map(str::to_string);
-    let call = ["15", "10", "x", "1.5", " 20 "].map(str::to_string);
-    assert_eq!(
-        witness_literals_in_call(&witness, &call, true),
-        ["11", "15", "20"]
-    );
-    assert_eq!(witness_literals_in_call(&witness, &call, false), ["11"]);
 }
 
 #[test]

@@ -709,16 +709,20 @@ and `x == false` decide alike).
 An operator-only edit (#22276) replaces the operator of the selected comparison
 and nothing else on the line, with no other edit in the file. Where both versions
 agree at the compared value (`x === 10` to `x >= 10`, `<` to `>`), the inputs that
-tell them apart lie beside it. The next integer on that side is the named boundary
-(`x == 11`), the upper one when both sides differ, and the module boundary-input
-fact points at it. An unsigned decimal argument anywhere on such a side witnesses
-when the comparison reads a whole parameter; otherwise only the next integer does.
+tell them apart lie beside it, so the value is neither named nor credited. An
+exact assertion on a whole owner call earns credit when both versions of the
+function, run on that call's written arguments, return different values. A
+function or an argument that this reading does not follow to the end (an import, a
+loop, a method, a write through a cast) earns nothing. The named
+boundary is the next integer on a side where the operators differ (`x == 11`), the
+upper one first. For a function of that one parameter, an input shown to return
+the same value on both versions (`if (x > 10) return 2;` stands above) is not
+named, and the module boundary-input fact is kept only for an input shown to
+return different ones, so no finished repair asks for an input that shows nothing.
 A compared value that is not an unsigned decimal integer, and a side that would
-need a negative input, name no boundary. In a line with a logical operator the
-boundary is named but nothing witnesses it, as above, and the same holds when the
-function may assign the compared name (`x -= 10;`). Where the versions disagree
-at the value itself, that value stays the boundary, and an edit between `==` and
-`===` is not read here.
+need a negative input, name no boundary. Where the versions disagree at the value
+itself, that value stays the boundary, and an edit between `==` and `===` is not
+read here.
 
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters

@@ -127,15 +127,40 @@ fn a_test_is_credited_only_where_the_two_operators_differ() -> Result<(), String
     Ok(())
 }
 
+/// The function's own code can take the input away before the comparison, or
+/// give both answers the same result.
 #[test]
-fn an_input_that_changes_before_the_comparison_is_not_credited() -> Result<(), String> {
-    // `f(15)` compares 5, where `===` and `>=` agree.
-    for before in ["x = x - 10;", "x -= 10;"] {
-        let finding = finding(before, ["===", ">="], 15, 2)?;
+fn an_input_that_changes_no_result_earns_nothing_and_is_not_offered() -> Result<(), String> {
+    for before in [
+        "x = x - 10;",
+        "x -= 10;",
+        "(x as any) = 0;",
+        "x! -= 10;",
+        "arguments[0] = 0;",
+        "if (x > 10) return 2;",
+        "if (x !== 10) return 2;",
+        "const t = x > 10; if (t) return 2;",
+        "switch (x) { case 11: return 2; }",
+        "while (x > 10) x--;",
+    ] {
+        let finding = finding(before, ["===", ">="], 11, 2)?;
         assert_eq!(
             finding["classification"], "weakly_exposed",
             "{before}: {finding}"
         );
+        assert_ne!(
+            finding["preview_actionability"]["repair_packet_ready"], true,
+            "{before}: {finding}"
+        );
     }
+    Ok(())
+}
+
+#[test]
+fn an_input_that_passes_an_earlier_guard_is_credited() -> Result<(), String> {
+    // 11 is taken away; 9 still tells `<` from `>`.
+    let before = "if (x > 10) return 2;";
+    let finding = finding(before, ["<", ">"], 9, 2)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }

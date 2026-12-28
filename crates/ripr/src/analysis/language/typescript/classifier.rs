@@ -15,7 +15,7 @@ use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
-    typescript_changed_operator, witness_literals_in_call,
+    typescript_changed_operator,
 };
 
 mod nullish_param_guard;
@@ -5632,7 +5632,15 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// literal (at which the old and new code agree). `None` reads the
     /// comparison's literals.
     pub(crate) witness_literals: Option<&'a [String]>,
+    /// #22276: whether the owner returns another value on the old line than on
+    /// the new one for these arguments, for an edit of only the comparison's
+    /// operator that agrees at the compared value. It replaces every other
+    /// reading of the arguments.
+    pub(crate) operator_differs: Option<TsCallDiffers<'a>>,
 }
+
+/// Runs both versions of the owner on the arguments of one written call.
+pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 
 /// One related test's activation of the changed predicate boundary (#5527).
 /// `Witnessed` when static evidence shows that a strong, family-matching
@@ -5714,6 +5722,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         equality_negation,
         reexport_index,
         witness_literals,
+        operator_differs,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -5935,7 +5944,11 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             } else {
                 arguments
             };
-            let witnessed = if let Some(operand) = left.strip_prefix("typeof ") {
+            let witnessed = if let Some(differs) = operator_differs {
+                // #22276: no value of the comparison tells the versions apart,
+                // so both run on this call's own arguments.
+                differs(&arguments) == Some(true)
+            } else if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
                 // #12281: when the edit only negates the guard's operator, an
@@ -5973,13 +5986,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &owner.params,
                 )
             } else {
-                let reads_parameter = owner
-                    .params
-                    .iter()
-                    .any(|name| *name == effective_left || *name == effective_right);
-                let sided = witness_literals
-                    .map(|witness| witness_literals_in_call(witness, &arguments, reads_parameter));
-                sided.as_ref().unwrap_or(&literals).iter().any(|literal| {
+                literals.iter().any(|literal| {
                     boundary_literal_reaches_read_argument(
                         &arguments,
                         literal,
@@ -12964,22 +12971,37 @@ fn classify_resolved_owner_once(
         } else {
             TsChangedConstant::Underived
         }
-    })
-    // #22276: `x === 10` and `x >= 10` agree at 10 too.
-    .or_else(|| {
-        context
-            .single_line_replacement
-            .then(|| {
-                typescript_changed_operator(
-                    &probe_shape.family,
-                    old_line_text,
-                    line_text,
-                    boundary_text,
-                )
-            })
-            .flatten()
-            .map(|change| change.unless_rebound(owner))
     });
+    // #22276: `x === 10` and `x >= 10` agree at 10 too.
+    let replaced_line = unseen_change::ReplacedLine {
+        number: line,
+        text: line_text,
+        old_text: old_line_text,
+    };
+    let call_differs = |arguments: &[String]| {
+        unseen_change::ts_call_tells_versions_apart(
+            &replaced_line,
+            owner,
+            arguments,
+            workspace_root,
+        )
+    };
+    let changed_operator = (changed_constant.is_none()
+        && context.single_line_replacement
+        && probe_shape.family == ProbeFamily::Predicate)
+        .then(|| {
+            typescript_changed_operator(
+                old_line_text,
+                line_text,
+                boundary_text,
+                &owner.params,
+                &call_differs,
+            )
+        })
+        .flatten();
+    let operator_differs: Option<TsCallDiffers<'_>> =
+        changed_operator.is_some().then_some(&call_differs);
+    let changed_constant = changed_constant.or(changed_operator);
     let label_text = changed_constant
         .as_ref()
         .map_or(boundary_text, TsChangedConstant::boundary_text);
@@ -12991,7 +13013,10 @@ fn classify_resolved_owner_once(
         None => fact,
     };
     let predicate_boundary = match &changed_constant {
-        Some(TsChangedConstant::Underived) => TsPredicateBoundary::Unparsed,
+        // Running both versions needs no named input.
+        Some(TsChangedConstant::Underived) if operator_differs.is_none() => {
+            TsPredicateBoundary::Unparsed
+        }
         _ => ts_predicate_boundary(&probe_shape, boundary_text),
     };
     // #12281: the negation sends every input down the other branch only when
@@ -13024,6 +13049,7 @@ fn classify_resolved_owner_once(
             equality_negation: boundary_is_equality_negation,
             reexport_index: Some(reexport_index),
             witness_literals,
+            operator_differs,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };

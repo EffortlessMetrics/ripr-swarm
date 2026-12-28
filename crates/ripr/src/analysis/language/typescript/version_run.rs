@@ -16,7 +16,10 @@
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
 //! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit.
+//! state, a name the test rebinds.
+//!
+//! [`results_differ`] is the other answer for one written call: both versions
+//! read, and they return different values (#22276).
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -128,6 +131,54 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             return None;
         }
         Some(Unseen { example })
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether the owner returns different values on the two versions when it is
+/// called with `arguments`, each written without a name (`11`, `{ n: 11 }`).
+/// `None` when either version, or an argument, is not read to the end.
+pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Option<bool> {
+    if owner.new_source.len() > MAX_SOURCE {
+        return None;
+    }
+    let path = owner.file.clone();
+    // A comment or a comma cannot join two arguments: each must parse alone.
+    let written: Vec<String> = arguments
+        .iter()
+        .map(|text| format!("({text}\n);"))
+        .collect();
+    let source = owner.new_source.clone();
+    parse_on_worker(&path, &source, move |path, _, allocator| {
+        budget::start();
+        let mut results = Vec::new();
+        for (source, line) in [
+            (&owner.old_source, &owner.old_line),
+            (&owner.new_source, &owner.new_line),
+        ] {
+            let mut version = Version::read(path, source, &owner.name, line, allocator)?;
+            let nameless = version.run.frame(None, true, Vec::new());
+            let mut input = Vec::new();
+            for text in &written {
+                let [Statement::ExpressionStatement(only)] =
+                    parsed(path, text, allocator)?.body.as_slice()
+                else {
+                    return None;
+                };
+                input.push(version.run.value(&only.expression, nameless)?);
+            }
+            let function = version.owner.clone();
+            results.push(version.run.call(&function, input)?);
+            if !version.keeps_shared() {
+                return None;
+            }
+        }
+        let [before, after] = results.as_slice() else {
+            return None;
+        };
+        let differ = !before.same(after);
+        budget::is_left().then_some(differ)
     })
     .ok()
     .flatten()

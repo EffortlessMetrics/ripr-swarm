@@ -21,8 +21,7 @@ pub(crate) enum TsChangedConstant {
         boundary_text: String,
         /// Every literal an owner-call argument may carry to witness the
         /// change: one end of the range for an ordering comparison, the old
-        /// and the new value for an equality. `> 10` and `< 10` stand for
-        /// every number on that side (#22276).
+        /// and the new value for an equality.
         witness_literals: Vec<String>,
         /// The single integer input that discriminates, when the range
         /// holds exactly one, for the module boundary-input fact. `None`
@@ -56,30 +55,6 @@ impl TsChangedConstant {
         }
     }
 
-    /// The same boundary with no call input that witnesses it, when the owner
-    /// may give the compared name another value (`x -= 10;`, #22276).
-    pub(crate) fn unless_rebound(self, owner: &TypeScriptOwner) -> Self {
-        match self {
-            Self::Discriminated { boundary_text, .. }
-                if owner.source_text.as_deref().is_none_or(|source| {
-                    let name = boundary_text.split([' ', '.', '[', '(']).next();
-                    name.is_none_or(|name| {
-                        crate::analysis::language::typescript::clause_witness::name_written(
-                            source, name, true,
-                        )
-                    })
-                }) =>
-            {
-                Self::Discriminated {
-                    boundary_text,
-                    witness_literals: Vec::new(),
-                    fact_value: None,
-                }
-            }
-            change => change,
-        }
-    }
-
     /// The module boundary-input fact for this edit: the fact re-pointed at
     /// the single discriminating integer, or dropped.
     pub(crate) fn adjust_fact(
@@ -88,7 +63,6 @@ impl TsChangedConstant {
     ) -> Option<TypeScriptBoundaryFact> {
         let Self::Discriminated {
             fact_value: Some(value),
-            witness_literals,
             ..
         } = self
         else {
@@ -96,7 +70,7 @@ impl TsChangedConstant {
         };
         match fact {
             TypeScriptBoundaryFact::Input(mut input) => {
-                input.operand = witness_literals.first()?.clone();
+                input.operand = value.to_string();
                 input.value = *value;
                 Some(TypeScriptBoundaryFact::Input(input))
             }
@@ -152,15 +126,18 @@ pub(crate) fn typescript_changed_constant(
 /// tell them apart lie beside it: above for this edit, below for `<=`, on both
 /// sides for `<` to `>`. `None` when the two disagree at the value itself, which
 /// is then the input to name, or when anything else on the line changed.
+///
+/// `differs` runs both versions on the arguments of one call. An earlier guard
+/// can keep the comparison from deciding (`if (x > 10) return 2;`), so an input
+/// that a call shows to change nothing is not named, and only one that a call
+/// shows to change the result is offered as a finished repair.
 pub(crate) fn typescript_changed_operator(
-    family: &ProbeFamily,
     old_line: Option<&str>,
     new_line: &str,
     new_text: &str,
+    params: &[String],
+    differs: &dyn Fn(&[String]) -> Option<bool>,
 ) -> Option<TsChangedConstant> {
-    if *family != ProbeFamily::Predicate {
-        return None;
-    }
     let old_line = old_line?;
     let (left, new_operator, right) = comparison_operands(new_text)?;
     let old_operator = ["===", "!==", "==", "!=", "<=", ">=", "<", ">"]
@@ -184,28 +161,34 @@ pub(crate) fn typescript_changed_operator(
     // `10 < x` answers at 9 what `x < 10` answers at 11.
     let (below, above) = if constant_on_left { (2, 0) } else { (0, 2) };
     let mut inputs = Vec::new();
-    let mut witness_literals = Vec::new();
     if old[above] != new[above] && is_safe_number_integer(value + 1) {
         inputs.push(value + 1);
-        witness_literals.push(format!("> {value}"));
     }
     // The call reader takes no negative number, and no length is below zero.
     if old[below] != new[below] && value > 0 {
         inputs.push(value - 1);
-        witness_literals.push(format!("< {value}"));
     }
-    let Some(first) = inputs.first().copied() else {
-        return Some(TsChangedConstant::Underived);
-    };
-    witness_literals.splice(0..0, inputs.iter().map(i64::to_string));
-    Some(without_clause_witnesses(
-        TsChangedConstant::Discriminated {
-            boundary_text: format!("{subject} == {first}"),
-            witness_literals,
-            fact_value: Some(first),
+    // The input is the whole call only for a function of that one parameter.
+    let whole_call = matches!(params, [only] if *only == subject);
+    let shown = |input: &i64| whole_call.then(|| differs(&[input.to_string()])).flatten();
+    let finished = inputs
+        .iter()
+        .copied()
+        .find(|input| shown(input) == Some(true));
+    let named = finished.or_else(|| {
+        inputs
+            .iter()
+            .copied()
+            .find(|input| shown(input) != Some(false))
+    });
+    Some(match named {
+        Some(named) => TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {named}"),
+            witness_literals: Vec::new(),
+            fact_value: finished,
         },
-        new_line,
-    ))
+        None => TsChangedConstant::Underived,
+    })
 }
 
 /// What `x <operator> c` answers for `x` below, at and above `c`.
@@ -219,40 +202,6 @@ fn answers(operator: &str) -> Option<[bool; 3]> {
         ">=" => [false, true, true],
         _ => return None,
     })
-}
-
-/// The literals to look for in one call: each one named, and every plain
-/// integer argument on a named side (`> 10`). A side is read only when the
-/// comparison reads a whole parameter, so that its argument is known.
-pub(super) fn witness_literals_in_call<'a>(
-    witness: &'a [String],
-    arguments: &'a [String],
-    reads_parameter: bool,
-) -> Vec<&'a str> {
-    let mut literals = Vec::new();
-    for literal in witness {
-        let (above, value) = match (literal.strip_prefix("> "), literal.strip_prefix("< ")) {
-            (Some(value), _) => (true, value),
-            (_, Some(value)) => (false, value),
-            _ => {
-                literals.push(literal.as_str());
-                continue;
-            }
-        };
-        let Some(value) = plain_integer(value).filter(|_| reads_parameter) else {
-            continue;
-        };
-        literals.extend(
-            arguments
-                .iter()
-                .map(|argument| argument.trim())
-                .filter(|argument| {
-                    plain_integer(argument)
-                        .is_some_and(|input| if above { input > value } else { input < value })
-                }),
-        );
-    }
-    literals
 }
 
 /// In a larger condition (`x > 4 && enabled`) another clause can keep both

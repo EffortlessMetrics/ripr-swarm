@@ -759,7 +759,7 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
 /// Over-reports on a few reads (`name in table`), which only withholds credit.
 /// `signature_first` skips the first copy (the owner's own parameter); a
 /// global such as `Number` passes `false`, so every copy is read.
-pub(super) fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
+fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let bytes = source.as_bytes();
     let mut from = 0usize;
