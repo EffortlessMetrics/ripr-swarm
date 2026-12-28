@@ -111,11 +111,12 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
         old: Names::of(&old, Some(before.syntax())),
         others: OnceCell::new(),
     };
-    let names = edit
-        .new
-        .iter()
-        .chain(&edit.old)
-        .flat_map(|token| identifiers(&token.text))
+    let names = [&edit.new, &edit.old]
+        .into_iter()
+        .flat_map(|tokens| tokens.windows(2))
+        // The name a function is declared by reads nothing.
+        .filter(|pair| pair[0].text != "fn")
+        .flat_map(|pair| identifiers(&pair[1].text))
         .map(str::to_string);
     constants
         .unchanged(names.collect())
@@ -374,6 +375,7 @@ impl Constants<'_> {
             let old = Names::of(&parse_clean_source_file(old)?.tree(), None);
             if new.declarations(name) != old.declarations(name)
                 || !new.aliases(name).eq(old.aliases(name))
+                || !new.exports(name).eq(old.exports(name))
             {
                 return None;
             }
@@ -434,6 +436,15 @@ impl Names {
                 .collect::<Vec<_>>()
                 .windows(2)
                 .any(|pair| pair == ["as", name])
+        })
+    }
+
+    /// The imports of `name` that other files can read through this one.
+    fn exports<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a String> {
+        self.imports(name).filter(|text| {
+            identifiers(text)
+                .take_while(|word| *word != "use")
+                .any(|word| word == "pub")
         })
     }
 

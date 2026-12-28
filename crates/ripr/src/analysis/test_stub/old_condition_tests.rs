@@ -454,6 +454,21 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         ..change
     };
     let exported = old_side(change, &seam(&source, "v >= MAX")?, &source);
+    // It takes the constant from elsewhere now, or it reads it for itself.
+    let mut taken = Vec::new();
+    for visibility in ["pub ", ""] {
+        std::fs::write(&limits, format!("{visibility}use crate::high::MAX;\n"))
+            .map_err(|error| error.to_string())?;
+        let mut index = diff("src/lib.rs", &source.replace(">=", ">"), &source);
+        index.record("src/limits.rs".to_string(), [1]);
+        let old = format!("{visibility}use crate::low::MAX;");
+        index.record_removed_lines("src/limits.rs".to_string(), [(1, old)]);
+        let change = ConditionChange {
+            diff: Some(&index),
+            ..change
+        };
+        taken.push(old_side(change, &seam(&source, "v >= MAX")?, &source));
+    }
     // The constant, the condition or a branch calls a `const fn` over there.
     let mut calls = Vec::new();
     for (limit, qualifier) in [
@@ -491,6 +506,17 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     assert_eq!(side, OldSide::Unknown);
     assert_eq!(alias, OldSide::Unknown);
     assert_eq!(exported, OldSide::Unknown);
+    assert_eq!(taken, [OldSide::Unknown, was("v > MAX")]);
+    // Another type's `const fn` of the same name changed too.
+    let full = |limit: &str| {
+        format!(
+            "pub struct A;\nimpl A {{\n    pub const fn owner(v: i64) -> bool {{\n        v >= {limit}\n    }}\n}}\npub struct B;\nimpl B {{\n    pub const fn owner(v: i64) -> bool {{\n        v > {limit}\n    }}\n}}\n"
+        )
+    };
+    assert_eq!(
+        self::side(&full("10"), &full("11"), "v >= 11")?,
+        was("v >= 10")
+    );
     let expected = [
         OldSide::Unknown,
         was("v > CAP"),
