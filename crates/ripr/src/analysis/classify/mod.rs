@@ -213,7 +213,9 @@ pub(in crate::analysis) use facade_reach::{
 pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
-pub(in crate::analysis) use field_read_tail::{FieldReadTail, added_field_read_tail};
+pub(in crate::analysis) use field_read_tail::{
+    FieldReadTail, added_field_read_tail, adds_owner, has_namesake,
+};
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
