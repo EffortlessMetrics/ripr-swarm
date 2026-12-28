@@ -4475,6 +4475,20 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
     )
 }
 
+/// Whether related tests' owner-call rows separate the old comparison read
+/// with the old constant from the new comparison read with the new one
+/// (#20541, #20914).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum MovedConstantRows {
+    /// A related test names the constant, feeds the owner indirectly, or
+    /// leaves a call unread, so this reading declines.
+    Unreadable,
+    /// Every read row agrees across the two versions.
+    AllAgree,
+    /// Some read row in some related test disagrees across the versions.
+    Separates,
+}
+
 /// #20541: the constant one side of a changed comparison names, whose own
 /// declaration the same diff moves to another integer (`CAP` from 10 to 20
 /// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
@@ -4528,17 +4542,14 @@ impl MovedConstant {
         })
     }
 
-    /// Whether every owner call of the related tests is read and none of
-    /// them evaluates the old comparison at the old value and the new one at
-    /// the new value differently, although some integer would. A test that
-    /// names the constant may feed the moved value to the owner, so it leaves
-    /// the reading unchanged.
-    pub(in crate::analysis) fn no_row_separates(
+    /// Reads each related test's owner-call rows with the old comparison at
+    /// the old constant and the new comparison at the new constant.
+    pub(in crate::analysis) fn row_reading(
         &self,
         view: &Probe,
         owner: &FunctionSummary,
         related_tests: &[&TestSummary],
-    ) -> bool {
+    ) -> MovedConstantRows {
         let name = self.operand.rsplit("::").next().unwrap_or(&self.operand);
         let comparisons = || {
             Some((
@@ -4549,7 +4560,7 @@ impl MovedConstant {
         let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
             comparisons()
         else {
-            return false;
+            return MovedConstantRows::Unreadable;
         };
         if old_left != new_left
             || old_right != new_right
@@ -4560,7 +4571,7 @@ impl MovedConstant {
                     || words_named(&body, &owner.name) != owner_calls_written(&body, &owner.name)
             })
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
         let parameters = function_parameters(owner);
         let tested = if new_left == self.operand {
@@ -4571,7 +4582,7 @@ impl MovedConstant {
         if !parameters.iter().any(|parameter| parameter == tested)
             || parameter_may_be_rebound(owner, tested, view.location.line)
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
         let holds = |operator: &str, tested: i128, constant: i128| {
             if new_left == self.operand {
@@ -4597,35 +4608,40 @@ impl MovedConstant {
                 holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
             })
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
-        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
-        // counts as unread instead of vanishing.
-        let mut calls = related_tests
-            .iter()
-            .flat_map(|test| test.calls.iter())
-            .filter(|call| call.name == owner.name)
-            .peekable();
         let agrees = |value: &str| {
             plain_integer(value).is_some_and(|value| {
                 holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
             })
         };
         let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
-            return false;
+            return MovedConstantRows::Unreadable;
         };
-        calls.peek().is_some()
-            && calls.all(|call| {
-                // The call facts of one line share its text, so each of its
-                // calls is read by itself and has to pass a plain integer.
-                let written = owner_calls_written(&call.text, &owner.name);
-                let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
-                if written > 1 {
-                    return read.len() == written
-                        && read
-                            .iter()
-                            .all(|row| row.get(position).is_some_and(|cell| agrees(cell)));
+        let mut calls = related_tests
+            .iter()
+            .flat_map(|test| test.calls.iter())
+            .filter(|call| call.name == owner.name)
+            .peekable();
+        if calls.peek().is_none() {
+            return MovedConstantRows::Unreadable;
+        }
+        let mut separates = false;
+        let mut all_agree = true;
+        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
+        // counts as unread instead of vanishing.
+        for call in calls {
+            // The call facts of one line share its text, so each of its
+            // calls is read by itself and has to pass a plain integer.
+            let written = owner_calls_written(&call.text, &owner.name);
+            let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
+            let row_agrees = if written > 1 {
+                if read.len() != written {
+                    return MovedConstantRows::Unreadable;
                 }
+                read.iter()
+                    .all(|row| row.get(position).is_some_and(|cell| agrees(cell)))
+            } else {
                 let rows = owner_call_parameter_values_where(
                     related_tests,
                     &owner.name,
@@ -4651,11 +4667,107 @@ impl MovedConstant {
                                 readable == 0 || readable == cases
                             })
                     });
-                !rows.is_empty()
-                    && reads_every_case
-                    && rows.iter().all(|row| {
-                        parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value))
-                    })
+                if rows.is_empty() || !reads_every_case {
+                    return MovedConstantRows::Unreadable;
+                }
+                rows.iter()
+                    .all(|row| parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value)))
+            };
+            if row_agrees {
+                continue;
+            }
+            all_agree = false;
+            separates = true;
+        }
+        if separates {
+            MovedConstantRows::Separates
+        } else if all_agree {
+            MovedConstantRows::AllAgree
+        } else {
+            MovedConstantRows::Unreadable
+        }
+    }
+
+    /// Whether every owner call of the related tests is read and none of
+    /// them evaluates the old comparison at the old value and the new one at
+    /// the new value differently, although some integer would. A test that
+    /// names the constant may feed the moved value to the owner, so it leaves
+    /// the reading unchanged.
+    pub(in crate::analysis) fn no_row_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        related_tests: &[&TestSummary],
+    ) -> bool {
+        matches!(
+            self.row_reading(view, owner, related_tests),
+            MovedConstantRows::AllAgree
+        )
+    }
+
+    /// Whether one unqualified owner call in `call_text` passes a readable
+    /// integer input of the compared parameter that separates the old
+    /// comparison read with [`Self::before`] from the new one read with
+    /// [`Self::after`] (#20914).
+    pub(in crate::analysis) fn assertion_call_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        call_text: &str,
+    ) -> bool {
+        let comparisons = || {
+            Some((
+                single_comparison(view.before.as_deref()?)?,
+                single_comparison(&view.expression)?,
+            ))
+        };
+        let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
+            comparisons()
+        else {
+            return false;
+        };
+        if old_left != new_left || old_right != new_right {
+            return false;
+        }
+        let parameters = function_parameters(owner);
+        let tested = if new_left == self.operand {
+            &new_right
+        } else {
+            &new_left
+        };
+        if !parameters.iter().any(|parameter| parameter == tested)
+            || parameter_may_be_rebound(owner, tested, view.location.line)
+        {
+            return false;
+        }
+        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
+            return false;
+        };
+        let holds = |operator: &str, tested: i128, constant: i128| {
+            if new_left == self.operand {
+                comparison_holds(operator, constant, tested)
+            } else {
+                comparison_holds(operator, tested, constant)
+            }
+        };
+        let masked = crate::analysis::extract::mask_comments_and_strings(call_text);
+        let needle = format!("{}(", owner.name);
+        let mut calls = masked.match_indices(&needle);
+        let (Some((start, _)), None) = (calls.next(), calls.next()) else {
+            return false;
+        };
+        if masked[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch == ':' || ch == '.' || ch == '_' || ch.is_alphanumeric())
+        {
+            return false;
+        }
+        call_arguments(call_text, &owner.name)
+            .and_then(|arguments| arguments.get(position).cloned())
+            .and_then(|text| plain_integer(&text))
+            .is_some_and(|value| {
+                holds(old_operator, value, self.before) != holds(new_operator, value, self.after)
             })
     }
 }

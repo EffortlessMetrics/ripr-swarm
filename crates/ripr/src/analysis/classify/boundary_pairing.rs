@@ -110,6 +110,48 @@ pub(in crate::analysis) fn unpaired_return_gate(
 /// separates the old and new comparison (`assert!(!thr(101))`). The input and
 /// the asserted call are one text, so a bare call or a far pin elsewhere
 /// cannot lend either side.
+/// #20914: a moved comparison constant (`CAP` from 10 to 12 beside `n > CAP`
+/// to `n >= CAP`) pairs when one test holds an admitted discriminating
+/// oracle on an owner call whose literal input separates the two versions
+/// when each side is read with its own constant (`assert!(!over(11))`).
+pub(in crate::analysis) fn moved_constant_oracle_pairs(
+    moved: &super::MovedConstant,
+    view: &Probe,
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
+    pinned: impl Fn(&TestSummary, &OracleFact) -> Option<Vec<usize>>,
+) -> bool {
+    tests.iter().any(|test| {
+        let sole = sole_owner_call(test, &owner.name);
+        test.assertions.iter().any(|assertion| {
+            if (test.start_line..=test.end_line).contains(&assertion.line)
+                && admitted(test, assertion)
+                && super::call_identity::boundary_owner_calls_resolve(
+                    index,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                )
+                && moved.assertion_call_separates(view, owner, &assertion.text)
+            {
+                return true;
+            }
+            sole.as_ref().is_some_and(|(call, line, reads)| {
+                pinned(test, assertion).is_some_and(|pin_lines| {
+                    !reads.is_empty()
+                        && reads.iter().all(|read| pin_lines.contains(read))
+                        && pin_lines.iter().all(|pin| pin > line)
+                }) && super::call_identity::boundary_owner_calls_resolve(
+                    index, owner, test, call, *line,
+                ) && moved.assertion_call_separates(view, owner, call)
+            })
+        })
+    })
+}
+
 pub(in crate::analysis) fn threshold_move_oracle_pairs(
     view: &Probe,
     owner: &FunctionSummary,
