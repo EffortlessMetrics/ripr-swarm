@@ -130,7 +130,7 @@ fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
         // Asserts alone, called with literals, are read there as in a test.
         "total = Mock()\n\n\n{LOCAL} >> verify(0, False) => verify(0, False)",
         "class total:\n    pass\n\n\n{LOCAL} >> verify(0, False) => verify(0, False)",
-        "total = logged(total)\n\n\n{PLAIN} >> verify(0, False) => assert total(0) == False",
+        "total = logged(total)\n\n\ndef verify(size: Box[int]):\n    \"\"\"See [1].\"\"\"\n    assert total(size) == 1\n >> verify(0) => assert total(0) == 1",
         "total = logged(total)\n\n\n{PLAIN}\n\ndef outer():\n    verify(0, False)\n >> outer() => outer()",
         "total = logged(total)\n\n\n{PLAIN} >> verify(0, want=False) => verify(0, want=False)",
         "total = Mock()\n\n\ndef verify(run, size):\n    assert run(size)\n >> verify(total, 0) => verify(total, 0)",

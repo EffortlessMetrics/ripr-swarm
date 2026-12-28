@@ -205,13 +205,12 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             && !replaced.contains(&scope.1)
         {
             helper.replaced = !helper.reads.is_disjoint(&replaced);
-            let asserts = |stmt: &Stmt| matches!(stmt, Stmt::Assert(_)) || is_docstring(stmt);
-            let (start, end) = span(*function);
-            if helper.replaced
-                && (method
-                    || !function.body.iter().all(asserts)
-                    || source[start..end].contains(['{', '[']))
-            {
+            let asserts = |stmt: &Stmt| {
+                let (start, end) = span(stmt);
+                is_docstring(stmt)
+                    || matches!(stmt, Stmt::Assert(_)) && !source[start..end].contains(['{', '['])
+            };
+            if helper.replaced && (method || !function.body.iter().all(asserts)) {
                 continue;
             }
             by_scope.insert(scope.clone(), helper);
