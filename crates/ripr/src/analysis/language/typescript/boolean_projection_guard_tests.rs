@@ -308,6 +308,7 @@ fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
         // One value ruled out, not one pinned.
         ("!(get(1) === 5 || get(1) === 6)", "true"),
         ("Boolean((get(1) === 5) === false && n === 2)", "true"),
+        ("Boolean(get(1) == 2 && get(2) === 3)", "true"),
         // The clause that reads the owner leaves its value open.
         ("Boolean(get(1) > 0 && n === 2)", "true"),
         ("Boolean(get(1) && n === 2)", "true"),

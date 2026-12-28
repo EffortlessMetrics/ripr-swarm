@@ -263,8 +263,9 @@ fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
         }
         Expression::BinaryExpression(binary) => {
             let equal = match binary.operator {
-                BinaryOperator::StrictEquality | BinaryOperator::Equality => true,
-                BinaryOperator::StrictInequality | BinaryOperator::Inequality => false,
+                BinaryOperator::StrictEquality => true,
+                BinaryOperator::StrictInequality => false,
+                // `get(1) == "2"` also holds for the number.
                 _ => return false,
             };
             // `(get(1) === 5) === false` only rules 5 out.

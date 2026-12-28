@@ -5423,7 +5423,7 @@ fn nested_method_head(line: &str) -> bool {
 }
 
 /// Whether `observed` calls anything other than `owner_name` (an identifier
-/// directly followed by `(`).
+/// directly followed by `(`). `Boolean(..)` only converts a value (#21991).
 fn observed_has_other_call(observed: &str, owner_name: &str) -> bool {
     let bytes = observed.as_bytes();
     let mut i = 0;
@@ -5439,7 +5439,7 @@ fn observed_has_other_call(observed: &str, owner_name: &str) -> bool {
                 i += 1;
             }
             let rest = observed[i..].trim_start();
-            if rest.starts_with('(') && &observed[start..i] != owner_name {
+            if rest.starts_with('(') && ![owner_name, "Boolean"].contains(&&observed[start..i]) {
                 return true;
             }
         } else if b == b'"' || b == b'\'' || b == b'`' {

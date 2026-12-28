@@ -919,6 +919,20 @@ fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
         let seen = observe(&format!("blind-{at}"), owner, Style::Vitest, &assertion)?;
         assert_ne!(seen.class, "exposed", "{observed}");
     }
+    // A built-in in the owner is read by another rule.
+    let floor = (
+        "next",
+        "export function next(n) {\n  return Math.max(n, 1) + 1;\n}\n",
+        "  return Math.max(n, 0) + 1;",
+    );
+    for observed in [
+        "Boolean(next(1) === 2)",
+        "Boolean(next(1) === 2 && next(2) === 3)",
+    ] {
+        let assertion = format!("expect({observed}).toBe(true);");
+        let seen = observe("floor", floor, Style::Vitest, &assertion)?;
+        assert_ne!(seen.class, "exposed", "{observed}");
+    }
     for observed in [
         "Boolean(next(3) === 6)",
         "Boolean(next(1) === 2 && next(3) === 6)",
