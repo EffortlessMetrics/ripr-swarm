@@ -39,7 +39,8 @@ these hold:
   `static_unknown` (#21363) and every related test is linked by a shared file,
   module or name only. A `weakly_exposed` finding with a test named after the
   owner keeps its gap: that gap is about that test;
-- no traced, macro, facade or dispatch witness names a more specific limit;
+- no traced, macro, facade or dispatch witness names a more specific limit, and
+  no property macro ripr cannot read names the owner;
 - a file of the same package's own `tests/` directory names a program Cargo
   built for that package in code: `env!("CARGO_BIN_EXE_name")`, `cargo_bin!`,
   `cargo_bin_cmd!`, or `cargo_bin(..)` with the name of one of the package's
@@ -57,7 +58,9 @@ cannot read. As with every named limit, the missing-discriminator lines and the
 repair-gap projection are withheld.
 
 For a changed owner in `src/main.rs` or `src/bin/`, a test whose own body starts
-the program is named in the next step in the same way.
+the program is named in the next step in the same way. A test of another
+package, or one that a `cfg` may remove, does not replace the advice to add a
+test.
 
 The recognizer is source-only and deterministic. It does not spawn a process,
 parse arbitrary shell commands, infer a binary target map, or credit the test as

@@ -2655,7 +2655,7 @@ fn apply_rust_no_static_path_limit(
         &probe.location.file,
         property_macro_mentions.subprocess_package_filter(&probe.location.file),
     ) {
-        limit.record(finding);
+        limit.record(finding, index);
     } else if oracles::apply_unresolved_property_macro_limit(
         finding,
         &owner_name,
@@ -2705,6 +2705,8 @@ fn apply_rust_program_limit(
     packages: &oracles::PropertyMacroMentionIndex<'_>,
 ) -> bool {
     if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
+        // A property macro that names the owner is the nearer test to read.
+        && !packages.mentions(&owner, &probe.location.file)
         && let Some(run) = packages.program_run(index, &probe.location.file)
     {
         program_tests::apply_limit(finding, &owner, run);
@@ -3107,27 +3109,32 @@ struct SubprocessBinaryLimitation<'a> {
 }
 
 impl SubprocessBinaryLimitation<'_> {
-    fn record(self, finding: &mut Finding) {
+    fn record(self, finding: &mut Finding, index: &RustIndex) {
         finding.static_limit_kind = Some(StaticLimitKind::RustSubprocessBinaryReachUnresolved);
         finding.evidence.push(
             "An integration test invokes a Cargo-built binary, but ripr cannot yet map that binary back to the changed owner; no subprocess reach or receipt claim is made.".to_string(),
         );
-        let mut test_to_read = "an integration test that runs the program".to_string();
-        if let Some(test) = self.inspection_test {
-            let place = format!("{}:{}", test.file.display(), test.start_line);
-            finding
-                .evidence
-                .push(format!("Where to inspect: {place} ({})", test.name));
-            test_to_read = format!(
-                "`{}` ({}), which runs a built program,",
-                test.name,
-                place.replace('\\', "/")
-            );
+        // Only a test of the owner's own package replaces the advice to add one.
+        let Some(test) = self.inspection_test else {
+            return;
+        };
+        let place = format!("{}:{}", test.file.display(), test.start_line);
+        finding
+            .evidence
+            .push(format!("Where to inspect: {place} ({})", test.name));
+        if !index
+            .files()
+            .get(&test.file)
+            .is_some_and(|facts| program_tests::is_test_built(&facts.source, test.start_line))
+        {
+            return;
         }
         replace_unresolved_reach_advice(
             finding,
             format!(
-                "Check whether {test_to_read} checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test."
+                "Check whether `{}` ({}), which runs a built program, checks the changed behavior; ripr does not follow a test into a program it starts, so this limitation does not establish a missing test.",
+                test.name,
+                place.replace('\\', "/")
             ),
         );
     }

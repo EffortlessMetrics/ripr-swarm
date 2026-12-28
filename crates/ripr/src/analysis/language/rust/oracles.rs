@@ -319,6 +319,11 @@ impl<'a> PropertyMacroMentionIndex<'a> {
         self.known_package(relative)
     }
 
+    /// Whether a property macro ripr can't read names the owner.
+    pub(super) fn mentions(&self, owner_name: &str, owner_file: &std::path::Path) -> bool {
+        self.selected(owner_name, owner_file, false).is_some()
+    }
+
     /// Where the integration tests of `owner_file`'s own package name its built
     /// program, when `owner_file` is in that package's `src/`. An unknown
     /// package, or the manifestless directory fallback, gives nothing.

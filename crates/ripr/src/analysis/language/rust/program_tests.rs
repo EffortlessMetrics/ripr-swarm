@@ -11,8 +11,8 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
 use crate::analysis::rust_index::{self, RustIndex};
 use crate::domain::{Finding, RelationReason, StaticLimitKind};
-use ra_ap_syntax::ast::{self, HasAttrs};
-use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize};
+use ra_ap_syntax::ast::{self, HasAttrs, HasName};
+use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxNode, TextSize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -96,14 +96,18 @@ fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> b
     })
 }
 
+/// Whether `source` declares `mod name` where no `cfg` may remove it.
 fn declares_module(source: &str, name: &str) -> bool {
-    source.contains(name)
-        && mask_comments_and_strings(source)
-            .split(['\n', ';', '{', '}'])
-            .any(|item| {
-                let mut words = item.split_whitespace().rev();
-                words.next() == Some(name) && words.next() == Some("mod")
-            })
+    if !source.contains(name) || !source.contains("mod") {
+        return false;
+    }
+    let file = SourceFile::parse(source, Edition::CURRENT).tree();
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| {
+            module.name().is_some_and(|own| own.text() == name) && is_built(module.syntax())
+        })
 }
 
 /// The names of the programs a package builds: its own name when it has a
@@ -223,21 +227,34 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
     }
     places.sort_unstable();
     let file = SourceFile::parse(source, Edition::CURRENT).tree();
-    let at = places.into_iter().find(|at| is_built(&file, *at))?;
+    let at = places.into_iter().find(|at| is_built_at(&file, *at))?;
     Some(source.get(..at)?.matches('\n').count() + 1)
 }
 
-/// Whether no attribute around the code at `at` may remove it from a test build.
-fn is_built(file: &SourceFile, at: usize) -> bool {
-    let Some(token) = TextSize::try_from(at)
+/// Whether the test that starts on `line` of `source` is in every test build.
+pub(super) fn is_test_built(source: &str, line: usize) -> bool {
+    let before = source.split_inclusive('\n').take(line.saturating_sub(1));
+    let start: usize = before.map(str::len).sum();
+    let indent = source
+        .get(start..)
+        .map_or(0, |rest| rest.len() - rest.trim_start().len());
+    let file = SourceFile::parse(source, Edition::CURRENT).tree();
+    is_built_at(&file, start + indent)
+}
+
+fn is_built_at(file: &SourceFile, at: usize) -> bool {
+    TextSize::try_from(at)
         .ok()
+        .filter(|at| file.syntax().text_range().contains(*at))
         .and_then(|at| file.syntax().token_at_offset(at).right_biased())
-    else {
-        return false;
-    };
-    token
-        .parent_ancestors()
-        .filter_map(ast::AnyHasAttrs::cast)
+        .and_then(|token| token.parent())
+        .is_some_and(|node| is_built(&node))
+}
+
+/// Whether no attribute on or around `node` may remove it from a test build.
+fn is_built(node: &SyntaxNode) -> bool {
+    let around = node.ancestors().filter_map(ast::AnyHasAttrs::cast);
+    around
         .flat_map(|outer| outer.attrs().collect::<Vec<_>>())
         .all(|attr| {
             attribute_test_build_availability(&attr.syntax().text().to_string()) == Some(true)

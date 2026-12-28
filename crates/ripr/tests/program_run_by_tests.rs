@@ -250,10 +250,23 @@ fn only_a_built_test_that_names_the_packages_own_program_counts() -> Result<(), 
         ],
     )?;
     assert!(limited(&shared), "{shared:?}");
+    let gated = check(
+        "gated_module",
+        &[
+            ("src/lib.rs", LIB.to_string()),
+            ("tests/common/mod.rs", HARNESS.to_string()),
+            (
+                "tests/lib.rs",
+                format!("#[cfg(feature = \"cli\")]\nmod common;\n{NAMED}"),
+            ),
+        ],
+    )?;
+    assert!(!limited(&gated), "{gated:?}");
     Ok(())
 }
 
-/// Code in `src/main.rs` that a test starts from its own body gets the same step.
+/// Code in `src/main.rs` that a test starts from its own body gets the same step,
+/// but only from a test of this package that is always built.
 #[test]
 fn a_test_that_starts_the_program_itself_is_the_one_to_read() -> Result<(), String> {
     let body = LIB.split_once("fn double_it").map(|(_, body)| body);
@@ -262,20 +275,47 @@ fn a_test_that_starts_the_program_itself_is_the_one_to_read() -> Result<(), Stri
         body.ok_or("no body")?
     );
     let starts = "#[test]\nfn prints() -> std::io::Result<()> {\n    let out = std::process::Command::new(env!(\"CARGO_BIN_EXE_subject\")).output()?;\n    assert_eq!(out.stdout, b\"6\\n\");\n    Ok(())\n}\n";
+    for (name, path, text, named) in [
+        ("main_body", "tests/run.rs", starts.to_string(), true),
+        (
+            "main_foreign",
+            "other/tests/run.rs",
+            starts.replace("subject", "other"),
+            false,
+        ),
+        (
+            "main_cfg_off",
+            "tests/run.rs",
+            format!("#[cfg(any())]\nmod off {{\n{starts}}}\n"),
+            false,
+        ),
+    ] {
+        let found = check(name, &[("src/main.rs", main.clone()), (path, text)])?;
+        for finding in &found {
+            let step = finding.recommended_next_step.as_deref().ok_or("no step")?;
+            let names_test = step.contains("`prints` (tests/run.rs:");
+            assert_eq!(names_test, named, "{name}: {step}");
+            assert_eq!(
+                step.contains("add a co-located test"),
+                !named,
+                "{name}: {step}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A property macro that names the code is nearer than the program.
+#[test]
+fn a_property_macro_that_names_the_code_is_not_passed_over() -> Result<(), String> {
+    let property = "proptest::proptest! {\n    #[test]\n    fn triples(x in 0u32..9) {\n        assert_eq!(double_it(x), x * 3);\n    }\n}\n";
     let found = check(
-        "main_body",
-        &[("src/main.rs", main), ("tests/run.rs", starts.to_string())],
+        "property",
+        &[
+            ("src/lib.rs", format!("{LIB}{UNRELATED}{property}")),
+            ("tests/lib.rs", format!("{HARNESS}{NAMED}")),
+        ],
     )?;
-    let steps: Vec<_> = found
-        .iter()
-        .filter_map(|finding| finding.recommended_next_step.as_deref())
-        .collect();
-    assert!(limited(&found), "{found:?}");
-    assert!(
-        steps
-            .iter()
-            .all(|step| step.contains("`prints` (tests/run.rs:") && !step.contains("add a")),
-        "{steps:?}"
-    );
+    assert!(!limited(&found), "{found:?}");
     Ok(())
 }
