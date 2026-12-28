@@ -4712,50 +4712,117 @@ impl MovedConstant {
         )
     }
 
-    /// Whether one unqualified owner call in `call_text` passes a readable
-    /// integer input of the compared parameter that separates the old
-    /// comparison read with [`Self::before`] from the new one read with
-    /// [`Self::after`] (#20914).
-    pub(in crate::analysis) fn assertion_call_separates(
+    /// Whether an admitted assertion's owner call separates the old and new
+    /// comparisons, including `rstest` `#[case]` rows when plain literals are
+    /// not spelled in the call text (#20914).
+    /// rows for each owner call the admitted assertion executes (#20914).
+    pub(in crate::analysis) fn assertion_call_separates_in_test(
         &self,
         view: &Probe,
         owner: &FunctionSummary,
+        test: &TestSummary,
         call_text: &str,
+        line: usize,
+        restrict_call_line: bool,
     ) -> bool {
+        let Some(context) = self.separator_context(view, owner) else {
+            return false;
+        };
+        if self.plain_owner_call_separates(view, owner, call_text) {
+            return true;
+        }
+        let parameters = function_parameters(owner);
+        let related = [test];
+        test.calls
+            .iter()
+            .filter(|call| {
+                call.name == owner.name
+                    && call_text.contains(call.text.as_ref())
+                    && (!restrict_call_line || call.line == line)
+            })
+            .any(|call| {
+                owner_call_parameter_values_where(
+                    &related,
+                    &owner.name,
+                    is_free(owner),
+                    &parameters,
+                    |_, seen| std::ptr::eq(seen, call),
+                    &ReceiverParameters::none(),
+                )
+                .iter()
+                .filter_map(|row| parameter_value(row, &context.tested))
+                .filter_map(|cell| plain_integer(&cell.value))
+                .any(|value| self.integer_input_separates(&context, value))
+            })
+    }
+
+    fn separator_context(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+    ) -> Option<MovedConstantSeparatorContext<'_>> {
         let comparisons = || {
             Some((
                 single_comparison(view.before.as_deref()?)?,
                 single_comparison(&view.expression)?,
             ))
         };
-        let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
-            comparisons()
-        else {
-            return false;
-        };
+        let ((old_operator, old_left, old_right), (new_operator, new_left, new_right)) =
+            comparisons()?;
         if old_left != new_left || old_right != new_right {
-            return false;
+            return None;
         }
         let parameters = function_parameters(owner);
         let tested = if new_left == self.operand {
-            &new_right
+            new_right.clone()
         } else {
-            &new_left
+            new_left.clone()
         };
-        if !parameters.iter().any(|parameter| parameter == tested)
-            || parameter_may_be_rebound(owner, tested, view.location.line)
+        if !parameters.iter().any(|parameter| parameter == &tested)
+            || parameter_may_be_rebound(owner, &tested, view.location.line)
         {
-            return false;
+            return None;
         }
-        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
-            return false;
-        };
+        Some(MovedConstantSeparatorContext {
+            old_operator,
+            new_operator,
+            new_left,
+            tested,
+            before: self.before,
+            after: self.after,
+        })
+    }
+
+    fn integer_input_separates(
+        &self,
+        context: &MovedConstantSeparatorContext<'_>,
+        value: i128,
+    ) -> bool {
         let holds = |operator: &str, tested: i128, constant: i128| {
-            if new_left == self.operand {
+            if context.new_left == self.operand {
                 comparison_holds(operator, constant, tested)
             } else {
                 comparison_holds(operator, tested, constant)
             }
+        };
+        holds(context.old_operator, value, context.before)
+            != holds(context.new_operator, value, context.after)
+    }
+
+    fn plain_owner_call_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        call_text: &str,
+    ) -> bool {
+        let Some(context) = self.separator_context(view, owner) else {
+            return false;
+        };
+        let Some(position) = function_parameters(owner)
+            .iter()
+            .position(|parameter| parameter == &context.tested)
+        else {
+            return false;
         };
         let masked = crate::analysis::extract::mask_comments_and_strings(call_text);
         let needle = format!("{}(", owner.name);
@@ -4773,10 +4840,17 @@ impl MovedConstant {
         call_arguments(call_text, &owner.name)
             .and_then(|arguments| arguments.get(position).cloned())
             .and_then(|text| plain_integer(&text))
-            .is_some_and(|value| {
-                holds(old_operator, value, self.before) != holds(new_operator, value, self.after)
-            })
+            .is_some_and(|value| self.integer_input_separates(&context, value))
     }
+}
+
+struct MovedConstantSeparatorContext<'a> {
+    old_operator: &'a str,
+    new_operator: &'a str,
+    new_left: String,
+    tested: String,
+    before: i128,
+    after: i128,
 }
 
 /// How often the masked source `text` writes the word `name`.

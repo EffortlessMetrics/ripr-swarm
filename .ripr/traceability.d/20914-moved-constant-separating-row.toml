@@ -5,4 +5,6 @@ tests = [
   "crates/ripr/tests/moved_constant_boundary_20914.rs::only_the_new_bound_value_passes_on_both_versions",
   "crates/ripr/tests/moved_constant_boundary_20914.rs::an_input_between_the_old_and_new_bound_keeps_exposed",
   "crates/ripr/tests/moved_constant_boundary_20914.rs::an_unreadable_owner_argument_is_not_a_separating_row",
+  "crates/ripr/tests/moved_constant_boundary_20914.rs::a_folded_owner_result_in_the_assertion_does_not_pair",
+  "crates/ripr/tests/moved_constant_boundary_20914.rs::rstest_case_rows_pair_on_a_separating_input",
 ]

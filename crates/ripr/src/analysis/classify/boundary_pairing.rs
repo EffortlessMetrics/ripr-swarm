@@ -135,7 +135,15 @@ pub(in crate::analysis) fn moved_constant_oracle_pairs(
                     &assertion.text,
                     assertion.line,
                 )
-                && moved.assertion_call_separates(view, owner, &assertion.text)
+                && !compared_operands_mask_owner_call(test, owner, assertion, index)
+                && moved.assertion_call_separates_in_test(
+                    view,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                    false,
+                )
             {
                 return true;
             }
@@ -146,7 +154,8 @@ pub(in crate::analysis) fn moved_constant_oracle_pairs(
                         && pin_lines.iter().all(|pin| pin > line)
                 }) && super::call_identity::boundary_owner_calls_resolve(
                     index, owner, test, call, *line,
-                ) && moved.assertion_call_separates(view, owner, call)
+                ) && !compared_operands_mask_owner_call(test, owner, assertion, index)
+                    && moved.assertion_call_separates_in_test(view, owner, test, call, *line, true)
             })
         })
     })
@@ -1014,6 +1023,32 @@ fn asserted_result_operands(
 /// reading of what an operand may hold. A for-bound name may hold the owner's
 /// output (it fails closed in `expected_reaches_owner`), which is no reason
 /// to skip an operand that folds the owner's value away (#19523).
+/// Whether the assertion's compared operands fold the owner's call result to a
+/// constant so the oracle does not observe the boundary (#19523, #20914).
+fn compared_operands_mask_owner_call(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> bool {
+    let scope = super::argument_fold::FoldScope::of_test(test, index);
+    let calls_resolve = |text: &str, line: usize| {
+        super::call_identity::boundary_owner_calls_resolve(index, owner, test, text, line)
+    };
+    let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
+    let qualified = test.body.contains(&format!("::{}", owner.name))
+        && calls_resolve(&operands, assertion.line)
+        && calls_resolve(&test.body, test.start_line);
+    let bound = if test.body.contains(['*', '&', '%', '|']) {
+        folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+    } else {
+        folded_operand::Bindings::default()
+    };
+    compared_assertion_operands(&assertion.text)
+        .iter()
+        .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
+}
+
 fn compared_assertion_operands(assertion_text: &str) -> Vec<String> {
     match assertion_comparison_operands(assertion_text) {
         Some(compared) => compared.iter().map(|operand| operand.to_string()).collect(),
