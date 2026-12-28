@@ -16,6 +16,7 @@ use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
+pub(super) use owner_mentions::CallerText;
 
 mod nullish_param_guard;
 
@@ -3807,9 +3808,7 @@ pub(crate) fn ts_returned_expression_unexercised(
             // literal always passes, so it neither discriminates the change
             // nor makes it undecidable. A test that can fail some other way
             // (an assertion count, a `throw`) may rely on it and keeps it.
-            if is_same_literal_equality(assertion, observed)
-                && !can_fail_apart_from_assertions(&candidate.test.body_text)
-            {
+            if always_passes(candidate.test, assertion, observed) {
                 continue;
             }
             // A partial read may hide another call that returns -0.
@@ -7384,6 +7383,13 @@ fn is_literal_matcher_chain(text: &str, body_constants: &[String]) -> bool {
         }
     }
     true
+}
+
+/// `true` when `assertion` compares a literal with itself in a test that has
+/// no other way to fail.
+fn always_passes(test: &TypeScriptTest, assertion: &TypeScriptAssertion, observed: &str) -> bool {
+    is_same_literal_equality(assertion, observed)
+        && !can_fail_apart_from_assertions(&test.body_text)
 }
 
 /// `true` for an assertion that always passes: an equality matcher with the
@@ -13264,7 +13270,21 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
             context.single_line_replacement,
-        );
+        )
+        // #22003: another test may notice the edit in a way ripr did not
+        // judge. Beside a tested caller the reading is unknown (#21048), and
+        // this rule has to speak first for that one to be asked.
+        && !(context.tested_callers.is_empty() && !context.cross_module_fan_in_limited)
+            .then_some(sources)
+            .flatten()
+            .is_some_and(|sources| {
+            unseen_change::ts_another_use_may_notice(
+                owner,
+                related_candidates,
+                sources,
+                alias_map,
+            )
+        });
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
     // (or none), not the edited line's own comparison.
@@ -15178,10 +15198,11 @@ fn classify_resolved_owner_once(
                 crate::domain::STRONG_CHECK_UNTIED_NEXT_STEP.to_string()
             }
         }
-        // `toBe` / `toEqual` check a returned value, and a changed `throw` or
-        // rejection returns none (#21212).
+        // A local handler may turn the error into a return value (#22005).
         _ if matches!(family, ProbeFamily::ErrorPath) => {
             super::oracle::throws_advice::error_path_recommendation(
+                owner,
+                line,
                 matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
             )
         }
