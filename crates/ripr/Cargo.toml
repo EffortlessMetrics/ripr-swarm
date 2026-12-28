@@ -11,6 +11,7 @@
 test = [
   { name = "actix_async_test_attribute", path = "tests/actix_async_test_attribute.rs", test = false },
   { name = "added_field_read_owner", path = "tests/added_field_read_owner.rs", test = false },
+  { name = "added_module_owner", path = "tests/added_module_owner.rs", test = false },
   { name = "agent_command_journey", path = "tests/agent_command_journey.rs", test = false },
   { name = "agent_compact_navigation", path = "tests/agent_compact_navigation.rs", test = false },
   { name = "agent_packet_json_schema", path = "tests/agent_packet_json_schema.rs", test = false },
