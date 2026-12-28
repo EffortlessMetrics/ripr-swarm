@@ -16378,6 +16378,13 @@ fn ts_unread_returned_member(
     if owner.owner_kind == OwnerKind::Method {
         return None;
     }
+    let source = read(&owner.file)?;
+    // `def.code = wrapped` in the class's file puts another function there.
+    if owner.owner_kind == OwnerKind::ClassMethod
+        && super::returned_member_effect::hands_on(&source, owner.class_name.as_deref()?)
+    {
+        return None;
+    }
     let witnesses: Vec<_> = context
         .candidates
         .iter()
@@ -16395,7 +16402,6 @@ fn ts_unread_returned_member(
     if witnesses.is_empty() {
         return None;
     }
-    let source = read(&owner.file)?;
     let place = OwnerPlace {
         file: &owner.file,
         source: &source,
@@ -16415,12 +16421,18 @@ fn ts_unread_returned_member(
             return false;
         };
         let owner_names = ts_owner_names(context, test);
+        if owner_names.is_empty() {
+            return false;
+        }
         let (keys, renders) = match scope {
             EffectScope::Teardown { .. } => {
                 return !may_observe_teardown(&test_source)
                     && test.imports_in_file.iter().all(|import| {
                         super::returned_member_effect::is_test_library(&import.source)
-                            || owner_names.contains(&import.local.as_str())
+                            || super::returned_member_effect::is_owner_root(
+                                &owner_names,
+                                &import.local,
+                            )
                     });
             }
             EffectScope::ReturnedClosure { keys, .. } => (keys, false),
@@ -16464,9 +16476,23 @@ fn ts_unread_returned_member(
         .or_else(|| ts_unread_ref_write(context, place, change))
 }
 
-/// The names `test` may call the owner by.
-fn ts_owner_names<'t>(context: &TsPostLadderContext<'t>, test: &'t TypeScriptTest) -> Vec<&'t str> {
-    let mut names = vec![context.owner.name.as_str()];
+/// The names `test` may call the owner by; a static method is called as
+/// `Class.method`.
+fn ts_owner_names(context: &TsPostLadderContext<'_>, test: &TypeScriptTest) -> Vec<String> {
+    let owner = context.owner;
+    if owner.owner_kind == OwnerKind::ClassMethod {
+        let classes = super::related_tests::class_names_for_class_method_owner(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        );
+        return classes
+            .iter()
+            .map(|class| format!("{class}.{}", owner.name))
+            .collect();
+    }
+    let mut names = vec![owner.name.as_str()];
     names.extend(import_alias_owner_locals(
         test,
         context.owner,
@@ -16479,7 +16505,7 @@ fn ts_owner_names<'t>(context: &TsPostLadderContext<'t>, test: &'t TypeScriptTes
         context.alias_map,
         context.workspace_root,
     ));
-    names
+    names.into_iter().map(str::to_string).collect()
 }
 
 /// #21299: a write to an owner-local Vue ref no test reads after it ran. Every
@@ -16492,7 +16518,8 @@ fn ts_unread_ref_write(
     change: super::returned_member_effect::ChangedText<'_>,
 ) -> Option<super::returned_member_effect::EffectScope> {
     use super::returned_member_effect::{
-        EffectScope, is_test_library, later_read_scope, names_owner_outside_tests, tested_members,
+        EffectScope, is_owner_root, is_test_library, later_read_scope, names_owner_outside_tests,
+        owner_root, tested_members,
     };
     let facts = context.ref_write?;
     let root = context.workspace_root?;
@@ -16533,8 +16560,11 @@ fn ts_unread_ref_write(
                 return false;
             };
             let names = ts_owner_names(context, first);
+            if names.is_empty() {
+                return false;
+            }
             first.imports_in_file.iter().all(|import| {
-                is_test_library(&import.source) || names.contains(&import.local.as_str())
+                is_test_library(&import.source) || is_owner_root(&names, &import.local)
             }) && !first
                 .mocks_in_file
                 .iter()
@@ -16556,7 +16586,7 @@ fn ts_unread_ref_write(
                     let body = ts_mask_literals_and_comments(&test.body_text);
                     !names
                         .iter()
-                        .any(|name| ts_references_identifier(&body, name))
+                        .any(|name| ts_references_identifier(&body, owner_root(name)))
                         || tested_members(file, &test.body_text, &names)
                             .and_then(|members| scope.read_by(&members))
                             == Some(false)

@@ -36,11 +36,22 @@ where
     let on_disk = owner.source.lines().nth(change.line - 1)?.trim();
     if on_disk == change.text.trim() {
         let read = |source, start, line| read_file(owner.file, source, start, line, &target, false);
-        let after = read(owner.source, owner.start_line, change.line)?;
+        let mut after = read(owner.source, owner.start_line, change.line)?;
         if let Some(old) = change.old {
             let (source, line) = old_file(old, None)?;
-            // The write went to another ref, or other members showed it.
-            if read(source, 1, line)? != after {
+            let mut before = read(source, 1, line)?;
+            // A member can read the ref on one version alone (`open.value = true`
+            // made `= !open.value`): a test that uses it later may see the write.
+            if let (
+                EffectScope::LaterRead { scope: old, .. },
+                EffectScope::LaterRead { scope: new, .. },
+            ) = (&mut before, &mut after)
+            {
+                old.shown.append(&mut new.shown.clone());
+                new.shown.append(&mut old.shown.clone());
+            }
+            // The write went to another ref, or ran from other members.
+            if before != after {
                 return None;
             }
         }
@@ -1067,7 +1078,7 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         let name = name.name.as_str();
-        if self.binder.owners.iter().any(|owner| owner == name) {
+        if is_owner_root(self.binder.owners, name) {
             self.at_base();
         }
         self.refused |= self.locals.iter().any(|(_, local)| local == name);
@@ -1099,10 +1110,10 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
 pub(crate) fn names_owner_outside_tests(
     file: &Path,
     source: &str,
-    owner_names: &[&str],
+    owner_names: &[String],
     tests: &[&super::super::TypeScriptTest],
 ) -> bool {
-    let owners: Vec<String> = owner_names.iter().map(|name| (*name).to_string()).collect();
+    let owners = owner_names.to_vec();
     let bodies: Vec<String> = tests.iter().map(|test| test.body_text.clone()).collect();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
@@ -1140,6 +1151,6 @@ impl<'a> Visit<'a> for OutsideUse<'_> {
     }
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        self.found |= self.owners.iter().any(|owner| owner == name.name.as_str());
+        self.found |= is_owner_root(self.owners, name.name.as_str());
     }
 }

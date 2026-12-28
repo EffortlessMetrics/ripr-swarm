@@ -773,7 +773,12 @@ A returned function shows the ref unless all it does with it is `=` to
 `name.value`: a second call of `toggle` counts as a later read, because it may
 start from the written value, and a call of `close` that sets `false` does not.
 A function that only calls such functions shows nothing either.
+A member that reads the ref on one side of the edit alone (`= true` made
+`= !name.value`) shows it too.
 A `computed` shows the ref only when its getter reads it.
+The owner may be a static method that the tests call as `Class.method(..)`
+(#22351), unless its class has a decorator or a static block, or its file names
+the class other than to declare or export it.
 The advice names the ref when it is returned, else a `computed`, else a
 function that returns a value read from the ref and writes none of them; with none of these the ladder
 result stands. The call it names is the function that holds the write when that
