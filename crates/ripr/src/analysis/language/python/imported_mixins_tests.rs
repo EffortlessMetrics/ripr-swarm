@@ -1190,9 +1190,9 @@ fn an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace() {
     let mixin = "import unittest\nfrom src.cache import f\n\n\ndef same(size, want):\n    assert f(size) == want\n\n\nclass Checks:\n    def check(self, size, want):\n        self.assertEqual(f(size), want)\n\n    def test_total(self):\n        self.check(0, 5)\n        same(1, 6)\n\n\nclass TestHere(Checks, unittest.TestCase):\n    pass\n";
     let facts = extract_source_facts(Path::new("tests/__init__.py"), mixin);
     let one = |tests: &[PythonTest], name: &str, method_read: bool| {
-        assert_eq!(tests.len(), 1);
-        let (test, text) = (&tests[0], &tests[0].body_text);
-        assert_eq!(test.qualified_name, name);
+        let names: Vec<_> = tests.iter().map(|test| &test.qualified_name).collect();
+        assert_eq!(names, [name]);
+        let text: String = tests.iter().map(|test| test.body_text.as_str()).collect();
         assert_eq!(text.contains("self.assertEqual(f(0), 5)"), method_read);
         assert!(text.contains("assert f(1) == 6"), "{text}");
     };
