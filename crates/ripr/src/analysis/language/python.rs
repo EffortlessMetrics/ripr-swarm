@@ -3125,6 +3125,28 @@ impl PythonAdapter {
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),
+                    in_added_function: owner_for_changed_line(
+                        &changed.path,
+                        added.line,
+                        &all_owners,
+                    )
+                    .is_some_and(|owner| {
+                        let is_def = |text: &str| {
+                            let text = text.trim_start();
+                            (text.starts_with("def ") || text.starts_with("async def "))
+                                && mentions_python_name(text, &owner.name)
+                        };
+                        changed
+                            .added_lines
+                            .iter()
+                            .filter(|other| (owner.start_line..=added.line).contains(&other.line))
+                            .any(|other| is_def(&other.text))
+                            // An old `def` of that name means it was there.
+                            && !changed
+                                .removed_lines
+                                .iter()
+                                .any(|removed| is_def(&removed.text))
+                    }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry
