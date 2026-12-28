@@ -27,16 +27,16 @@ Start here:
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
   Gap ID (for scripts): gap:rust:src/internal.rs:thr:predicate_boundary:predicate:x==101
   Changed behavior: x > 101
-  Missing check (1 of 2): Changed boundary input is unresolved: call identity does not resolve to
+  Missing check (1 of 3): Changed boundary input is unresolved: call identity does not resolve to
     the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown
-  Related test (1 of 3 matched rows): tests/api.rs:7 high
+  Related test (1 of 3 matched rows): tests/api.rs:12 at
   Next step: Open the related test, check whether it reaches the changed code, and inspect other
     existing tests. Trace their inputs through the local or computed operand (including default and
     empty cases) to see which side of the changed condition they exercise, then name an input that
     would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
-  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach thr: at, high, low
     - propagation yes: Changed behavior appears to influence returned value: x > 101
     - 9 more detail line(s) in --format human-full
@@ -47,6 +47,7 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast --at probe:src_internal.rs:predicate:2361a6b7
   no repair start offered: ripr found 2 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 Write a test for it:
+  Inputs from the changed code: x = 101
   ripr agent stub --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --at src/internal.rs:2 --kind predicate
 
 Hidden:

@@ -218,7 +218,10 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). The native boundary fixture at
+  per row (#10760). A direct renamed Vitest import such as `test as spec`
+  also owns `spec.for(rows)` when its binding is intact and unshadowed.
+  The same inactive-option, empty-table and row-reading rules apply.
+  The native boundary fixture at
   `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
   changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
   saved edit through each surface. Vitest passes each row whole as the
@@ -227,11 +230,16 @@ Test discovery:
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it or writes to it. A named context is accepted
-  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  `expect` unless the body re-declares it or writes to it. A named context
+  can go unused, or it can supply one synchronous assertion of the form
+  `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
+  The direct `toEqual` and `toStrictEqual` forms also use the existing row and
+  equality readers. A skip, a reassignment, an escaped receiver or a nested
+  callback withholds the test. Spreading the context into a copy also
+  withholds the test because the copy can still call the runner's `skip()`.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
-  `.each`-style `(a, b)` parameter list, a used named context) is not
+  `.each`-style `(a, b)` parameter list, another use of a named context) is not
   indexed, and an active, non-empty, non-skipped one is disclosed as the
   `test.for registration` shape of `typescript_test_extraction_partial`
   instead of being silently lost; an empty table, a skip option and an
@@ -297,6 +305,19 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412) are not test files, and a
+  change in one gets no finding because nothing runs it. They are sources under
+  tsd's default directory `test-d/` and the common variants (`test-dts/`,
+  `dts-test/`, `type-tests/`, `typetests/`, `__typetests__/`), and an
+  `errors.ts` or `errors.tsx` that holds a line starting with `// THROWS `, the
+  comment `check-dts` reads. A `test()` or `expect()` in one earns no credit,
+  since no runner is known to collect it. A file that any workspace file
+  outside this group may import stays a production file. An import that cannot
+  be resolved counts when its last segment names the file (`@/errors`), or when
+  it has no path (`#errors`, `@err`) and is neither a declared dependency nor a
+  Node built-in; a computed load counts for every such file in its package. A
+  pathless name and a package name count only where the parsed file imports
+  them, and a computed load inside a comment does not count. A workspace that was not read completely keeps every finding.
 
 Assertions / oracles the adapter must recognise:
 
@@ -325,8 +346,9 @@ Assertions / oracles the adapter must recognise:
   `==`) â†’ relational and chai `assert.deepEqual` (strict deep equality) â†’
   exact-value; `notStrictEqual` / `notDeepStrictEqual` / `notEqual` /
   `notDeepEqual` / `match`, `node:assert` `doesNotMatch`, and chai `notMatch`
-  / `include` / `notInclude` / `lengthOf` â†’ relational; `ok`, chai `isTrue` /
-  `isFalse` / `isOk` / `isNotOk` / `isNull` / `isUndefined` / `isDefined`,
+  / `include` / `notInclude` / `lengthOf` â†’ relational; chai
+  `isTrue` / `isFalse` / `isNull` / `isUndefined` â†’ exact-value of the value
+  they name; `ok`, chai `isOk` / `isNotOk` / `isDefined`,
   and the bare callable `assert(value)` â†’ smoke; `throws` / `doesNotThrow`
   and `node:assert` `rejects` / `doesNotReject` â†’ broad error-path oracle. A
   method the bound API does not have (a chai-only method on `node:assert`, or
@@ -338,7 +360,8 @@ Assertions / oracles the adapter must recognise:
   chai
   `expect(x).to.equal(y)` / `.to.eql(y)` /
   `.to.deep.equal(y)` â†’ exact-value (relational under `.not`);
-  `.to.be.true` / `.false` / `.ok` / `.null` / `.undefined` â†’ smoke;
+  `.to.be.true` / `.false` / `.null` / `.undefined` â†’ exact-value of the value
+  they name; `.ok` â†’ smoke;
   `.to.throw(...)` â†’ broad error; `.include` / `.contain` / `.match` /
   `.above` / `.below` / `.lengthOf` â†’ relational. The observed expression is
   the first (actual) argument. A same-named local helper and a Jest/Vitest
@@ -815,6 +838,14 @@ boundary without changing the guards (#4104 E):
   level, by a non-`declare` `const` with an integer literal initializer, whose
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
+- **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
+  `undefined`, `true` or `false` in the place of one keyword, integer or plain
+  string literal that `<param>` is compared with by `===` or `!==`,
+  and `<param>` meets the same rules, the adapter emits
+  `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
+  A module whose line is not the diff's new line emits nothing.
+  It says which argument the comparison reads. It does not say that a call with
+  either value reaches the comparison.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have
@@ -965,6 +996,21 @@ values defined in RIPR-SPEC-0026:
   observed)
 - `unsupported_syntax` (e.g., TypeScript syntax the parser flags as
   unsupported for this preview)
+
+For a single-line replacement inside an inline React hook argument, the
+import check excludes just the wrapper callee on that line (#21733).
+The adapter must identify a unique React binding and locate the edit in the
+callback body (`useCallback`, `useMemo`, lazy `useState`, reducer or initializer
+of `useReducer`) or initial value (`useState`, `useRef`, `useReducer`).
+Nested functions, dependency arrays and ambiguous bindings retain the ordinary
+analysis. Other imported calls on the line still count. The next step names
+the returned function, render or dispatch to exercise. An otherwise ambiguous
+edit to a call argument in a concise `useCallback` body displays as a side
+effect. An otherwise exposed edit in a supported block-bodied hook callback
+stays weak without a repair target. A render alone does not establish
+invocation of a returned function or reducer, and an assertion on unrelated
+state does not show that it observes a memo calculation or initializer.
+This gives no assertion credit for a React state update.
 
 ### Strong check that is not tied to the changed line
 

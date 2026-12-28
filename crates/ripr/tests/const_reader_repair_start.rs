@@ -989,17 +989,24 @@ fn reports(check: &str, constant: &str) -> bool {
     !check.contains("Summary: 0 changed") && check.contains(&format!("const {constant}: "))
 }
 
+/// The full report, whose summary line keeps every count, also a count of 0.
+fn full_check(repo: &Repo) -> Result<String, String> {
+    let args = ["check", "--base", "main", "--format", "human-full"];
+    Ok(text(&repo.ripr(&args)?))
+}
+
+/// The report has `constant`, and nothing in it is cleared.
+fn assert_not_cleared(repo: &Repo, constant: &str) -> Result<(), String> {
+    let check = full_check(repo)?;
+    let refused = reports(&check, constant) && check.contains("0 exposed");
+    refused.then_some(()).ok_or(check)
+}
+
 /// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
 fn scale_check(body: &str) -> Result<String, String> {
     let test = format!("use fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
     let repo = Repo::create(SCALE_OLD, SCALE_NEW, &test)?;
-    Ok(text(&repo.ripr(&[
-        "check",
-        "--base",
-        "main",
-        "--format",
-        "human-full",
-    ])?))
+    full_check(&repo)
 }
 
 /// #21255: the test written for the new value is the correct one, and it
@@ -1138,7 +1145,7 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
         ),
     ] {
         let repo = Repo::create(&old, &new, test)?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
@@ -1178,7 +1185,7 @@ fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), Strin
         ),
     ] {
         let repo = Repo::create(&old, &module(5), test)?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
@@ -1271,7 +1278,7 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
         let repo = Repo::create_with_files(&source(&old), &source(&new), &test, &files)?;
         repo.write("src/rates.rs", &rates(5))?;
         repo.git(&["commit", "-qam", "rate"])?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
 assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
@@ -1669,7 +1676,7 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
             repo.write(name, new)?;
         }
         repo.git(&["commit", "-qam", "rate"])?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
@@ -1786,7 +1793,7 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
         repo.write("src/api.rs", api[1])?;
         repo.write("fixtures/one.rs", "fn b( {}\n")?;
         repo.git(&["commit", "-qam", "rate"])?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
@@ -1855,7 +1862,7 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
         ),
     ] {
         let repo = Repo::create(&old, &source(12), test)?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "LIMIT"), "{check}");
         assert_eq!(
             check.contains("holds with LIMIT = 12 and fails with 10"),
@@ -1878,7 +1885,7 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
         repo.write("src/n.rs", "pub fn q() {}\n")?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "files"])?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "LIMIT"), "{check}");
         assert_eq!(
             check.contains("holds with LIMIT = 12 and fails with 10"),
@@ -1912,9 +1919,7 @@ fn a_test_of_another_function_of_the_name_does_not_clear_the_constant() -> Resul
         test,
         &[("tests/support/mod.rs", other)],
     )?;
-    let check = text(&repo.ripr(&["check", "--base", "main"])?);
-    assert!(check.contains("0 appear noticed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "FACTOR")
 }
 
 /// A `cfg` may give the build another constant or another reader.
@@ -1940,8 +1945,7 @@ fn a_constant_or_reader_behind_a_cfg_is_not_cleared() -> Result<(), String> {
             test,
             &[("src/elsewhere.rs", elsewhere)],
         )?;
-        let check = text(&repo.ripr(&["check", "--base", "main"])?);
-        assert!(check.contains("0 appear noticed"), "{item}\n{check}");
+        assert_not_cleared(&repo, "FACTOR").map_err(|e| format!("{item}: {e}"))?;
     }
     Ok(())
 }
@@ -1960,8 +1964,8 @@ fn an_old_value_test_through_a_re_export_keeps_its_credit() -> Result<(), String
     )?;
     repo.write("src/rates.rs", SCALE_NEW)?;
     repo.git(&["commit", "-qam", "rate"])?;
-    let check = text(&repo.ripr(&["check", "--base", "main"])?);
-    assert!(check.contains("1 appear noticed"), "{check}");
+    let check = full_check(&repo)?;
+    assert!(check.contains("1 exposed"), "{check}");
     Ok(())
 }
 
@@ -1975,9 +1979,7 @@ fn a_length_below_zero_is_no_result() -> Result<(), String> {
     };
     let test = "use fx::short;\n\n#[test]\nfn shorts() {\n    assert!(short(\"ab\"));\n}\n";
     let repo = Repo::create(&source(false), &source(true), test)?;
-    let check = text(&repo.ripr(&["check", "--base", "main"])?);
-    assert!(check.contains("0 appear noticed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "STRICT")
 }
 
 /// `{:>WIDTH$}` reads the constant too: this test fails with both widths.
@@ -1990,9 +1992,7 @@ fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String>
     };
     let test = "use fx::{WIDTH, indent};\n\n#[test]\nfn indents() {\n    assert_eq!(format!(\"{:>WIDTH$}\", \"ab\"), \"  ab\");\n    assert_eq!(indent(2), 16);\n}\n";
     let repo = Repo::create(&source(4), &source(8), test)?;
-    let check = text(&repo.ripr(&["check", "--base", "main"])?);
-    assert!(check.contains("0 appear noticed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "WIDTH")
 }
 
 /// A rewrite (`3` to `1 + 2`) takes no credit from a test that is left out
@@ -2030,7 +2030,7 @@ fn a_test_left_out_half_way_does_not_clear_a_rewrite() -> Result<(), String> {
             .map(|(at, body)| format!("\n#[test]\nfn scales_{at}() {{\n    {body}\n}}\n"))
             .collect();
         let repo = Repo::create(SCALE_OLD, &new, &format!("use fx::scale;\n{tests}"))?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert_eq!(check.contains("1 exposed"), cleared, "{tests}\n{check}");
     }
     Ok(())
@@ -2067,7 +2067,7 @@ fn a_check_that_computes_on_the_constant_does_not_clear_it() -> Result<(), Strin
             let test =
                 format!("use fx::{{LIMIT, within}};\n\n#[test]\nfn limits() {{\n    {body}\n}}\n");
             let repo = Repo::create(&source(ty, values.0), &source(ty, values.1), &test)?;
-            let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+            let check = full_check(&repo)?;
             assert!(reports(&check, "LIMIT"), "{check}");
             let credit = format!("holds with LIMIT = {} and fails with 12", values.1);
             assert_eq!(check.contains(&credit), cleared, "{ty} {body}\n{check}");
@@ -2076,7 +2076,7 @@ fn a_check_that_computes_on_the_constant_does_not_clear_it() -> Result<(), Strin
     // An old-value test keeps the credit it had.
     let test = "use fx::{LIMIT, within};\n\n#[test]\nfn limits() {\n    assert_eq!(LIMIT * 2, 24);\n    assert!(within(11));\n}\n";
     let repo = Repo::create(&source("u32", 12), &source("u32", 10), test)?;
-    let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+    let check = full_check(&repo)?;
     assert!(
         check.contains("holds with LIMIT = 12 and fails with 10"),
         "{check}"
@@ -2141,7 +2141,7 @@ fn a_name_that_is_not_the_changed_constant_decides_nothing() -> Result<(), Strin
     ] {
         let test = format!("use fx::label;\n{items}\n\n#[test]\nfn labels() {{\n    {body}\n}}\n");
         let repo = Repo::create(&source(3), &source(5), &test)?;
-        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let check = full_check(&repo)?;
         assert!(reports(&check, "LIMIT"), "{check}");
         let found = check
             .contains("holds with LIMIT = 5 and fails with 3")
@@ -2174,7 +2174,5 @@ fn a_constant_checked_at_compile_time_is_not_cleared() -> Result<(), String> {
     let checked = |source: &str| format!("{source}\nconst _: () = assert!(FACTOR % 2 == 1);\n");
     let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
     let repo = Repo::create(&checked(SCALE_OLD), &checked(SCALE_NEW), test)?;
-    let check = text(&repo.ripr(&["check", "--base", "main"])?);
-    assert!(check.contains("0 appear noticed"), "{check}");
-    Ok(())
+    assert_not_cleared(&repo, "FACTOR")
 }

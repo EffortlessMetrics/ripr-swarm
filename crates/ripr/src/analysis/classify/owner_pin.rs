@@ -114,18 +114,19 @@ use crate::analysis::syntax::ra::LineIndex;
 use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
-    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_settles_test_outcome,
-    cfg_if_module_name, claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
-    eager_doctest_let_macros, empty_macro_binding_ambiguities, err_return_guard_key,
-    generated_test_pins, is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan,
-    module_path_targets, owner_pin_assertions, owner_pin_assertions_with_default_features,
-    parse_clean_source_file, pattern_pins, qualified_matches_paths, returns_leave_the_function,
-    source_binds_value_name, source_declares_value_name, source_imported_claims_macros,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_ignores_test,
+    attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names, claims_payload_variant,
+    drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
+    err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
+    local_empty_macro_names, macro_binding_scan, module_path_targets, owner_pin_assertions,
+    owner_pin_assertions_with_default_features, parse_clean_source_file, pattern_pins,
+    qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
+    source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
+    trusted_macro_binding_sites,
 };
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
-    AstNode, SyntaxNode,
+    AstNode, SyntaxKind, SyntaxNode,
     ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
 use rayon::prelude::*;
@@ -1352,6 +1353,50 @@ impl OwnerPinSyntax {
             && self
                 .matches_expected_panic_refusal(probe, test, assertion, index)
                 .is_none()
+            && self.never_run_refusal(test, assertion, index).is_none()
+    }
+
+    /// #21248: the refusal of an assertion whose test a default `cargo test`
+    /// never runs: `#[ignore]` on the test, or a `cfg` gate that is provably
+    /// off on the test or an item enclosing it. The family admission above
+    /// gates only some macro and family pairs (a match-arm `assert_eq!` reads
+    /// the macro binding alone; an `assert!(matches!(..))` or
+    /// `assert_matches!` on a constructed field is not gated at all), so
+    /// without this such an assertion credited `exposed` for a test that
+    /// cannot fail. Every other refusal keeps its family's reading.
+    fn never_run_refusal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> Option<AssertionRefusal> {
+        // The test's own `#[ignore]` is read from its attributes, not from
+        // the scan's first refusal: an earlier `#[should_panic]`, a gated
+        // `mod` declaration or an attribute macro on the test would otherwise
+        // be named first and hide it. `is_ignored` also reads a
+        // `cfg_attr` that applies `ignore` in a test build.
+        if super::gap_admission::is_ignored(test) && every_generated_case_is_ignored(&test.attrs) {
+            let attribute = test
+                .attrs
+                .iter()
+                .find(|attr| attribute_ignores_test(attr))
+                .cloned()
+                .unwrap_or_else(|| "#[ignore]".to_string());
+            return Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::TestAttribute(attribute),
+            ));
+        }
+        // A per-case `rstest` ignore the scan names leaves other cases
+        // running, so it is not a never-run refusal either.
+        let per_case_ignore = |refusal: &AssertionRefusal| {
+            matches!(
+                refusal,
+                AssertionRefusal::Syntax(AssertionContextRefusal::TestAttribute(attribute))
+                    if attribute_ignores_test(attribute)
+            ) && !every_generated_case_is_ignored(&test.attrs)
+        };
+        self.refusal(test, assertion, index)
+            .filter(|refusal| refusal.test_never_runs() && !per_case_ignore(refusal))
     }
 
     /// The execution and macro-binding admission for a plain returned-value
@@ -1835,6 +1880,16 @@ impl OwnerPinSyntax {
             return None;
         }
         let matches_context = matches_return_assertion(&probe.family, assertion);
+        // #21248: when the family admits the assertion and only the
+        // never-run rule refused it, name that rule.
+        if self.admits_assertion_family(probe.family.clone(), owner, test, assertion, index)
+            && self
+                .matches_expected_panic_refusal(probe, test, assertion, index)
+                .is_none()
+            && let Some(refusal) = self.never_run_refusal(test, assertion, index)
+        {
+            return Some(refusal);
+        }
         let refusal = self
             .assertion_family_refusal(
                 probe.family.clone(),
@@ -5071,6 +5126,43 @@ pub(in crate::analysis) enum AssertionRefusal {
     ExpectedPanicUnresolved,
 }
 
+/// Whether an ignore attribute among `attrs` covers every test the function
+/// generates (#21248). `rstest` hands the attributes written before a
+/// `#[case(..)]` to that case alone and leaves the ones after the last case
+/// on every case, so `#[ignore] #[case(1)] #[case(2)]` still runs the second
+/// case. True when no `#[case]` attribute is present, when an ignore follows
+/// the last case, or when each case has its own ignore before it.
+fn every_generated_case_is_ignored(attrs: &[String]) -> bool {
+    let is_case = |attr: &String| {
+        let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let name = compact
+            .trim_start_matches("#[")
+            .trim_start_matches("rstest::");
+        name == "case]" || name.starts_with("case(") || name.starts_with("case::")
+    };
+    let Some(last_case) = attrs.iter().rposition(is_case) else {
+        return true;
+    };
+    if attrs[last_case + 1..]
+        .iter()
+        .any(|attr| attribute_ignores_test(attr))
+    {
+        return true;
+    }
+    let mut ignored = false;
+    for attr in &attrs[..=last_case] {
+        if is_case(attr) {
+            if !ignored {
+                return false;
+            }
+            ignored = false;
+        } else if attribute_ignores_test(attr) {
+            ignored = true;
+        }
+    }
+    true
+}
+
 impl AssertionRefusal {
     /// The call a [`Self::ValueGuard`] reads, so a caller can require it to
     /// be the owner's.
@@ -5125,6 +5217,26 @@ impl AssertionRefusal {
             Self::MacroBinding { site, .. } => {
                 !site.as_ref().is_some_and(|(_, site)| rebinds(site))
             }
+        }
+    }
+
+    /// #21248: whether the refusal says a default `cargo test` never runs
+    /// the test at all: `#[ignore]`, or a `cfg` gate that is provably off on
+    /// the test or on an item enclosing it. `#[should_panic]` is not one: the
+    /// test runs, and its families read it themselves.
+    pub(in crate::analysis) fn test_never_runs(&self) -> bool {
+        let never_runs = |attribute: &str| {
+            attribute_ignores_test(attribute)
+                || crate::analysis::facts::cfg_predicates::attribute_test_build_availability(
+                    attribute,
+                ) == Some(false)
+        };
+        match self {
+            Self::Syntax(
+                AssertionContextRefusal::TestAttribute(attribute)
+                | AssertionContextRefusal::GatedItem(attribute),
+            ) => never_runs(attribute),
+            _ => false,
         }
     }
 
@@ -6461,6 +6573,10 @@ enum ReturnPathGate {
         /// #15274: the remaining exits that end in `map_err`, `ok_or` or
         /// `ok_or_else` ([`converting_exit`]).
         converters: Vec<converting_exit::ConvertedExit>,
+        /// #21848: the operand of some `?` spells `Type` differently from
+        /// the changed return (`crate::Type::..` beside `Type::..`). `?` may
+        /// convert between two enums of that name ([`one_type_has_the_name`]).
+        respelled: bool,
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
@@ -6901,11 +7017,18 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
 /// does not show the changed exit ran. `false` when the RIPR-SPEC-0197
 /// early `Err` gates read it as the owner's only source of that value
 /// (every other exit builds `Ok(..)` or a different variant of the same
-/// type, and the body has no `?`), and when the probe is no early
-/// `return Err(..)` this reader can place in the owner.
+/// type), and when the probe is no early `return Err(..)` this reader can
+/// place in the owner. Beside a `?` or a `return` that ends at a bracket the
+/// names are looked up too: an exit through an associated constant of the
+/// type (`Err(E::DEFAULT)`) shares the value unless the constant is seen to
+/// name another variant, and so does a converted exit
+/// (`x.map_err(|_| E::Other)?`) whose receiver is not a `&str` parameter
+/// throughout, or whose lines the diff changed.
 pub(in crate::analysis) fn early_err_may_share_its_value(
     probe: &Probe,
     owner: &FunctionSummary,
+    index: &RustIndex,
+    owner_file_changed_lines: Option<&[usize]>,
 ) -> bool {
     // Only an added exit: a changed one (`E::A` to `E::B`) runs for the same
     // inputs in both versions and returns its own old value there, whatever
@@ -6941,7 +7064,221 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
         },
     };
     // Which exits can build the value does not depend on the old text.
-    return_path_gate_from(&owner.body, expression, None, changed_line).is_none()
+    match return_path_gate_from(&owner.body, expression, None, changed_line) {
+        None => true,
+        Some(ReturnPathGate::ErrVariant {
+            qualifier,
+            variant,
+            siblings,
+            converters,
+            respelled,
+            ..
+        }) => {
+            has_exit_beside_the_plain_ones(&owner.body)
+                && (!converting_exit::exits_established(
+                    &converters,
+                    owner,
+                    owner_file_changed_lines,
+                    index,
+                ) || respelled && !one_type_has_the_name(&qualifier, index)
+                    || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
+        }
+        Some(_) => false,
+    }
+}
+
+/// Whether a body leaves by more than `return ..;` and its tail: by a `?`, or
+/// by a `return` that ends at a bracket or a comma. Only there are the
+/// names of an exit looked up; a constant in a plain body is #21336's.
+fn has_exit_beside_the_plain_ones(body: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    masked.contains('?')
+        || whole_word_offsets(&masked, "return")
+            .into_iter()
+            .any(|offset| {
+                let rest = &masked[offset + "return".len()..];
+                returned_value_len(rest) != rest.find(';')
+            })
+}
+
+/// #21848: whether `name` and `crate::name` are one type wherever the
+/// workspace spells them: a single declaration has the name, no alias or `as`
+/// rename gives it to another, no macro is handed it to declare one, and no
+/// `use` outside the tests may bring one in from another crate. An error type
+/// `Error` in each module is common, and `?` turns one into another through
+/// `From`.
+fn one_type_has_the_name(name: &str, index: &RustIndex) -> bool {
+    let declarations: usize = index
+        .files()
+        .values()
+        .map(|facts| source_type_declaration_count(&facts.source, name))
+        .sum();
+    declarations == 1
+        && index
+            .files()
+            .iter()
+            .filter(|(path, _)| path.components().any(|part| part.as_os_str() == "src"))
+            .all(|(_, facts)| {
+                let source: &str = &facts.source;
+                imports_keep_to_the_crate(source, name) && !macro_is_handed_the_name(source, name)
+            })
+}
+
+/// Whether every `use` in `source` that names `name`, or globs, starts at
+/// `crate`, `self`, `super` or a module the file declares.
+fn imports_keep_to_the_crate(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    file_use_statements(source)
+        .into_iter()
+        .filter(|statement| contains_as_whole_word(statement, name) || statement.contains('*'))
+        .all(|statement| {
+            let path = whole_word_offsets(&statement, "use")
+                .first()
+                .map_or("", |offset| statement[offset + "use".len()..].trim_start());
+            let root = path.split("::").next().unwrap_or("").trim();
+            matches!(root, "crate" | "self" | "super")
+                || is_plain_identifier(root)
+                    && whole_word_offsets(&masked, "mod")
+                        .into_iter()
+                        .any(|at| starts_with_word(masked[at + "mod".len()..].trim_start(), root))
+        })
+}
+
+/// Whether a macro call in `source` has `name` among its tokens other than as
+/// the head of a path (`errors!(Error)`, not `matches!(e, Error::Empty)`): the
+/// macro may declare a type of that name. `true` for a file with no clean parse.
+fn macro_is_handed_the_name(source: &str, name: &str) -> bool {
+    if !contains_as_whole_word(source, name) {
+        return false;
+    }
+    let Some(parse) = parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.token_tree())
+        .any(|tokens| {
+            let text = mask_comments_and_strings(&tokens.syntax().text().to_string());
+            whole_word_offsets(&text, name)
+                .into_iter()
+                .any(|at| !text[at + name.len()..].trim_start().starts_with("::"))
+        })
+}
+
+/// Whether no path `qualifier::sibling` can hold `qualifier::variant`. Each
+/// sibling is a variant of the enum, or its one associated constant is seen
+/// to name another variant (`const DEFAULT: E = E::Empty;`). Where two enums
+/// share the name and only one declares the sibling, a constant of that name
+/// is read too, because the owner may use the other enum. `true` when no
+/// indexed file declares the enum with `variant`.
+fn siblings_are_other_variants(
+    qualifier: &str,
+    variant: &str,
+    siblings: &[String],
+    index: &RustIndex,
+) -> bool {
+    if siblings.is_empty() {
+        return true;
+    }
+    let enums: Vec<Vec<String>> = index
+        .files()
+        .values()
+        .filter(|facts| facts.source.contains(qualifier))
+        .flat_map(|facts| enum_variants(&facts.source, qualifier))
+        .filter(|variants| variants.iter().any(|name| name == variant))
+        .collect();
+    enums.is_empty()
+        || siblings.iter().all(|sibling| {
+            let declares =
+                |variants: &[String], name: &str| variants.iter().any(|found| found == name);
+            if enums.iter().all(|variants| declares(variants, sibling)) {
+                return true;
+            }
+            let constants: Vec<Option<String>> = index
+                .files()
+                .values()
+                .filter(|facts| facts.source.contains(sibling.as_str()))
+                .flat_map(|facts| associated_constant_values(&facts.source, qualifier, sibling))
+                .collect();
+            match constants.as_slice() {
+                [] => enums.iter().any(|variants| declares(variants, sibling)),
+                [Some(value)] => value.split_once("::").is_some_and(|(head, named)| {
+                    (head == qualifier || head == "Self")
+                        && named != variant
+                        && enums.iter().all(|variants| declares(variants, named))
+                }),
+                _ => false,
+            }
+        })
+}
+
+/// The variant names of every enum `name` that `source` declares.
+fn enum_variants(source: &str, name: &str) -> Vec<Vec<String>> {
+    let masked = mask_comments_and_strings(source);
+    if !whole_word_offsets(&masked, name)
+        .into_iter()
+        .any(|offset| masked[..offset].trim_end().ends_with("enum"))
+    {
+        return Vec::new();
+    }
+    let Some(parse) = parse_clean_source_file(source) else {
+        return Vec::new();
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Enum::cast)
+        .filter(|item| item.name().is_some_and(|found| found.text() == name))
+        .map(|item| {
+            item.variant_list()
+                .into_iter()
+                .flat_map(|list| list.variants())
+                .filter_map(|variant| variant.name())
+                .map(|variant| variant.text().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// The written value of every `const name` that `source` declares in an impl
+/// of the type `qualifier`; `None` for one without a value.
+fn associated_constant_values(source: &str, qualifier: &str, name: &str) -> Vec<Option<String>> {
+    let masked = mask_comments_and_strings(source);
+    if !whole_word_offsets(&masked, name)
+        .into_iter()
+        .any(|offset| masked[..offset].trim_end().ends_with("const"))
+    {
+        return Vec::new();
+    }
+    let Some(parse) = parse_clean_source_file(source) else {
+        // The constant is there but cannot be read.
+        return vec![None];
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Const::cast)
+        .filter(|item| item.name().is_some_and(|found| found.text() == name))
+        .filter(|item| {
+            item.syntax()
+                .ancestors()
+                .find_map(ast::Impl::cast)
+                .and_then(|item| item.self_ty())
+                .is_some_and(|ty| {
+                    let ty = ty.syntax().text().to_string();
+                    ty.rsplit("::").next().is_some_and(|last| last == qualifier)
+                })
+        })
+        .map(|item| {
+            item.body()
+                .map(|value| value.syntax().text().to_string().trim().to_string())
+        })
+        .collect()
 }
 
 /// A changed whole returned closure can confirm observation only through
@@ -7290,6 +7627,41 @@ impl OwnerReturnPin {
             .float_tail
             .take()
             .filter(|tail| tail.holds_for_sole_change(sole_change));
+        self
+    }
+
+    /// A pin's bare-call closed reading pairs the changed line's old text
+    /// with the rest of the new owner. That is the old owner only when the
+    /// changed line is the owner's sole change (`sole_change`); otherwise the
+    /// reading is rebuilt from `old_owner`, the owner with every changed line
+    /// restored. When that old owner is not shown (`None`) or does not read,
+    /// the new owner stands for both versions (`has_old_line`: the diff pairs
+    /// the line with an old text): a pin the new owner provably does not
+    /// return is still refused, and a pin of the value it returns keeps its
+    /// credit, since no old line is needed to see that the pin holds now.
+    /// Every other gate is unchanged.
+    pub(in crate::analysis) fn reading_closed_old_owner(
+        mut self,
+        sole_change: bool,
+        old_owner: Option<&str>,
+        has_old_line: bool,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Self {
+        if sole_change
+            || !has_old_line
+            || !matches!(self.call, PinCall::Bare)
+            || !owner_file_keeps_integer_names(owner, index)
+            || super::owner_value::ClosedChange::current(&owner.body, &self.name).is_none()
+        {
+            return self;
+        }
+        let current = super::owner_value::ClosedChange::current(&owner.body, &self.name);
+        self.closed_owner = old_owner
+            .and_then(|old| {
+                super::owner_value::ClosedChange::read_versions(&owner.body, old, &self.name)
+            })
+            .or(current);
         self
     }
 
@@ -7723,6 +8095,7 @@ impl OwnerReturnPin {
             }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
                     converters: Vec::new(),
+                    respelled: false,
                     qualifier,
                     variant,
                     siblings: Vec::new(),
@@ -7734,12 +8107,14 @@ impl OwnerReturnPin {
         };
         if let ReturnPathGate::ErrVariant {
             converters,
+            respelled,
             qualifier,
             variant,
             siblings,
             ..
         } = &path
             && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+                || *respelled && !one_type_has_the_name(qualifier, index)
                 || !converting_exit::exits_established(
                     converters,
                     owner,
@@ -8274,17 +8649,19 @@ impl OwnerReturnPin {
         if !names_field {
             return None;
         }
-        let (siblings, converters) =
+        let (siblings, converters, respelled) =
             match return_path_gate_from(&owner.body, statement, None, changed_line)? {
-                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new()),
+                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new(), false),
                 ReturnPathGate::ErrVariant {
                     siblings,
                     converters,
+                    respelled,
                     ..
-                } => (siblings, converters),
+                } => (siblings, converters, respelled),
                 _ => return None,
             };
         if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index)
+            || respelled && !one_type_has_the_name(&qualifier, index)
             || !converting_exit::exits_established(
                 &converters,
                 owner,
@@ -8300,6 +8677,7 @@ impl OwnerReturnPin {
             variant,
             siblings,
             converters,
+            respelled,
         };
         if path.prelude_names().iter().any(|name| {
             index
@@ -12542,6 +12920,25 @@ fn inline_method_receiver(receiver: &str) -> bool {
     receiver[closing + 1..].trim().is_empty()
 }
 
+/// Where the first bracket group of an inline receiver ends in `operand`
+/// (`V { .. }`, `V(..)`), read on masked text so that a bracket
+/// in a string or comment does not close it. `None` when `operand` starts
+/// with neither a group nor one name followed by a group.
+fn inline_receiver_end(operand: &str) -> Option<usize> {
+    let open = operand.find(['(', '{'])?;
+    let head = operand[..open].trim();
+    if !head.is_empty() && !is_plain_identifier(head) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(operand);
+    let closing = if masked.as_bytes().get(open) == Some(&b'{') {
+        matching_close(&masked, open, b'{', b'}')?
+    } else {
+        matching_close(&masked, open, b'(', b')')?
+    };
+    Some(closing + 1)
+}
+
 /// The operand as a complete call of `name`: `name(..)` or `recv.name(..)`
 /// with a plain identifier receiver and nothing chained after the call.
 fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
@@ -12579,16 +12976,36 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     let (call_start, constructed) = if operand.starts_with(name) {
         (0, false)
     } else {
-        let dot = operand.find('.')?;
+        // #21996: a dot inside an inline receiver (`V { name: "".to_string()
+        // }.f()`, `V { size: 1.5 }.f()`) is not the method call's.
+        let inline_end = inline_receiver_end(operand);
+        let dot = match inline_end {
+            Some(end) => end + operand[end..].find('.')?,
+            None => operand.find('.')?,
+        };
         let receiver = operand[..dot].trim();
         if receiver == "self" || !operand[dot + 1..].starts_with(name) {
             return None;
         }
-        let constructed = if is_plain_identifier(receiver) {
+        let constructed = if let Some(end) = inline_end {
+            // Argument readers find the call by its literal `name(`, so a
+            // receiver that calls the name again would lend them that call.
+            let calls_name = receiver.contains('.') && {
+                let masked = mask_comments_and_strings(receiver);
+                whole_word_offsets(&masked, name)
+                    .into_iter()
+                    .any(|at| masked[at + name.len()..].trim_start().starts_with('('))
+            };
+            if !operand[end..dot].trim().is_empty()
+                || !inline_method_receiver(receiver)
+                || calls_name
+            {
+                return None;
+            }
+            true
+        } else if is_plain_identifier(receiver) {
             false
-        } else if inline_method_receiver(receiver)
-            || super::related_tests::item_receiver::is_anchored_item_path(receiver)
-        {
+        } else if super::related_tests::item_receiver::is_anchored_item_path(receiver) {
             true
         } else {
             return None;
@@ -13832,10 +14249,10 @@ fn payload_variant_construction(expression: &str) -> Option<(String, String)> {
 /// the changed return when no other exit can build that variant: every other
 /// `return` and the tail build one `Ok(..)` call or one `Err(..)` call of a
 /// different variant of the same `Type` (an opaque `Err(e)` may hold any
-/// variant), the body has no `?` (a converted callee error may be any
-/// variant), and the changed value evaluates all of its parts. Exits are
-/// read by spelling, so the owner file's binding of `Ok` or `Err` refuses
-/// it as for the other early gates ([`ReturnPathGate::prelude_names`]).
+/// variant), so does the operand of every `?` (#21848: a converted callee
+/// error may be any variant), and the changed value evaluates all of its
+/// parts. Exits are read by spelling, so the owner file's binding of `Ok` or
+/// `Err` refuses it as for the other early gates ([`ReturnPathGate::prelude_names`]).
 fn err_variant_gate(
     body: &str,
     inner: &str,
@@ -13854,8 +14271,7 @@ fn err_variant_gate(
     let changed = changed.as_str();
     constructor_call_span(changed, "Err")?;
     let (qualifier, variant) = error_variant_key(changed)?;
-    if inner.contains('?')
-        || !returns_leave_the_function(body)
+    if !returns_leave_the_function(body)
         || evaluates_conditionally(&mask_comments_and_strings(changed))
     {
         return None;
@@ -13901,10 +14317,35 @@ fn err_variant_gate(
             _ => false,
         }
     };
+    // #21848: `x.map_err(|_| Type::Sibling)?` leaves with that one sibling.
+    // A `?` whose error is not spelled so may convert to any variant.
+    let rooted = |text: &str| {
+        let masked = mask_comments_and_strings(text);
+        whole_word_offsets(&masked, &qualifier)
+            .into_iter()
+            .find(|offset| {
+                masked[offset + qualifier.len()..]
+                    .trim_start()
+                    .starts_with("::")
+            })
+            .is_some_and(|offset| masked[..offset].trim_end().ends_with("::"))
+    };
+    let mut respelled = false;
+    for (start, end) in question_mark_operands(inner, inner_text)? {
+        let operand = one_line(&inner_text[start..end]);
+        if !other_exit(operand.trim(), (start, end)) {
+            return None;
+        }
+        // `Ok(..)?` names no error.
+        respelled |= constructor_call_span(operand.trim(), "Ok").is_none()
+            && rooted(&operand) != rooted(changed);
+    }
     let mut changed_returns = 0usize;
     for offset in whole_word_offsets(inner, "return") {
         let value_start = offset + "return".len();
-        let value_end = value_start + inner[value_start..].find(';')?;
+        // #21850: a one-line `else { return Err(..) }` or match arm ends at
+        // its bracket or comma, not at the `;` of the statement around it.
+        let value_end = value_start + returned_value_len(&inner[value_start..])?;
         let value = one_line(&inner_text[value_start..value_end]);
         let value = value.trim();
         if other_exit(value, (value_start, value_end)) {
@@ -13946,11 +14387,65 @@ fn err_variant_gate(
     };
     exits_agree.then(|| ReturnPathGate::ErrVariant {
         selected_change: None,
+        respelled,
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),
         converters: converters.into_inner(),
     })
+}
+
+/// #21848: the `(start, end)` span in `inner` (comments and strings masked)
+/// of the operand of every `?` in `inner_text`. `None` when some `?` is not
+/// read as the operator: inside a macro call its operand has no parse. A body
+/// that has a `?` and declares an item refuses too: a `use` or a `type` there
+/// can give the enum's name to another type, which `?` converts.
+fn question_mark_operands(inner: &str, inner_text: &str) -> Option<Vec<(usize, usize)>> {
+    let marks = inner.bytes().filter(|byte| *byte == b'?').count();
+    if marks == 0 {
+        return Some(Vec::new());
+    }
+    let block = format!("{{{inner_text}}}");
+    let block = super::owner_value_sink::parse_expression(&block)?;
+    if block
+        .syntax()
+        .descendants()
+        .any(|node| ast::Item::can_cast(node.kind()) && node.kind() != SyntaxKind::MACRO_CALL)
+    {
+        return None;
+    }
+    let start = block.syntax().text_range().start();
+    let operands: Vec<(usize, usize)> = block
+        .syntax()
+        .descendants()
+        .filter_map(ast::TryExpr::cast)
+        .filter_map(|expression| {
+            let range = expression.expr()?.syntax().text_range() - start;
+            // Without the `{` in front of `inner`.
+            Some((
+                usize::from(range.start()).checked_sub(1)?,
+                usize::from(range.end()).checked_sub(1)?,
+            ))
+        })
+        .collect();
+    (operands.len() == marks).then_some(operands)
+}
+
+/// #21850: how far the value of a `return` runs in `rest`, the masked text
+/// after the word: to the first `;` or `,` outside brackets, or to the
+/// bracket that closes what the `return` stands in.
+fn returned_value_len(rest: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in rest.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth == 0 => return Some(offset),
+            b')' | b']' | b'}' => depth -= 1,
+            b';' | b',' if depth == 0 => return Some(offset),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// #15274: the arm values of the owner's tail `if C1 { A } else if C2 { B }
