@@ -27,7 +27,8 @@ mod readers;
 mod tests;
 
 use super::exception_variant::{
-    CONSTRUCTOR_CHECKED_EXCEPTIONS, builtin_chain, deferred_body, raised_type_name,
+    CONSTRUCTOR_CHECKED_EXCEPTIONS, builtin_chain, deferred_body, inert_raise_argument,
+    raised_type_name,
 };
 use super::module_constants::{mentions_identifier, visit_statements};
 use super::source_facts::parse_module_result;
@@ -284,8 +285,12 @@ fn local_set(assign: &ast::StmtAssign) -> Option<&str> {
     }
 }
 
+/// A text that is there without running code: `f"{h.name}"` may fail first.
 fn is_text(expr: &Expr) -> bool {
-    matches!(expr, Expr::JoinedStr(_)) || is_text_with(expr, "")
+    match expr {
+        Expr::JoinedStr(_) => inert_raise_argument(expr),
+        _ => is_text_with(expr, ""),
+    }
 }
 
 fn bytes(node: &impl Ranged) -> Range<usize> {

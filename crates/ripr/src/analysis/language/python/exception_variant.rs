@@ -1269,7 +1269,7 @@ pub(super) fn raised_type_name(line: &str) -> Option<String> {
 /// built: a constant, a plain name, or an f-string formatting only those.
 /// A call, operator or subscript (`f"{1 / 0}"`) could raise some other class
 /// first, so the raised class would not be the constructor's (#13622 review).
-fn inert_raise_argument(argument: &Expr) -> bool {
+pub(super) fn inert_raise_argument(argument: &Expr) -> bool {
     match argument {
         Expr::Constant(_) | Expr::Name(_) => true,
         Expr::JoinedStr(joined) => joined.values.iter().all(|part| match part {

@@ -1307,6 +1307,11 @@ fn an_edit_that_leaves_the_other_code_alone_closes() -> Result<(), String> {
             ),
         ),
         (
+            "a local that formats an argument",
+            guarded("msg = f\"width is below zero: {w}\"\n        raise ValueError(msg)"),
+            guarded("msg = f\"width is below zero: {w}\"\n        raise TypeError(msg)"),
+        ),
+        (
             "other line ends",
             guarded(OLD).replace('\n', "\r\n"),
             guarded(NEW).replace('\n', "\r\n"),
@@ -1371,6 +1376,16 @@ fn no_start_when_code_beside_the_raise_changed() -> Result<(), String> {
             "a statement behind an import",
             guarded(OLD),
             format!("import os; LIMIT = 1\n\n\n{}", guarded(NEW)),
+        ),
+        (
+            "a text for the local that may fail itself",
+            local("msg = \"bad width\"\n    raise ValueError(msg)"),
+            local("msg = f\"width is below zero: {w.name}\"\n    raise TypeError(msg)"),
+        ),
+        (
+            "an old text for the local that may have failed",
+            local("msg = f\"bad width: {w.name}\"\n    raise ValueError(msg)"),
+            local("msg = \"width is below zero\"\n    raise TypeError(msg)"),
         ),
         (
             "a statement between the local and the raise",

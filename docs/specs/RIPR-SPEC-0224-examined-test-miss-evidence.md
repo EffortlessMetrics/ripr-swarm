@@ -730,7 +730,8 @@ finding only when all of these hold:
 - the missing check is `raises <type> matching "<text>"`, where the text is
   plain, at least four characters long and part of a text literal that the
   raise hands its exception, directly or through a local that the statement
-  just before it sets in the same block, and the class shows it to
+  just before it sets in the same block, an f-string only when it formats plain
+  names, and the class shows it to
   a caller (a builtin that keeps its message, or a project class whose body is
   empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
