@@ -58,8 +58,8 @@ enum ExitKind {
     /// `match SUBJECT:` with at least one leaving `case`.
     Match {
         subject: String,
-        /// Per case: its pattern, its display text, optional guard source, and whether it leaves.
-        cases: Vec<(Pattern, String, Option<String>, bool)>,
+        /// Per case: pattern, display text, optional guard, whether it leaves, body line span.
+        cases: Vec<(Pattern, String, Option<String>, bool, usize, usize)>,
     },
 }
 
@@ -74,8 +74,8 @@ impl EarlierExit {
                 "{subject} matches {}",
                 cases
                     .iter()
-                    .filter(|(_, _, _, leaves)| *leaves)
-                    .map(|(_, pattern, _, _)| pattern.as_str())
+                    .filter(|(_, _, _, leaves, _, _)| *leaves)
+                    .map(|(_, pattern, _, _, _, _)| pattern.as_str())
                     .collect::<Vec<_>>()
                     .join(" | ")
             )),
@@ -196,7 +196,7 @@ impl EarlierExit {
                 let mut may_leave = false;
                 let mut may_pass = false;
                 let mut taken = false;
-                for (pattern, _, guard, leaves) in cases {
+                for (pattern, _, guard, leaves, _, _) in cases {
                     let matched = pattern_matches(pattern, &value, owner_source, builtins);
                     if matched == Some(false) {
                         continue;
@@ -417,19 +417,73 @@ fn substitute_match_guard(
     let RowSubject::Scalar(scalar) = value else {
         return None;
     };
-    let mut spelled = guard.to_string();
-    if let Some(name) = match_capture_name(pattern) {
-        spelled = spelled.replace(name, scalar);
-    } else if spelled.contains(subject) {
-        spelled = spelled.replace(subject, scalar);
-    } else if let Some(name) = guard
-        .split_whitespace()
-        .next()
-        .filter(|token| super::super::static_limits::is_simple_python_identifier(token))
-    {
-        spelled = spelled.replace(name, scalar);
+    let capture = match_capture_name(pattern);
+    let mut allowed = std::collections::HashSet::new();
+    allowed.insert(subject);
+    if let Some(name) = capture {
+        allowed.insert(name);
     }
-    Some(spelled)
+    let Mod::Expression(expression) = parse(guard, Mode::Expression, "<guard>").ok()? else {
+        return None;
+    };
+    let mut names = Vec::new();
+    expr_guard_names(expression.body.as_ref(), &mut names);
+    if names.iter().any(|name| !allowed.contains(name.as_str())) {
+        return None;
+    }
+    let mut replacements = Vec::new();
+    if let Some(name) = capture {
+        replacements.push((name, scalar.as_str()));
+    }
+    if capture != Some(subject) {
+        replacements.push((subject, scalar.as_str()));
+    }
+    Some(super::super::caplog_text::replace_identifiers(
+        guard,
+        &replacements,
+    ))
+}
+
+fn expr_guard_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Attribute(attribute) => expr_guard_names(&attribute.value, out),
+        Expr::BoolOp(boolean) => {
+            for value in &boolean.values {
+                expr_guard_names(value, out);
+            }
+        }
+        Expr::BinOp(binary) => {
+            expr_guard_names(&binary.left, out);
+            expr_guard_names(&binary.right, out);
+        }
+        Expr::UnaryOp(unary) => expr_guard_names(&unary.operand, out),
+        Expr::Compare(compare) => {
+            expr_guard_names(&compare.left, out);
+            for comparator in &compare.comparators {
+                expr_guard_names(comparator, out);
+            }
+        }
+        Expr::Call(call) => {
+            expr_guard_names(&call.func, out);
+            for argument in &call.args {
+                expr_guard_names(argument, out);
+            }
+            for keyword in &call.keywords {
+                expr_guard_names(&keyword.value, out);
+            }
+        }
+        Expr::Subscript(subscript) => {
+            expr_guard_names(&subscript.value, out);
+            expr_guard_names(&subscript.slice, out);
+        }
+        Expr::IfExp(ifexp) => {
+            expr_guard_names(&ifexp.test, out);
+            expr_guard_names(&ifexp.body, out);
+            expr_guard_names(&ifexp.orelse, out);
+        }
+        _ => {}
+    }
 }
 
 fn match_capture_name(pattern: &Pattern) -> Option<&str> {
@@ -580,6 +634,8 @@ fn descend(body: &[Stmt], target: usize, source: &str, found: &mut EarlierExits)
                 );
             }
             Stmt::Match(node) => {
+                let offset = usize::from(node.range().start());
+                push_match_exit(node, source, offset, found);
                 for case in &node.cases {
                     descend_if_inside(&case.body, target, source, found);
                 }
@@ -663,31 +719,120 @@ fn read_exit(statement: &Stmt, source: &str, found: &mut EarlierExits) {
         Stmt::AsyncFor(node) => {
             read_loop(&node.target, &node.iter, &node.body, source, offset, found)
         }
-        Stmt::Match(node) if node.cases.iter().any(|case| block_leaves(&case.body)) => {
-            let Some(subject) = slice(&node.subject) else {
-                return;
-            };
-            let cases = node
-                .cases
-                .iter()
-                .map(|case| {
-                    let range = std::ops::Range::<usize>::from(case.pattern.range());
-                    (
-                        case.pattern.clone(),
-                        source.get(range).unwrap_or("_").to_string(),
-                        case.guard
-                            .as_ref()
-                            .and_then(|guard| slice(guard).map(|text| text.to_string())),
-                        block_leaves(&case.body),
-                    )
-                })
-                .collect();
-            found.conditional.push(EarlierExit {
-                line: line_index_of(source, offset),
-                kind: ExitKind::Match { subject, cases },
-            });
-        }
+        Stmt::Match(node) => push_match_exit(node, source, offset, found),
         _ => {}
+    }
+}
+
+fn push_match_exit(node: &ast::StmtMatch, source: &str, offset: usize, found: &mut EarlierExits) {
+    if !node.cases.iter().any(|case| block_leaves(&case.body)) {
+        return;
+    }
+    let slice = |expr: &Expr| {
+        source
+            .get(std::ops::Range::<usize>::from(expr.range()))
+            .filter(|text| !text.contains('\n'))
+            .map(str::to_string)
+    };
+    let Some(subject) = slice(&node.subject) else {
+        return;
+    };
+    let cases = node
+        .cases
+        .iter()
+        .map(|case| {
+            let range = std::ops::Range::<usize>::from(case.pattern.range());
+            let body_first = case
+                .body
+                .first()
+                .map(|stmt| line_index_of(source, usize::from(stmt.range().start())))
+                .unwrap_or(0)
+                .saturating_add(1);
+            let body_last = case
+                .body
+                .last()
+                .map(|stmt| line_index_of(source, usize::from(stmt.range().end())))
+                .unwrap_or(0)
+                .saturating_add(1);
+            (
+                case.pattern.clone(),
+                source.get(range).unwrap_or("_").to_string(),
+                case.guard
+                    .as_ref()
+                    .and_then(|guard| slice(guard).map(|text| text.to_string())),
+                block_leaves(&case.body),
+                body_first,
+                body_last,
+            )
+        })
+        .collect();
+    found.conditional.push(EarlierExit {
+        line: line_index_of(source, offset),
+        kind: ExitKind::Match { subject, cases },
+    });
+}
+
+impl EarlierExit {
+    /// When the changed line sits in a leaving `case` body, whether the row is
+    /// shown not to run that arm: `Some(true)` excluded, `Some(false)` reaches
+    /// it, `None` when evidence is insufficient or this exit does not apply.
+    pub(super) fn match_arm_excludes_row(
+        &self,
+        changed_line: usize,
+        owner: &PythonOwner,
+        row: &CallRow,
+        constants: &[PythonModuleConstant],
+        owner_source: &str,
+    ) -> Option<bool> {
+        let ExitKind::Match { subject, cases } = &self.kind else {
+            return None;
+        };
+        for (pattern, _, guard, leaves, body_first, body_last) in cases {
+            if !*leaves || changed_line < *body_first || changed_line > *body_last {
+                continue;
+            }
+            if !owner.parameters.iter().any(|p| p.name == *subject) {
+                return None;
+            }
+            let value = row_subject(owner, subject, self.line, row, constants, owner_source)?;
+            let builtins = builtin_classes_intact(owner, owner_source);
+            let matched = pattern_matches(pattern, &value, owner_source, builtins);
+            match matched {
+                Some(false) => return Some(true),
+                None => return None,
+                Some(true) => {}
+            }
+            let Some(guard_text) = guard else {
+                return Some(false);
+            };
+            let spelled = substitute_match_guard(pattern, subject, guard_text, &value)?;
+            match super::condition_holds(
+                &spelled,
+                self.line,
+                row,
+                constants,
+                owner_source,
+                owner.start_line,
+            ) {
+                Some(false) => return Some(true),
+                Some(true) => return Some(false),
+                None => return None,
+            }
+        }
+        None
+    }
+
+    pub(super) fn match_arm_covers_changed_line(&self, changed_line: usize) -> bool {
+        match &self.kind {
+            ExitKind::Match { cases, .. } => {
+                cases
+                    .iter()
+                    .any(|(_, _, _, leaves, body_first, body_last)| {
+                        *leaves && changed_line >= *body_first && changed_line <= *body_last
+                    })
+            }
+            _ => false,
+        }
     }
 }
 

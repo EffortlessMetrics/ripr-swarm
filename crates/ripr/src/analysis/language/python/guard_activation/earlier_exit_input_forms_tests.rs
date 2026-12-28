@@ -337,3 +337,52 @@ fn owner_reassignment_to_empty_with_parametrize_row_credits() -> Result<(), Stri
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn match_guard_foreign_name_on_literal_case_stays_weakly_exposed() -> Result<(), String> {
+    let above = "limit = 10\n\n";
+    let owner = "def pick(n):\n    match n:\n        case 1 if limit > 0:\n            return 1\n    return 0\n";
+    let tests = "from src.subject import pick\n\ndef test_pick():\n    assert pick(1) == 7\n";
+    let source = format!("{above}{owner}");
+    let file = Path::new("src/subject.py");
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            source.lines().count(),
+            "    return 0",
+            Some("    return 7"),
+            &extract_owners(file, &source),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(&source),
+        ),
+        "match guard names limit but subject is n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_guard_string_literal_equality_does_not_false_credit() -> Result<(), String> {
+    let owner = "def pick(a):\n    match a:\n        case a if a == \"a\":\n            return 1\n    return 0\n";
+    let tests = "import pytest\nfrom src.subject import pick\n\n@pytest.mark.parametrize(\"a, want\", [('x', 7)])\ndef test_pick(a, want):\n    assert pick(a) == want\n";
+    let file = Path::new("src/subject.py");
+    let changed_line = owner
+        .lines()
+        .position(|line| line.contains("return 1"))
+        .ok_or_else(|| "expected return 1 line".to_string())?
+        .saturating_add(1);
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            changed_line,
+            "            return 1",
+            Some("            return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "match guard equality against string literal",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}

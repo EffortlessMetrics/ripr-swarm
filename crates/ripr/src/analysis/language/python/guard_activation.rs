@@ -429,12 +429,26 @@ fn guarded_arm_gap(
             .iter()
             .any(|chain| holds(chain, row) == Some(true))
     };
-    let excluded = |row: &CallRow| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row);
+    let match_arm_excludes = |row: &CallRow| {
+        exits.iter().any(|exit| {
+            exit.match_arm_excludes_row(changed_line, owner, row, &constants, owner_source)
+                == Some(true)
+        })
+    };
+    let excluded = |row: &CallRow| {
+        fails_a_guard(row) || exits_early(row) || takes_chain_arm(row) || match_arm_excludes(row)
+    };
     // Not shown to get past a loop or `match` exit (#20142).
     let unproven = |row: &CallRow| {
         exits
             .iter()
             .any(|exit| exit.needs_proof_of_passage() && leaves(exit, row).is_none())
+            || exits.iter().any(|exit| {
+                exit.match_arm_covers_changed_line(changed_line)
+                    && exit
+                        .match_arm_excludes_row(changed_line, owner, row, &constants, owner_source)
+                        .is_none()
+            })
     };
     let mut raising_lines = Vec::new();
     // Whether every excluded row is shown to leave; otherwise some row is
