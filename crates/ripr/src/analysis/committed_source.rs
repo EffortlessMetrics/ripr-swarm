@@ -869,7 +869,6 @@ fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, 
 
 /// A runner config in an ancestor directory shared by every package under
 /// `prefix` sits outside the overlay's source namespace.
-#[cfg(any(test, feature = "lang-typescript"))]
 fn parent_ancestor_snapshot_config(name: &str, prefix: &str) -> bool {
     !name.starts_with(prefix)
         && !name.ends_with(".snap")
