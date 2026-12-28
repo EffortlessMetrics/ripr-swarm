@@ -51,6 +51,7 @@ use crate::analysis::language::python::{OwnerKind, PythonOwner};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 use std::collections::BTreeMap;
 
 /// The item count of a list or tuple display (`["a", b, f()]`). None for a
@@ -101,10 +102,13 @@ fn set_display_length(text: &str) -> Option<usize> {
     if !text.starts_with('{') {
         return None;
     }
-    let Expr::Set(set) = parse_expression(text)? else {
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
         return None;
     };
-    (!set.elts.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(set.elts.len())
+    let Expr::Set(set) = expression.body.as_ref() else {
+        return None;
+    };
+    distinct_literal_elements(text, &set.elts)
 }
 
 fn dict_view_length(text: &str) -> Option<usize> {
@@ -121,22 +125,56 @@ fn dict_view_length(text: &str) -> Option<usize> {
 }
 
 fn generator_length(text: &str) -> Option<usize> {
-    let mut text = text.trim();
-    if text.starts_with("async ") {
+    let text = text.trim();
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+        return None;
+    };
+    let Expr::GeneratorExp(generator) = expression.body.as_ref() else {
+        return None;
+    };
+    if generator.generators.len() != 1 {
         return None;
     }
-    if text.starts_with('(') && text.ends_with(')') {
-        text = text.get(1..text.len().checked_sub(1)?)?.trim();
-    }
-    let (elt, rest) = text.split_once(" for ")?;
-    if elt.contains(" for ") {
+    let comprehension = &generator.generators[0];
+    if comprehension.is_async || !comprehension.ifs.is_empty() {
         return None;
     }
-    let (_, iterable) = rest.split_once(" in ")?;
-    if iterable.contains(" if ") || iterable.contains(" for ") {
+    if matches!(
+        &*generator.elt,
+        Expr::GeneratorExp(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+    ) {
         return None;
     }
-    static_length(iterable.trim().trim_end_matches(','))
+    if matches!(
+        &comprehension.iter,
+        Expr::GeneratorExp(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+    ) {
+        return None;
+    }
+    static_length(expr_source(text, &comprehension.iter)?)
+}
+
+/// Distinct scalar literals in a set display; None when any element is unread.
+fn distinct_literal_elements(source: &str, elements: &[Expr]) -> Option<usize> {
+    let mut distinct: Vec<String> = Vec::new();
+    for element in elements {
+        if matches!(element, Expr::Starred(_)) {
+            return None;
+        }
+        let value = super::literal_value(expr_source(source, element)?)?;
+        if distinct
+            .iter()
+            .any(|existing| super::literals_equal(existing, &value) == Some(true))
+        {
+            continue;
+        }
+        distinct.push(value);
+    }
+    Some(distinct.len())
+}
+
+fn expr_source<'a>(source: &'a str, expr: &Expr) -> Option<&'a str> {
+    source.get(usize::from(expr.start())..usize::from(expr.end()))
 }
 
 fn range_literal_length(text: &str) -> Option<usize> {

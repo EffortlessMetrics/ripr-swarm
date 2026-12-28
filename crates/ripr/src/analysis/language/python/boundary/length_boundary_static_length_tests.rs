@@ -17,6 +17,7 @@ fn static_length_reads_unfiltered_generators_over_literal_iterables() -> Result<
     assert_eq!(static_length("(item for item in (1, 2))"), Some(2));
     assert_eq!(static_length("(x for x in [1] if x > 0)"), None);
     assert_eq!(static_length("(x for x in (y for y in [1]))"), None);
+    assert_eq!(static_length("(x async for x in [1, 2])"), None);
     assert_eq!(static_length("(x for f())"), None);
     Ok(())
 }
@@ -24,6 +25,8 @@ fn static_length_reads_unfiltered_generators_over_literal_iterables() -> Result<
 #[test]
 fn static_length_reads_set_and_range_iterables() -> Result<(), String> {
     assert_eq!(static_length("{1, 2, 3}"), Some(3));
+    assert_eq!(static_length("{1, 1, 2}"), Some(2));
+    assert_eq!(static_length("{a, b}"), None);
     assert_eq!(static_length("range(5)"), Some(5));
     assert_eq!(static_length("range(2, 5)"), Some(3));
     Ok(())
