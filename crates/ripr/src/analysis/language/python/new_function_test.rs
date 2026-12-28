@@ -26,23 +26,20 @@ use super::new_error_test::readers::{Target, UnnamedUses, holds_code, nothing_us
 use super::new_error_test::{always_leaves, bound_again};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file, line_for_range_start};
-use super::{PythonFramework, PythonOwner, PythonTest, normalized_path};
+use super::{PythonFramework, PythonOwner, PythonTest, normalized_path, owner_for_changed_line};
 use crate::analysis::diff::ChangedFile;
 use crate::domain::{
     DiscriminatorShape, ExposureClass, Finding, FlowSinkFact, FlowSinkKind,
     MissingDiscriminatorFact, OwnerKind, PYTHON_NEW_FUNCTION, PYTHON_NEW_TEST_BESIDE, ProbeFamily,
     UNREFERENCED_IN_WORKSPACE,
 };
-use rustpython_parser::ast::{Constant, Expr, Mod, Pattern, Stmt};
-use std::collections::{BTreeMap, HashMap};
+use rustpython_parser::ast::{Constant, Expr, MatchCase, Mod, Pattern, Stmt};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// The changed line and what the diff run knows of the workspace.
-pub(super) struct AddedLine<'a> {
-    pub(super) line: usize,
-    pub(super) changed_file: &'a ChangedFile,
+/// What the diff run knows of the workspace.
+pub(super) struct Run<'a> {
     pub(super) changed: &'a [ChangedFile],
-    pub(super) owner: &'a PythonOwner,
     pub(super) owners: &'a [PythonOwner],
     pub(super) tests: &'a [PythonTest],
     pub(super) sources: &'a HashMap<PathBuf, String>,
@@ -53,8 +50,53 @@ pub(super) struct AddedLine<'a> {
     pub(super) workspace_incomplete: bool,
 }
 
-/// Name a new test for the finding when the module's conditions hold.
-pub(super) fn place(finding: &mut Finding, added: &AddedLine<'_>) {
+/// The changed line of one finding.
+struct AddedLine<'a> {
+    line: usize,
+    changed_file: &'a ChangedFile,
+    owner: &'a PythonOwner,
+    run: &'a Run<'a>,
+}
+
+/// Name a new test for each finding for which the module's conditions hold.
+///
+/// None is named when two findings of the run share a gap id: the after phase
+/// of a repair refuses such a report, so no start could be finished.
+pub(super) fn place_each(findings: &mut [Finding], run: &Run<'_>) {
+    let mut gaps = BTreeSet::new();
+    let repeated = findings
+        .iter()
+        .filter_map(|finding| finding.canonical_gap.as_ref())
+        .any(|gap| !gaps.insert(gap.id.as_str()));
+    if run.workspace_incomplete || repeated {
+        return;
+    }
+    for finding in findings {
+        let location = &finding.probe.location;
+        let line = location.line;
+        if finding.source_currentness.is_base_side() {
+            continue;
+        }
+        if let Some(changed_file) = run
+            .changed
+            .iter()
+            .find(|changed| normalized_path(&changed.path) == normalized_path(&location.file))
+            && let Some(owner) = owner_for_changed_line(&changed_file.path, line, run.owners)
+        {
+            place(
+                finding,
+                &AddedLine {
+                    line,
+                    changed_file,
+                    owner,
+                    run,
+                },
+            );
+        }
+    }
+}
+
+fn place(finding: &mut Finding, added: &AddedLine<'_>) {
     let Some((file, beside)) = placement(finding, added) else {
         return;
     };
@@ -108,7 +150,6 @@ fn placement(finding: &Finding, added: &AddedLine<'_>) -> Option<(String, String
         || finding.static_limit_kind.is_some()
         || !finding.related_tests.is_empty()
         || !finding.activation.missing_discriminators.is_empty()
-        || added.workspace_incomplete
         || owner.owner_kind != Some(OwnerKind::Function)
         || owner.qualified_name != owner.name
         || owner.name.starts_with("__")
@@ -118,7 +159,7 @@ fn placement(finding: &Finding, added: &AddedLine<'_>) -> Option<(String, String
     {
         return None;
     }
-    let source = added.sources.get(&owner.file)?;
+    let source = added.run.sources.get(&owner.file)?;
     if !line_ends_the_function(owner, source, added.line) {
         return None;
     }
@@ -130,9 +171,9 @@ fn placement(finding: &Finding, added: &AddedLine<'_>) -> Option<(String, String
             line: owner.start_line,
         },
         owner.end_line,
-        added.root,
-        added.sources,
-        added.unnamed_uses,
+        added.run.root,
+        added.run.sources,
+        added.run.unnamed_uses,
     )
     .then_some(placed)
 }
@@ -148,7 +189,7 @@ fn is_added_whole(added: &AddedLine<'_>) -> bool {
             .iter()
             .map(|line| line.line)
             .take_while(|line| *line <= owner.end_line))
-        && !added.changed.iter().any(|file| {
+        && !added.run.changed.iter().any(|file| {
             file.removed_lines
                 .iter()
                 .any(|line| mentions_identifier(&line.text, &owner.name))
@@ -182,19 +223,43 @@ fn line_ends_the_function(owner: &PythonOwner, source: &str, line: usize) -> boo
     returns_a_value
         && !examples
         && line_for_range_start(&text, last.range) == line
-        && !before
-            .iter()
-            .any(|stmt| always_leaves(stmt) && !may_match_nothing(stmt) || plainly_ends(stmt))
+        && !before.iter().any(|stmt| match match_can_be_passed(stmt) {
+            Some(passed) => !passed,
+            None => always_leaves(stmt) || plainly_ends(stmt),
+        })
         && !deferred_body(&function.body)
         && !bound_again(&module.body, &owner.name)
 }
 
-/// Whether the statement is a `match` without a case that takes every value.
-fn may_match_nothing(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Match(node) if !node.cases.iter().any(|case| {
-        case.guard.is_none()
-            && matches!(&case.pattern, Pattern::MatchAs(all) if all.pattern.is_none())
-    }))
+/// Whether ripr can tell a call that gets past the `match` from one that does
+/// not: it compares a name with plain values. `None` for any other statement
+/// and for a `match` that no call leaves.
+fn match_can_be_passed(stmt: &Stmt) -> Option<bool> {
+    let Stmt::Match(node) = stmt else {
+        return None;
+    };
+    let ends = |case: &MatchCase| case.body.iter().any(always_leaves);
+    node.cases.iter().any(ends).then(|| {
+        matches!(node.subject.as_ref(), Expr::Name(_))
+            && node
+                .cases
+                .iter()
+                .all(|case| case.guard.is_none() && is_plain_value(&case.pattern))
+    })
+}
+
+/// A number, a text or `None`, or several of them (`1 | 2`).
+fn is_plain_value(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::MatchValue(node) => match node.value.as_ref() {
+            Expr::Constant(_) => true,
+            Expr::UnaryOp(node) => matches!(node.operand.as_ref(), Expr::Constant(_)),
+            _ => false,
+        },
+        Pattern::MatchSingleton(node) => matches!(node.value, Constant::None),
+        Pattern::MatchOr(node) => node.patterns.iter().all(is_plain_value),
+        _ => false,
+    }
 }
 
 /// Whether nothing runs after the statement: `sys.exit(..)`, `assert False` or
@@ -226,6 +291,7 @@ fn plainly_ends(stmt: &Stmt) -> bool {
 /// last such test in it.
 fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
     let siblings: Vec<&str> = added
+        .run
         .owners
         .iter()
         .filter(|other| {
@@ -237,6 +303,7 @@ fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
         .map(|other| other.name.as_str())
         .filter(|name| {
             added
+                .run
                 .owners
                 .iter()
                 .filter(|other| other.name == *name && !is_test_file(&other.file))
@@ -245,7 +312,7 @@ fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
         })
         .collect();
     let mut files: BTreeMap<String, Vec<&PythonTest>> = BTreeMap::new();
-    for test in added.tests {
+    for test in added.run.tests {
         let calls_a_sibling = || {
             siblings.iter().any(|name| {
                 test.body_text.contains(&format!("{name}("))
@@ -258,9 +325,10 @@ fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
             && test.name == test.qualified_name
             && calls_a_sibling()
             && added
+                .run
                 .sources
                 .get(&test.file)
-                .is_some_and(|source| imports_the_module(source, &added.owner.file))
+                .is_some_and(|source| imports_the_module(source, &test.file, &added.owner.file))
         {
             files
                 .entry(normalized_path(&test.file))
@@ -275,6 +343,7 @@ fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
         .max_by_key(|(_, tests)| tests.len())?;
     let beside = tests.iter().max_by_key(|test| test.line)?;
     let same_name = added
+        .run
         .tests
         .iter()
         .filter(|test| test.name == beside.name && test.file == beside.file)
@@ -285,27 +354,36 @@ fn neighbour_test(added: &AddedLine<'_>) -> Option<(String, String)> {
     (same_name == 1 && plain).then(|| (file, beside.name.clone()))
 }
 
-/// Whether the test file imports from the module or a package around it. The
-/// first name of the import decides: `vendor.core` is not `shop/core.py`.
-fn imports_the_module(test_source: &str, module: &Path) -> bool {
+/// Whether the test file imports from the module or a package around it. For an
+/// absolute import the first name decides: `vendor.core` is not `shop/core.py`.
+fn imports_the_module(test_source: &str, test: &Path, module: &Path) -> bool {
     let module = module.with_extension("");
-    test_source.lines().map(str::trim_start).any(|line| {
-        line.strip_prefix("from ")
-            .or_else(|| line.strip_prefix("import "))
-            .into_iter()
-            .flat_map(|imported| imported.split(','))
-            .filter_map(|imported| {
-                imported
-                    .trim_start()
-                    .split(|ch: char| ch == '.' || ch.is_whitespace())
-                    .next()
-            })
-            .any(|first| {
-                first.is_empty() && line.starts_with("from .")
-                    || first != "src"
-                        && module
-                            .components()
-                            .any(|part| part.as_os_str().to_str() == Some(first))
-            })
+    let around = |name: &str| {
+        name != "src"
+            && module
+                .components()
+                .any(|part| part.as_os_str().to_str() == Some(name))
+    };
+    let first = |path: &str| path.split(['.', ' ']).next().is_some_and(&around);
+    test_source.lines().any(|line| {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if let Some(paths) = line.strip_prefix("import ") {
+            return paths.split(',').map(str::trim).any(&first);
+        }
+        let Some((path, _)) = line
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import"))
+        else {
+            return false;
+        };
+        let path = path.trim();
+        let relative = path.trim_start_matches('.');
+        let dots = path.len() - relative.len();
+        if dots == 0 {
+            return first(path);
+        }
+        test.ancestors()
+            .nth(dots)
+            .is_some_and(|package| module.starts_with(package.join(relative.replace('.', "/"))))
     })
 }

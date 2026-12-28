@@ -528,10 +528,8 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
             // A test may read its cases from a text file beside it.
             let prose = matches!(extension.as_deref(), Some("md" | "rst" | "txt"))
                 && !path.strip_prefix(root).unwrap_or(&path).iter().any(|part| {
-                    matches!(
-                        part.to_str(),
-                        Some("test" | "tests" | "testing" | "testdata" | "fixtures" | "data")
-                    )
+                    let part = part.to_string_lossy();
+                    part.contains("test") || matches!(part.as_ref(), "fixtures" | "data" | "cases")
                 });
             if !kind.is_file() || extension.as_deref().is_some_and(names_no_call) {
                 continue;

@@ -3311,21 +3311,6 @@ impl PythonAdapter {
                             workspace_incomplete,
                         },
                     );
-                    new_function_test::place(
-                        &mut finding,
-                        &new_function_test::AddedLine {
-                            line,
-                            changed_file: changed,
-                            changed: changed_files,
-                            owner,
-                            owners: &all_owners,
-                            tests: &all_tests,
-                            sources: &workspace_read.sources,
-                            root: &options.root,
-                            unnamed_uses: &unnamed_uses,
-                            workspace_incomplete,
-                        },
-                    );
                 }
                 publish_production_finding(&mut findings, finding);
             }
@@ -3367,6 +3352,18 @@ impl PythonAdapter {
                 publish_production_finding(&mut findings, finding);
             }
         }
+        new_function_test::place_each(
+            &mut findings,
+            &new_function_test::Run {
+                changed: changed_files,
+                owners: &all_owners,
+                tests: &all_tests,
+                sources: &workspace_read.sources,
+                root: &options.root,
+                unnamed_uses: &unnamed_uses,
+                workspace_incomplete,
+            },
+        );
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);

@@ -504,6 +504,10 @@ fn no_start_for_a_function_the_named_check_may_not_close() -> Result<(), String>
         ("a return no call gets to", "def share(part, whole):\n    if part:\n        return 1\n    else:\n        return 2\n    return whole\n".to_string()),
         ("a call that never returns", "import sys\n\n\ndef share(part, whole):\n    sys.exit(part)\n    return whole\n".to_string()),
         ("a match that takes every value", "def share(part, whole):\n    match part:\n        case 0:\n            return 1\n        case _:\n            return 2\n    return whole\n".to_string()),
+        ("a match on more than a name", "def share(part, whole):\n    match (part, whole):\n        case (0, _):\n            return 0\n    return part / whole\n".to_string()),
+        ("a match with a condition", "def share(part, whole):\n    match part:\n        case x if x > 5:\n            return 0\n    return part / whole\n".to_string()),
+        ("two early returns of one value", "def share(part, whole):\n    if part is None:\n        return None\n    if whole is None:\n        return None\n    return part / whole\n".to_string()),
+        ("the last value is returned before", "def share(part, whole):\n    if part > whole:\n        return whole\n    return whole\n".to_string()),
         ("an assertion that always fails", "def share(part, whole):\n    assert False, part\n    return whole\n".to_string()),
         ("a condition that always holds", "def share(part, whole):\n    if True:\n        return part\n    return whole\n".to_string()),
         ("an example in a code block", "def share(part, whole):\n    \"\"\"Share.\n\n    ```python\n    assert share(1, 4) == 0.25\n    ```\n    \"\"\"\n    return part / whole\n".to_string()),
@@ -564,6 +568,10 @@ fn no_start_without_a_test_to_put_it_beside() -> Result<(), String> {
         (
             "another package's module of that name",
             "from vendor.core import double\n\n\ndef test_double():\n    assert double(2) == 4\n",
+        ),
+        (
+            "a copy beside the tests",
+            "from .helpers import double\n\n\ndef test_double():\n    assert double(2) == 4\n",
         ),
         (
             "two tests of one name",
