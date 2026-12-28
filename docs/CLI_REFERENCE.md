@@ -708,8 +708,8 @@ Examples:
 Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
 Usage: ripr agent stub [--root PATH]
-                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
-                       [--json]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY])
+                       [--was CONDITION] [--write] [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -728,6 +728,12 @@ Options:
                    the file's reported gaps; when existing tests already pin
                    the seam, the refusal says no reported gap is in the
                    function. Pass --kind FAMILY or --seam-id ID instead.
+  --was CONDITION  The old condition a changed comparison replaced, such as
+                   'value >= 10', so the inputs tell the two apart. Pass
+                   `false` when the change added the comparison as a guard
+                   or `||` operand, and `true` for an `&&` operand.
+                   Without it the inputs sit on the new condition's
+                   boundary, which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -757,10 +763,11 @@ with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
 fills a boundary input when the changed comparison names one (for a `&str`
-length boundary such as `s.len() > 3`, a string of that length), copies a
-free function's other inputs from the first call with all-literal arguments
-in an existing test of its inline test module, when the copied values do not
-steer the function away from the changed comparison, fills the input
+length boundary such as `s.len() > 3`, a string of that length), copies
+the other inputs from the first call with all-literal arguments in an existing
+test of its inline test module (a free function, or a method or associated
+function of an inherent impl whose receiver is provably that type), when the copied
+values do not steer it away from the changed comparison, fills the input
 a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
 receiver from a constructor when the impl has one (the first literal-argument
 call an existing test in that module makes, else a no-argument `new`, `empty`
@@ -1118,7 +1125,10 @@ Create options:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again, without --path
+                     or --exclude.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -1136,9 +1146,12 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused,
+                                and so is one narrowed by --path or --exclude.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with
@@ -1198,6 +1211,10 @@ Examples:
   ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
   # 4. drop resolved entries after a burn-down PR
   ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+  # or baseline the whole repository, and shrink it with the same check
+  ripr check --candidate-tree HEAD --format json > check.json
+  ripr baseline create --from-check check.json
+  ripr baseline update --baseline .ripr/gate-baseline.json --current check.json --remove-resolved
 
 `create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
 entry, and `ripr zero status` then warns about missing review metadata. No
@@ -1268,7 +1285,10 @@ Usage:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again, without --path
+                     or --exclude.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -1318,9 +1338,12 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused,
+                                and so is one narrowed by --path or --exclude.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with
@@ -3579,8 +3602,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -3736,8 +3764,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -4370,7 +4403,7 @@ Options:
 Outputs:
   target/ripr/pr/repo-exposure.json  — PR evidence JSON packet
   target/ripr/pr/repo-exposure.md   — PR evidence Markdown panel
-  target/ripr/pr/pr.diff          — analyzed PR diff
+  target/ripr/pr/pr.diff          — repository-wide PR diff
 
 This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.

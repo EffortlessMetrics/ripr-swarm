@@ -53,6 +53,9 @@ use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+mod unrun_bodies;
+pub(super) use unrun_bodies::mark_unrun_case_bodies;
+
 /// Bound on base chains; a deeper chain keeps its reading.
 const MAX_BASE_DEPTH: usize = 16;
 

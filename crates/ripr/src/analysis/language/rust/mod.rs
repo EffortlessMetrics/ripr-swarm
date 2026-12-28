@@ -39,7 +39,7 @@ use super::super::{
 };
 use super::{LanguageAdapter, LanguageDiffResult, LanguageId, LanguageRepoResult, route};
 use crate::analysis::cancellation;
-use crate::analysis::committed_source::{self, CommittedSourceRead};
+use crate::analysis::committed_source::{self, CommittedSourceRead, is_file_at};
 use crate::analysis::diagnostic_origin::{
     OriginBuildContext, origin_sources, origins_for_rust_findings,
 };
@@ -707,11 +707,7 @@ fn non_root_module_name(
     if matches!(parent_name, Some("tests" | "benches" | "examples"))
         && *manifests
             .entry(grandparent.to_path_buf())
-            .or_insert_with(|| {
-                crate::analysis::committed_source::is_file_at(
-                    &root.join(grandparent).join("Cargo.toml"),
-                )
-            })
+            .or_insert_with(|| is_file_at(&root.join(grandparent).join("Cargo.toml")))
     {
         return None;
     }
@@ -729,9 +725,9 @@ fn owning_manifest_dir(
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> Option<PathBuf> {
     path.ancestors().skip(1).find_map(|dir| {
-        let has_manifest = *manifests.entry(dir.to_path_buf()).or_insert_with(|| {
-            crate::analysis::committed_source::is_file_at(&root.join(dir).join("Cargo.toml"))
-        });
+        let has_manifest = *manifests
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| is_file_at(&root.join(dir).join("Cargo.toml")));
         has_manifest.then(|| dir.to_path_buf())
     })
 }
@@ -2903,10 +2899,17 @@ fn apply_rust_transitive_reach_limit(
     finding
         .evidence
         .push(classify::transitive_reach_witness_pointer(witness));
+    let failing_edge = finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|owner| transitive_reach.first_failing_edge(owner, &witness.entry_symbol));
     finding
         .evidence
         .extend(classify::transitive_reach_limitation_detail_lines(
-            witness, owner_name,
+            witness,
+            owner_name,
+            failing_edge.as_deref(),
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
@@ -3212,6 +3215,16 @@ impl<'a> GeneratedRustSources<'a> {
     /// Whether a repository-relative Rust path is generated or vendored.
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.is_convention_excluded(path) || self.has_stronger_exclusion(path)
+    }
+
+    /// Whether discovery leaves this path out as generated code: by naming
+    /// convention, a configured pattern or a generator header. Unlike
+    /// [`Self::contains`] a vendored crate does not count: it is third-party
+    /// code, not a module of this workspace (#20863).
+    pub(crate) fn is_generated_source(&self, path: &Path) -> bool {
+        self.is_convention_excluded(path)
+            || self.is_configured_pattern_exclusion(path)
+            || (route(path) == Some(LanguageId::Rust) && self.has_generated_header(path))
     }
 
     /// Whether the repository's own `[languages.rust] generated_file_patterns`
@@ -3802,7 +3815,7 @@ impl RustAdapter {
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
         // probe read them) are parsed, through the same fact cache, and
-        // post-processing re-runs once over the merged index. Without an
+        // post-processing runs once over the merged parsed index. Without an
         // admission probe the main build is the only build, as before.
         let main_index_started = std::time::Instant::now();
         let admission_reused = admission_core.is_some();
@@ -4263,6 +4276,9 @@ impl RustAdapter {
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_moved_expectations(moved_expectations.clone())
                 .with_diff_touched(diff_touched.clone())
+                .with_changed_files(classify::ChangedRustFiles::from_changed_files(
+                    changed_files,
+                ))
                 // #18826: every changed file, for the Display rendering gate.
                 // `None` when the pipeline set a section aside before this
                 // adapter ran: its per-file counts would read that file as
