@@ -31,6 +31,12 @@ struct NodePackage {
     kind: String,
     #[serde(default, rename = "name")]
     _name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct TestPackage {
+    #[serde(flatten)]
+    module: NodePackage,
     #[serde(default)]
     scripts: Scripts,
 }
@@ -75,11 +81,16 @@ fn selects(script: &str, relative: &str) -> bool {
     selected
 }
 
-/// A `.js` file in a module package has no CommonJS require/exports.
-/// Reject an unknown format. For a loadable module, report whether
-/// the package's test command is known to select the matching test.
-fn commonjs_selection(root: &Path, file: &Path, test: &Path) -> Option<bool> {
-    let mut commonjs_format = None;
+enum FileRole {
+    Owner,
+    Test,
+}
+
+/// A `.cjs` file declares its own format. For `.js`, Node can inherit
+/// the format from outside the analyzed snapshot. In that case keep
+/// the assertion as a verification target without granting credit.
+fn commonjs_selection(root: &Path, file: &Path, role: FileRole) -> Option<bool> {
+    let mut format_known = file.extension()? == "cjs";
     let mut selected = None;
     for dir in file.parent()?.ancestors() {
         let manifest = dir.join("package.json");
@@ -91,25 +102,38 @@ fn commonjs_selection(root: &Path, file: &Path, test: &Path) -> Option<bool> {
             if !text.trim_start().starts_with('{') {
                 return None;
             }
-            let package: NodePackage = serde_json::from_str(&text).ok()?;
-            // A root script may select files inside nested packages. Only
-            // the nearest manifest sets the format of a particular file.
-            if let Some(script) = package.scripts.test {
-                let matches = test
-                    .strip_prefix(dir)
-                    .is_ok_and(|relative| selects(&script, &normalized_path(relative)));
-                selected = Some(selected.unwrap_or(true) && matches);
+            // A shared ancestor can select a nested test. A sibling
+            // source package only participates in loading its module.
+            let module: NodePackage = match role {
+                FileRole::Owner => serde_json::from_str(&text).ok()?,
+                FileRole::Test => {
+                    let package: TestPackage = serde_json::from_str(&text).ok()?;
+                    if let Some(script) = package.scripts.test {
+                        let relative = file.strip_prefix(dir).ok()?;
+                        let matches = selects(&script, &normalized_path(relative));
+                        selected = Some(selected.unwrap_or(true) && matches);
+                    }
+                    package.module
+                }
+            };
+            // Only the nearest manifest sets the format of a .js file.
+            if !format_known {
+                if !matches!(module.kind.as_str(), "" | "commonjs") {
+                    return None;
+                }
+                format_known = true;
             }
-            commonjs_format.get_or_insert(
-                file.extension()? == "cjs" || matches!(package.kind.as_str(), "" | "commonjs"),
-            );
         }
     }
-    if !commonjs_format.unwrap_or(true) {
-        return None;
-    }
-    // Without a test script, use default discovery at the analysis root.
-    Some(selected.unwrap_or_else(|| file != test || selects("node --test", &normalized_path(test))))
+    Some(
+        format_known
+            && match role {
+                FileRole::Owner => true,
+                FileRole::Test => {
+                    selected.unwrap_or_else(|| selects("node --test", &normalized_path(file)))
+                }
+            },
+    )
 }
 
 // The syntax parser alone accepts strict-mode reserved bindings.
@@ -398,8 +422,8 @@ impl Capture {
         if !matches {
             return None;
         }
-        let owner_selected = commonjs_selection(root, &owner.file, &test.file)?;
-        let test_selected = commonjs_selection(root, &test.file, &test.file)?;
+        let owner_format_known = commonjs_selection(root, &owner.file, FileRole::Owner)?;
+        let test_selected = commonjs_selection(root, &test.file, FileRole::Test)?;
         if base != owner.file
             && !*self
                 .no_shadow
@@ -407,7 +431,7 @@ impl Capture {
         {
             return None;
         }
-        Some(if owner_selected && test_selected {
+        Some(if owner_format_known && test_selected {
             Observation::Selected
         } else {
             Observation::RunnerUnconfirmed

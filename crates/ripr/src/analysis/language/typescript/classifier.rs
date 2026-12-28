@@ -14546,7 +14546,7 @@ fn classify_resolved_owner_once(
             "the existing callback assertion might not run under the package's test command"
                 .to_string();
         actionability.repair_route =
-            "Check that the test command selects the existing callback test and that setup code leaves its assertion intact.".to_string();
+            "Check that Node loads both files as CommonJS, the test command selects the existing callback test, and setup code leaves its assertion intact.".to_string();
         actionability.evidence_needed = "a test command that runs the existing callback assertion";
     }
     missing.push(actionability.missing_summary());

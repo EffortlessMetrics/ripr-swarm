@@ -737,13 +737,18 @@ requires a successful lookup of the exact name at HEAD. An empty
 `.git` directory without HEAD does not establish a checkout. The lookup
 still applies if a parent directory is a checkout.
 
-The nearest package manifest sets the file format. Each manifest up to the
-analysis root must be a readable JSON object with unique string `name`
-and `type` fields when present. The check
-also excludes reserved bindings, possible numeric escapes and hashbangs.
+The nearest package manifest sets the format of each `.js` file. Node can
+inherit a format from outside the analysis root. If even one `.js` file
+lacks a manifest in the snapshot along its path, the preview withholds
+credit and the repair packet. A `.cjs` file declares its own format. Each
+manifest up to the analysis root must be a readable JSON object with
+unique string `name` and `type` fields when present. The check also
+excludes reserved bindings, possible numeric escapes and hashbangs.
 Any of these can prevent startup, for example when a byte order mark
 precedes the hashbang. Each declared `scripts.test` on the test's path
-must select that file from its own package directory. With no script,
+must select that file from its own package directory. A shared ancestor's
+script counts. A script in a sibling source package has no bearing on
+which integration test runs. With no script,
 or a plain `node --test`, Node's default file patterns apply. Discovery
 skips names beginning with a dot, including directory names. An explicit
 literal path can select such a file and must name the file itself.
@@ -753,9 +758,9 @@ bare Node verification command. A directory argument or a quoted
 reference in another file cannot establish selection. A preload
 can replace the assertion before any tests run and also precludes credit.
 
-If the capture matches but test selection is uncertain, the preview
-reports `static_unknown` and withholds the repair packet. It directs the
-reader to check how the test command runs the existing assertion. Even
+When a capture matches but the file format or test selection is uncertain,
+the preview reports `static_unknown` and withholds the repair packet. It
+directs the reader to verify CommonJS loading and test selection. Even
 then, the card and assertion reference identify that check. A neighboring
 check of another input cannot supply the verification target. The
 unconfirmed test earns no observer credit.

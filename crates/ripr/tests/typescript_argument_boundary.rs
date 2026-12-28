@@ -558,6 +558,13 @@ fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
             "js",
             false,
         ),
+        (
+            "test",
+            r#"{"type":"module","typ\u0065":"commonjs"}"#,
+            "js",
+            false,
+        ),
+        ("test", r#"{"scripts":{"test":17}}"#, "js", false),
         // A .cjs test ignores the package type but Node still reads its metadata.
         ("test", "[]", "cjs", false),
         ("test", r#"{"type":"module"}"#, "cjs", true),
@@ -578,6 +585,120 @@ fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
             "{dir} {manifest}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn callback_format_must_be_known_inside_the_analysis_root() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let parent = workspace.path();
+    let root = parent.join("example");
+    fs::create_dir(&root)?;
+    // Enable the adapter even when neither .js file has a local package.
+    fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+    )?;
+    node_files(&root, CAPTURE, r#"{"type":"commonjs"}"#)?;
+    fs::write(parent.join("package.json"), r#"{"type":"module"}"#)?;
+    assert_eq!(node_predicate(&root, PICK)?["classification"], "exposed");
+    fs::remove_file(root.join("package.json"))?;
+    // Node sees the outer manifest. The selected snapshot cannot see it.
+    for kind in ["commonjs", "module"] {
+        fs::write(
+            parent.join("package.json"),
+            format!(r#"{{"type":"{kind}"}}"#),
+        )?;
+        let row = node_predicate(&root, PICK)?;
+        assert_eq!(row["classification"], "static_unknown");
+        assert_eq!(row["ripr"]["observe"]["state"], "unknown");
+        assert_eq!(row["ripr"]["discriminate"]["state"], "unknown");
+        assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+        assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
+        assert_eq!(row["missing_discriminators"], serde_json::json!([]));
+        assert!(
+            row["recommended_next_step"]
+                .as_str()
+                .is_some_and(|s| s.contains("CommonJS"))
+        );
+    }
+    // Knowing just one of the two file formats is insufficient.
+    for dir in ["lib", "test"] {
+        let path = root.join(dir).join("package.json");
+        fs::write(&path, "{}")?;
+        assert_eq!(
+            node_predicate(&root, PICK)?["classification"],
+            "static_unknown"
+        );
+        fs::remove_file(path)?;
+    }
+    // An explicit .cjs suffix establishes the format without a manifest.
+    fs::rename(root.join("lib/s.js"), root.join("lib/s.cjs"))?;
+    fs::remove_file(root.join("test/s.test.js"))?;
+    fs::write(
+        root.join("test/s.test.cjs"),
+        CAPTURE.replace("../lib/s", "../lib/s.cjs"),
+    )?;
+    let rows = check(&root, "lib/s.cjs", PICK, &PICK.replace("<=", "<"))?;
+    assert_eq!(rows[0]["classification"], "exposed");
+    Ok(())
+}
+
+#[test]
+fn callback_selection_follows_the_test_package_and_its_ancestors() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let core = root.join("packages/core");
+    let integration = root.join("packages/integration");
+    fs::create_dir_all(core.join("lib"))?;
+    fs::create_dir_all(integration.join("test"))?;
+    let path = "packages/core/lib/s.js";
+    let after = PICK.replace("<=", "<");
+    fs::write(root.join(path), &after)?;
+    let test = "packages/integration/test/s.test.js";
+    fs::write(
+        root.join(test),
+        CAPTURE.replace("../lib/s", "../../core/lib/s"),
+    )?;
+    let run = || check(root, path, PICK, &after);
+    let owner = core.join("package.json");
+    let runner = integration.join("package.json");
+    fs::write(
+        &runner,
+        r#"{"scripts":{"test":"node --test test/s.test.js"}}"#,
+    )?;
+    for package in [
+        r#"{"scripts":{"test":"node --test"}}"#,
+        r#"{"scripts":{"test":17}}"#,
+    ] {
+        fs::write(&owner, package)?;
+        let rows = run()?;
+        let row = &rows[0];
+        assert_eq!(row["classification"], "exposed");
+        assert_eq!(row["related_tests"][0]["file"], test);
+        assert_eq!(row["ripr"]["discriminate"]["state"], "yes");
+        assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+        assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
+    }
+    fs::write(&owner, r#"{"type":"module"}"#)?;
+    assert_ne!(run()?[0]["classification"], "exposed");
+    fs::write(&owner, r#"{"scripts":{"test":"node --test"}}"#)?;
+    let shared = root.join("package.json");
+    fs::write(
+        &shared,
+        r#"{"scripts":{"test":"node --test packages/core/test.js"}}"#,
+    )?;
+    assert_eq!(run()?[0]["classification"], "static_unknown");
+    fs::write(
+        &shared,
+        r#"{"scripts":{"test":"node --test packages/integration/test/s.test.js"}}"#,
+    )?;
+    assert_eq!(run()?[0]["classification"], "exposed");
+    fs::write(
+        &runner,
+        r#"{"scripts":{"test":"node --test test/other.test.js"}}"#,
+    )?;
+    assert_eq!(run()?[0]["classification"], "static_unknown");
     Ok(())
 }
 
