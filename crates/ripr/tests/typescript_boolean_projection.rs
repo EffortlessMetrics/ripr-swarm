@@ -897,3 +897,35 @@ fn a_joined_exact_comparison_keeps_its_credit_under_a_wrapper() -> Result<(), St
         ],
     )
 }
+
+/// `Boolean(..)` around a comparison adds nothing the comparison lacks: a
+/// test that passes on both versions earns no credit through it (#21991).
+#[test]
+fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
+    let owner = (
+        "next",
+        "export function next(n) {\n  return n * 2;\n}\n",
+        "  return n + 1;",
+    );
+    let blind = [
+        "next(1) === 2",
+        "Boolean(next(1) === 2)",
+        "Boolean(next(1) === 2 && next(1) !== 5)",
+        "!!(next(1) === 2 && next(1) === 2)",
+        "Boolean(next(1) === 2 && next(1) === 2)",
+    ];
+    for (at, observed) in blind.into_iter().enumerate() {
+        let assertion = format!("expect({observed}).toBe(true);");
+        let seen = observe(&format!("blind-{at}"), owner, Style::Vitest, &assertion)?;
+        assert_ne!(seen.class, "exposed", "{observed}");
+    }
+    for observed in [
+        "Boolean(next(3) === 6)",
+        "Boolean(next(1) === 2 && next(3) === 6)",
+    ] {
+        let assertion = format!("expect({observed}).toBe(true);");
+        let seen = observe("seen", owner, Style::Vitest, &assertion)?;
+        assert_eq!(seen.class, "exposed", "{observed}");
+    }
+    Ok(())
+}

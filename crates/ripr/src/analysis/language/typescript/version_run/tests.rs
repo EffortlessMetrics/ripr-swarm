@@ -258,6 +258,31 @@ fn a_fallback_no_input_uses_is_unseen() {
     assert_eq!(read(source, "a ?? 7", "a ?? 8", "f()"), None);
 }
 
+/// `Boolean(..)` reads like `!!(..)`, unless a file gives the name another
+/// meaning (#21991).
+#[test]
+fn a_boolean_call_is_read_like_a_double_negation() {
+    let source = "export function f(n: number) {\n  return @@;\n}\n";
+    let blind = |source: &str, top: &str, observed: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\n{top}it(\"t\", () => {{ expect({observed}).toBe(true); }});\n"
+        );
+        unseen(source, "n + 1", "n * 2", &test, &[observed]).is_some()
+    };
+    assert!(blind(source, "", "!!(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2)"));
+    assert!(blind(source, "", "Boolean(f(1) === 2 && f(1) < 3)"));
+    assert!(blind(source, "", "!Boolean(f(1) === 9)"));
+    assert!(!blind(source, "", "Boolean(f(2) === 3)"));
+    assert!(!blind(
+        source,
+        "const Boolean = (v: any) => log(v);\n",
+        "Boolean(f(1) === 2)"
+    ));
+    let own = format!("import {{ Boolean }} from \"./own\";\n{source}");
+    assert!(!blind(&own, "", "Boolean(f(1) === 2)"));
+}
+
 #[test]
 fn a_change_of_the_sign_of_zero_alone_has_no_example() {
     let source = "export function f(a: number, b: number) {\n  return @@;\n}\n";

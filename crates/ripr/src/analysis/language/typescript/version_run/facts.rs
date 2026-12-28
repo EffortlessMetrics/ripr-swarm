@@ -63,6 +63,11 @@ impl FileFacts {
         self.declared.get(name) == Some(&1)
     }
 
+    /// Whether `Boolean` can be anything but the built-in function here.
+    pub(super) fn replaces_boolean(&self) -> bool {
+        self.declared.contains_key("Boolean") || self.written.contains("Boolean")
+    }
+
     /// The names the file refers to.
     pub(super) fn referenced(&self) -> impl Iterator<Item = &str> {
         self.references.keys().map(String::as_str)

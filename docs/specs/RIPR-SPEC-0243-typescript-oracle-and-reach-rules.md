@@ -4673,8 +4673,9 @@ tells the versions apart, with both results.
 The reading covers literals, operators, arrays, objects, defaults, `const`
 and `let` locals, `if`, and other functions and constants of the same file,
 over ASCII text. In the test it follows locals, module constants and table
-rows. Everything else ends the reading and the class stays as it was: a
-built-in function or method, a template, a spread, a destructured name, a
+rows. `Boolean(...)` is read like `!!(...)` unless a file declares or writes
+that name (#21991). Everything else ends the reading and the class stays as it
+was: any other built-in function or method, a template, a spread, a destructured name, a
 loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
 state that is written or exported, a test file that mocks the module or
 rebinds the function, an expected side that is not written down, and an

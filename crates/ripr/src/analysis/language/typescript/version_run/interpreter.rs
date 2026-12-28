@@ -465,6 +465,12 @@ impl<'a> Run<'a> {
     ) -> Option<Option<Value<'a>>> {
         let callee = unwrapped(&call.callee);
         let Some(member) = callee.as_member_expression() else {
+            // Every file read here leaves this name to the built-in
+            // (`FileFacts::replaces_boolean`).
+            if matches!(callee, Expression::Identifier(name) if name.name == "Boolean") {
+                let given = self.arguments(&call.arguments, frame)?;
+                return Some(Some(Value::Bool(given.first().is_some_and(Value::truthy))));
+            }
             let Some(callee) = self.link(callee, frame)? else {
                 return Some(None);
             };
