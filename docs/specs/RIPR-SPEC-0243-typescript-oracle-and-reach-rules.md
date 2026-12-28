@@ -1402,7 +1402,7 @@ For a fixed boolean expectation, regrade these actual expressions.
   withdraw a check passing on both versions do not follow it there. The same
   holds where the test file mentions `Boolean` in any way but `Boolean(..)` and
   `.filter(Boolean)`, since the name may then mean something else,
-  and where the check holds a cast or a type argument.
+  and where the checked expression holds a cast or a type argument.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after

@@ -956,6 +956,7 @@ fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
     for observed in [
         "Boolean(next(1) === 2)",
         "Boolean(next(1) === 2 && next(2) === 3)",
+        "Boolean(next(1) === 2 && /* not max(n, 0) */ next(2) === 3)",
     ] {
         let assertion = format!("expect({observed}).toBe(true);");
         let seen = observe("floor", floor, Style::Vitest, &assertion)?;

@@ -3847,7 +3847,9 @@ pub(crate) fn ts_returned_expression_unexercised(
                     .is_some_and(|source| {
                         super::version_run::keeps_builtin_boolean(&candidate.test.file, &source)
                     });
-            if observed_has_other_call(observed, &owner.name, builtin_boolean) {
+            // A comment (`// max(n, 0)`) calls nothing.
+            let code = ts_mask_literals_and_comments(observed);
+            if observed_has_other_call(&code, &owner.name, builtin_boolean) {
                 return false;
             }
             if floor_separates
