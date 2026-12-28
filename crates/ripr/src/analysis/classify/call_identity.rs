@@ -168,7 +168,8 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     /// #19134: whether any indexed file rebinds a prelude derive name (or a
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
-    /// outside those roots and the crate itself. One workspace pass per index.
+    /// outside those roots and the workspace; then the names that
+    /// `workspace_glob_roots` gives. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
     /// #19134: each indexed file's crate roots by the execution-context
     /// authority (`None` when its module ancestry is unresolved).
@@ -3353,7 +3354,7 @@ struct EntryMacroBindings {
     /// A glob import rooted outside std and the workspace (`use dep::*`).
     external_glob: bool,
     /// A glob import rooted at `crate`, `self`, `super`, a module declared
-    /// beside the import or a package of the workspace.
+    /// beside the import or the root package.
     internal_glob: bool,
 }
 
@@ -3413,8 +3414,8 @@ fn declares_module_beside(item: &ra_ap_syntax::ast::Use, root: &str) -> bool {
         .any(|name| name.text().trim_start_matches("r#") == root)
 }
 
-/// The names a `use` path may start with to reach a package of the workspace,
-/// none when one of them may hold derives of its own.
+/// The names a `use` path may start with to reach the package the root manifest
+/// names, none when a file of the workspace may define derives.
 fn workspace_glob_roots(index: &RustIndex) -> BTreeSet<String> {
     let writes_derives = index
         .files()
@@ -3523,8 +3524,9 @@ fn entry_macro_bindings(
 /// Whether `derive` and the builtin derive names read in `source` are std's
 /// own macros: no indexed file rebinds one of them (or a std root), `source`
 /// holds no glob import of a foreign crate, and a glob of the workspace's own
-/// in `source` cannot relay a foreign glob from another file. A file with no
-/// syntax tree refuses.
+/// in `source` has no foreign glob in an indexed file to relay. A file with no
+/// syntax tree refuses. A derive that a glob brings in unseen does not compile:
+/// its name is ambiguous with the standard one (E0659).
 pub(super) fn entry_prelude_macros_are_std(
     index: &RustIndex,
     source: &ra_ap_syntax::SyntaxNode,
