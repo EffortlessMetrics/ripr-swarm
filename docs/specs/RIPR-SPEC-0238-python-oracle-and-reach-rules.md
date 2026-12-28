@@ -1554,7 +1554,8 @@ This order is the existing behavior and is normative:
      whose only substitutions are `Imported.attr = value` stores does not
      keep the limit when the owner cannot reach any of them (#20401). The
      owner must be a function that runs only code of its own file, builtins
-     and methods of builtin values, called with literals. Every store must be
+     and methods of builtin values, before and after the edit, called with
+     literals. Every store must be
      on `sqlite3`, `socket`, `smtplib`, `ftplib` or `webbrowser`. Because a
      stored attribute can also decide whether the test runs (a fixture that
      skips when a connection fails), nothing else may read it: the test file,
@@ -1568,7 +1569,10 @@ This order is the existing behavior and is normative:
    - A store counts alone, in a tuple, in a chain or annotated, as the target
      of a `for` or a `with`, also when the code imports the name itself
      (#21099). Where the store is in a form this limit did not read before
-     #21099, it keeps the limit only when it may meet the owner: it stores on
+     #21099, it keeps the limit only when it may meet the owner before or after
+     the edit (any name, when the old file cannot be rebuilt; only the
+     new names, when the edit adds or renames the owner and the old file neither
+     imports its name nor looks names up at run time): it stores on
      the owner's module a name that the owner, or a definition of its file the
      owner names, mentions; on a module the owner uses (for a standard library
      module, an attribute the owner names); on the test's module a name the
@@ -2305,6 +2309,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     unconditional `return`, `raise`, `break`, `continue` or test-framework
     skip or fail. Any other condition is not evaluated, so a branch that
     may run keeps its call (#19737, `python_dead_branch_boundary_row`).
+    When one end of a range check moves between its inclusive and exclusive
+    form (`0 <= n < 10` -> `0 <= n <= 10`, or the same comparisons joined by
+    `and`, under any number of `not`), a call is on the boundary when that
+    comparison's operands are equal and every other comparison holds: the two
+    versions then answer differently. Operands are bare names and numbers, and
+    the two equal values must be numbers, bools or strings: `None < None` raises
+    on both versions. A trailing comment is not part of the condition,
+    and the changed line must hold the whole condition, up to a `not` above it.
+    A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
+    integer a call passes, up to 2^53, unless the file binds that `int` or
+    `float` itself or star-imports a module that has no standard library name. A float end is read below 2^53. This reading only adds credit to a changed `if`
+    or `while` condition or to the test of an `a if test else b`
+    that is a whole returned or assigned value. Whether the result of the branch
+    survives to the assertion (`return min(x, 3)`) is not read, as for a lone
+    comparison (#22189), nor whether an earlier guard sends the call away (#22370). With no such call the line keeps the answer it had,
+    and so does an `elif`, which an earlier branch may have decided, and any
+    other edit of the condition (`or`, a moved number, two changed
+    operators) (#21999).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the
