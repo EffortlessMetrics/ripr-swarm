@@ -803,7 +803,8 @@ fn list_workspace_at_head(workspace_root: &Path) -> Option<WorkspaceListing> {
         return list_workspace(workspace_root);
     }
     let root = lexical(&normalize(workspace_root));
-    let mut listing = list_workspace_walk(false, vec![root.clone()])?;
+    let prune = super::discover::WalkPrune::load(workspace_root);
+    let mut listing = list_workspace_walk(false, vec![root.clone()], &prune)?;
     for relative in missing {
         let relative = Path::new(&relative);
         let skipped = relative
@@ -851,7 +852,8 @@ fn list_workspace_from(
     {
         return None;
     }
-    list_workspace_walk(include_targets, pending)
+    let prune = super::discover::WalkPrune::load(workspace_root);
+    list_workspace_walk(include_targets, pending, &prune)
 }
 
 /// The working-tree walk behind [`list_workspace_from`], without its
@@ -859,6 +861,7 @@ fn list_workspace_from(
 fn list_workspace_walk(
     include_targets: bool,
     mut pending: Vec<PathBuf>,
+    prune: &super::discover::WalkPrune,
 ) -> Option<WorkspaceListing> {
     let mut listing = WorkspaceListing {
         rust_files: Vec::new(),
@@ -892,7 +895,10 @@ fn list_workspace_walk(
                     listing.symlink_paths.push(lexical(&normalize(&path)));
                 }
             } else if file_type.is_dir() {
-                if !escaping_scan_skips(&path) || (include_targets && entry.file_name() != ".git") {
+                let enter = (!escaping_scan_skips(&path)
+                    || (include_targets && entry.file_name() != ".git"))
+                    && !prune.skip_absolute_directory(&path);
+                if enter {
                     pending.push(path);
                 }
             } else if !file_type.is_file() {

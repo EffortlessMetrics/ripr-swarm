@@ -446,6 +446,42 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     tracked_files_matching(root, |path| path.ends_with(".snap"))
 }
 
+/// Git-ignored directory prefixes under `root`, root-relative and
+/// `/`-separated, from one `git status` call. `None` when the repository
+/// cannot answer (no repository, inherited selector, unavailable Git): the
+/// workspace walk keeps legacy behavior. `Some` with an empty vector means
+/// no ignored directories were reported.
+pub(crate) fn git_ignored_directory_prefixes(root: &Path) -> Option<Vec<String>> {
+    if crate::git::inherited_repository_selector().is_some() {
+        return None;
+    }
+    let status = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".",
+        ],
+        None,
+    )
+    .ok()?;
+    let records = parse_porcelain_z(&status).ok()?;
+    let prefix =
+        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
+    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let directories: Vec<String> = records
+        .ignored_directories
+        .into_iter()
+        .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+        .filter(|path| !path.is_empty())
+        .collect();
+    Some(directories)
+}
+
 /// Untracked, gitignored paths under `root` (#17559), root-relative and
 /// `/`-separated: the routed ignored-file records plus every ignored
 /// directory record, less the tracked (force-added) files inside those

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust workspace discovery no longer walks gitignored directories or nested Git checkouts (for example in-repo agent worktrees), so large ignored trees cannot inflate the diff index and refuse with `diff_scope_oversized`. Manifest-declared Cargo target paths inside ignored directories are still read (#20757).
