@@ -157,6 +157,12 @@ pub(super) struct MacroDefinitions {
     pub(super) renamed: BTreeMap<String, Vec<String>>,
     /// Some macro may define macros `by_name` does not list.
     pub(super) defines_macros: bool,
+    /// The workspace's member crates and every name one is renamed to.
+    pub(super) members: BTreeSet<String>,
+    /// Names some `use` takes from a member crate, with their renames.
+    pub(super) from_members: BTreeSet<String>,
+    /// Some file holds `#[macro_use] extern crate <member>;`.
+    pub(super) macro_use_member: bool,
 }
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per

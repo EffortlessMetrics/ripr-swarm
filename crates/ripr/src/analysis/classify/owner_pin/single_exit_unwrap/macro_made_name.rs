@@ -22,18 +22,22 @@
 //!   from a metavariable (`struct $n`) if the call hands over the name or an
 //!   item keyword, and calls only the listed standard macros that expand to
 //!   an expression or workspace macros that pass the same reading.
-//! - A call of a macro the index does not hold (another crate's, or a
-//!   workspace package the run did not index) keeps the pin unless it is `include!`, is handed the name or an item
-//!   keyword, or the workspace has a macro that defines macros.
+//! - A call of a macro the index does not hold keeps the pin unless it is
+//!   `include!`, is handed the name or an item keyword, the workspace has a
+//!   macro that defines macros, or the macro may come from a workspace
+//!   package the run did not index: its path starts at a member crate (or a
+//!   rename of one), some `use` takes its name from one, or it is called
+//!   bare with nothing binding it while a glob import of the file or a
+//!   `#[macro_use] extern crate` reaches one.
 //! - Arguments that hold another macro call withhold either way.
 //!
 //! A literal `struct Option` inside a definition is already counted by the
 //! workspace type-name table. A macro call inside a function body or an
 //! `impl` writes no item of the owner's module and is not read.
 //!
-//! Not read: a macro outside the indexed sources that declares the name
-//! without being handed it, an attribute or derive macro, and a macro call in the file of
-//! a parent module reached by `use super::*;`.
+//! Not read: a macro of a crate outside the workspace that declares the
+//! name without being handed it, an attribute or derive macro, and a macro
+//! call in the file of a parent module reached by `use super::*;`.
 
 use super::super::super::super::rust_index::RustIndex;
 use super::super::super::call_identity::{MacroDefinition, MacroDefinitions};
@@ -173,14 +177,36 @@ fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
             .iter()
             .any(|called| definitions.by_name.contains_key(called))
         {
-            // A macro of another crate, as far as the index shows.
-            let standard = path.qualifier().is_none_or(|qualifier| {
-                matches!(
-                    qualifier.syntax().text().to_string().as_str(),
-                    "std" | "::std" | "core" | "::core"
-                )
-            });
-            return definitions.defines_macros
+            // A macro the index does not hold.
+            let qualifier = path
+                .qualifier()
+                .map(|qualifier| qualifier.syntax().text().to_string().replace(' ', ""));
+            let standard = qualifier
+                .as_deref()
+                .is_none_or(|text| matches!(text, "std" | "::std" | "core" | "::core"));
+            // One of a workspace package the run did not index: its
+            // definition is not shown, so what it writes is not known.
+            let unseen_member = match &qualifier {
+                Some(text) => {
+                    definitions.members.contains(first_segment(text))
+                        || definitions.from_members.contains(&name)
+                }
+                None => {
+                    called
+                        .iter()
+                        .any(|called| definitions.from_members.contains(called))
+                        || (called.len() == 1
+                            && name != "thread_local"
+                            && !EXPRESSION_MACROS.contains(&name.as_str())
+                            && (definitions.macro_use_member
+                                || uses.iter().any(|import| {
+                                    import.path.ends_with("::*")
+                                        && definitions.members.contains(first_segment(&import.path))
+                                })))
+                }
+            };
+            return unseen_member
+                || definitions.defines_macros
                 || name == "include"
                 || (handed && !(standard && name == "thread_local"));
         }
@@ -189,6 +215,15 @@ fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
             .filter(|called| definitions.by_name.contains_key(*called))
             .any(|called| may_write(called, handed, definitions, slot, &mut Vec::new()))
     })
+}
+
+/// The first segment of a path, without a leading `::` or `r#`.
+fn first_segment(path: &str) -> &str {
+    path.trim_start_matches("::")
+        .split("::")
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("r#")
 }
 
 /// Whether tokens spell an item keyword or `std_type`.
@@ -243,18 +278,76 @@ fn may_write(
 
 fn workspace_definitions(index: &RustIndex) -> &MacroDefinitions {
     index.call_identity_memos.macro_definitions(|| {
-        let mut found = MacroDefinitions::default();
+        let mut found = MacroDefinitions {
+            members: index.workspace_member_crates().clone(),
+            ..MacroDefinitions::default()
+        };
+        // Renames of a member crate first: the imports below are read
+        // against them.
+        let mut imports = Vec::new();
         for facts in index.files().values() {
-            for import in flattened_use_paths(&facts.source) {
-                if let Some(alias) = import.alias {
-                    let last = import.path.rsplit("::").next().unwrap_or("");
-                    found
-                        .renamed
-                        .entry(alias.trim_start_matches("r#").to_string())
-                        .or_default()
-                        .push(last.trim_start_matches("r#").to_string());
+            if facts.source.contains("extern") {
+                let parsed = ast::SourceFile::parse(&facts.source, ra_ap_syntax::Edition::CURRENT);
+                for item in parsed
+                    .syntax_node()
+                    .descendants()
+                    .filter_map(ast::ExternCrate::cast)
+                {
+                    let Some(krate) = item
+                        .name_ref()
+                        .map(|name| name.text().trim_start_matches("r#").to_string())
+                    else {
+                        continue;
+                    };
+                    if !found.members.contains(&krate) {
+                        continue;
+                    }
+                    found.macro_use_member |=
+                        item.syntax().text().to_string().contains("macro_use");
+                    if let Some(alias) = item.rename().and_then(|rename| rename.name()) {
+                        found
+                            .members
+                            .insert(alias.text().trim_start_matches("r#").to_string());
+                    }
                 }
             }
+            for import in flattened_use_paths(&facts.source) {
+                if let Some(alias) = &import.alias
+                    && !import.path.trim_start_matches("::").contains("::")
+                    && found.members.contains(first_segment(&import.path))
+                {
+                    found
+                        .members
+                        .insert(alias.trim_start_matches("r#").to_string());
+                }
+                imports.push(import);
+            }
+        }
+        for import in imports {
+            let last = import
+                .path
+                .rsplit("::")
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("r#")
+                .to_string();
+            if found.members.contains(first_segment(&import.path)) {
+                found.from_members.insert(last.clone());
+                if let Some(alias) = &import.alias {
+                    found
+                        .from_members
+                        .insert(alias.trim_start_matches("r#").to_string());
+                }
+            }
+            if let Some(alias) = import.alias {
+                found
+                    .renamed
+                    .entry(alias.trim_start_matches("r#").to_string())
+                    .or_default()
+                    .push(last);
+            }
+        }
+        for facts in index.files().values() {
             if !facts.source.contains("macro_rules") {
                 continue;
             }
