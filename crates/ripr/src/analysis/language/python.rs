@@ -2880,6 +2880,8 @@ impl PythonAdapter {
                 &counterparts,
                 old_source.as_deref(),
             );
+            let wrapped_guards = inserted_guards.wrapped;
+            let inserted_guards = inserted_guards.whole;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
                 workspace_read
@@ -3123,10 +3125,10 @@ impl PythonAdapter {
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
-                    wrapped_guard: inserted_guards.wrapped.contains(&added.line),
+                    wrapped_guard: wrapped_guards.contains(&added.line),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
-                    inserted_guard: inserted_guards.whole.contains(&added.line),
+                    inserted_guard: inserted_guards.contains(&added.line),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry
