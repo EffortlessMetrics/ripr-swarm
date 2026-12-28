@@ -823,14 +823,15 @@ all of these hold:
 - the function is a plain function of a production module: undecorated, not a
   generator or coroutine, bound once, with an argument a caller must give and
   no code example of its own;
-- nothing uses it. Python code names it only in its own definition and where a
-  module exports it (an import under the same name, `__all__`); no test file
-  names it at all, also not in a comment; no code looks functions up with a
+- nothing uses it. Production code names it only in its own definition, in
+  comments and where a module exports it (an import under the same name,
+  `__all__`), not in the docstring of a module or class; no test file names it
+  at all, also not in a comment; no code looks functions up with a
   tool ripr knows (`globals()`, `locals()`, `getattr` with a computed name,
   `getmembers`, `sys.modules` and the like), hands the module over, or holds
   the start of the name as a text (`"cmd_"`); and no other file names it that a
   program or a test runner reads (settings, templates, notebooks, tables,
-  scripts, prose that holds code). ripr's own reports do not count;
+  scripts, prose that holds code: `>>>`, a fence or an rst directive). ripr's own reports do not count;
 - the analysis root is the top of the repository, so no test beside it is
   missed;
 - a pytest function, the only one of its name in its file, calls another
@@ -838,8 +839,11 @@ all of these hold:
   and the test file imports the module or a package around it.
 
 Files that are neither read nor small enough to search (16 MiB together) refuse
-the start. Limits: a test in another repository, and a lookup through a tool
-that is not in the list, are not seen. The check asks for a result other than
+the start. A last line that has a family of its own instead of a returned value
+(a comparison, for example) gets no start either. Limits: a test in another
+repository, a lookup through a tool that is not in the list, and a tool that
+spells the name in another way than `pct_of` or `pct-of` (Robot Framework's
+`Pct Of`) are not seen. The check asks for a result other than
 None, because the classifier does not credit `is None` as exact. As for every
 Python finding, it cannot always tell which `return` a call takes: a test whose
 arguments it cannot read, or a guard it cannot evaluate, can close the line

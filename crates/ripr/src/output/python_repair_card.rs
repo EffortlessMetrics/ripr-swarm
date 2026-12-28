@@ -632,7 +632,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &missing_discriminator,
         )
         .unwrap_or_else(|| match new_function {
-            Some(name) => format!("assert {name}(...) == <expected result>"),
+            Some(name) => format!("assert {name}(...) == <expected result, not None>"),
             None => suggested_assertion(&repair_family, assertion_discriminator, &verify_command),
         }),
         suggested_test_file,

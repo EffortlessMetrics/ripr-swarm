@@ -393,6 +393,48 @@ fn no_start_when_something_may_already_call_it() -> Result<(), String> {
             )],
         ),
         (
+            "a tilde code block in the documentation",
+            &[(
+                "README.md",
+                "~~~python\nassert share(1, 4) == \"25%\"\n~~~\n",
+            )],
+        ),
+        (
+            "an example in the docstring of a module",
+            &[(
+                "shop/__init__.py",
+                "\"\"\"Shop.\n\n.. code-block:: python\n\n    assert share(1, 4) == \"25%\"\n\"\"\"\n",
+            )],
+        ),
+        (
+            "an example in the docstring of a class",
+            &[(
+                "shop/cart.py",
+                "class Cart:\n    \"\"\"A cart.\n\n    ```python\n    share(1, 4)\n    ```\n    \"\"\"\n",
+            )],
+        ),
+        (
+            "a test runs a text after a line break",
+            &[(
+                "tests/test_more.py",
+                "import subprocess\nimport sys\n\n\ndef test_more():\n    code = \"from shop.core import *\\nshare(1, 4)\"\n    assert subprocess.run([sys.executable, \"-c\", code]).returncode == 0\n",
+            )],
+        ),
+        (
+            "a table of cases holds code after a line break",
+            &[(
+                "tests/cases.json",
+                "[\"from shop.core import *\\nshare(1, 4)\"]\n",
+            )],
+        ),
+        (
+            "a script is run by its path",
+            &[(
+                "tests/test_more.py",
+                "import runpy\n\n\ndef test_more():\n    assert runpy.run_path(\"shop/core.py\")\n",
+            )],
+        ),
+        (
             "a table of local names",
             &[(
                 "shop/__init__.py",
@@ -528,6 +570,38 @@ fn no_start_when_the_start_of_the_name_stands_alone() -> Result<(), String> {
             change: &[("tests/test_more.py", lookup)],
             ..Case::default()
         },
+    )
+}
+
+#[test]
+fn no_start_when_a_command_line_spells_the_name_with_a_dash() -> Result<(), String> {
+    let added = SHARE.replace("share", "pct_of");
+    refuses(
+        "python -m fire",
+        &Case {
+            added: &added,
+            change: &[(
+                "tests/test_more.py",
+                "import subprocess\nimport sys\n\n\ndef test_more():\n    command = [sys.executable, \"-m\", \"fire\", \"shop.core\", \"pct-of\", \"1\", \"4\"]\n    assert subprocess.run(command).returncode == 0\n",
+            )],
+            ..Case::default()
+        },
+    )
+}
+
+/// A test that replaces a module looks nothing up.
+#[test]
+fn a_replaced_module_is_no_lookup() -> Result<(), String> {
+    closes(
+        "a mocked module",
+        &Case {
+            both: &[(
+                "tests/test_yaml.py",
+                "import sys\nfrom unittest import mock\n\n\ndef test_yaml():\n    with mock.patch.dict(sys.modules, {\"yaml\": None}):\n        assert True\n",
+            )],
+            ..Case::default()
+        },
+        NEW_TEST,
     )
 }
 

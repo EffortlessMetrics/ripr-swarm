@@ -132,9 +132,10 @@ pub(super) fn exception_check_may_exist(
 /// Whether nothing in the workspace uses `owner`, a function that no test calls
 /// (#21206): the Python code names it only where it is defined and where a
 /// module exports it, no test file names it, and no other file that a program
-/// or a test runner reads does.
+/// or a test runner reads does. The function ends on line `end`.
 pub(in super::super) fn nothing_uses(
     owner: &Target<'_>,
+    end: usize,
     root: &Path,
     sources: &HashMap<PathBuf, String>,
     unnamed: &UnnamedUses,
@@ -142,7 +143,11 @@ pub(in super::super) fn nothing_uses(
     // Tests outside `--root` could use the function, so it is the top of the
     // repository.
     root.join(".git").exists()
+        // mypy calls a function of this name.
+        && owner.name != "plugin"
         && !builds_a_name_like(owner.name, sources)
+        && !sources.values().any(|source| looks_functions_up(source))
+        && !unnamed.text_names(owner, end, sources)
         && sources
             .iter()
             .filter(|(_, source)| mentions_identifier(source, owner.name))
@@ -156,9 +161,45 @@ pub(in super::super) fn nothing_uses(
         && unnamed.other_files(root).is_some_and(|texts| {
             // `python_functions` makes pytest collect functions of any name.
             !texts.iter().any(|text| {
-                mentions_identifier(text, owner.name) || text.contains("python_functions")
+                names(text, owner.name) || text.contains("python_functions")
             })
         })
+}
+
+/// The marks of code that a test tool can run from documentation: a doctest, a
+/// Markdown fence or a reStructuredText directive.
+pub(in super::super) fn holds_code(text: &str) -> bool {
+    [">>>", "```", "~~~", "::"]
+        .iter()
+        .any(|mark| text.contains(mark))
+}
+
+/// Whether a text names the function, also as a command line spells it
+/// (`python -m fire shop.core pct-of`).
+fn names(text: &str, name: &str) -> bool {
+    mentions_identifier(text, name)
+        || name.contains('_') && mentions_identifier(text, &name.replace('_', "-"))
+}
+
+/// Whether the code finds functions in a way that need not name them, besides
+/// those [`changes_how_tests_run`] knows.
+fn looks_functions_up(source: &str) -> bool {
+    [
+        "locals",
+        "getmembers_static",
+        "_getframe",
+        "locate",
+        "run_path",
+        "run_module",
+        "import_string",
+        "load_object",
+    ]
+    .iter()
+    .any(|word| arguments_of(source, word).next().is_some())
+        // `patch.dict(sys.modules, ..)` replaces a module and finds nothing.
+        || source
+            .replace("patch.dict(sys.modules", "")
+            .contains("sys.modules")
 }
 
 /// Whether some code holds the start of the name as a text of its own, as a
@@ -185,11 +226,7 @@ fn builds_a_name_like(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
 
 /// A name that a tool calls by convention, without a mention in the workspace.
 fn is_hook(name: &str) -> bool {
-    name.starts_with("pytest_")
-        || matches!(
-            name,
-            "includeme" | "setup" | "plugin" | "load_ipython_extension"
-        )
+    name.starts_with("pytest_") || matches!(name, "includeme" | "setup" | "load_ipython_extension")
 }
 
 /// What the workspace says about uses that no name shows. It is the same for
@@ -234,6 +271,23 @@ impl UnnamedUses {
                     .get(file)
                     .is_none_or(|source| source.contains(longest_word))
             })
+    }
+
+    /// Whether a text of the Python code names `owner`: the documentation of a
+    /// module may hold an example that a test runs. The function's own texts,
+    /// up to line `end`, and an entry of `__all__` do not count.
+    fn text_names(
+        &self,
+        owner: &Target<'_>,
+        end: usize,
+        sources: &HashMap<PathBuf, String>,
+    ) -> bool {
+        let read = self.texts.get_or_init(|| Texts::read(sources));
+        read.texts.iter().any(|(file, line, text)| {
+            !(file == owner.file && (owner.line..=end).contains(line))
+                && text != owner.name
+                && names(text, owner.name)
+        })
     }
 
     /// What the files that are not Python say, or `None` when they are too
@@ -306,22 +360,13 @@ fn changes_how_tests_run(file: &Path, source: &str) -> bool {
         || source.contains("pytest_pyfunc_call")
         || mentions_identifier(source, "__dict__")
         || mentions_identifier(source, "__getattribute__")
-        || source.contains("sys.modules")
         || [
             "globals",
-            "locals",
             "vars",
             "dir",
             "eval",
             "exec",
             "getmembers",
-            "getmembers_static",
-            "_getframe",
-            "locate",
-            "run_path",
-            "run_module",
-            "import_string",
-            "load_object",
             "attrgetter",
             "methodcaller",
             "resolve_name",
@@ -471,9 +516,13 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
             left = left.checked_sub(entry.metadata().ok()?.len())?;
             let bytes = std::fs::read(&path).ok()?;
             let text = String::from_utf8_lossy(&bytes);
-            let code = [">>>", "```", "::"].iter().any(|mark| text.contains(mark));
-            if (!prose || code) && !text.contains("\"canonical_gap_id\"") {
-                texts.push(text.into_owned());
+            if (!prose || holds_code(&text)) && !text.contains("\"canonical_gap_id\"") {
+                // An escape glues its letter to the name (`"\npct_of(1, 4)"`).
+                texts.push(
+                    ["\\n", "\\t", "\\r"]
+                        .iter()
+                        .fold(text.into_owned(), |text, escape| text.replace(escape, " ")),
+                );
             }
         }
     }

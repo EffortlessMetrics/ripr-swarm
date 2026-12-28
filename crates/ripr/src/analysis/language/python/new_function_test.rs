@@ -22,7 +22,7 @@
 
 use super::exception_variant::deferred_body;
 use super::module_constants::mentions_identifier;
-use super::new_error_test::readers::{Target, UnnamedUses, nothing_uses};
+use super::new_error_test::readers::{Target, UnnamedUses, holds_code, nothing_uses};
 use super::new_error_test::{always_leaves, bound_again};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file, line_for_range_start};
@@ -129,6 +129,7 @@ fn placement(finding: &Finding, added: &AddedLine<'_>) -> Option<(String, String
             name: &owner.name,
             line: owner.start_line,
         },
+        owner.end_line,
         added.root,
         added.sources,
         added.unnamed_uses,
@@ -177,7 +178,7 @@ fn line_ends_the_function(owner: &PythonOwner, source: &str, line: usize) -> boo
         .lines()
         .skip(owner.start_line.saturating_sub(1))
         .take((owner.end_line + 1).saturating_sub(owner.start_line))
-        .any(|line| [">>>", "```", "::"].iter().any(|mark| line.contains(mark)));
+        .any(holds_code);
     returns_a_value
         && !examples
         && line_for_range_start(&text, last.range) == line
