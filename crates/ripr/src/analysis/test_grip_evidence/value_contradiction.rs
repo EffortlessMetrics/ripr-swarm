@@ -2106,13 +2106,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             };
             let receiver_baseline = match (receiver.as_ref(), self_type, constructors_baseline) {
                 (Some(_current), Some(self_type), Some(baseline_constructors)) => Some(
-                    receiver_call(
-                        called,
-                        self_type,
-                        &owner.name,
-                        Some(baseline_constructors),
-                    )?
-                    .0,
+                    receiver_call(called, self_type, &owner.name, Some(baseline_constructors))?.0,
                 ),
                 (Some(current), _, None) => Some(current.clone()),
                 (None, _, Some(_)) | (Some(_), None, Some(_)) => return None,
