@@ -2200,6 +2200,10 @@ impl TypeScriptAdapter {
                             ([added], [removed]) if added.line == removed.new_side_line
                         );
                         context.versions.clone_from(&versions);
+                        // One gap keeps one id, whichever tests exist.
+                        context.identity_owner = line_owner
+                            .filter(|(line_idx, _)| *line_idx != owner_idx)
+                            .map(|(_, constant)| constant.symbol_id());
                         context.single_owner_replacement = replacements_only
                             && owner.start_line <= owner.end_line
                             && counterparts

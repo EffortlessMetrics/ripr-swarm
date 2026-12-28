@@ -105,6 +105,7 @@ fn with_candidates<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
+        identity_owner: context.identity_owner.clone(),
         math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,

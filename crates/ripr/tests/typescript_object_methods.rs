@@ -304,6 +304,25 @@ fn a_test_through_another_member_stays_listed() -> Result<(), String> {
 }
 
 #[test]
+fn a_finding_keeps_the_id_of_its_object() -> Result<(), String> {
+    let id = |name: &str, body: &str| -> Result<String, String> {
+        let module = format!("export const {name} = {OBJECT};");
+        let import = format!("import {{ {name} }} from \"./m\";\n");
+        let finding = finding_of(&module, &test_file(&import, body))?;
+        finding["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("no id: {finding}"))
+    };
+    let untested = id("max", "expect(max.keyword).toBe('maximum');")?;
+    let tested = id("max", "expect(max.code(1, 3)).toBe(true);")?;
+    let other = id("min", "expect(min.code(1, 3)).toBe(true);")?;
+    assert_eq!(untested, tested);
+    assert_ne!(tested, other);
+    Ok(())
+}
+
+#[test]
 fn another_function_of_the_same_name_lends_no_credit() -> Result<(), String> {
     let module = format!("export const def: any = {OBJECT};");
     for body in [

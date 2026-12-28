@@ -115,7 +115,8 @@ Owners the adapter must recognise:
   owner. So does one that is `exposed` where a related test uses the object for
   anything but calls of the method, or also calls another function of its name,
   and one that is not `exposed` where the constant reads a higher class or
-  relates to a further test
+  relates to a further test. The finding keeps the id it has under the
+  constant in every case
 - React-ish component functions when obvious (named PascalCase function
   declarations or PascalCase arrow consts returning JSX)
 - module-scope `const` initializers that participate in changed behavior

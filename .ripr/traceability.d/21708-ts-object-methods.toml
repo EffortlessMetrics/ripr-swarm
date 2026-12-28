@@ -7,5 +7,6 @@ tests = [
   "crates/ripr/tests/typescript_object_methods.rs::a_method_no_test_calls_keeps_its_object_as_owner",
   "crates/ripr/tests/typescript_object_methods.rs::a_method_never_lowers_what_its_object_earns",
   "crates/ripr/tests/typescript_object_methods.rs::a_test_through_another_member_stays_listed",
+  "crates/ripr/tests/typescript_object_methods.rs::a_finding_keeps_the_id_of_its_object",
   "crates/ripr/tests/typescript_object_methods.rs::another_function_of_the_same_name_lends_no_credit",
 ]
