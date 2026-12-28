@@ -11447,9 +11447,8 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str, index: Option<&RustInde
         ast::Module::cast(ancestor).is_some_and(|module| {
             module.item_list().is_some_and(|list| {
                 list.syntax().children().any(|node| {
-                    ast::Use::cast(node).is_some_and(|item| {
-                        use_item_rebinds_free_function_head(&item, name, index)
-                    })
+                    ast::Use::cast(node)
+                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name, index))
                 })
             })
         })
