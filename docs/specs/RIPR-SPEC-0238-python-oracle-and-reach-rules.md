@@ -1977,7 +1977,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`), a parameter
    default of a fixture or helper that nothing names
    (`def _x(v=install(Stats))`) or a decorator argument of such a fixture, a method
-   the test class inherits from another file (`self.swap(Stats)`), a fixture
+   the test class inherits from another file (`self.swap(Stats)`), what a file
+   replaces for a test it inherits from a class of another file, a fixture
    or helper of the file that only another file names (a `conftest.py` fixture
    that asks for the fixture this file overrides, `usefixtures` in
    `pytest.ini`), a helper called under a computed name (`globals()[name]()`),
