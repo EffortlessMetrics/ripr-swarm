@@ -1,0 +1,10 @@
+# Registers new functions in new files (#22220) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/added_module_owner.rs::a_new_function_in_a_new_file_is_exposed_by_a_test_that_pins_it",
+  "crates/ripr/tests/added_module_owner.rs::a_module_the_diff_gates_retargets_or_replaces_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner.rs",
+]
