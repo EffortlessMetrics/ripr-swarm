@@ -54,10 +54,15 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     let mut wrapped = Vec::new();
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let promoted: Vec<(PythonTest, PythonRelationKind, Option<&str>)> = related_candidates
+    let promoted: Vec<(PythonTest, PythonRelationKind, _)> = related_candidates
         .iter()
         .enumerate()
-        .filter(|(_, candidate)| candidate.relation.uses_oracle())
+        // A forwarded exact call may complete a pair. The truthiness
+        // assertion being quoted must name the owner directly.
+        .filter(|(_, candidate)| {
+            candidate.relation.uses_oracle()
+                && (added.wrapped.is_none() || candidate.forwarder.is_none())
+        })
         .filter_map(|(index, candidate)| {
             let test = candidate.test;
             let names = LazyCell::new(|| owner_call_names(owner, test, false));
@@ -157,11 +162,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         focus,
         added,
     )?;
-    // A call that sees the edit away from the boundary leaves the boundary
-    // input a valid one to ask for.
-    if evidence.activation != BoundaryActivation::Observed
-        || evidence.observed_calls.only_off_boundary
-    {
+    if evidence.activation != BoundaryActivation::Observed {
         return None;
     }
     // Exact companions help establish the pair, but the advice must name
@@ -171,12 +172,14 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         test.assertions.truncate(count);
     }
     // The witness must be the asserted call itself, not another owner call in
-    // the same test body that the row reader also saw.
+    // the same test body that the row reader also saw. A call that sees the
+    // edit away from the boundary leaves the boundary input a valid one to ask
+    // for.
     promoted.iter().find_map(|(test, _, _)| {
         test.assertions.iter().find_map(|assertion| {
             evidence
                 .observed_calls
-                .iter()
+                .on_boundary()
                 .any(|(file, line, _)| *file == test.file && *line == assertion.line)
                 .then(|| (test.name.clone(), assertion.text.trim().to_string()))
         })

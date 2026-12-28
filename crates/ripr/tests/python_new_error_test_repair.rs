@@ -270,6 +270,122 @@ fn a_changed_raise_no_test_checks_closes_with_the_new_test() -> Result<(), Strin
     )
 }
 
+/// The style of humanize's `clamp`: a local holds the message, and the edit
+/// changes the class and the text.
+#[test]
+fn a_message_held_in_a_local_closes_with_the_new_test() -> Result<(), String> {
+    let ending = |statements: &str| {
+        format!(
+            "def area(w, h):\n    if str(h).isdigit():\n        return w * h\n    {statements}\n"
+        )
+    };
+    closes(
+        "a local on the line before the raise",
+        &Case {
+            base: ending(
+                "msg = (\n        \"Invalid width. It must be \"\n        \"zero or more.\"\n    )\n    raise ValueError(msg)",
+            ),
+            head: ending("msg = \"width is below zero\"\n    raise TypeError(msg)"),
+            ..Case::default()
+        },
+        "def test_area_without_a_height():\n    ASSERTION\n        area(2, None)\n",
+    )
+}
+
+/// A condition reads the local too, so the edit sends another input to the
+/// raise: one that met Python's own error before.
+#[test]
+fn no_start_when_a_condition_reads_the_changed_local() -> Result<(), String> {
+    let checked = "    if h == \"bad\" and msg == \"strict\":\n        msg = \"width is below zero\"\n        raise CLASS(msg)\n    return w * h\n";
+    let literal = checked.replace("(msg)", "(\"width is below zero\", msg)");
+    let set = "    msg = \"MODE\"\n";
+    let after_a_raise =
+        format!("    if w == \"neg\":\n        raise LookupError(\"negative\")\n{set}");
+    let in_a_loop = "    msg = \"\"\n    for item in [h, h]:\n        if msg == \"strict\":\n            msg = \"width is below zero\"\n            raise CLASS(msg)\n        msg = \"MODE\"\n    return w * h\n";
+    let caught = "    try:\n        if h == \"bad\":\n            msg = \"MODE\"\n            raise LookupError(msg)\n    except LookupError:\n        if msg == \"strict\":\n            msg = \"width is below zero\"\n            raise CLASS(msg)\n    return w * h\n";
+    for (label, body) in [
+        ("set at the start", format!("{set}{checked}")),
+        ("the raise shows a literal", format!("{set}{literal}")),
+        (
+            "set after another raise",
+            format!("{after_a_raise}{checked}"),
+        ),
+        ("set in a loop", in_a_loop.to_string()),
+        ("shown by a raise that is caught", caught.to_string()),
+        (
+            "the text of a raise that is caught",
+            caught
+                .replace(
+                    "            msg = \"MODE\"\n            raise LookupError(msg)",
+                    "            raise LookupError(\"MODE\")",
+                )
+                .replace("except LookupError:", "except LookupError as error:")
+                .replace("if msg ==", "if str(error) =="),
+        ),
+    ] {
+        let with = |mode: &str, class: &str| {
+            format!("def area(w, h):\n{body}")
+                .replace("MODE", mode)
+                .replace("CLASS", class)
+        };
+        refuses(
+            label,
+            &Case {
+                base: with("loose", "ValueError"),
+                head: with("strict", "TypeError"),
+                ..Case::default()
+            },
+        )?;
+    }
+    let start = "def area(w, h):\n    msg = \"strict\"\n";
+    for (label, before, after) in [
+        (
+            "a removed text after another changed raise",
+            "    if w == \"neg\":\n        raise LookupError(\"negative\")\n    msg = \"loose\"\n",
+            "    if w == \"neg\":\n        raise LookupError(\"below\")\n",
+        ),
+        (
+            "a removed text above a raise on one line with its test",
+            "    msg = \"loose\"\n    if w == \"neg\": raise LookupError(\"negative\")\n",
+            "    if w == \"neg\": raise LookupError(\"negative\")\n",
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base: format!("{start}{before}{checked}").replace("CLASS", "ValueError"),
+                head: format!("{start}{after}{checked}").replace("CLASS", "TypeError"),
+                ..Case::default()
+            },
+        )?;
+    }
+    let guarded_twice = |raised: &str| {
+        format!(
+            "def area(w, h):\n    if h != 3:\n        if h == \"x\":\n            w = 1\n{raised}\n    return w * h\n"
+        )
+    };
+    refuses(
+        "the raise moved out of its test",
+        &Case {
+            base: guarded_twice("            raise ValueError(\"width is below zero\")"),
+            head: guarded_twice("        raise TypeError(\"width is below zero\")"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
+        "a removed text after another raise",
+        &Case {
+            base: format!("def area(w, h):\n    msg = \"strict\"\n{after_a_raise}{checked}")
+                .replace("MODE", "loose")
+                .replace("CLASS", "ValueError"),
+            head: format!("def area(w, h):\n    msg = \"strict\"\n{after_a_raise}{checked}")
+                .replace(set, "")
+                .replace("CLASS", "TypeError"),
+            ..Case::default()
+        },
+    )
+}
+
 /// The message is the raise's own text, whatever a comment beside it says.
 #[test]
 fn a_text_beside_a_value_and_a_comment_closes_with_the_new_test() -> Result<(), String> {
@@ -1172,6 +1288,159 @@ fn a_linked_file_is_opened_only_inside_the_checkout() -> Result<(), String> {
         let action = &finding["python_repair_card"]["repair_action"];
         if (action == "add_new_test") != starts {
             return Err(format!("{name} -> {target}: the repair is {action}"));
+        }
+    }
+    Ok(())
+}
+
+/// What the edit may change beside the raise: comments, blank lines, line ends
+/// and a module import.
+#[test]
+fn an_edit_that_leaves_the_other_code_alone_closes() -> Result<(), String> {
+    for (label, base, head) in [
+        (
+            "comments, blank lines and an import",
+            guarded(OLD),
+            format!(
+                "import math\nfrom os import (\n    path,\n)\n\n{}",
+                guarded(NEW).replace("    return", "\n    # Fits.\n    return")
+            ),
+        ),
+        (
+            "a local that formats an argument",
+            guarded("msg = f\"width is below zero: {w}\"\n        raise ValueError(msg)"),
+            guarded("msg = f\"width is below zero: {w}\"\n        raise TypeError(msg)"),
+        ),
+        (
+            "other line ends",
+            guarded(OLD).replace('\n', "\r\n"),
+            guarded(NEW).replace('\n', "\r\n"),
+        ),
+        (
+            "no line end at the end",
+            guarded(OLD).trim_end().to_string(),
+            guarded(NEW).trim_end().to_string(),
+        ),
+        (
+            "two raises",
+            guarded(OLD).replace(
+                "    return",
+                "    if h == 7:\n        raise KeyError(\"seven\")\n    return",
+            ),
+            guarded(NEW).replace(
+                "    return",
+                "    if h == 7:\n        raise LookupError(\"height is seven\")\n    return",
+            ),
+        ),
+    ] {
+        closes(
+            label,
+            &Case {
+                base,
+                head,
+                ..Case::default()
+            },
+            NEW_TEST,
+        )?;
+    }
+    Ok(())
+}
+
+/// A text, a second statement or a name that the edit changes is code.
+#[test]
+fn no_start_when_code_beside_the_raise_changed() -> Result<(), String> {
+    let table = |row: &str| format!("TABLE = \"\"\"\n{row}one\n\"\"\"\n\n\n");
+    let module_name = "msg = \"strict\"\n\n\n";
+    let reads = |second: &str| {
+        format!(
+            "def area(w, h):\n    try:\n        mode = msg\n    except NameError:\n        mode = \"\"\n    if h == 9:\n{second}\n    if w is None and mode == \"\":\n        CHANGED\n    return w * h\n"
+        )
+    };
+    let local = |statements: &str| {
+        format!(
+            "def area(w, h):\n    if str(h).isdigit():\n        return w * h\n    {statements}\n"
+        )
+    };
+    for (label, base, head) in [
+        (
+            "a line of a text that looks like a comment",
+            format!("{}{}", table(""), guarded(OLD)),
+            format!("{}{}", table("#fff\n"), guarded(NEW)),
+        ),
+        (
+            "a line of a text that looks like an import",
+            format!("{}{}", table(""), guarded(OLD)),
+            format!("{}{}", table("import os\n"), guarded(NEW)),
+        ),
+        (
+            "a statement behind an import",
+            guarded(OLD),
+            format!("import os; LIMIT = 1\n\n\n{}", guarded(NEW)),
+        ),
+        (
+            "a text for the local that may fail itself",
+            local("msg = \"bad width\"\n    raise ValueError(msg)"),
+            local("msg = f\"width is below zero: {w.name}\"\n    raise TypeError(msg)"),
+        ),
+        (
+            "an old text for the local that may have failed",
+            local("msg = f\"bad width: {w.name}\"\n    raise ValueError(msg)"),
+            local("msg = \"width is below zero\"\n    raise TypeError(msg)"),
+        ),
+        (
+            "a statement between the local and the raise",
+            local("msg = \"bad width\"; w + h\n    raise ValueError(msg)"),
+            local("msg = \"width is below zero\"\n    raise TypeError(msg)"),
+        ),
+        (
+            "a name of the module becomes a local",
+            format!(
+                "{module_name}{}",
+                reads("        raise KeyError(\"nine\")").replace("CHANGED", OLD)
+            ),
+            format!(
+                "{module_name}{}",
+                reads("        msg = \"nine\"\n        raise KeyError(msg)")
+                    .replace("CHANGED", NEW)
+            ),
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base,
+                head,
+                ..Case::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Another production file may change its comments, but no code: a line that
+/// looks like a comment inside a text is code.
+#[test]
+fn a_change_in_another_file_starts_only_when_its_code_stays() -> Result<(), String> {
+    let table = "TABLE = \"\"\"\none\n\"\"\"\n";
+    for (label, head, starts) in [
+        ("a comment", format!("# Rows.\n{table}"), true),
+        (
+            "a text line that looks like a comment",
+            table.replace("one", "#fff\none"),
+            false,
+        ),
+        ("another text", table.replace("one", "two"), false),
+    ] {
+        let (_guard, root) = repository(&Case {
+            extra: &[("shop/table.py", table)],
+            ..Case::default()
+        })?;
+        write(&root, "shop/table.py", &head)?;
+        fixture_git_ok(&root, &["commit", "-q", "-a", "--amend", "-m", "edit"])?;
+        let (finding, _) = check(&root)?;
+        let action = &finding["python_repair_card"]["repair_action"];
+        if (action == "add_new_test") != starts {
+            return Err(format!("{label}: the repair is {action}"));
         }
     }
     Ok(())

@@ -102,6 +102,8 @@ mod typescript_jsx_owner_render;
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
 mod typescript_loaded_module_prototype_write;
+#[path = "typescript_loaded_static_member_write.rs"]
+mod typescript_loaded_static_member_write;
 #[path = "typescript_mocha_verify_command.rs"]
 mod typescript_mocha_verify_command;
 #[path = "typescript_mock_file_scope.rs"]
@@ -120,6 +122,8 @@ mod typescript_named_object_calls;
 mod typescript_namespace_member_chain;
 #[path = "typescript_nested_package_verify_cwd.rs"]
 mod typescript_nested_package_verify_cwd;
+#[path = "typescript_new_default_mock.rs"]
+mod typescript_new_default_mock;
 #[path = "typescript_no_config_detection.rs"]
 mod typescript_no_config_detection;
 #[path = "typescript_node_test_member_registration.rs"]

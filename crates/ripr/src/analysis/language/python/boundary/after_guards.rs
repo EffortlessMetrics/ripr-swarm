@@ -19,6 +19,7 @@ use super::guarded_rebinding::owner_function;
 use super::{Binding, CallRow, canonical_decimal, resolve_gate_operand};
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::approx_band::parse_expression;
+use crate::analysis::language::python::connective_swap::compare;
 use crate::analysis::language::python::guard_activation::compare_literal_values;
 use crate::analysis::language::python::math_infinity::every_import_is_stdlib_math;
 use crate::analysis::language::python::module_constants::PythonModuleConstant;
@@ -330,12 +331,14 @@ impl<'a> Place<'a> {
     }
 }
 
-/// The literal when it is one this reading compares.
+/// The literal when it is one this reading compares, a number without its digit
+/// separators (`1_000`).
 fn readable(literal: String) -> Option<String> {
-    let known = matches!(literal.as_str(), "None" | "True" | "False")
-        || canonical_decimal(&literal).is_some()
-        || literal.starts_with(['"', '\'']);
-    known.then_some(literal)
+    if matches!(literal.as_str(), "None" | "True" | "False") || literal.starts_with(['"', '\'']) {
+        return Some(literal);
+    }
+    let number = literal.replace('_', "");
+    canonical_decimal(&number).is_some().then_some(number)
 }
 
 /// Reads a condition for one call. Every answer is one Python reaches without
@@ -379,7 +382,9 @@ impl Reads<'_> {
 
     fn result(&self, (sides, op): (&[String; 2], &str), row: &CallRow) -> Option<bool> {
         let [left, right] = sides.each_ref().map(|side| self.written_value(side, row));
-        compare_literal_values(&left?, op, &right?)
+        let (left, right) = (left?, right?);
+        // The second reader also orders strings.
+        compare_literal_values(&left, op, &right).or_else(|| compare(&left, op, &right))
     }
 
     /// Whether the call gives the old and the new comparison different results

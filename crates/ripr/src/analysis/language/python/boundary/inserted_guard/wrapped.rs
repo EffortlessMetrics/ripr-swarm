@@ -395,7 +395,7 @@ impl<'a> Wrapper<'a> {
                 (Some(false), _, _) | (_, Some(false), Some(false)) => continue,
                 (Some(true), Some(bound), Some(outside)) => {
                     if !arm.shows(&shown, row, calls.related)
-                        || (outside && arm.tells(owner, row, calls.constants) == Some(false))
+                        || (outside && arm.tells(owner, row, None) == Some(false))
                     {
                         continue;
                     }
@@ -453,6 +453,9 @@ impl<'a> Wrapper<'a> {
             activation,
             discriminator,
             observed_values,
+            // An exception from the retained body cannot identify a
+            // call on the new path that skips it.
+            pinned_raises: BTreeSet::new(),
             reason,
         }
     }

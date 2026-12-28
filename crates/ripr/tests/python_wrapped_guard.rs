@@ -52,6 +52,10 @@ fn commit(root: &Path, message: &str) -> Result<()> {
 }
 
 fn repository(old: &str, new: &str, test: &str) -> Result<TempDir> {
+    with_files(old, new, test, &[])
+}
+
+fn with_files(old: &str, new: &str, test: &str, files: &[(&str, &str)]) -> Result<TempDir> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("tests"))?;
@@ -61,6 +65,9 @@ fn repository(old: &str, new: &str, test: &str) -> Result<TempDir> {
     )?;
     fs::write(root.join("pick.py"), old)?;
     fs::write(root.join("tests/test_pick.py"), test)?;
+    for (name, body) in files {
+        fs::write(root.join(name), body)?;
+    }
     fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
     fixture_git_ok(root, &["add", "-A"])?;
     commit(root, "base")?;
@@ -640,5 +647,43 @@ fn a_truthiness_check_with_an_exact_companion_withholds_only_the_duplicate_reque
         "exposed",
         "",
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_forwarded_exact_companion_changes_only_advice_for_an_observed_pair() -> Result<()> {
+    let new = NEW.replace("'c'", "''");
+    let weak = "assert pick(5)";
+    for (direct, other, argument, paired) in [
+        (weak, "assert run(6) == ''", "amount", true),
+        ("assert not pick(6)", "assert run(5) == 'a'", "amount", true),
+        (weak, "run(6)\n    assert run(4) == 'a'", "amount", false),
+        (weak, "assert run(4) == 'a'", "amount", false),
+        (weak, "assert run(6) == 'a'", "4", false),
+    ] {
+        let app =
+            format!("from pick import pick\n\n\ndef run(amount):\n    return pick({argument})\n");
+        let test = format!("from app import run\n\n\ndef test_run():\n    {other}\n");
+        let repo = with_files(
+            OLD,
+            &new,
+            &pytest(direct),
+            &[("app.py", &app), ("tests/test_app.py", &test)],
+        )?;
+        let found = header(repo.path(), 2)?;
+        assert_eq!(found["classification"], "weakly_exposed", "{test}");
+        let inputs = found["missing_discriminators"]
+            .as_array()
+            .ok_or("missing inputs")?;
+        assert_eq!(inputs.is_empty(), paired, "{test}");
+        if paired {
+            let advice = found["missing"][0].as_str().ok_or("missing advice")?;
+            assert!(
+                advice.contains("test_pick") && advice.contains(direct),
+                "{advice}"
+            );
+            assert_eq!(found["recommended_next_step"], "", "{test}");
+        }
+    }
     Ok(())
 }

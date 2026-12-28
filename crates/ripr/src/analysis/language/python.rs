@@ -335,6 +335,7 @@ mod derived_expectation;
 mod direct_none;
 mod doctest_eval;
 mod doctest_tests;
+mod forwarder_rows;
 pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
@@ -414,6 +415,7 @@ mod module_constants;
 mod module_parse;
 mod nested_result;
 mod new_error_test;
+mod new_function_test;
 mod no_behavior;
 mod operand_activation;
 mod oracles;
@@ -3085,6 +3087,7 @@ impl PythonAdapter {
                             && is_annotation_only_header_line_change(old, &added.text)
                     });
                 let no_behavior = PythonNoBehaviorContext {
+                    old_source: old_source.as_deref(),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3137,10 +3140,10 @@ impl PythonAdapter {
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
-                    wrapped_guard: wrapped_guards.contains(&added.line),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),
+                    wrapped_guard: wrapped_guards.contains(&added.line),
                     in_added_function: owner_for_changed_line(
                         &changed.path,
                         added.line,
@@ -3354,6 +3357,18 @@ impl PythonAdapter {
                 publish_production_finding(&mut findings, finding);
             }
         }
+        new_function_test::place_each(
+            &mut findings,
+            &new_function_test::Run {
+                changed: changed_files,
+                owners: &all_owners,
+                tests: &all_tests,
+                sources: &workspace_read.sources,
+                root: &options.root,
+                unnamed_uses: &unnamed_uses,
+                workspace_incomplete,
+            },
+        );
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
@@ -3502,6 +3517,9 @@ mod raising_calls;
 mod raising_calls_tests;
 
 #[cfg(test)]
+mod apart_definitions_tests;
+
+#[cfg(test)]
 mod unreachable_assertion_tests;
 
 #[cfg(test)]
@@ -3642,6 +3660,8 @@ mod approx_behind_name_tests;
 #[cfg(test)]
 mod callee_patch_tests;
 #[cfg(test)]
+mod helper_inline_shape_tests;
+#[cfg(test)]
 mod helper_inline_tests;
 #[cfg(test)]
 mod literal_patch_tests;
@@ -3692,6 +3712,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod cross_module_forwarder_tests;
 #[cfg(test)]
 mod foreign_receiver_boundary_tests;
 #[cfg(test)]
