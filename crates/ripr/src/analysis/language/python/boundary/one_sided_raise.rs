@@ -27,6 +27,7 @@ use rustpython_parser::ast::{
     Constant, ExceptHandler, Expr, ExprContext, ExprSubscript, MatchCase, Operator, Ranged, Stmt,
     StmtRaise, UnaryOp,
 };
+use rustpython_parser::text_size::TextRange;
 use std::collections::BTreeSet;
 
 /// What names, sums and orderings may still raise on the other side.
@@ -212,6 +213,7 @@ impl Numbers {
             let at = stmt.range().start();
             !raising.iter().any(|raised| raised.range().contains(at))
         };
+        let locals = Locals::read(body);
         let given_text: BTreeSet<&str> = owner
             .parameters
             .iter()
@@ -221,6 +223,7 @@ impl Numbers {
         visit_statements(body, &mut |stmt| {
             if let Some((name, _)) = plain_binding(stmt).filter(|_| apart(stmt))
                 && !given_text.contains(name)
+                && locals.bound.contains(&(name.to_string(), None))
             {
                 held.insert(name.to_string());
             }
@@ -240,7 +243,7 @@ impl Numbers {
             let before = numbers.held.len();
             numbers.held.retain(|name| !other.contains(name));
             if numbers.held.len() == before {
-                numbers.meets_text = numbers.text_arrives(row, owner, body, &apart);
+                numbers.meets_text = numbers.text_arrives(row, owner, body, &locals, &apart);
                 return numbers;
             }
         }
@@ -254,18 +257,9 @@ impl Numbers {
         row: &CallRow,
         owner: &PythonOwner,
         body: &[Stmt],
+        locals: &Locals,
         apart: &impl Fn(&Stmt) -> bool,
     ) -> bool {
-        let mut stored: BTreeSet<String> = BTreeSet::new();
-        visit_statements(body, &mut |stmt| {
-            visit_own_exprs(stmt, &mut |expr| {
-                if let Expr::Name(name) = expr
-                    && matches!(name.ctx, ExprContext::Store)
-                {
-                    stored.insert(name.id.to_string());
-                }
-            });
-        });
         let mut arrives = false;
         visit_statements(body, &mut |stmt| {
             // A docstring is no value. A handler holds the text of its error.
@@ -290,7 +284,7 @@ impl Numbers {
                             }
                             None => {
                                 !self.held.contains(name)
-                                    && !stored.contains(name)
+                                    && !locals.bind(name, expr.range())
                                     && !QUIET_BUILTINS.contains(&name)
                                     && !["max", "min", "range"].contains(&name)
                             }
@@ -420,6 +414,55 @@ impl Numbers {
     }
 }
 
+/// The names a function binds, each with the nested scope it is bound in: a
+/// comprehension, a `lambda`, a `def` or a `class`. Outside that scope the name
+/// is another one.
+struct Locals {
+    bound: Vec<(String, Option<TextRange>)>,
+}
+
+impl Locals {
+    fn read(body: &[Stmt]) -> Self {
+        let mut scopes: Vec<TextRange> = Vec::new();
+        let mut stores: Vec<(String, TextRange)> = Vec::new();
+        visit_statements(body, &mut |stmt| {
+            if matches!(
+                stmt,
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            ) {
+                scopes.push(stmt.range());
+            }
+            visit_own_exprs(stmt, &mut |expr| match expr {
+                Expr::Name(name) if matches!(name.ctx, ExprContext::Store) => {
+                    stores.push((name.id.to_string(), name.range()));
+                }
+                Expr::ListComp(_)
+                | Expr::SetComp(_)
+                | Expr::DictComp(_)
+                | Expr::GeneratorExp(_)
+                | Expr::Lambda(_) => scopes.push(expr.range()),
+                _ => {}
+            });
+        });
+        let innermost = |at: TextRange| {
+            let around = scopes.iter().filter(|scope| scope.contains_range(at));
+            around.min_by_key(|scope| scope.len()).copied()
+        };
+        Self {
+            bound: stores
+                .into_iter()
+                .map(|(name, at)| (name, innermost(at)))
+                .collect(),
+        }
+    }
+
+    fn bind(&self, name: &str, at: TextRange) -> bool {
+        self.bound.iter().any(|(bound, scope)| {
+            bound == name && scope.is_none_or(|scope| scope.contains_range(at))
+        })
+    }
+}
+
 /// What a statement binds one name to.
 #[derive(Clone, Copy)]
 enum Bound<'a> {
@@ -477,10 +520,27 @@ fn given_no_text(row: &CallRow, owner: &PythonOwner, name: &str, default: Option
     if let Some(items) = row.elements.get(name) {
         return items.iter().all(|item| spells_no_text(item));
     }
+    // The row shows one line of the call, cut when it is long.
     let function = owner.name.rsplit('.').next().unwrap_or(&owner.name);
-    let arguments = row.text.split_once(&format!("{function}("));
-    arguments.is_some_and(|(_, arguments)| spells_no_text(arguments))
+    let opening = format!("{function}(");
+    let mut calls = row.text.split(&opening).skip(1).peekable();
+    calls.peek().is_some()
+        && calls.all(|call| arguments_of(call).is_some_and(spells_no_text))
         && default.is_none_or(spells_no_text)
+}
+
+/// The text up to the parenthesis that closes the argument list, if it is there.
+fn arguments_of(call: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, ch) in call.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return call.get(..at),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether the Python text holds no quote and no name, keywords of a call

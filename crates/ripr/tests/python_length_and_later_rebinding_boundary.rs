@@ -1994,6 +1994,23 @@ fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
             "9, \"too big\"",
             "weakly_exposed",
         ),
+        // Only the first line of a call is shown.
+        (
+            "    return int(items)\n",
+            "\n            9, \"too \" + \"big\",\n        ",
+            "weakly_exposed",
+        ),
+        // The comprehension binds its own `TEXT`.
+        (
+            "    zero = sum(0 for TEXT in ())\n    return int(TEXT)\n",
+            "9",
+            "weakly_exposed",
+        ),
+        (
+            "    def inner():\n        TEXT = 1\n    return int(TEXT)\n",
+            "9",
+            "weakly_exposed",
+        ),
         // Items that are no text can quote none.
         (
             "    return sum(float(item) for item in items)\n",
