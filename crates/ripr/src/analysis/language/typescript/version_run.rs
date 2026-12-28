@@ -16,8 +16,7 @@
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
 //! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit;
-//! [`seen`] shows the opposite, for a method of an object.
+//! state, a name the test rebinds. It never grants credit.
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
