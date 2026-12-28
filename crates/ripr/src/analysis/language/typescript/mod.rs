@@ -344,6 +344,7 @@ mod switch_return_witness;
 mod symbol_key_clone_guard;
 #[cfg(test)]
 mod symbol_key_clone_guard_tests;
+mod table_forms;
 mod table_loop_rows;
 mod table_rows;
 mod ternary_arm_guard;
