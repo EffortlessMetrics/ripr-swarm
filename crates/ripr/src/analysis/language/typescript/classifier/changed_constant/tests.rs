@@ -120,6 +120,7 @@ fn at(input: i64, finished: bool) -> Option<TsChangedConstant> {
         boundary_text: format!("x == {input}"),
         witness_literals: Vec::new(),
         fact_value: finished.then_some(input),
+        strictness: false,
     })
 }
 
