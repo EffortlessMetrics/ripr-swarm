@@ -1,5 +1,5 @@
-//! A function on one line that returns a comparison with a computed operand
-//! reads like the same function over three lines (#22299).
+//! A comparison with a computed operand is judged by running both versions,
+//! also in a function on one line (#22299).
 //!
 //! `ok(1, 9)` gives `true` for `value + 1 <= min` and for `value + 1 < min`,
 //! so an exact assertion there earns nothing; `ok(8, 9)` tells the two apart.
@@ -33,6 +33,11 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 fn class(old: &str, new: &str, arguments: &str, expected: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let label = format!("{new} with ({arguments})");
+    // The test is part of the change: it need not have passed before.
+    let test = format!(
+        "import {{ expect, it }} from 'vitest';\nimport {{ ok }} from '../src/m';\nit('reads', () => {{\n  expect(ok({arguments})).toBe({expected});\n}});\n"
+    );
+    let added: String = test.lines().map(|line| format!("+{line}\n")).collect();
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-one-line-return-{}-{}",
         std::process::id(),
@@ -58,18 +63,12 @@ fn class(old: &str, new: &str, arguments: &str, expected: &str) -> Result<String
         .collect();
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", new)?;
-    write_file(
-        root,
-        "tests/m.test.ts",
-        &format!(
-            "import {{ expect, it }} from 'vitest';\nimport {{ ok }} from '../src/m';\nit('reads', () => {{\n  expect(ok({arguments})).toBe({expected});\n}});\n"
-        ),
-    )?;
+    write_file(root, "tests/m.test.ts", &test)?;
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{count} +1,{count} @@\n{hunk}"
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{count} +1,{count} @@\n{hunk}diff --git a/tests/m.test.ts b/tests/m.test.ts\nnew file mode 100644\n--- /dev/null\n+++ b/tests/m.test.ts\n@@ -0,0 +1,5 @@\n{added}"
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -166,6 +165,70 @@ fn a_body_that_does_more_than_return_earns_nothing_new() -> Result<(), String> {
         let old = layout.replace('@', "value + 1 <= min");
         let new = layout.replace('@', "value + 1 < min");
         assert_ne!(class(&old, &new, "8, 9", "false")?, "exposed", "{new}");
+    }
+    Ok(())
+}
+
+/// No argument spells the boundary of these comparisons.
+#[test]
+fn a_computed_comparison_in_a_guard_is_judged_by_running_both_versions() -> Result<(), String> {
+    for (before, old, new, near, far) in [
+        (
+            "",
+            "n * 2 > 50",
+            "n * 2 >= 50",
+            ("25, 0", "1"),
+            ("15, 0", "2"),
+        ),
+        (
+            "",
+            "n + m > 50",
+            "n + m >= 50",
+            ("25, 25", "1"),
+            ("50, 1", "1"),
+        ),
+        ("", "n > m + 1", "n >= m + 1", ("5, 4", "1"), ("4, 4", "2")),
+        (
+            "",
+            "n % 2 === 0",
+            "n % 3 === 0",
+            ("9, 0", "1"),
+            ("6, 0", "1"),
+        ),
+        ("", "n > 50", "n > 40", ("45, 0", "1"), ("60, 0", "1")),
+        (
+            "const d = n * 2;",
+            "d > 50",
+            "d >= 50",
+            ("25, 0", "1"),
+            ("15, 0", "2"),
+        ),
+        // The guard above answers first.
+        (
+            "if (n === 25) return 2;",
+            "n * 2 > 50",
+            "n * 2 >= 50",
+            ("25, 0", "2"),
+            ("15, 0", "2"),
+        ),
+    ] {
+        let source = |condition: &str| {
+            format!(
+                "export function ok(n: number, m: number): number {{\n  {before}\n  if ({condition}) {{\n    return 1;\n  }}\n  return 2;\n}}\n"
+            )
+        };
+        let hidden = before.starts_with("if");
+        for ((arguments, expected), credited) in [(near, !hidden), (far, false)] {
+            assert_eq!(
+                class(&source(old), &source(new), arguments, expected)?,
+                if credited {
+                    "exposed"
+                } else {
+                    "weakly_exposed"
+                },
+                "{new} at {arguments} after `{before}`"
+            );
+        }
     }
     Ok(())
 }

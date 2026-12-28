@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_one_line_return.rs::a_returned_comparison_is_credited_only_where_the_versions_differ",
   "crates/ripr/tests/typescript_one_line_return.rs::a_body_that_does_more_than_return_earns_nothing_new",
+  "crates/ripr/tests/typescript_one_line_return.rs::a_computed_comparison_in_a_guard_is_judged_by_running_both_versions",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/probe_shape.rs::one_line_sole_return",

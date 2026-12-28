@@ -5789,6 +5789,8 @@ pub(crate) fn ts_predicate_boundary_row_activation(
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
+        // #22299: running both versions needs no named boundary.
+        TsPredicateBoundary::Unparsed if versions_differ.is_some() => ("", "", false),
         TsPredicateBoundary::Unparsed => return TypeScriptPredicateActivation::Unresolved,
         TsPredicateBoundary::Parsed {
             left,
@@ -5796,6 +5798,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             nullish,
         } => (left.as_str(), right.as_str(), *nullish),
     };
+    let unparsed = matches!(boundary, TsPredicateBoundary::Unparsed);
     if !candidate.relation.uses_oracle() {
         return TypeScriptPredicateActivation::Unresolved;
     }
@@ -6007,7 +6010,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             } else {
                 arguments
             };
-            let witnessed = if let Some(differs) = operator_differs {
+            let witnessed = if unparsed {
+                false
+            } else if let Some(differs) = operator_differs {
                 // #22276: no value of the comparison tells the versions apart,
                 // so both run on this call's own arguments.
                 differs(&arguments) == Some(true)
@@ -6130,6 +6135,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             }
             return TypeScriptPredicateActivation::Witnessed;
         }
+    }
+    if unparsed {
+        return TypeScriptPredicateActivation::Unresolved;
     }
     if reached {
         return TypeScriptPredicateActivation::ReachedWithoutDiscriminator;
@@ -7680,16 +7688,16 @@ pub(crate) fn ts_predicate_boundary(
 }
 
 /// The finding-wide RIPR-SPEC-0027 boundary witness, reduced from the
-/// per-row activations: a non-predicate is not gated, an unparsed boundary
-/// is never witnessed, and otherwise some row must be `Witnessed`.
+/// per-row activations: a non-predicate is not gated, and otherwise some row
+/// must be `Witnessed`. An unparsed boundary is witnessed only by running both
+/// versions (#22299).
 pub(crate) fn ts_predicate_boundary_witnessed_by_rows(
     boundary: &TsPredicateBoundary,
     activations: &[TypeScriptPredicateActivation],
 ) -> bool {
     match boundary {
         TsPredicateBoundary::NotPredicate => true,
-        TsPredicateBoundary::Unparsed => false,
-        TsPredicateBoundary::Parsed { .. } => {
+        TsPredicateBoundary::Unparsed | TsPredicateBoundary::Parsed { .. } => {
             activations.contains(&TypeScriptPredicateActivation::Witnessed)
         }
     }
