@@ -1067,7 +1067,7 @@ fn observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass() -> 
 /// Multi-argument call: without signature evidence the argument binding
 /// would be a guess, so the observed shape stands (undecided, fail-open).
 #[test]
-fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Result<(), String> {
+fn undecidable_argument_binding_is_not_offered_as_a_finished_repair() -> Result<(), String> {
     let finding = boundary_finding(
         "login('alice', true)",
         "'session-for-alice'",
@@ -1081,13 +1081,15 @@ fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Res
         .ok_or_else(|| "repair route must be present".to_string())?;
     assert_eq!(
         route.assertion_shape.as_deref(),
-        Some("expect(login('alice', true)).toBe(expected)")
+        Some("expect(login(/* boundary input for user.length == 3 */)).toBe(expected)")
     );
-    if let Err(error) = validate_agent_gap_record_packet(&record) {
-        return Err(format!(
-            "undecided reachability must not block the packet; got: {error}"
-        ));
-    }
+    let error = validate_agent_gap_record_packet(&record)
+        .err()
+        .ok_or_else(|| "a call not shown to reach the boundary must not be ready".to_string())?;
+    assert!(
+        error.contains("`user.length == 3`") && error.contains("login('alice', true)"),
+        "{error}"
+    );
     Ok(())
 }
 
@@ -1429,7 +1431,7 @@ fn target_shape_length_comparison_operators_are_evaluated() {
 
 #[test]
 fn target_shape_escaped_literal_is_undecided() {
-    // Escape sequences make the static length unreliable — fail open.
+    // Escape sequences make the static length unreliable.
     let shape = typescript_target_assertion_shape(
         &ProbeFamily::Predicate,
         "login('a\\t')",
@@ -1437,7 +1439,7 @@ fn target_shape_escaped_literal_is_undecided() {
         Some("login"),
     );
     assert!(
-        matches!(shape, TargetAssertionShape::Observed { .. }),
+        matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
         "escaped literals must stay undecided: {shape:?}"
     );
 }
@@ -1500,9 +1502,85 @@ fn string_literal_with_inner_matching_quote_is_undecided() {
         Some("login"),
     );
     assert!(
-        matches!(shape, TargetAssertionShape::Observed { .. }),
+        matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
         "non-literal argument must stay undecided: {shape:?}"
     );
+}
+
+/// #22231: only a call that may hit the boundary is repeated, because the
+/// test that makes it exists already.
+#[test]
+fn a_call_is_repeated_only_when_an_argument_may_hit_the_boundary() {
+    let shape_of = |call: &str| {
+        typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            call,
+            Some("n == 50"),
+            Some("free"),
+        )
+    };
+    for call in [
+        "free(n)",
+        "free(3 + 1)",
+        "free(make(50))",
+        "free(3, 4)",
+        "free({ n: 3 })",
+        "free()",
+    ] {
+        let shape = shape_of(call);
+        assert!(
+            matches!(&shape, TargetAssertionShape::UnboundOperand { operand, .. } if operand == "n"),
+            "{call}: {shape:?}"
+        );
+        assert!(shape.packet_ineligibility_reason().is_some(), "{call}");
+    }
+    // Which parameter is compared is not known here, so either place counts.
+    for call in ["free(50)", "free(50, 4)", "free(4, 50)"] {
+        let shape = shape_of(call);
+        assert!(
+            matches!(shape, TargetAssertionShape::Observed { .. }),
+            "{call}: {shape:?}"
+        );
+    }
+}
+
+/// #22231: the same for a comparison whose sides are not read as a parameter
+/// and a value.
+#[test]
+fn an_unread_comparison_repeats_only_a_call_that_writes_the_boundary() {
+    let shape_of = |call: &str, discriminator: &str| {
+        typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            call,
+            Some(discriminator),
+            Some("free"),
+        )
+    };
+    for (call, discriminator, compared) in [
+        ("free({ n: 3 })", "o.n == 5", "o.n"),
+        ("free({ n: 15 })", "o.n == 5", "o.n"),
+        ("free({ n: -5 })", "o.n == 5", "o.n"),
+        ("free({ n: 3 })", "5 == o.n", "o.n"),
+        ("free([1, 2])", "xs[0] == 5", "xs[0]"),
+        ("free({ n: 3 })", "o.n == LIMIT", "o.n"),
+    ] {
+        let shape = shape_of(call, discriminator);
+        assert!(
+            matches!(&shape, TargetAssertionShape::UnboundOperand { operand, .. } if operand == compared),
+            "{call} for {discriminator}: {shape:?}"
+        );
+    }
+    for (call, discriminator) in [
+        ("free({ n: 5 })", "o.n == 5"),
+        ("free({ n: LIMIT })", "o.n == LIMIT"),
+        ("free([5, 2])", "xs[0] == 5"),
+    ] {
+        let shape = shape_of(call, discriminator);
+        assert!(
+            matches!(shape, TargetAssertionShape::Observed { .. }),
+            "{call} for {discriminator}: {shape:?}"
+        );
+    }
 }
 
 #[test]
@@ -2230,7 +2308,8 @@ fn parameter_pair_fact_reads_a_constant_shaped_owner_parameter() -> Result<(), S
 }
 
 /// Literal and constant sides keep their #4105/#4215 reading in either
-/// order, and value keywords stay undecided, so the identifier reading
+/// order, and value keywords stay unparsed (an input that does not write one is
+/// not shown to meet it, #22231), so the identifier reading
 /// only takes comparisons the earlier rules left unparsed.
 #[test]
 fn identifier_boundary_reading_leaves_earlier_comparisons_alone() {
@@ -2261,7 +2340,7 @@ fn identifier_boundary_reading_leaves_earlier_comparisons_alone() {
             Some("discount"),
         );
         assert!(
-            matches!(shape, TargetAssertionShape::Observed { .. }),
+            matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
             "{keyword}"
         );
     }
@@ -2304,6 +2383,11 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             "typescript_boundary_keyword: parameter=value;index={index};operand={keyword};replaced='z'"
         ))
     };
+    let replaced = |value: &str| {
+        Some(format!(
+            "typescript_boundary_keyword: parameter=value;index=0;operand=null;replaced={value}"
+        ))
+    };
     for (observed, keyword, fact, misses) in [
         ("login('a')", "null", fact(0, "null"), true),
         ("login(3)", "undefined", fact(0, "undefined"), true),
@@ -2324,20 +2408,20 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             true,
         ),
         ("login('z') as boolean", "null", fact(0, "null"), false),
-        // The call behind a result local is not in the finding.
-        ("result", "null", fact(0, "null"), false),
         ("login('z')", "null", fact(0, "null"), false),
         ("!login('z')", "null", fact(0, "null"), false),
         ("login(null) === false", "null", fact(0, "null"), false),
-        ("login(nan)", "null", fact(0, "null"), false),
-        ("login(inf)", "null", fact(0, "null"), false),
+        ("login(nan)", "null", fact(0, "null"), true),
+        ("login(inf)", "null", fact(0, "null"), true),
         ("login([null][0])", "null", fact(0, "null"), false),
         ("login('a', null)", "null", fact(1, "null"), false),
-        ("login(undefined)", "null", fact(0, "null"), false),
-        ("login()", "null", fact(0, "null"), false),
-        ("login(...['a'])", "null", fact(0, "null"), false),
-        ("login(...names, 'a')", "null", fact(1, "null"), false),
-        // A comma inside an earlier argument moves the positions.
+        ("login(undefined)", "null", fact(0, "null"), true),
+        ("login()", "null", fact(0, "null"), true),
+        ("login(...['a'])", "null", fact(0, "null"), true),
+        ("login(...names, 'a')", "null", fact(1, "null"), true),
+        // A comma inside an earlier argument moves no position.
+        ("login(/a,b/, 'tag', 'c')", "null", fact(2, "null"), true),
+        ("login(/a,b/, 'z', 'c')", "null", fact(1, "null"), false),
         ("login(/a,b/, 'tag', 'z')", "null", fact(2, "null"), false),
         (
             "login(m as Map<A, B>, 'a', 'z')",
@@ -2352,9 +2436,26 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             false,
         ),
         ("login('a/b', 'c')", "null", fact(1, "null"), true),
-        ("login('a')", "null", None, false),
+        ("login('a')", "null", None, true),
+        // One JavaScript number, and two.
+        (
+            "login(9007199254740993)",
+            "null",
+            replaced("9007199254740992"),
+            false,
+        ),
+        (
+            "login(9007199254740990)",
+            "null",
+            replaced("9007199254740991"),
+            true,
+        ),
     ] {
         let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
+        // An exact check of the call would not be asked for twice.
+        for row in &mut finding.related_tests {
+            row.oracle_strength = OracleStrength::Weak;
+        }
         // `boundary_finding` writes the producer's witness for a bare call only.
         if observed.contains("login") && parse_static_call_expression(observed).is_none() {
             finding
@@ -2387,6 +2488,307 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
     Ok(())
 }
 
+/// #22152, #22166: `const r = login(...); expect(r)` is judged by the call the
+/// local holds. `expect(r)` is repeated only for a call that is shown to meet
+/// the missing check, and a new call is written only where the packet's
+/// test certainly names the owner.
+#[test]
+fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
+    const INPUT: &str = "typescript_boundary_input: parameter=n;index=0;operand=10;value=10";
+    const KEYWORD: &str =
+        "typescript_boundary_keyword: parameter=n;index=0;operand=null;replaced='z'";
+    const PAIR: &str =
+        "typescript_boundary_parameters: parameter=n;index=0;operand=limit;operand_index=1";
+    const BOUND: &str = "typescript_repair_file_binding: login";
+    let placeholder = |discriminator: &str| {
+        format!("expect(login(/* boundary input for {discriminator} */)).toBe(expected)")
+    };
+    let kept = || "expect(r).toBe(expected)".to_string();
+    for (call, discriminator, facts, shape, ready) in [
+        (
+            Some("login(2, 3)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            "expect(login(10, 3)).toBe(expected)".to_string(),
+            true,
+        ),
+        (
+            Some("await login(2)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            "expect(await login(10)).toBe(expected)".to_string(),
+            true,
+        ),
+        (
+            Some("login(2, 7)"),
+            "n == limit",
+            vec![PAIR, BOUND],
+            "expect(login(7, 7)).toBe(expected)".to_string(),
+            true,
+        ),
+        // The name is not shown to be the owner in the packet's test.
+        (
+            Some("login(2)"),
+            "n == 10",
+            vec![INPUT],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("auth.login(2)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            "expect(auth.login(/* boundary input for n == 10 */)).toBe(expected)".to_string(),
+            false,
+        ),
+        // No fact that places the input.
+        (
+            Some("login(2)"),
+            "n == 10",
+            vec![BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("login(10)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            kept(),
+            true,
+        ),
+        (
+            Some("login('a')"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            placeholder("n == null"),
+            false,
+        ),
+        (
+            Some("login('z')"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            kept(),
+            true,
+        ),
+        // The input is not shown to meet the missing check.
+        (
+            Some("login('b', 3)"),
+            "n == 'z'",
+            vec![BOUND],
+            placeholder("n == 'z'"),
+            false,
+        ),
+        (
+            Some("login(0.1, 3)"),
+            "n == 0.5",
+            vec![BOUND],
+            placeholder("n == 0.5"),
+            false,
+        ),
+        (
+            Some("login(...a)"),
+            "n == 10",
+            vec![INPUT, BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        (
+            Some("login(process.env.NAME)"),
+            "n == null",
+            vec![KEYWORD, BOUND],
+            placeholder("n == null"),
+            false,
+        ),
+        // The one argument may belong to another parameter.
+        (
+            Some("login('z')"),
+            "n == 'z'",
+            vec![BOUND],
+            placeholder("n == 'z'"),
+            false,
+        ),
+        (
+            Some("login(10)"),
+            "m == 10",
+            vec![BOUND],
+            placeholder("m == 10"),
+            false,
+        ),
+        (
+            Some("login(3, LIMIT)"),
+            "n == LIMIT",
+            vec![BOUND],
+            placeholder("n == LIMIT"),
+            false,
+        ),
+        // The local holds something other than the owner's result.
+        (
+            None,
+            "n == 10",
+            vec![INPUT, BOUND],
+            placeholder("n == 10"),
+            false,
+        ),
+        // Nothing names an input to miss.
+        (None, "exact returned value", vec![BOUND], kept(), true),
+    ] {
+        let mut finding = boundary_finding("r", "1", discriminator);
+        finding
+            .evidence
+            .extend(facts.into_iter().map(str::to_string));
+        finding
+            .evidence
+            .extend(call.map(|call| format!("typescript_oracle_local_call: {call}")));
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("no record for {call:?} {discriminator}"))?;
+        let route = record.repair_route.as_ref().ok_or("no route")?;
+        assert_eq!(
+            route.assertion_shape.as_deref(),
+            Some(shape.as_str()),
+            "{call:?}"
+        );
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_ok(),
+            ready,
+            "{call:?} {discriminator}"
+        );
+    }
+    Ok(())
+}
+
+/// A missing check on the result is met by a stricter check of the local,
+/// whatever input the call has (`typescript_switch_return_weak_oracle`).
+#[test]
+fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
+    for (family, missing, ready) in [
+        (ProbeFamily::ReturnValue, "return value == 7", true),
+        (ProbeFamily::ReturnValue, "return value == '<b>'", true),
+        (ProbeFamily::ReturnValue, "return value == (n <= 10)", false),
+        (ProbeFamily::ReturnValue, "return value == `<b>${n}`", true),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == `it's ${n <= 10 ? 1 : 2}`",
+            false,
+        ),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == n.replace(/'/g, '') + (n <= 10)",
+            false,
+        ),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == [n].map((x) => x + 1)",
+            true,
+        ),
+        (
+            ProbeFamily::SideEffect,
+            "call out.push includes n <= 10",
+            false,
+        ),
+        (
+            ProbeFamily::SideEffect,
+            "call out.push includes `${n <= 10}`",
+            false,
+        ),
+        (ProbeFamily::Predicate, "return value == 7", false),
+    ] {
+        let mut finding = boundary_finding("r", "9", missing);
+        finding.probe.family = family;
+        finding
+            .evidence
+            .push("typescript_oracle_local_call: login('b', 3)".to_string());
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert_eq!(validate_agent_gap_record_packet(&record).is_ok(), ready);
+        // The same exact check once more tells no more than the first.
+        for row in &mut finding.related_tests {
+            row.oracle_kind = OracleKind::ExactValue;
+            row.oracle_strength = OracleStrength::Strong;
+        }
+        let pinned = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert!(validate_agent_gap_record_packet(&pinned).is_err());
+        let route = record.repair_route.as_ref().ok_or("no route")?;
+        assert_eq!(
+            route.assertion_shape.as_deref() == Some("expect(r).toBe(expected)"),
+            ready
+        );
+    }
+    Ok(())
+}
+
+/// The missing check may name only the first part of the changed value, so the
+/// changed line is read. The condition of an `if` is not part of the value.
+#[test]
+fn a_comparison_the_missing_check_leaves_out_does_not_keep_the_local() -> Result<(), String> {
+    for (line, missing, ready) in [
+        ("out.push(h, n <= 10);", "call out.push includes h", false),
+        (
+            "console.log(n <= 10 ? 'a' : 'b');",
+            "log contains 'a'",
+            false,
+        ),
+        ("return { m: [h, n <= 10] };", "m == [h", false),
+        ("return { m: 7 };", "m == 7", true),
+        (
+            "return h.map((x) => x + 1);",
+            "return value == h.map((x) => x + 1)",
+            true,
+        ),
+        ("if (n <= 10) return 7;", "return value == 7", true),
+        (
+            "} else if (f(n) <= 10) { return 7; }",
+            "return value == 7",
+            true,
+        ),
+        ("if (n) return h <= 10;", "return value == h", false),
+    ] {
+        let mut finding = boundary_finding("r", "9", missing);
+        finding.probe.family = ProbeFamily::ReturnValue;
+        finding.probe.expression = line.to_string();
+        finding
+            .evidence
+            .push("typescript_oracle_local_call: login('b', 3)".to_string());
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        let ok = validate_agent_gap_record_packet(&record).is_ok();
+        assert_eq!(ok, ready, "{line}");
+    }
+    Ok(())
+}
+
+/// #22152: nothing runs after a returned assertion, and one more assertion
+/// breaks a test that counts them.
+#[test]
+fn a_test_without_room_for_one_more_check_gets_no_complete_packet() -> Result<(), String> {
+    for (reason, says) in [
+        ("returned", "returns its assertion"),
+        ("counted", "states how many assertions it makes"),
+        ("hook_counted", "`beforeEach` that states how many"),
+    ] {
+        let mut finding = complete_finding();
+        assert!(
+            typescript_gap_record_for(&finding)
+                .is_some_and(|record| validate_agent_gap_record_packet(&record).is_ok())
+        );
+        finding.evidence.push(format!(
+            "typescript_oracle_second_check: {reason} tests/discount.test.ts:5"
+        ));
+        // The same fact about another test does not matter.
+        let mut other = complete_finding();
+        other.evidence.push(format!(
+            "typescript_oracle_second_check: {reason} tests/other.test.ts:5"
+        ));
+        assert!(
+            typescript_gap_record_for(&other)
+                .is_some_and(|record| validate_agent_gap_record_packet(&record).is_ok())
+        );
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        let error = validate_agent_gap_record_packet(&record)
+            .err()
+            .ok_or("the packet must fail closed")?;
+        assert!(error.contains(says), "{error}");
+    }
+    Ok(())
+}
+
 /// #20482: `login('abc')` has the boundary's length, but the changed
 /// comparison reads a local `login` computes itself, so the packet that
 /// [`observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass`]
@@ -2412,4 +2814,162 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
         Err(error) if error.contains("boundary operand `user`") => Ok(()),
         Err(error) => Err(format!("the reason must name the local: {error}")),
     }
+}
+
+/// #22231: `1_000` writes the boundary `1000`.
+#[test]
+fn a_boundary_written_with_digit_separators_is_shown() -> Result<(), String> {
+    for (call, shown) in [
+        ("f({ total: 1000 })", true),
+        ("f({ total: 1_000 })", true),
+        ("f({ total: 1_0001 })", false),
+        ("f({ total: a1_000 })", false),
+        ("f({ total: 'é_1' })", false),
+    ] {
+        let parsed = parse_static_call_expression(call).ok_or("not a call")?;
+        assert_eq!(
+            unshown_comparison_operand("o.total == 1000", &parsed).is_none(),
+            shown,
+            "{call}"
+        );
+    }
+    Ok(())
+}
+
+/// #22231: a weak check of a call is repaired by an exact check of the same
+/// call when the missing check names a result, not an input.
+#[test]
+fn an_exact_check_of_the_same_call_repairs_only_a_named_result() -> Result<(), String> {
+    use ProbeFamily::{FieldConstruction, Predicate, ReturnValue};
+    for (family, discriminator, expected) in [
+        (ReturnValue, "return value == n + 1", true),
+        (Predicate, "return value == (age >= 18)", true),
+        (FieldConstruction, "v == n + 1", true),
+        (Predicate, "n == 50", false),
+        (Predicate, "o.n == 5", false),
+        (ReturnValue, "changed behavior", false),
+    ] {
+        assert_eq!(
+            names_a_result(&family, discriminator),
+            expected,
+            "{discriminator}"
+        );
+    }
+    for (call, discriminator, expected) in [
+        ("read({ a: 1 })", "return value == info.value + 1", true),
+        ("twice([3])", "return value == xs.map((x) => x * 2)", true),
+        ("shift(3)", "return value == n << 1", true),
+        ("make(2)", "v == n + 1", true),
+        ("build(18)", "adult == age >= 18", true),
+        ("build(30)", "adult == age >= 18", false),
+        ("build(age)", "adult == age >= 18", false),
+        ("build(30)", "adult == age>=18", false),
+        ("build(18)", "adult == age>18", true),
+        ("build(1)", "adult == age - 1 >= 18", false),
+        ("build(2)", "v == n as Array<string>", true),
+        ("build(8)", "return value == (age >= 18)", false),
+    ] {
+        let parsed = parse_static_call_expression(call).ok_or("not a call")?;
+        assert_eq!(
+            exact_check_of_call_is_the_repair(discriminator, &parsed),
+            expected,
+            "{call} for {discriminator}"
+        );
+    }
+    Ok(())
+}
+
+/// #22231: the constant in another place does not hide the call that meets it.
+#[test]
+fn a_constant_given_to_another_parameter_still_derives_the_boundary_call() {
+    let fact = TypeScriptBoundaryInputFact {
+        parameter: "n".to_string(),
+        index: 0,
+        value: 50,
+        operand: "LIMIT".to_string(),
+    };
+    let shape = typescript_target_assertion_shape_with_boundary_input(
+        &ProbeFamily::Predicate,
+        "f(3, LIMIT)",
+        Some("n == LIMIT"),
+        Some("f"),
+        Some(&fact),
+    );
+    assert_eq!(shape.shape(), "expect(f(50, LIMIT)).toBe(expected)");
+}
+
+/// #22231: a cast, `!`, parentheses and `await` keep the value of the call
+/// inside, so they do not hide that its input misses the boundary.
+#[test]
+fn a_wrapped_owner_call_is_judged_by_the_call_inside() {
+    let shape_of = |observed: &str, fact: Option<&TypeScriptBoundaryInputFact>| {
+        typescript_target_assertion_shape_with_boundary_input(
+            &ProbeFamily::Predicate,
+            observed,
+            Some("n == 50"),
+            Some("free"),
+            fact,
+        )
+    };
+    let fact = TypeScriptBoundaryInputFact {
+        parameter: "n".to_string(),
+        index: 0,
+        value: 50,
+        operand: "50".to_string(),
+    };
+    for (observed, derived) in [
+        ("free(3, 4) as number", "expect(free(50, 4)).toBe(expected)"),
+        ("free(3, 4)!", "expect(free(50, 4)).toBe(expected)"),
+        (
+            "(free(3, 4) satisfies number)",
+            "expect(free(50, 4)).toBe(expected)",
+        ),
+        (
+            "(await free(3, 4)) as number",
+            "expect(await free(50, 4)).toBe(expected)",
+        ),
+    ] {
+        let open = shape_of(observed, None);
+        assert!(
+            open.packet_ineligibility_reason().is_some(),
+            "{observed}: {open:?}"
+        );
+        assert_eq!(shape_of(observed, Some(&fact)).shape(), derived);
+    }
+    let hits = shape_of("free(50) as number", None);
+    assert_eq!(hits.shape(), "expect(free(50) as number).toBe(expected)");
+    assert!(hits.packet_ineligibility_reason().is_none(), "{hits:?}");
+}
+
+/// #22231: the boundary value may belong to another parameter (`free(4, 50)`),
+/// so a test that checks this call exactly is not asked to do so again. A weak
+/// check of it still gets the exact one.
+#[test]
+fn an_exact_check_with_an_unplaced_boundary_is_not_repeated() -> Result<(), String> {
+    for (strength, observed, discriminator, ready) in [
+        (OracleStrength::Strong, "login(4, 50)", "n == 50", false),
+        (OracleStrength::Weak, "login(4, 50)", "n == 50", true),
+        (
+            OracleStrength::Strong,
+            "login({ n: 5 }, 1)",
+            "o.n == 5",
+            false,
+        ),
+        (OracleStrength::Weak, "login({ n: 5 }, 1)", "o.n == 5", true),
+        (OracleStrength::Strong, "login(null)", "n == null", false),
+        (OracleStrength::Weak, "login(null)", "n == null", true),
+    ] {
+        let mut finding = boundary_finding(observed, "1", discriminator);
+        for row in &mut finding.related_tests {
+            row.oracle_kind = OracleKind::ExactValue;
+            row.oracle_strength = strength.clone();
+        }
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_ok(),
+            ready,
+            "{strength:?} {observed}"
+        );
+    }
+    Ok(())
 }

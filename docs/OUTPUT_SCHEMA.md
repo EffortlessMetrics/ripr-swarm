@@ -4004,10 +4004,16 @@ JSON fields:
   public repair authority; authority boundary remains `preview_advisory_only`.
   `assertion_shape` derivation (issue #4105): the shape reuses the observed
   oracle expression (`typescript_oracle_observed`) only when the observed call
-  input reaches the named missing discriminator, or when that reachability is
-  not statically decidable (multi-argument calls without signature evidence,
-  escaped string literals, value keywords such as `true` or `NaN`, or callees
-  that do not resolve to the owner). A plain-identifier boundary such as
+  input reaches the named missing discriminator, or when the discriminator is
+  not a comparison or the callee does not resolve to the owner. A value keyword
+  (`true`, `null`, `NaN`) is reached by an argument that writes it, or that
+  writes the literal it replaced. In a call with several arguments and no signature evidence, one
+  argument that equals the boundary is enough, unless the test checks this call
+  exactly already. An input whose value the call
+  does not show (`free(n)`, `free(3 + 1)`, an escaped string literal, or
+  `free(3, 4)` for `n == 50`) fails closed with the boundary placeholder below,
+  because the test that makes this call exists already (#22231). A
+  plain-identifier boundary such as
   `amount >= threshold` between two owner parameters is not left undecidable:
   it is decided only through the `typescript_boundary_parameters` evidence
   below and fails closed with the boundary placeholder without it (#4759).
@@ -4076,6 +4082,14 @@ JSON fields:
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails
   closed with the boundary placeholder.
+  A result held in a local (#22152): `const r = area(2, 3); expect(r)` is
+  judged by the call `r` holds. Where that call misses the boundary, the
+  shape is the boundary call (`expect(area(10, 3)).toBe(expected)`) or the packet
+  fails closed; it also does where the call, or what its input does at the
+  boundary, is not known. It also
+  fails closed, except for a changed `throw`, when the related assertion is
+  returned or the test, or a `beforeEach` that may run for it, states a number of
+  assertions.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command

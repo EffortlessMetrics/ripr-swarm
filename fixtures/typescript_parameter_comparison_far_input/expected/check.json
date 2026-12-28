@@ -49,8 +49,8 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return value < threshold || `Expected at most ${threshold}`;","line":2}
       ],
-      "evidence": ["owner: max", "missing_discriminator: return value == (value < threshold || `Expected at most ${threshold}`)", "typescript_oracle_observed: max(3, 5)", "typescript_oracle_expected: true", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/max.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)` in the related test, shaped like `expect(max(3, 5)).toBe(expected)`", "raw_evidence_ref: file=src/max.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_max.ts:typescript_preview:92fdcd4a;owner=max", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/max.test.ts"],
-      "missing": ["The change to `max` only turns the comparison `value <= threshold` into `value < threshold`, and every tested call passes values of `value` and `threshold` the two comparisons treat alike, so the edit is not discriminated. Add a case where `value` equals `threshold`."],
+      "evidence": ["owner: max", "missing_discriminator: return value == (value < threshold || `Expected at most ${threshold}`)", "typescript_oracle_observed: max(3, 5)", "typescript_oracle_expected: true", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/max.test.ts:6", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/max.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_max.ts:typescript_preview:92fdcd4a;owner=max", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/max.test.ts"],
+      "missing": ["The change to `max` only turns the comparison `value <= threshold` into `value < threshold`, and every tested call passes values of `value` and `threshold` the two comparisons treat alike, so the edit is not discriminated. Add a case where `value` equals `threshold`.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
       "assertion_texts": {
       },
       "activation": {
@@ -96,7 +96,7 @@
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
-          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
+          "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "return value == (value < threshold || `Expected at most ${threshold}`)",
         "oracle_kind": "exact_value",
@@ -109,53 +109,31 @@
           "line": 5,
           "name": "max accepts a value in range"
         },
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)` in the related test, shaped like `expect(max(3, 5)).toBe(expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
         "verify": {
           "command": "npx --no-install vitest run test/max.test.ts"
         },
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
-      },
-      "typescript_repair_packet": {
-        "allowed_edit_surface": [
-          "test/max.test.ts"
-        ],
-        "assertion_shape": "expect(max(3, 5)).toBe(expected)",
-        "authority_boundary": "preview_advisory_only",
-        "canonical_gap_id": "gap:typescript:typescript_preview:92fdcd4a",
-        "file": "src/max.ts",
-        "forbidden_files": [
-          "src/max.ts"
-        ],
-        "gap_id": "probe:src_max.ts:typescript_preview:92fdcd4a",
-        "language": "typescript",
-        "language_status": "preview",
-        "line": 2,
-        "missing_discriminator": "return value == (value < threshold || `Expected at most ${threshold}`)",
-        "must_not_change": [
-          "Do not edit production code unless the focused proof exposes a real product defect.",
-          "Do not broaden the change beyond this GapRecord and its repair route.",
-          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
-          "Do not generate tests or call external providers from this packet.",
-          "Do not treat preview-language evidence as gate authority."
-        ],
-        "owner": "max",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:92fdcd4a --verify-command 'npx --no-install vitest run test/max.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A92fdcd4a.json'",
-        "repair_kind": "AddValueAssertion",
-        "schema_version": "0.5",
-        "source": "typescript_preview_projection",
-        "target_test": "test/max.test.ts::max accepts a value in range",
-        "verify_command": "npx --no-install vitest run test/max.test.ts"
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input on which the change shows before this repair can be handed to an agent: the related test already checks `max(3, 5)`, and that call is not shown to tell the two versions apart"
       },
       "preview_actionability": {
-        "actionability_category": "complete_repair_packet",
+        "actionability_category": "incomplete_repair_packet",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "",
-        "gap_state": "actionable",
-        "missing_actionability_fields": [],
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
         "missing_graph_legs": [],
         "raw_evidence_refs": [
           {
@@ -169,16 +147,16 @@
             "source_id": "probe:src_max.ts:typescript_preview:92fdcd4a"
           }
         ],
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)` in the related test, shaped like `expect(max(3, 5)).toBe(expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
         "unlock_condition": null,
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input on which the change shows before this repair can be handed to an agent: the related test already checks `max(3, 5)`, and that call is not shown to tell the two versions apart"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (value < threshold || `Expected at most ${threshold}`)`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -196,5 +174,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/max.ts","digest":"sha256:0495bced706f1c0d9aa25eb565bad598f15869c477b364e0c17c8913adb8c945"},{"path":"test/max.test.ts","digest":"sha256:f9d7645048be559cc7086e41afe4224a6a7893e3b8735648ac0c1152a8d0eff9"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/max.ts","digest":"sha256:0495bced706f1c0d9aa25eb565bad598f15869c477b364e0c17c8913adb8c945"}]}
 }

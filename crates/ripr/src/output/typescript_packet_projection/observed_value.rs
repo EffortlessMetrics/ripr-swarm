@@ -264,6 +264,22 @@ pub(super) fn value_preserving_core(text: &str) -> Option<&str> {
     }
 }
 
+/// Whether `text`, inside any parentheses, is a thunk.
+pub(super) fn is_thunk(text: &str) -> bool {
+    let mut value = text.trim();
+    while let Some(inner) = whole_parenthesized_inner(value) {
+        value = inner.trim();
+    }
+    thunk_body(value).is_some()
+}
+
+/// Whether `text`, inside any parentheses, starts with `await`.
+pub(super) fn holds_awaited_value(text: &str) -> bool {
+    text.trim_start_matches(|c: char| c == '(' || c.is_whitespace())
+        .strip_prefix("await")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+}
+
 /// The body of `() => body` or `async () => body`.
 fn thunk_body(value: &str) -> Option<&str> {
     let value = value
