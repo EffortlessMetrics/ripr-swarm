@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_counter.py:12 test_bump uses strong exact value oracle: self.assertEqual(counter.bump(3), 5); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `bump`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:12); if it still passes, check that a test runs `bump`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
