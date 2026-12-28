@@ -323,8 +323,10 @@ impl<'a> PropertyMacroMentionIndex<'a> {
 
     /// The tests that start a built program and are in every test build.
     pub(super) fn always_built(&self, index: &RustIndex) -> &super::program_tests::AlwaysBuilt {
-        self.always_built
-            .get_or_init(|| super::program_tests::always_built_program_tests(index))
+        self.always_built.get_or_init(|| match self.captured_root {
+            Some(root) => super::program_tests::always_built_program_tests(index, root),
+            None => Default::default(),
+        })
     }
 
     /// Whether a property macro ripr can't read names the owner.
@@ -344,11 +346,10 @@ impl<'a> PropertyMacroMentionIndex<'a> {
             return None;
         }
         let package = self.owner_package(owner_file)?;
+        let root = self.captured_root?;
         self.program_runs
             .get_or_init(|| {
-                super::program_tests::program_runs(index, self.captured_root, |file| {
-                    self.known_package(file)
-                })
+                super::program_tests::program_runs(index, root, |file| self.known_package(file))
             })
             .get(package)
     }

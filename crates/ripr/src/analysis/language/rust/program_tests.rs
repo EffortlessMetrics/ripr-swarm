@@ -7,6 +7,7 @@
 //! tests name the program; it credits no test and changes no class
 //! (RIPR-SPEC-0166).
 
+use crate::analysis::committed_source;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
 use crate::analysis::rust_index::{self, RustIndex};
@@ -32,11 +33,11 @@ pub(super) type ProgramRuns = BTreeMap<String, ProgramRun>;
 /// gives the identity of an indexed file's package, `<manifest>:<digest>`.
 pub(super) fn program_runs<'a>(
     index: &'a RustIndex,
-    root: Option<&Path>,
+    root: &Path,
     package: impl Fn(&Path) -> Option<&'a str>,
 ) -> ProgramRuns {
     let mut runs = ProgramRuns::new();
-    let mut programs: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut packages: BTreeMap<&str, Package> = BTreeMap::new();
     let mut files: Vec<_> = index
         .files()
         .iter()
@@ -52,13 +53,15 @@ pub(super) fn program_runs<'a>(
         else {
             continue;
         };
-        if runs.contains_key(identity) || !is_built_with_the_tests(index, directory, file) {
+        if runs.contains_key(identity) {
             continue;
         }
-        let own = programs.entry(identity).or_insert_with(|| {
-            root.map_or_else(BTreeSet::new, |root| own_programs(root, directory))
-        });
-        if let Some(line) = program_name_line(&facts.source, own) {
+        let package = packages
+            .entry(identity)
+            .or_insert_with(|| Package::read(root, directory));
+        if is_built_with_the_tests(index, package, file)
+            && let Some(line) = program_name_line(&facts.source, &package.programs)
+        {
             let file = file.clone();
             runs.insert(identity.to_string(), ProgramRun { file, line });
         }
@@ -72,15 +75,15 @@ fn package_directory(identity: &str) -> Option<&str> {
     (directory.is_empty() || directory.ends_with('/')).then_some(directory)
 }
 
-/// Whether every test build of the package in `directory` compiles `file` into
+/// Whether every test build of `package` compiles `file` into
 /// an integration test. `tests/a.rs` and `tests/a/main.rs` are tests of their
 /// own. Another file below `tests/a/` belongs to `tests/a/main.rs`, or to a
 /// test beside that directory that declares `mod a`; without either it is a
 /// data file such as `tests/ui/input.rs`. A module on the way that only a `cfg`
 /// build declares refuses the file. One whose declaration is not readable, such
 /// as `automod::dir!`, does not.
-fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> bool {
-    let tests = format!("{directory}tests/");
+fn is_built_with_the_tests(index: &RustIndex, package: &Package, file: &Path) -> bool {
+    let tests = format!("{}tests/", package.directory);
     let below_tests = |file: &Path| {
         let path = file.display().to_string().replace('\\', "/");
         path.strip_prefix(&tests)
@@ -91,11 +94,11 @@ fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> b
         return false;
     };
     let Some((folder, inner)) = module.split_once('/') else {
-        return true;
+        return package.runs_test_target(&module);
     };
     let main = format!("{folder}/main");
     if module == main {
-        return true;
+        return package.runs_test_target(&module);
     }
     let beside: Vec<_> = index
         .files()
@@ -105,7 +108,7 @@ fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> b
     let main = beside.iter().find(|(path, _)| *path == main);
     let is_root = |path: &str| match main {
         Some((main, _)) => path == main,
-        None => !path.contains('/'),
+        None => !path.contains('/') && package.runs_test_target(path),
     };
     // `None` when no file that may declare the module does so readably.
     let declared = |name: &str, below: bool| {
@@ -119,9 +122,9 @@ fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> b
             .reduce(|one, other| one || other)
     };
     let mounted = match main {
-        Some((_, facts)) => {
+        Some((main, facts)) => {
             let file = SourceFile::parse(&facts.source, Edition::CURRENT).tree();
-            is_built(file.syntax())
+            package.runs_test_target(main) && is_built(file.syntax())
         }
         None => declared(folder, false) == Some(true),
     };
@@ -151,29 +154,75 @@ fn declares_module(source: &str, name: &str) -> Option<bool> {
         .reduce(|one, other| one || other)
 }
 
-/// The names of the programs a package builds: its own name when it has a
-/// `src/main.rs`, the files and directories of `src/bin/`, and each `[[bin]]`.
-fn own_programs(root: &Path, directory: &str) -> BTreeSet<String> {
-    let package = root.join(directory);
-    let manifest = crate::bounded_input::read_repository_file_bytes(package.join("Cargo.toml"))
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .unwrap_or_default();
-    let name = |table: &toml::Value| Some(table.get("name")?.as_str()?.to_string());
-    let declared = manifest.get("bin").and_then(toml::Value::as_array);
-    let mut names: BTreeSet<String> = declared.into_iter().flatten().filter_map(name).collect();
-    if package.join("src/main.rs").is_file() {
-        names.extend(manifest.get("package").and_then(name));
+/// What a package's manifest and layout say about its programs and tests, read
+/// from the same revision as the indexed sources.
+struct Package<'a> {
+    /// Empty, or with a `/` at its end.
+    directory: &'a str,
+    manifest: toml::Table,
+    /// Its own name when it has a `src/main.rs`, the files and directories of
+    /// `src/bin/`, and each `[[bin]]`.
+    programs: BTreeSet<String>,
+}
+
+impl<'a> Package<'a> {
+    fn read(root: &Path, directory: &'a str) -> Self {
+        let manifest =
+            committed_source::read_source_bytes(root, Path::new(&format!("{directory}Cargo.toml")))
+                .ok()
+                .flatten()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .unwrap_or_default();
+        let package = root.join(directory);
+        let present =
+            |file: &Path| committed_source::head_regular_file_present(root, file) == Some(true);
+        let name = |table: &toml::Value| Some(table.get("name")?.as_str()?.to_string());
+        let declared = manifest.get("bin").and_then(toml::Value::as_array);
+        let mut programs: BTreeSet<String> =
+            declared.into_iter().flatten().filter_map(name).collect();
+        if present(&package.join("src/main.rs")) {
+            programs.extend(manifest.get("package").and_then(name));
+        }
+        let entries = std::fs::read_dir(package.join("src/bin"));
+        programs.extend(entries.into_iter().flatten().flatten().filter_map(|entry| {
+            let path = entry.path();
+            let source = path.extension().is_some_and(|extension| extension == "rs");
+            let program = (source && present(&path)) || present(&path.join("main.rs"));
+            program.then(|| Some(path.file_stem()?.to_str()?.to_string()))?
+        }));
+        Self {
+            directory,
+            manifest,
+            programs,
+        }
     }
-    let entries = std::fs::read_dir(package.join("src/bin"));
-    names.extend(entries.into_iter().flatten().flatten().filter_map(|entry| {
-        let path = entry.path();
-        let program = path.extension().is_some_and(|extension| extension == "rs")
-            || path.join("main.rs").is_file();
-        program.then(|| Some(path.file_stem()?.to_str()?.to_string()))?
-    }));
-    names
+
+    /// Whether a plain `cargo test` runs the test target at `module`, a path
+    /// below `tests/` without its `.rs`.
+    fn runs_test_target(&self, module: &str) -> bool {
+        let path = format!("tests/{module}.rs");
+        let name = module.strip_suffix("/main").unwrap_or(module);
+        let targets = self.manifest.get("test").and_then(toml::Value::as_array);
+        let declared = targets.into_iter().flatten().find(|target| {
+            let text = |key: &str| target.get(key).and_then(toml::Value::as_str);
+            text("path").map_or_else(|| text("name") == Some(name), |own| own == path)
+        });
+        let off = |value: Option<&toml::Value>| value.and_then(toml::Value::as_bool) == Some(false);
+        match declared {
+            Some(target) => {
+                let features = target.get("required-features");
+                !off(target.get("test"))
+                    && features
+                        .and_then(toml::Value::as_array)
+                        .is_none_or(Vec::is_empty)
+            }
+            None => !off(self
+                .manifest
+                .get("package")
+                .and_then(|package| package.get("autotests"))),
+        }
+    }
 }
 
 /// Names the limit on a finding whose tests ripr links by proximity only, or
@@ -277,11 +326,15 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
 /// for an index, like [`ProgramRuns`].
 pub(super) type AlwaysBuilt = BTreeSet<(PathBuf, usize)>;
 
-pub(super) fn always_built_program_tests(index: &RustIndex) -> AlwaysBuilt {
-    let mut by_file: BTreeMap<&PathBuf, Vec<usize>> = BTreeMap::new();
+pub(super) fn always_built_program_tests(index: &RustIndex, root: &Path) -> AlwaysBuilt {
+    let mut packages: BTreeMap<&str, Package> = BTreeMap::new();
+    let mut by_file: BTreeMap<&PathBuf, Vec<(usize, usize)>> = BTreeMap::new();
     for test in index.tests() {
         if rust_index::is_test_file(&test.file) && super::is_cargo_binary_invocation(&test.body) {
-            by_file.entry(&test.file).or_default().push(test.start_line);
+            by_file
+                .entry(&test.file)
+                .or_default()
+                .push((test.start_line, test.end_line));
         }
     }
     let mut built = AlwaysBuilt::new();
@@ -295,7 +348,10 @@ pub(super) fn always_built_program_tests(index: &RustIndex) -> AlwaysBuilt {
         let (Some(directory), Some(facts)) = (directory, index.files().get(file)) else {
             continue;
         };
-        if !is_built_with_the_tests(index, directory, file) {
+        let package = packages
+            .entry(directory)
+            .or_insert_with(|| Package::read(root, directory));
+        if !is_built_with_the_tests(index, package, file) {
             continue;
         }
         let source: &str = &facts.source;
@@ -303,21 +359,43 @@ pub(super) fn always_built_program_tests(index: &RustIndex) -> AlwaysBuilt {
         built.extend(
             lines
                 .into_iter()
-                .filter(|line| is_built_at(&tree, first_code_on(source, *line)))
-                .map(|line| (file.clone(), line)),
+                .filter(|(start, end)| {
+                    is_built_at(&tree, first_code_on(source, *start))
+                        && starts_program_when_built(&tree, source, *start, *end)
+                })
+                .map(|(start, _)| (file.clone(), start)),
         );
     }
     built
 }
 
+/// Whether a test on these lines names the program where no `cfg` may remove
+/// that code. A test a macro writes may name it elsewhere, so none on the lines
+/// refuses nothing.
+fn starts_program_when_built(tree: &SourceFile, source: &str, start: usize, end: usize) -> bool {
+    let (from, to) = (line_start(source, start), line_start(source, end + 1));
+    let names = ["CARGO_BIN_EXE_", "cargo_bin"];
+    let mut places = names
+        .iter()
+        .flat_map(|name| source.match_indices(name))
+        .map(|(at, _)| at)
+        .filter(|at| (from..to).contains(at))
+        .peekable();
+    places.peek().is_none() || places.any(|at| is_built_at(tree, at))
+}
+
+fn line_start(source: &str, line: usize) -> usize {
+    let before = source.split_inclusive('\n').take(line.saturating_sub(1));
+    before.map(str::len).sum()
+}
+
 /// The offset of the first code on or after `line`.
 fn first_code_on(source: &str, line: usize) -> usize {
-    let before = source.split_inclusive('\n').take(line.saturating_sub(1));
-    let start: usize = before.map(str::len).sum();
-    start
-        + source
-            .get(start..)
-            .map_or(0, |rest| rest.len() - rest.trim_start().len())
+    let start = line_start(source, line);
+    let indent = source
+        .get(start..)
+        .map(|rest| rest.len() - rest.trim_start().len());
+    start + indent.unwrap_or(0)
 }
 
 fn is_built_at(file: &SourceFile, at: usize) -> bool {

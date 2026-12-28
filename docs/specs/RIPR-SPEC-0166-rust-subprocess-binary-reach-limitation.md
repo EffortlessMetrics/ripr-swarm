@@ -50,7 +50,9 @@ these hold:
   directory with such a `main.rs`, or a file below `tests/a/` when a test beside
   it declares `mod a`. A file whose module only a `cfg` build declares does not
   count, when a plain `mod` item under the file's or directory's name shows it;
-  a declaration ripr cannot read, such as `automod::dir!`, does not exclude it. Both files must have one known
+  a declaration ripr cannot read, such as `automod::dir!`, does not exclude it. A
+  test target that the manifest switches off (`autotests = false`,
+  `test = false`, `required-features`) does not count. Both files must have one known
   manifest in common.
 
 The finding keeps its class, and no test is credited or related. Its next step
@@ -62,8 +64,8 @@ repair-gap projection are withheld.
 
 For a changed owner in `src/main.rs` or `src/bin/`, a test whose own body starts
 the program is named in the next step in the same way. A test of another
-package, or one that a `cfg` may remove, does not replace the advice to add a
-test.
+package, one that a `cfg` may remove, or one that starts the program only in
+code a `cfg` may remove does not replace the advice to add a test.
 
 The recognizer is source-only and deterministic. It does not spawn a process,
 parse arbitrary shell commands, infer a binary target map, or credit the test as

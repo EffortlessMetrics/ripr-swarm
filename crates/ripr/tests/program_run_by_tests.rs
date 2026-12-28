@@ -287,6 +287,113 @@ fn only_a_built_test_that_names_the_packages_own_program_counts() -> Result<(), 
     Ok(())
 }
 
+/// A test target that a plain `cargo test` does not run names nothing.
+#[test]
+fn a_test_target_the_manifest_switches_off_names_no_limit() -> Result<(), String> {
+    let listed = "[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
+    for (name, keys, target, expected) in [
+        ("target_auto", "", String::new(), true),
+        (
+            "target_undiscovered",
+            "autotests = false\n",
+            String::new(),
+            false,
+        ),
+        (
+            "target_listed",
+            "autotests = false\n",
+            listed.to_string(),
+            true,
+        ),
+        ("target_off", "", format!("{listed}test = false\n"), false),
+        (
+            "target_feature",
+            "",
+            format!("{listed}required-features = [\"x\"]\n"),
+            false,
+        ),
+    ] {
+        let package = manifest("subject");
+        let workspace = "[workspace]\nmembers = [\"other\"]\n";
+        let found = check(
+            name,
+            &[
+                (
+                    "Cargo.toml",
+                    format!("{package}{keys}[features]\nx = []\n{target}{workspace}"),
+                ),
+                ("src/lib.rs", LIB.to_string()),
+                ("tests/cli.rs", HARNESS.to_string()),
+            ],
+        )?;
+        assert_eq!(limited(&found), expected, "{name}: {found:?}");
+    }
+    Ok(())
+}
+
+/// A check of committed history reads the committed manifest: an edit that is
+/// not committed renames no program.
+#[test]
+fn a_committed_check_reads_the_committed_program_names() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-program-names-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        let parent = path.parent().map(std::fs::create_dir_all);
+        parent
+            .transpose()
+            .and_then(|_| std::fs::write(path, text))
+            .map_err(|e| e.to_string())
+    };
+    let run = |program: &str, args: &[&str]| -> Result<String, String> {
+        let output = std::process::Command::new(program)
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let failure = String::from_utf8_lossy(&output.stderr);
+        output
+            .status
+            .success()
+            .then_some(text)
+            .ok_or(format!("{args:?}: {failure}"))
+    };
+    let commit = || {
+        run("git", &["add", "."])?;
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let commit = ["-c", "commit.gpgsign=false", "commit", "-qm", "c"];
+        run("git", &[&identity[..], &commit[..]].concat())
+    };
+    let bin = "[[bin]]\nname = \"cli\"\npath = \"src/main.rs\"\n";
+    let manifest = format!("{}{bin}", manifest("subject"));
+    let helper = "fn program() {\n    assert_cmd::Command::cargo_bin(\"cli\");\n}\n";
+    run("git", &["init", "-q"])?;
+    write("Cargo.toml", &manifest)?;
+    write("src/main.rs", MAIN)?;
+    write("tests/lib.rs", helper)?;
+    write("src/lib.rs", &LIB.replace("* 3", "* 2"))?;
+    commit()?;
+    write("src/lib.rs", LIB)?;
+    commit()?;
+    write("Cargo.toml", &manifest.replace("\"cli\"", "\"cli-dev\""))?;
+    let check = [
+        "check",
+        "--committed",
+        "--base",
+        "HEAD~1",
+        "--format",
+        "json",
+    ];
+    let report = run(env!("CARGO_BIN_EXE_ripr"), &check)?;
+    std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+    assert!(
+        report.contains("rust_subprocess_binary_reach_unresolved"),
+        "{report}"
+    );
+    Ok(())
+}
+
 /// clap and trycmd mount their test modules with a macro.
 #[test]
 fn a_test_module_mounted_in_a_way_ripr_cannot_read_counts() -> Result<(), String> {
@@ -352,6 +459,12 @@ fn a_test_that_starts_the_program_itself_is_the_one_to_read() -> Result<(), Stri
             "main_foreign",
             "other/tests/run.rs",
             starts.replace("subject", "other"),
+            false,
+        ),
+        (
+            "main_launch_cfg",
+            "tests/run.rs",
+            "#[test]\nfn prints() {\n    #[cfg(windows)]\n    {\n        let _ = std::process::Command::new(env!(\"CARGO_BIN_EXE_subject\")).output();\n    }\n}\n".to_string(),
             false,
         ),
         ("main_cfg_off", "tests/run.rs", off.clone(), false),
