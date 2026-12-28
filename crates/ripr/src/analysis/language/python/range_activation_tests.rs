@@ -369,6 +369,81 @@ fn a_method_of_a_nested_class_is_not_taken_for_new() -> Result<(), String> {
     Ok(())
 }
 
+/// A class body in a function or method goes by the bare class name.
+#[test]
+fn a_class_inside_a_function_is_not_taken_for_new() -> Result<(), String> {
+    for (head, pad, call) in [
+        ("def make():\n", "", "make()"),
+        (
+            "class Maker:\n    def make(self):\n",
+            "    ",
+            "Maker().make()",
+        ),
+    ] {
+        let source = format!(
+            "{head}{pad}    class Table:\n{pad}        names = []\n{pad}        for index in [2, 3, 4]:\n{pad}            names.append(index)\n{pad}    return Table.names\n"
+        );
+        let start = head.lines().count() + 3;
+        let patch = format!(
+            "@@ -{start},2 +{start},2 @@\n-{pad}        for index in range(1, 4):\n-{pad}            names.append(index + 1)\n+{pad}        for index in [2, 3, 4]:\n+{pad}            names.append(index)\n"
+        );
+        let test = format!(
+            "from src.subject import *\n\ndef test_make():\n    assert {call} == [2, 3, 4]\n"
+        );
+        let findings = analyze(&source, &test, &patch)?;
+        assert!(!findings.is_empty(), "{head}");
+        for finding in &findings {
+            assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+            assert!(
+                !finding.missing.join(" ").contains("newly added"),
+                "{finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A comment or string line at the left margin of a method leaves its loop
+/// header the only limited line.
+#[test]
+fn a_left_margin_line_in_a_method_does_not_spread_the_header_limit() -> Result<(), String> {
+    use ExposureClass::{Exposed, StaticUnknown};
+    for margin in [
+        "# note\n",
+        "        note = \"\"\"\nfor the record\n\"\"\"\n",
+    ] {
+        let method = format!(
+            "class Box:\n    def total(self, items):\n        acc = 0\n{margin}        for item in items:\n            acc += item\n        return acc\n"
+        );
+        let source = format!("LIMIT = 3\n{method}");
+        let added: String = method.lines().map(|line| format!("+{line}\n")).collect();
+        let patch = format!(
+            "@@ -1,1 +1,{} @@\n LIMIT = 3\n{added}",
+            source.lines().count()
+        );
+        let test = "from src.subject import Box\n\ndef test_total():\n    assert Box().total([1, 2]) == 3\n";
+        let findings = analyze(&source, test, &patch)?;
+        for (text, class) in [
+            ("acc = 0", Exposed),
+            ("for item in items:", StaticUnknown),
+            ("acc += item", Exposed),
+            ("return acc", Exposed),
+        ] {
+            let line = source
+                .lines()
+                .position(|line| line.trim() == text)
+                .ok_or(text)?
+                + 1;
+            let read = findings
+                .iter()
+                .find(|finding| finding.probe.location.line == line)
+                .map(|finding| finding.class.clone());
+            assert_eq!(read, Some(class), "{margin}{text}: {findings:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A wrapped comprehension and a text line that begin with `for` are no loop
 /// header, so the lines beside them keep their reading (#21869).
 #[test]

@@ -4053,10 +4053,11 @@ a diff without the old source, count as a replaced header.
 A function the diff adds has no old result that one edit could cancel in
 another, so its other lines are read as in any new function, gaps included
 (#21869). Its header lines keep a limit that says so. A function is new when
-the old file parses and defines no function or class of that dotted name in
-any block, `if` and `try` included. A method is named by its innermost class,
-so an old method of a nested class counts under that short name. Module-level
-lines are new when the old file holds no statement.
+the old file parses and defines no function or class of that name in any
+block, `if` and `try` included. Owner names leave outer classes and functions
+out (`Inner.total` for `Outer.Inner.total`), so an old definition that could
+carry the name in such a short form makes the function an existing one.
+Module-level lines are new when the old file holds no statement.
 
 Only a `for` or `async for` statement is a loop header. A wrapped comprehension
 line or a string line that begins with `for` puts no limit on the other lines
