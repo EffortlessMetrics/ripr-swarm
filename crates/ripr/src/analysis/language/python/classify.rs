@@ -2296,6 +2296,14 @@ fn classify_change_for_owner_inner<'a>(
     // equality side. Unreadable guards, unbound operands, and rows without
     // literal inputs fail open and keep the existing oracle verdict.
     let read_guarded_arm = |related_candidates: &[PythonRelatedCandidate<'_>]| {
+        let every_path_is_read = || {
+            super::constant_arithmetic::owner_calls_all_read(
+                owner,
+                owner_source,
+                related_candidates,
+                (owners, all_tests),
+            )
+        };
         let guarded_arm_gap = (static_limit.is_none()
             && matches!(
                 family,
@@ -2348,12 +2356,13 @@ fn classify_change_for_owner_inner<'a>(
                     .brackets
                     .span
                     .map_or(line, |(open, _)| open.min(line));
-                guard_activation::python_guarded_arm_gap(
+                guard_activation::arm_gap_beside_raising_calls(
                     owner,
                     source,
                     statement_line,
                     related_candidates,
                     &focus,
+                    &every_path_is_read,
                 )
                 .or_else(|| {
                     // #9429: a `match` arm or a `.get` default that no
@@ -2433,6 +2442,7 @@ fn classify_change_for_owner_inner<'a>(
                         view.line,
                         related_candidates,
                         &focus,
+                        &every_path_is_read,
                         &view.parameters,
                     )
                 })
@@ -3858,6 +3868,12 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.passage_not_established())
         {
             "Related tests reach the changed owner, but no strong related test input is shown to get past an earlier exit.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| gap.some_call_raises)
+        {
+            "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes under an observed input.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
