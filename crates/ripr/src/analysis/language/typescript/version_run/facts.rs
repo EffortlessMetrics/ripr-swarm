@@ -68,6 +68,14 @@ impl FileFacts {
         self.declared.contains_key("Boolean") || self.written.contains("Boolean")
     }
 
+    /// Keeps `Boolean` from reading as the built-in in a file that gives the
+    /// name another meaning somewhere. `names` are the file's own.
+    pub(super) fn hide_replaced_boolean<'a>(&self, names: &mut Vec<(&'a str, Binding<'a>)>) {
+        if self.replaces_boolean() && !names.iter().any(|(name, _)| *name == "Boolean") {
+            names.push(("Boolean", Binding::Unread));
+        }
+    }
+
     /// The names the file refers to.
     pub(super) fn referenced(&self) -> impl Iterator<Item = &str> {
         self.references.keys().map(String::as_str)

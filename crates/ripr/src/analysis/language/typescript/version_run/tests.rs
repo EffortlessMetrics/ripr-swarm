@@ -280,13 +280,19 @@ fn a_boolean_call_is_read_like_a_double_negation() {
         "Boolean(f(1) === 2)"
     ));
     let own = format!("import {{ Boolean }} from \"./own\";\n{source}");
-    assert!(!blind(&own, "", "Boolean(f(1) === 2)"));
+    // The test file's `Boolean` is still the built-in; the owner's is not.
+    assert!(blind(&own, "", "Boolean(f(1) === 2)"));
+    let calls_own = own.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(!blind(&calls_own, "", "!!(f(1) === 2)"));
+    let calls = source.replace("@@", "Boolean(n) ? @@ : 0");
+    assert!(blind(&calls, "", "!!(f(1) === 2)"));
     // The name in another scope does not stop a check that never calls it.
     let echo = "function echo(Boolean: any) { return Boolean; }\n";
     let beside = format!("{echo}{source}");
     assert!(blind(&beside, "", "!!(f(1) === 2)"));
     assert!(blind(source, echo, "!!(f(1) === 2)"));
-    assert!(!blind(&beside, "", "Boolean(f(1) === 2)"));
+    assert!(blind(&beside, "", "Boolean(f(1) === 2)"));
+    assert!(!blind(source, echo, "Boolean(f(1) === 2)"));
 }
 
 #[test]

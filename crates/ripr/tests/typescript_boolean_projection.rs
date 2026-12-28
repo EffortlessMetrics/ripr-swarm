@@ -902,6 +902,20 @@ fn a_joined_exact_comparison_keeps_its_credit_under_a_wrapper() -> Result<(), St
                 "weakly_exposed",
             ),
             (
+                "another-call",
+                Style::Vitest,
+                "const xs = [1, 2];\n  expect(Boolean(get({ a: 1 }, 'a') === 2 && xs.indexOf(2) === 1)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "name-taken-elsewhere",
+                Style::Vitest,
+                "const echo = (Boolean) => Boolean;\n  expect(Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
                 "held-in-a-local",
                 Style::Vitest,
                 "const ok = Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3);\n  expect(ok).toBe(true);",

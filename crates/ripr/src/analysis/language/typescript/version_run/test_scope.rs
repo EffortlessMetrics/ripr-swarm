@@ -83,8 +83,6 @@ impl<'a> TestFile<'a> {
             &format!("({});", observed.text.trim()),
             allocator,
         )?;
-        version.run.builtin_boolean =
-            !version.facts.replaces_boolean() && !self.facts.replaces_boolean();
         let mut scopes: Scopes<'a> = Vec::new();
         match observed.start {
             Some(start) => self.enter_statements(&self.program.body, start, &mut scopes)?,
@@ -109,6 +107,7 @@ impl<'a> TestFile<'a> {
         let mut frame = None;
         for (depth, mut names) in scopes.into_iter().enumerate() {
             if depth == 0 {
+                self.facts.hide_replaced_boolean(&mut names);
                 for owner in &self.owners {
                     names.push((owner, Binding::Value(version.owner.clone())));
                 }

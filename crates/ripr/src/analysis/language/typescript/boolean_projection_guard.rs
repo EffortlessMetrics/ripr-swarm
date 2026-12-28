@@ -31,6 +31,7 @@ pub(crate) fn demote_boolean_projection(
     statements: &[Statement<'_>],
     matcher: &str,
     resolves: bool,
+    source: &str,
 ) -> (OracleKind, OracleStrength) {
     if grade.0 != OracleKind::ExactValue {
         return grade;
@@ -90,11 +91,36 @@ pub(crate) fn demote_boolean_projection(
     let read = initializer(actual, statements);
     let held_in_local = !std::ptr::eq(read, actual);
     match want.and_then(|want| projection(read, want, 0)) {
-        Some(Projection::Joined) if held_in_local => (OracleKind::SmokeOnly, OracleStrength::Smoke),
+        Some(Projection::Joined) if held_in_local || !boolean_reads_as_builtin(source) => {
+            (OracleKind::SmokeOnly, OracleStrength::Smoke)
+        }
         Some(Projection::Truthiness) => (OracleKind::SmokeOnly, OracleStrength::Smoke),
         Some(Projection::Relational) => (OracleKind::RelationalCheck, OracleStrength::Weak),
         Some(Projection::Preserve | Projection::Joined) | None => grade,
     }
+}
+
+/// Whether the file mentions `Boolean` only as `Boolean(..)` or
+/// `.filter(Boolean)`. Any other mention may declare the name, and the readers
+/// that withdraw a check passing on both versions then stop at the call.
+fn boolean_reads_as_builtin(source: &str) -> bool {
+    if !source.contains("Boolean") {
+        return true;
+    }
+    let masked = ts_mask_literals_and_comments(source);
+    let word = |c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$');
+    masked.match_indices("Boolean").all(|(at, name)| {
+        let before = &masked[..at];
+        let after = &masked[at + name.len()..];
+        if before.ends_with(word) || after.starts_with(word) {
+            return true;
+        }
+        let declares = ["function", "*"];
+        let before = before.trim_end();
+        let after = after.trim_start();
+        (after.starts_with('(') && !declares.iter().any(|head| before.ends_with(head)))
+            || (after.starts_with(')') && before.ends_with(".filter("))
+    })
 }
 
 /// A top-level const in this very callback, before the assertion. The
@@ -240,7 +266,7 @@ fn truthiness(operand: &Expression<'_>, mut want: bool, depth: u8) -> Projection
         // `!(get(x) !== 4)` against `false` still only rules 4 out.
         projection(operand, want, depth + 1).unwrap_or(Projection::Preserve)
     } else if matches!(operand, Expression::LogicalExpression(_))
-        && every_clause_pins(operand, want, depth)
+        && every_clause_pins(operand, want, depth).is_some()
     {
         Projection::Joined
     } else {
@@ -252,19 +278,25 @@ fn truthiness(operand: &Expression<'_>, mut want: bool, depth: u8) -> Projection
 /// compares: `get(1) === 2 && get(2) === 3` when true, `get(1) !== 2 ||
 /// get(2) !== 3` when false. One clause that leaves its value open
 /// (`get(1) > 0 && n === 2`) may be the only one that reads the owner, so
-/// all of them must pin (#21991).
-fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
+/// all of them must pin (#21991). All call one function, which is returned: a
+/// clause about something else (`list.indexOf(2) === 1`) can be one that no
+/// reader follows, and a blind check would then keep its credit.
+fn every_clause_pins<'s>(clause: &'s Expression<'_>, want: bool, depth: u8) -> Option<Callee<'s>> {
     if depth >= 8 {
-        return false;
+        return None;
     }
     match clause.get_inner_expression() {
         Expression::LogicalExpression(logical) => {
             // The result shows both operands only when neither can be skipped.
-            matches!(
+            if !matches!(
                 (logical.operator, want),
                 (LogicalOperator::And, true) | (LogicalOperator::Or, false)
-            ) && every_clause_pins(&logical.left, want, depth + 1)
-                && every_clause_pins(&logical.right, want, depth + 1)
+            ) {
+                return None;
+            }
+            let left = every_clause_pins(&logical.left, want, depth + 1)?;
+            let right = every_clause_pins(&logical.right, want, depth + 1)?;
+            (left == right).then_some(left)
         }
         Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
             every_clause_pins(&u.argument, !want, depth + 1)
@@ -274,17 +306,28 @@ fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
                 BinaryOperator::StrictEquality => true,
                 BinaryOperator::StrictInequality => false,
                 // `get(1) == "2"` also holds for the number.
-                _ => return false,
+                _ => return None,
             };
             // Two results that agree (`get(1) === get(1)`), or a part of one
             // (`get(1).length === 2`), leave the value open.
-            equal == want
-                && ((is_plain_call(&binary.left) && is_written_value(&binary.right))
-                    || (is_written_value(&binary.left) && is_plain_call(&binary.right)))
+            if equal != want {
+                return None;
+            }
+            match (
+                is_written_value(&binary.left),
+                is_written_value(&binary.right),
+            ) {
+                (false, true) => plain_callee(&binary.left),
+                (true, false) => plain_callee(&binary.right),
+                _ => None,
+            }
         }
-        _ => false,
+        _ => None,
     }
 }
+
+/// A function by name, or by receiver and method.
+type Callee<'s> = (&'s str, Option<&'s str>);
 
 struct FindsCall(bool);
 
@@ -296,38 +339,43 @@ impl<'a> Visit<'a> for FindsCall {
 
 /// `get(1)` or `api.get(1)`, not `get(1).trim()`, `String(n)` or
 /// `parse(get(1))`: what a call makes of the result can hide its value.
-fn is_plain_call(expr: &Expression<'_>) -> bool {
+fn plain_callee<'s>(expr: &'s Expression<'_>) -> Option<Callee<'s>> {
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
-        return false;
+        return None;
     };
     let callee = call.callee.get_inner_expression();
-    let root = match callee {
-        Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
-        _ => callee,
+    let (root, method) = match callee {
+        Expression::StaticMemberExpression(member) => (
+            member.object.get_inner_expression(),
+            Some(member.property.name.as_str()),
+        ),
+        _ => (callee, None),
     };
-    matches!(root, Expression::Identifier(_))
-        && !matches!(
-            global_name(root),
-            Some(
-                "Boolean"
-                    | "String"
-                    | "Number"
-                    | "BigInt"
-                    | "Math"
-                    | "Object"
-                    | "Array"
-                    | "JSON"
-                    | "Reflect"
-                    | "parseInt"
-                    | "parseFloat"
-                    | "encodeURIComponent"
-            )
+    let Expression::Identifier(name) = root else {
+        return None;
+    };
+    let plain = !matches!(
+        global_name(root),
+        Some(
+            "Boolean"
+                | "String"
+                | "Number"
+                | "BigInt"
+                | "Math"
+                | "Object"
+                | "Array"
+                | "JSON"
+                | "Reflect"
+                | "parseInt"
+                | "parseFloat"
+                | "encodeURIComponent"
         )
-        && !call.arguments.iter().any(|argument| {
-            let mut finds = FindsCall(false);
-            finds.visit_argument(argument);
-            finds.0
-        })
+    ) && !call.arguments.iter().any(|argument| {
+        let mut finds = FindsCall(false);
+        finds.visit_argument(argument);
+        finds.0
+    });
+    plain.then_some((name.name.as_str(), method))
 }
 
 /// A number, a string or `null` written out.

@@ -9,6 +9,10 @@ const RELATIONAL: (OracleKind, OracleStrength) =
     (OracleKind::RelationalCheck, OracleStrength::Weak);
 
 fn read(observed: &str, expected: &str) -> (OracleKind, OracleStrength) {
+    read_in(observed, expected, observed)
+}
+
+fn read_in(observed: &str, expected: &str, file: &str) -> (OracleKind, OracleStrength) {
     let allocator = Allocator::default();
     let actual = Parser::new(&allocator, observed, SourceType::ts()).parse_expression();
     assert!(actual.is_ok());
@@ -327,8 +331,41 @@ fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
             "[1].some(() => Boolean(get(1) === 2 && get(2) === 3))",
             "true",
         ),
+        // Another function may be one that no reader follows.
+        ("Boolean(get(1) === 2 && xs.indexOf(2) === 1)", "true"),
+        ("Boolean(api.get(1) === 2 && api.put(2) === 3)", "true"),
         ("Boolean(1 === 1 && get(1) === 2)", "true"),
     ] {
         assert_ne!(read(observed, expected), EXACT, "{observed}");
+    }
+}
+
+#[test]
+fn a_join_under_boolean_stays_smoke_where_the_file_may_rename_it() {
+    let observed = "Boolean(get(1) === 2 && get(2) === 3)";
+    for beside in [
+        "",
+        "xs.filter(Boolean);",
+        "isBoolean(1);",
+        "// a Boolean value",
+        "const kind = 'Boolean';",
+        "Boolean(1);",
+    ] {
+        let file = format!("{beside}\n{observed}");
+        assert_eq!(read_in(observed, "true", &file), EXACT, "{beside}");
+    }
+    for beside in [
+        "interface Boolean { x?: number }",
+        "import { Boolean } from './own';",
+        "const { Boolean } = own;",
+        "function Boolean(v: any) { return v; }",
+        "function* Boolean(v: any) { yield v; }",
+        "const echo = (Boolean) => Boolean;",
+        "function echo(Boolean) { return 1; }",
+        "Boolean = own;",
+        "try { run(); } catch (Boolean) {}",
+    ] {
+        let file = format!("{beside}\n{observed}");
+        assert_ne!(read_in(observed, "true", &file), EXACT, "{beside}");
     }
 }

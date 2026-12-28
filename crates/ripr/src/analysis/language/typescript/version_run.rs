@@ -165,7 +165,8 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
-        let names = steady_names(&program.body, &facts);
+        let mut names = steady_names(&program.body, &facts);
+        facts.hide_replaced_boolean(&mut names);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
@@ -179,7 +180,6 @@ impl<'a> Version<'a> {
             return None;
         }
         let mut run = Run::new();
-        run.builtin_boolean = !facts.replaces_boolean();
         let module = run.frame(None, true, names);
         let owner = run.follow_owner(name, module)?;
         Some(Self {

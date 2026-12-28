@@ -1391,14 +1391,17 @@ For a fixed boolean expectation, regrade these actual expressions.
   `!(get(x) === 2)` can discriminate 2, while `!(get(x) !== 4)` against
   `false` only rules 4 out.
   Comparisons joined under such a wrapper keep the grade when the required
-  outcome needs all of them and each compares a plain call, with no call among
-  its arguments, with a written number, string or `null`: `Boolean(get(1) === 2
+  outcome needs all of them and each compares a plain call of the same function,
+  with no call among its arguments, with a written number, string or `null`. A
+  call of a built-in such as `String(..)` does not qualify: `Boolean(get(1) === 2
   && get(2) === 3)` against `true`, `!(get(1) !== 2 || get(2) !== 3)` against
   `true` (#21991). One clause of another form (`get(1) > 0 && n === 2`, `get(1)
   === get(1)`, `get(1).length === 2`), or an outcome one clause alone can give,
   reads smoke. So does a wrapped join held in a `const` of the test callback
   or returned by a `.some(..)` or `.every(..)` callback: the readings that
-  withdraw a check passing on both versions do not follow it there.
+  withdraw a check passing on both versions do not follow it there. The same
+  holds where the test file mentions `Boolean` in any way but `Boolean(..)` and
+  `.filter(Boolean)`, since the name may then mean something else.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after
