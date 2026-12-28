@@ -1042,7 +1042,8 @@ wrong credits.
        `cfg`, and the test's crate may not bind the crate's name.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
-     of the same file. In the 2015 edition a re-export below the crate
+     of the same file. In the 2015 edition, or in a package that sets an
+     edition for one target, a re-export below the crate
      root that starts with a bare name is not followed, since it starts at
      the root there. An import in an inner block of the test body gives no
      answer. The reading is not taken at all for a doc example, or

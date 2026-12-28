@@ -290,37 +290,38 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
     // `extern crate helper as fx;` in the test target's root file gives the
     // name `fx` to the helper crate in every module of that target.
     let manifest = format!("{CARGO_TOML}[dev-dependencies]\nhelper = {{ path = \"helper\" }}\n");
-    let helper_manifest = "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-    let repo = Repo::create(&[
-        ("Cargo.toml", manifest.as_str()),
-        ("src/lib.rs", "mod rates;\npub use rates::*;\n"),
-        ("helper/Cargo.toml", helper_manifest),
-        ("helper/src/lib.rs", TWIN),
-        ("tests/t/main.rs", "extern crate helper as fx;\nmod h;\n"),
-        (
-            "tests/t/h.rs",
-            "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
-        ),
-    ])?;
-    confirm(
-        "extern crate alias in the target root",
-        false,
-        repo.exposed()?,
-    )?;
-    // The same layout without the alias is credited.
-    let plain = Repo::create(&[
-        ("src/lib.rs", "mod rates;\npub use rates::*;\n"),
-        ("tests/t/main.rs", "mod h;\n"),
-        (
-            "tests/t/h.rs",
-            "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
-        ),
-    ])?;
-    confirm(
-        "test in a module file of the target",
-        true,
-        plain.exposed()?,
-    )
+    let child = test_file("use fx::scale;", "scale(2)");
+    for (alias, wanted) in [("extern crate helper as fx;\n", false), ("", true)] {
+        let repo = Repo::create(&[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", "mod rates;\npub use rates::*;\n"),
+            ("helper/Cargo.toml", &CARGO_TOML.replace("fx", "helper")),
+            ("helper/src/lib.rs", TWIN),
+            ("tests/t/main.rs", &format!("{alias}mod h;\n")),
+            ("tests/t/h.rs", &child),
+        ])?;
+        confirm(alias, wanted, repo.exposed()?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_beside_a_reexport_of_its_name_is_not_passed_over() -> Result<(), String> {
+    // `fx::seg` is a module; the re-export of a function `seg` is not it.
+    let more = [
+        ("src/seg.rs", "pub use crate::tw::scale;\n"),
+        ("src/fns.rs", "pub fn seg() {}\nmod seg;\n"),
+        ("src/fns/seg.rs", "pub use crate::rates::scale;\n"),
+        ("src/tw.rs", TWIN),
+    ];
+    for declared in [
+        "mod w {\n} pub mod seg;",
+        "#[cfg(unix)]\npub mod seg;\n#[cfg(not(unix))]\npub mod seg;",
+    ] {
+        let lib = format!("mod rates;\nmod tw;\nmod fns;\n{declared}\npub use crate::fns::seg;\n");
+        refused(declared, &lib, "", "fx::seg::scale(2)", &more)?;
+    }
+    Ok(())
 }
 
 #[test]

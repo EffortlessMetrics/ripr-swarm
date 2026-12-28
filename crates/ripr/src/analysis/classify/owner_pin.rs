@@ -12113,8 +12113,11 @@ impl FreeOwnerBinding<'_> {
         // #21350: a build may drop a conditional re-export, and then a glob
         // or a macro beside it may supply the name. An attribute macro may
         // rewrite the re-export itself.
+        // A `mod` of the name in this very module, which the walk above could not
+        // place, takes the path before the re-export does.
         if self.follow
-            && (module.conditional_uses.contains(use_path)
+            && (Self::may_declare_child(parent_scope, segment)
+                || module.conditional_uses.contains(use_path)
                 || self.attribute_may_write_in_module(
                     parent_scope.file,
                     parent_scope.stack,

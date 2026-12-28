@@ -20,6 +20,7 @@ use crate::analysis::facts::inert_attribute::{
     BUILTIN_DERIVES, attribute_is_inert_builtin, builtin_derive_only,
 };
 use crate::analysis::rust_index::{RustIndex, TestSummary};
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
 use std::path::{Path, PathBuf};
 
@@ -762,6 +763,19 @@ impl FreeOwnerBinding<'_> {
                 .scope_at(&facts.data().source, edge.line)
                 .is_some_and(|scope| scope.stack == stack)
         })
+    }
+
+    /// Whether the module of `scope` may hold a `mod` named `segment` itself.
+    pub(super) fn may_declare_child(scope: ScopeContext<'_>, segment: &str) -> bool {
+        parse_clean_source_file_memoized(scope.source)
+            .and_then(|parse| direct_items(&parse.tree(), scope.stack))
+            .is_none_or(|items| {
+                items.iter().any(|item| {
+                    matches!(item, ast::Item::Module(module) if module.name().is_some_and(
+                        |name| name.text().trim_start_matches("r#") == segment
+                    ))
+                })
+            })
     }
 
     /// Whether the one glob import of `target` names the owner's module.
