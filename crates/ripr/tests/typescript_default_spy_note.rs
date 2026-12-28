@@ -180,6 +180,14 @@ fn an_unrelated_import_beside_the_spy_does_not_name_this_owner() -> Result<(), S
     let files = [("src/one.ts", "export const one = 1;\n")];
     let finding = finding_with(&spying(import, SPY), &files)?;
     assert!(!finding.to_string().contains(NOTE), "{finding}");
+    let import =
+        "import * as used from '@/useRaf';\nimport * as React from 'react';\nvoid React.version;";
+    let files = [(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+    )];
+    let finding = finding_with(&spying(import, SPY), &files)?;
+    assert!(!finding.to_string().contains(NOTE), "{finding}");
     Ok(())
 }
 
@@ -221,6 +229,31 @@ fn a_module_that_may_hand_over_this_owner_keeps_the_note() -> Result<(), String>
                     .to_string(),
             )],
             "import * as used from '../src/useRaf';\nimport { total } from '../src/total';",
+            SPY,
+        ),
+        // A path alias names a project module as a relative import does.
+        (
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#.to_string(),
+                ),
+                (
+                    "src/barrel.ts",
+                    "export { default as useFlag } from './useFlag';\n".to_string(),
+                ),
+            ],
+            "import * as used from '../src/useRaf';\nimport * as lib from '@/barrel';",
+            "jest.spyOn(used, 'default').mockReturnValue(17);\n  expect(lib.useFlag(true)).toBe(false);",
+        ),
+        (
+            m("let useM = () => 1;\nuseM = require('./useFlag').default;\nexport default useM;\n"),
+            SPIES_ON_M,
+            SPY,
+        ),
+        (
+            m("import x from './useFlag';\nfunction useM(a) {\n  return a;\n}\nuseM = x;\nexport default useM;\n"),
+            SPIES_ON_M,
             SPY,
         ),
         (

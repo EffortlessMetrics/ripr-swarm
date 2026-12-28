@@ -81,7 +81,10 @@ impl ReExportIndex {
                 {
                     return false;
                 }
-                if let Some(local) = import.plain_namespace {
+                if import.imported.is_none() {
+                    let Some(local) = import.plain_namespace else {
+                        return false;
+                    };
                     let own = *own_defaults.entry(module.clone()).or_insert_with(|| {
                         modules.get(&module).is_some_and(|target| {
                             sources
@@ -214,13 +217,14 @@ impl<'a> Visit<'a> for Uses {
 struct ProjectImport {
     source: String,
     imported: Option<String>,
-    /// The local of `import * as ns`.
+    /// The local of `import * as ns`, when `ns` is its only binding and is
+    /// read only as a whole or through `ns.default`. `ns.member` could itself
+    /// be, or call, the changed function.
     plain_namespace: Option<String>,
 }
 
-/// The value imports of a test file. `None` when it loads a module any other
-/// way, or uses a namespace of the project other than as a whole or through
-/// `ns.default`: `ns.member` could itself be the changed module.
+/// The value imports of a test file. `None` when it can load or replace a
+/// module any other way.
 fn project_imports(file: &Path, source: &str) -> Option<Vec<ProjectImport>> {
     parse_on_worker(file, source, |file, source, allocator| {
         let tree = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -262,13 +266,9 @@ fn project_imports(file: &Path, source: &str) -> Option<Vec<ProjectImport>> {
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
                         let local = specifier.local.name.as_str();
-                        if relative
-                            && (uses.bindings.get(local) != Some(&1)
-                                || uses.member_reads.contains(local))
-                        {
-                            return None;
-                        }
-                        (None, relative.then(|| local.to_string()))
+                        let plain = uses.bindings.get(local) == Some(&1)
+                            && !uses.member_reads.contains(local);
+                        (None, plain.then(|| local.to_string()))
                     }
                 };
                 imports.push(ProjectImport {
