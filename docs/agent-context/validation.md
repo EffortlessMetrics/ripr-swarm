@@ -224,11 +224,10 @@ all `analysis::..` areas, which may not fit) or the area containing it
 one segment, two under `analysis` and three under `analysis::language` and
 `analysis::classify`. `none` builds only the shared helpers. An unknown value
 is a build error. Cargo prints a `partial lib tests` warning on every such
-build: it is focused proof of the named areas, not the whole lib suite, which
-still runs unset in hosted CI and the merge queue. The one hosted exception is the
-shard's `lang-perl` step, which builds only the areas that hold a Perl-named test
-(#20418). Changing the variable
-rebuilds only `ripr`, not its dependencies.
+build. It proves only the named areas. The required Linux workspace tests run
+with the variable unset in hosted CI and the merge queue. Shard 1 sets it only
+for the separate `lang-perl` step, which builds the areas that hold a Perl-named
+test (#20418). Changing the variable rebuilds only `ripr`.
 
 A new lib test file that uses another gated test module needs its own area gate
 line, or these builds do not compile. `cargo xtask check-architecture` refuses
