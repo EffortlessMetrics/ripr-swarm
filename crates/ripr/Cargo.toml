@@ -448,6 +448,7 @@ test = [
   { name = "python_multiline_def_boundary", path = "tests/python_multiline_def_boundary.rs", test = false },
   { name = "python_nested_packages_root_hint", path = "tests/python_nested_packages_root_hint.rs", test = false },
   { name = "python_nested_project_verify_cwd", path = "tests/python_nested_project_verify_cwd.rs", test = false },
+  { name = "python_new_function_test_repair", path = "tests/python_new_function_test_repair.rs", test = false },
   { name = "python_owner_substituted", path = "tests/python_owner_substituted.rs", test = false },
   { name = "python_parse_nesting", path = "tests/python_parse_nesting.rs", test = false },
   { name = "python_patch_of_another_function", path = "tests/python_patch_of_another_function.rs", test = false },
