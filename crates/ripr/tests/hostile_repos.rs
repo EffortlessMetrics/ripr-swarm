@@ -3336,7 +3336,7 @@ fn control_bytes_in_names_and_config_never_reach_github_output_stderr_or_command
         ));
     }
     // The committed-history run names the deleted tracked file in a stderr
-    // notice under `-v`; `--committed` pins that source (#5997 made the dirty tree the
+    // notice; `--committed` pins that source (#5997 made the dirty tree the
     // default, which no longer reaches the notice).
     let verbose = ["-v", "check", "--base", "main", "--committed"];
     let deleted = ripr(&root, &verbose, &[])?;
@@ -3629,7 +3629,9 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
             eprintln!("permission control unavailable: this user can read a mode-000 path");
             return Ok(());
         }
-        let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+        // The file is new, so only a working-tree run asks for it (#21936).
+        let mode = ["--worktree", "--committed"][usize::from(locked.is_dir())];
+        let ran = ripr(&root, &["check", mode, "--base", "main"], &[])?;
         assert_found_change(&ran, name)?;
         let relative = locked
             .strip_prefix(&root)
@@ -3645,7 +3647,7 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
                 ran.stdout, ran.stderr
             ));
         }
-        let json = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+        let json = ripr(&root, &["check", mode, "--base", "main", "--json"], &[])?;
         for needle in [
             "\"kind\":\"partial_with_limitations\"",
             "\"kind\":\"language_scope_unsupported\"",

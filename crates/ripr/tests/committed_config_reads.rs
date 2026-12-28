@@ -47,9 +47,8 @@ impl TempRepo {
 
     fn write(&self, path: &str, text: &str) -> Done {
         let path = self.root.join(path);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
+        let parent = path.parent().ok_or("no parent directory")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
     }
 
@@ -199,8 +198,7 @@ fn uncommitted_python_test_configuration_stays_out_of_a_committed_check() -> Don
 
 #[test]
 fn uncommitted_cargo_configuration_stays_out_of_a_committed_check() -> Done {
-    const MANIFEST: &str =
-        "[package]\nname = \"degrees\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    const MANIFEST: &str = "[package]\nname = \"temp\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
     let source = |offset: &str| {
         format!(
             "pub struct Celsius(pub i32);\n\n#[derive(Debug, PartialEq)]\npub struct Fahrenheit(pub i32);\n\n\
@@ -341,9 +339,8 @@ fn uncommitted_doctest_settings_stay_out_of_a_committed_check() -> Done {
         ];
         TempRepo::create(&files, ("pkg/core.py", &source(">=")))
     };
-    let repo = |ini: &str| hooked(ini, "");
-    repo("[pytest]\n")?.assert_edits_stay_out("no_static_path", &[("pytest.ini", RUN)])?;
-    let run = repo(RUN)?;
+    hooked("[pytest]\n", "")?.assert_edits_stay_out("no_static_path", &[("pytest.ini", RUN)])?;
+    let run = hooked(RUN, "")?;
     let found = run.findings("--committed")?;
     let class = found[0]["classification"].as_str().unwrap_or_default();
     let ignore = ("conftest.py", "collect_ignore = [\"pkg\"]\n");
@@ -548,8 +545,7 @@ fn a_lost_member_still_answers_for_the_commit() -> Done {
     let package = |name: &str, more: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{more}")
     };
-    let root =
-        "[workspace]\nmembers = [\"app\", \"tool\"]\nexclude = [\"rayon\"]\nresolver = \"2\"\n";
+    let root = "[workspace]\nmembers = [\"app\", \"tool\"]\nexclude = [\"rayon\"]\n";
     let app = package("app", "\n[dependencies]\nrayon = { path = \"../rayon\" }\n");
     let weight = |by: u8| {
         format!("mod par;\nmod suite;\npub fn weight(x: u32) -> u32 {{\n    x * {by}\n}}\n")
