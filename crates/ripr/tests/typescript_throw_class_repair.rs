@@ -333,6 +333,102 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
             )],
             ..Case::default()
         },
+    )?;
+    let inline = |statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    closes(
+        "the guard and throw share one line",
+        &Case {
+            base: inline(OLD),
+            head: inline(NEW),
+            ..Case::default()
+        },
+    )?;
+    let with_throws = |statement: &str| {
+        format!(
+            "/**\n * @throws {{RangeError}}\n */\n{}",
+            guarded(statement).trim_start()
+        )
+    };
+    closes(
+        "the jsdoc throw tag changes with the throw",
+        &Case {
+            base: with_throws(OLD),
+            head: with_throws(NEW).replace("RangeError", "TypeError"),
+            ..Case::default()
+        },
+    )?;
+    closes_with(
+        "the test wraps the call in a block",
+        &Case {
+            tests: TESTS.replace(
+                "expect(() => area(-1, 2))",
+                "expect(() => { area(-1, 2); })",
+            ),
+            ..Case::default()
+        },
+        "expect(() => { area(-1, 2); }).toThrow(TypeError)",
+    )?;
+    closes_with(
+        "the test imports the owner under an alias",
+        &Case {
+            tests: TESTS
+                .replace("import { area }", "import { area as compute }")
+                .replace("area(-1, 2)", "compute(-1, 2)"),
+            ..Case::default()
+        },
+        "expect(() => compute(-1, 2)).toThrow(TypeError)",
+    )?;
+    Ok(())
+}
+
+/// Four shapes that used to miss the throw-class repair start (#22153).
+#[test]
+fn edge_shapes_still_refuse_when_the_guard_or_body_also_changes() -> Result<(), String> {
+    let inline = |condition: &str, statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if ({condition}) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    refuses(
+        "the one-line guard condition changes too",
+        &Case {
+            base: inline("w < 0", OLD),
+            head: inline("w <= 0", NEW),
+            ..Case::default()
+        },
+    )?;
+    let with_throws = |statement: &str| {
+        format!(
+            "/**\n * @throws {{RangeError}}\n */\n{}",
+            guarded(statement).trim_start()
+        )
+    };
+    refuses(
+        "a comment and a statement both change",
+        &Case {
+            base: with_throws(OLD),
+            head: with_throws(NEW)
+                .replace("RangeError", "TypeError")
+                .replace("return w * h", "return w * h + 0"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
+        "a shadowed import alias",
+        &Case {
+            tests: TESTS
+                .replace("import { area }", "import { area as compute }")
+                .replace("area(-1, 2)", "compute(-1, 2)")
+                .replace(
+                    "test(\"below zero\", () => {",
+                    "test(\"below zero\", () => {\n  const compute = () => 0;",
+                ),
+            ..Case::default()
+        },
     )
 }
 

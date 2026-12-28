@@ -195,6 +195,9 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     if is_module_scalar_constant(line_text) {
         return TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value);
     }
+    if super::throw_boundary_guard::line_is_guarded_throw(trimmed) {
+        return TypeScriptProbeShape::new(ProbeFamily::ErrorPath, DeltaKind::Control);
+    }
     if leading.starts_with("if (")
         || leading.starts_with("if(")
         || leading.starts_with("else if (")
@@ -540,6 +543,7 @@ pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
         || text.starts_with("//")
         || text.starts_with("/*")
         || text.starts_with("*/")
+        || text.starts_with('*')
         || text.chars().all(|ch| {
             matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
         })
@@ -1150,7 +1154,16 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
 }
 
 fn typescript_error_path_discriminator(line_text: &str) -> Option<String> {
-    let text = line_text.trim().trim_end_matches(';').trim();
+    let text = one_line_function_first_statement(line_text)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
+    if super::throw_boundary_guard::line_is_guarded_throw(text) {
+        let masked = ts_mask_literals_and_comments(text);
+        let throw_idx = masked.find("throw")?;
+        let operand = text.get(throw_idx + "throw".len()..)?.trim();
+        return typescript_error_value("throws", operand);
+    }
     if text.starts_with("throw ") || text.starts_with("throw(") {
         let raised = text
             .strip_prefix("throw ")

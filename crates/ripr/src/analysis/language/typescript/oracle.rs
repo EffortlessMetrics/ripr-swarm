@@ -5409,8 +5409,8 @@ fn selected_repair_call(
                     _ => None,
                 }
             }
-            Expression::ArrowFunctionExpression(arrow) if arrow.expression => {
-                arrow.get_expression().and_then(direct_operand)
+            Expression::ArrowFunctionExpression(arrow) => {
+                arrow_body_call(arrow).and_then(direct_operand)
             }
             Expression::CallExpression(call) => site(call).filter(|call| call.candidate),
             _ => None,
@@ -5440,6 +5440,28 @@ fn selected_repair_call(
     }
     // A different bare call is also a candidate: its binding must be refused.
     outer_site.bare.then_some(outer_site)
+}
+
+/// The one call inside a parameterless arrow, whether `() => call()` or
+/// `() => { call(); }` / `() => { return call(); }`.
+pub(crate) fn arrow_body_call<'a>(
+    arrow: &'a oxc_ast::ast::ArrowFunctionExpression<'a>,
+) -> Option<&'a Expression<'a>> {
+    if !arrow.params.items.is_empty() {
+        return None;
+    }
+    if arrow.expression {
+        return arrow.get_expression();
+    }
+    let [only] = arrow.body.statements.as_slice() else {
+        return None;
+    };
+    use oxc_ast::ast::Statement;
+    match only {
+        Statement::ExpressionStatement(statement) => Some(&statement.expression),
+        Statement::ReturnStatement(statement) => statement.argument.as_ref(),
+        _ => None,
+    }
 }
 
 /// The syntax admitted for both selection and declaration resolution.

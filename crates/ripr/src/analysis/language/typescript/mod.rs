@@ -1969,12 +1969,19 @@ impl TypeScriptAdapter {
                 .unwrap_or_default();
             // Comment text is no probe, and the body rows of a block comment
             // are comment text whatever they start with (#15913).
-            let added_without_code = deleted_lines::added_lines_without_code(
-                changed,
-                source_by_normalized
-                    .get(&normalized_path(&changed.path))
-                    .map(|source| source.as_str()),
-            );
+            let new_source = source_by_normalized
+                .get(&normalized_path(&changed.path))
+                .map(|source| source.as_str());
+            let old_source = new_source.and_then(|source| {
+                comment_whitespace_only::reconstruct_old_source(
+                    source,
+                    &changed.added_lines,
+                    &changed.removed_lines,
+                )
+            });
+            let added_without_code = deleted_lines::added_lines_without_code(changed, new_source);
+            let removed_without_code =
+                deleted_lines::removed_lines_without_code(changed, old_source.as_deref());
             let is_probe_candidate = |line: usize, text: &str| {
                 !should_ignore_typescript_changed_line(text)
                     && !added_without_code.contains(&line)
@@ -2055,8 +2062,18 @@ impl TypeScriptAdapter {
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
-            let replacements_only = counterparts.len() == changed.added_lines.len()
-                && counterparts.len() == changed.removed_lines.len()
+            let code_added_count = changed
+                .added_lines
+                .iter()
+                .filter(|added| !added_without_code.contains(&added.line))
+                .count();
+            let code_removed_count = changed
+                .removed_lines
+                .iter()
+                .filter(|removed| !removed_without_code.contains(&removed.new_side_line))
+                .count();
+            let replacements_only = counterparts.len() == code_added_count
+                && counterparts.len() == code_removed_count
                 && counterparts
                     .iter()
                     .all(|(&line, removed)| line == removed.line);
@@ -2264,6 +2281,7 @@ impl TypeScriptAdapter {
                                 && owner.start_line <= owner.end_line
                                 && counterparts
                                     .range(owner.start_line..=owner.end_line)
+                                    .filter(|(line, _)| !added_without_code.contains(line))
                                     .take(2)
                                     .count()
                                     == 1;

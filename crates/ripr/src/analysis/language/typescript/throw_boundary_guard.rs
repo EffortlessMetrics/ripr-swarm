@@ -27,6 +27,11 @@ fn is_identifier_char(c: char) -> bool {
 /// `class` is the identifier after `throw new`, when there is one. `None`
 /// for any other shape, including a condition joined with `&&`, `||` or
 /// `??` and a throw that sits on a later line.
+/// `true` when `line_text` is one `if (<comparison>) throw ...` line.
+pub(crate) fn line_is_guarded_throw(line_text: &str) -> bool {
+    guarded_throw_class(line_text).is_some()
+}
+
 fn guarded_throw_class(line_text: &str) -> Option<Option<String>> {
     let masked = ts_mask_literals_and_comments(line_text);
     // The masked text must line up byte for byte with the original so the

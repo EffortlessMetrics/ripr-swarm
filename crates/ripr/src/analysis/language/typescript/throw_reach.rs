@@ -10,8 +10,11 @@
 
 use super::classifier::{ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments};
 use super::error_payload_guard::SIBLING_CLASSES;
+use super::probe_shape::should_ignore_typescript_changed_line;
 use super::source_type_for;
-use super::types::{TypeScriptAssertion, TypeScriptErrorPayloadKind, TypeScriptTest};
+use super::types::{
+    TypeScriptAssertion, TypeScriptErrorPayloadKind, TypeScriptImport, TypeScriptTest,
+};
 use crate::analysis::diff::ChangedLine;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -83,14 +86,14 @@ impl ChangedThrow<'_> {
     /// `true` when `observed`, the argument of `expect(...)` in `test_source`,
     /// calls the owner so that this `throw` runs, and `class` is the built-in
     /// one in both files.
-    pub(super) fn runs_in(&self, observed: &str, test_file: &Path, test_source: &str) -> bool {
-        self.first_run(observed, test_file, test_source) == Some(self.line)
+    pub(super) fn runs_in(&self, observed: &str, test: &TypeScriptTest, test_source: &str) -> bool {
+        self.first_run(observed, test, test_source) == Some(self.line)
     }
 
     /// The line of the `throw` that the observed call runs.
-    fn first_run(&self, observed: &str, test_file: &Path, test_source: &str) -> Option<usize> {
-        let arguments = call_arguments(self.owner, observed)?;
-        if binds_any(test_file, test_source, &[self.class])? {
+    fn first_run(&self, observed: &str, test: &TypeScriptTest, test_source: &str) -> Option<usize> {
+        let arguments = call_arguments(self.owner, observed, &test.imports_in_file, test)?;
+        if binds_any(&test.file, test_source, &[self.class])? {
             return None;
         }
         let allocator = Allocator::default();
@@ -178,6 +181,9 @@ fn is_name_char(c: char) -> bool {
 /// a value.
 pub(super) fn removed_lines_keep_names(owner: &str, removed: &[ChangedLine]) -> bool {
     removed.iter().all(|line| {
+        if should_ignore_typescript_changed_line(&line.text) {
+            return true;
+        }
         // The message of an error often names the function.
         let code = ts_mask_literals_and_comments(&line.text);
         let words = code.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -295,7 +301,30 @@ fn declares_its_own(declaration: &Declaration<'_>) -> bool {
 /// The arguments of the one `owner(...)` call that `observed` makes, alone or
 /// as the body of a parameterless function. `None` when an argument runs code
 /// of its own, which could throw first.
-fn call_arguments(owner: &str, observed: &str) -> Option<Vec<Value>> {
+/// Whether `local` names the owner in a call, including `import { area as compute }`.
+fn callee_names_owner(
+    local: &str,
+    owner: &str,
+    imports: &[TypeScriptImport],
+    test: &TypeScriptTest,
+) -> bool {
+    if local == owner {
+        return true;
+    }
+    let Some(import) = imports.iter().find(|import| {
+        !import.namespace && import.local == local && import.imported.as_deref() == Some(owner)
+    }) else {
+        return false;
+    };
+    !super::related_tests::enclosing_scope_shadows(test, &import.local)
+}
+
+fn call_arguments(
+    owner: &str,
+    observed: &str,
+    imports: &[TypeScriptImport],
+    test: &TypeScriptTest,
+) -> Option<Vec<Value>> {
     let allocator = Allocator::default();
     let source = format!("({observed})");
     let parsed = Parser::new(&allocator, &source, SourceType::ts()).parse();
@@ -307,18 +336,7 @@ fn call_arguments(owner: &str, observed: &str) -> Option<Vec<Value>> {
     };
     let mut call = statement.expression.get_inner_expression();
     if let Expression::ArrowFunctionExpression(arrow) = call {
-        let [only] = arrow.body.statements.as_slice() else {
-            return None;
-        };
-        if !arrow.params.items.is_empty() {
-            return None;
-        }
-        call = match only {
-            Statement::ExpressionStatement(statement) => &statement.expression,
-            Statement::ReturnStatement(statement) => statement.argument.as_ref()?,
-            _ => return None,
-        }
-        .get_inner_expression();
+        call = super::oracle::arrow_body_call(arrow)?.get_inner_expression();
     }
     if let Expression::AwaitExpression(awaited) = call {
         call = awaited.argument.get_inner_expression();
@@ -326,7 +344,10 @@ fn call_arguments(owner: &str, observed: &str) -> Option<Vec<Value>> {
     let Expression::CallExpression(call) = call else {
         return None;
     };
-    if !matches!(&call.callee, Expression::Identifier(callee) if callee.name == owner) {
+    let Expression::Identifier(callee) = &call.callee else {
+        return None;
+    };
+    if !callee_names_owner(callee.name.as_str(), owner, imports, test) {
         return None;
     }
     call.arguments

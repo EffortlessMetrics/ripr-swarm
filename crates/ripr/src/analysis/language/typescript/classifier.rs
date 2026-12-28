@@ -12213,11 +12213,14 @@ fn classify_resolved_owner_once(
     // `return`). Read such a line by its first statement, as the same code
     // formatted over several lines would be read.
     let one_line_function = one_line_function_body(line_text).len() != line_text.len();
-    let probe_shape = if one_line_function {
+    let mut probe_shape = if one_line_function {
         classify_probe_shape_detail(line_text)
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };
+    if super::throw_boundary_guard::line_is_guarded_throw(line_text) {
+        probe_shape = TypeScriptProbeShape::new(ProbeFamily::ErrorPath, DeltaKind::Control);
+    }
     // A standalone default such as `ch = ' '` can look exactly like a
     // field write. Verify the changed initializer against both versions of
     // this owner's signature, so a same-spelled assignment in its body keeps
@@ -12241,7 +12244,9 @@ fn classify_resolved_owner_once(
     let probe_shape = if probe_shape.specific
         && inline_guard_condition(line_text).is_some_and(|condition| {
             old_line_text.and_then(inline_guard_condition) == Some(condition)
-        }) {
+        })
+        && !super::throw_boundary_guard::line_is_guarded_throw(line_text)
+    {
         if context.single_line_replacement
             && old_line_text.is_some_and(|old| {
                 inline_array_return_witnessed(
@@ -20714,7 +20719,7 @@ fn message_checks_run_throw(
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
                     super::throw_reach::takes_a_second_check(test, check, source)
-                        && throw.runs_in(call, &test.file, source)
+                        && throw.runs_in(call, test, source)
                 })
         })
 }
