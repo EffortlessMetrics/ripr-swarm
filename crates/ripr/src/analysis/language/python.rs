@@ -3685,6 +3685,8 @@ mod trailing_comment_tests;
 mod value_helper_tests;
 
 #[cfg(test)]
+mod boundary_multiline_string_tests;
+#[cfg(test)]
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
