@@ -285,3 +285,34 @@ fn projections_resolve_only_direct_const_bindings_in_the_callback() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn a_joined_comparison_under_a_wrapper_stays_exact_when_every_clause_pins() {
+    for (observed, expected) in [
+        ("Boolean(get(1) === 2 && get(2) === 3)", "true"),
+        ("!!(get(1) === 2 && get(2) === 3)", "true"),
+        ("!(get(1) !== 2 || get(2) !== 3)", "true"),
+        ("!(get(1) === 2 && get(2) === 3)", "false"),
+        ("(get(1) === 2 && get(2) === 3) ? true : false", "true"),
+        (
+            "Boolean(get(1) === 2 && (get(2) === 3 && !(get(3) !== 4)))",
+            "true",
+        ),
+    ] {
+        assert_eq!(read(observed, expected), EXACT, "{observed}");
+    }
+    for (observed, expected) in [
+        // Either clause may be the one that failed or held.
+        ("Boolean(get(1) === 2 && get(2) === 3)", "false"),
+        ("Boolean(get(1) === 2 || get(2) === 3)", "true"),
+        // One value ruled out, not one pinned.
+        ("!(get(1) === 5 || get(1) === 6)", "true"),
+        ("Boolean((get(1) === 5) === false && n === 2)", "true"),
+        // The clause that reads the owner leaves its value open.
+        ("Boolean(get(1) > 0 && n === 2)", "true"),
+        ("Boolean(get(1) && n === 2)", "true"),
+        ("Boolean(get(1) ?? n === 2)", "true"),
+    ] {
+        assert_ne!(read(observed, expected), EXACT, "{observed}");
+    }
+}

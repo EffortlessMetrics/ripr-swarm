@@ -1390,6 +1390,11 @@ For a fixed boolean expectation, regrade these actual expressions.
   with the required outcome turned around where the wrapper negates it:
   `!(get(x) === 2)` can discriminate 2, while `!(get(x) !== 4)` against
   `false` only rules 4 out.
+  Comparisons joined under such a wrapper keep the grade when the required
+  outcome needs all of them and each pins its value: `Boolean(get(1) === 2 &&
+  get(2) === 3)` against `true`, `!(get(1) !== 2 || get(2) !== 3)` against
+  `true` (#21991). One clause that leaves a value open (`get(1) > 0 && n ===
+  2`), or an outcome one clause alone can give, reads smoke.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after

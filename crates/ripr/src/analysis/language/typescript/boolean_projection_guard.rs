@@ -231,8 +231,49 @@ fn truthiness(operand: &Expression<'_>, mut want: bool, depth: u8) -> Projection
     if matches!(operand, Expression::BinaryExpression(b) if b.operator.is_equality()) {
         // `!(get(x) !== 4)` against `false` still only rules 4 out.
         projection(operand, want, depth + 1).unwrap_or(Projection::Preserve)
+    } else if matches!(operand, Expression::LogicalExpression(_))
+        && every_clause_pins(operand, want, depth)
+    {
+        Projection::Preserve
     } else {
         Projection::Truthiness
+    }
+}
+
+/// Whether `clause` coming out as `want` fixes every value it compares:
+/// `get(1) === 2 && get(2) === 3` when true, `get(1) !== 2 || get(2) !== 3`
+/// when false. One clause that leaves its value open (`get(1) > 0 && n === 2`)
+/// may be the only one that reads the owner, so all of them must pin
+/// (#21991).
+fn every_clause_pins(clause: &Expression<'_>, want: bool, depth: u8) -> bool {
+    if depth >= 8 {
+        return false;
+    }
+    match clause.get_inner_expression() {
+        Expression::LogicalExpression(logical) => {
+            // The result shows both operands only when neither can be skipped.
+            matches!(
+                (logical.operator, want),
+                (LogicalOperator::And, true) | (LogicalOperator::Or, false)
+            ) && every_clause_pins(&logical.left, want, depth + 1)
+                && every_clause_pins(&logical.right, want, depth + 1)
+        }
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+            every_clause_pins(&u.argument, !want, depth + 1)
+        }
+        Expression::BinaryExpression(binary) => {
+            let equal = match binary.operator {
+                BinaryOperator::StrictEquality | BinaryOperator::Equality => true,
+                BinaryOperator::StrictInequality | BinaryOperator::Inequality => false,
+                _ => return false,
+            };
+            // `(get(1) === 5) === false` only rules 5 out.
+            equal == want
+                && [&binary.left, &binary.right]
+                    .iter()
+                    .all(|side| fixed_boolean(side).is_none())
+        }
+        _ => false,
     }
 }
 

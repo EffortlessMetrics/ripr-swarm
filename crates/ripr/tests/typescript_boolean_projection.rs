@@ -851,3 +851,49 @@ fn an_equality_answering_alike_for_both_returns_is_no_witness() -> Result<(), St
         ],
     )
 }
+
+/// `Boolean(a && b)` with both comparisons exact fails on the new value, like
+/// `a && b` on its own (#21991).
+#[test]
+fn a_joined_exact_comparison_keeps_its_credit_under_a_wrapper() -> Result<(), String> {
+    assert_rows(
+        GET,
+        &[
+            (
+                "wrapped-conjunction",
+                Style::Vitest,
+                "expect(Boolean(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "negated-disjunction",
+                Style::Vitest,
+                "expect(!(get({ a: 1 }, 'a') !== 2 || get({ a: 2 }, 'a') !== 3)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "chosen-conjunction",
+                Style::NodeAssert,
+                "assert.strictEqual(get({ a: 1 }, 'a') === 2 && get({ a: 2 }, 'a') === 3 ? true : false, true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "one-open-clause",
+                Style::Vitest,
+                "const n = 2;\n  expect(Boolean(get({ a: 1 }, 'a') > 0 && n === 2)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "excluded-values",
+                Style::Vitest,
+                "expect(!(get({ a: 1 }, 'a') === 5 || get({ a: 1 }, 'a') === 6)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+        ],
+    )
+}
