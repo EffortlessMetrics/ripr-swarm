@@ -13644,9 +13644,16 @@ fn unsafe_block_value(operand: &str) -> Option<&str> {
 /// The receiver of `Type::constructor(..).name(` when `operand` starts with
 /// one associated-function call on a capitalized type path and the method
 /// call follows it directly.
+///
+/// #20447: `krate::Type::constructor(..)`, and one `.unwrap()` or
+/// `.expect(..)` after either, are part of the receiver. A receiver that spells
+/// the owner's name there refuses: argument readers find the owner's call by
+/// its literal `name(`.
 fn constructed_receiver<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
-    let separator = operand.find("::")?;
-    let type_name = &operand[..separator];
+    let type_start = factory_receiver::crate_qualified_constructor(operand)
+        .map_or(0, |(_, rest)| operand.len() - rest.len());
+    let separator = type_start + operand[type_start..].find("::")?;
+    let type_name = &operand[type_start..separator];
     if !is_plain_identifier(type_name)
         || !type_name.starts_with(|character: char| character.is_ascii_uppercase())
     {
@@ -13662,10 +13669,34 @@ fn constructed_receiver<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
     let opening = separator + 2 + call_end;
     let masked = mask_comments_and_strings(operand);
     let closing = matching_close(&masked, opening, b'(', b')')?;
-    let after = &operand[closing + 1..];
-    let method = after.strip_prefix('.')?;
-    (method.starts_with(name) && method[name.len()..].starts_with('('))
-        .then_some(&operand[..=closing])
+    let calls_owner = |end: usize| {
+        operand[end..]
+            .strip_prefix('.')
+            .and_then(|method| method.strip_prefix(name))
+            .is_some_and(|rest| rest.starts_with('('))
+    };
+    let extended = |end: usize| !contains_as_whole_word(&masked[..end], name);
+    // rustfmt puts each call of a long chain on its own line.
+    let dot = next_call_dot(operand, closing + 1);
+    if calls_owner(dot) {
+        return ((type_start == 0 && dot == closing + 1) || extended(dot))
+            .then_some(&operand[..dot]);
+    }
+    let after = &masked[dot..];
+    let end = if after.starts_with(".unwrap()") {
+        dot + ".unwrap()".len()
+    } else if after.starts_with(".expect(") {
+        matching_close(&masked, dot + ".expect".len(), b'(', b')')? + 1
+    } else {
+        return None;
+    };
+    let end = next_call_dot(operand, end);
+    (calls_owner(end) && extended(end)).then_some(&operand[..end])
+}
+
+/// Where the text after the white space at `end` starts.
+fn next_call_dot(operand: &str, end: usize) -> usize {
+    operand.len() - operand[end..].trim_start().len()
 }
 
 /// The span of `head(..)` when `text` is exactly one `head(..)` call.
@@ -23215,11 +23246,26 @@ fn binding_type(
             owner,
         );
     }
+    // #20447: `semver::Version::parse(..)` names the type by its library.
+    let krate = factory_receiver::crate_qualified_constructor(initializer);
+    let initializer = krate.map_or(initializer, |(_, rest)| rest);
     let type_end = initializer.find(|character: char| {
         !(crate::analysis::is_name_letter(character) || character == '_')
     })?;
     let type_name = &initializer[..type_end];
     let rest = &initializer[type_end..];
+    if let Some((krate, _)) = krate {
+        let call = rest.strip_prefix("::")?;
+        let call_end = call.find('(')?;
+        let masked = mask_comments_and_strings(&call[call_end..]);
+        let whole = matching_close(&masked, 0, b'(', b')')
+            .is_some_and(|closing| masked[closing + 1..].trim().is_empty());
+        return (whole
+            && is_plain_identifier(&call[..call_end])
+            && constructor_returns_self(type_name, &call[..call_end], unwrapped, index)
+            && factory_receiver::test_path_names_type(krate, type_name, test, index))
+        .then(|| ReceiverType::Named(type_name.to_string()));
+    }
     let constructor = if let Some(call) = rest.strip_prefix("::") {
         let call_end = call.find(|character: char| {
             !(crate::analysis::is_name_letter(character) || character == '_')
