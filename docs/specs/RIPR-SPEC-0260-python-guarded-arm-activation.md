@@ -110,7 +110,9 @@ bind:
   function names leads back to the owner and nothing on the way imports from
   outside the standard library, uses `global`, calls the result of a call or a
   subscript, or uses a known way to look a name up at run time (`getattr`,
-  `globals()`, `module.__dict__`, `inspect`). A decorated owner (other than
+  `globals()`, `module.__dict__`, `inspect`). A class and its methods are
+  accepted on the same terms, as RIPR-SPEC-0028 says (#22099). A method, a
+  decorated owner (other than
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.
