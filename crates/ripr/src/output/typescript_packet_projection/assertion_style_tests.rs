@@ -2,9 +2,11 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
+use crate::domain::ProbeFamily;
+
 use super::{
-    RelatedCheck, is_rejection_assertion, respell, respell_awaited, respell_beside,
-    respell_rejection, style_of_assertion,
+    RelatedCheck, changed_return_reads_structure, is_rejection_assertion, respell, respell_awaited,
+    respell_beside, respell_rejection, style_of_assertion,
 };
 
 #[test]
@@ -588,4 +590,68 @@ fn a_structure_is_compared_as_one() {
         reads_a_structure: true,
     };
     assert_eq!(respell_beside(throws, Matcher, Some(check)), throws);
+}
+
+#[test]
+fn changed_return_reads_structure_beside_type_checks() {
+    let shape = "expect(mk(1)).toBe(expected)";
+    let instance_check = RelatedCheck {
+        text: "expect(...).toBeInstanceOf(Object)",
+        expected: None,
+        reads_a_structure: true,
+    };
+    for (style, spelled) in [
+        (Matcher, "expect(mk(1)).toEqual(expected)"),
+        (NodeAssert, "assert.deepStrictEqual(mk(1), expected)"),
+        (Ava, "t.deepEqual(mk(1), expected)"),
+        (Chai, "expect(mk(1)).to.deep.equal(expected)"),
+    ] {
+        for expression in [
+            "    b: n + 2,",
+            "return new Map([[n, n + 2]]);",
+            "return Array.of(n, n + 2);",
+            "return Object.assign({}, { a: n + 2 });",
+            "return out;",
+        ] {
+            let family = if expression.contains(':') && !expression.starts_with("return") {
+                ProbeFamily::FieldConstruction
+            } else {
+                ProbeFamily::ReturnValue
+            };
+            assert!(
+                changed_return_reads_structure(expression, &family),
+                "{expression}"
+            );
+            let check = RelatedCheck {
+                reads_a_structure: changed_return_reads_structure(expression, &family),
+                ..instance_check
+            };
+            assert_eq!(
+                respell_beside(shape, style, Some(check)),
+                spelled,
+                "{expression} {style:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn primitive_returns_keep_identity_beside_type_checks() {
+    let shape = "expect(load(1)).toBe(expected)";
+    let check = RelatedCheck {
+        text: "expect(...).toBeInstanceOf(Object)",
+        expected: None,
+        reads_a_structure: false,
+    };
+    for expression in ["return n + 2;", "return \"ok\";", "return true;"] {
+        assert!(
+            !changed_return_reads_structure(expression, &ProbeFamily::ReturnValue),
+            "{expression}"
+        );
+        assert_eq!(
+            respell_beside(shape, Matcher, Some(check)),
+            shape,
+            "{expression}"
+        );
+    }
 }

@@ -2034,9 +2034,10 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .map(|text| assertion_style::RelatedCheck {
             text,
             expected: evidence_value(finding, "typescript_oracle_expected: "),
-            reads_a_structure: ["return [", "return {"]
-                .iter()
-                .any(|built| finding.probe.expression.trim_start().starts_with(built))
+            reads_a_structure: assertion_style::changed_return_reads_structure(
+                &finding.probe.expression,
+                &finding.probe.family,
+            )
                 // A local usually holds that whole result. One that holds a
                 // primitive part compares the same either way.
                 && (is_plain_identifier(observed)
