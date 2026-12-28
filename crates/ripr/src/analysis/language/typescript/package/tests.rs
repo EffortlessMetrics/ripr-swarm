@@ -2405,11 +2405,11 @@ fn verify_command_withholds_bare_node_when_script_names_loader_flags() {
     let discovery =
         vitest_with_node_test_script_discovery("node --import tsx --test test/s.test.js");
     let test_file = PathBuf::from("test/s.test.js");
-    let cmd = verify_command_for_test_file(
-        &discovery,
-        &test_file,
-        Some("node --import tsx --test test/s.test.js"),
-        || true,
-    );
-    assert_eq!(cmd, None);
+    for script in [
+        "node --import tsx --test test/s.test.js",
+        "node --require ./test/setup.cjs --test test/s.test.js",
+    ] {
+        let cmd = verify_command_for_test_file(&discovery, &test_file, Some(script), || true);
+        assert_eq!(cmd, None, "{script}");
+    }
 }
