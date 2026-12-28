@@ -236,6 +236,87 @@ fn dropped_refresh_guard_ends_active_and_queued_progress_exactly_once() -> Resul
 }
 
 #[test]
+fn dropped_refresh_guard_marks_retained_lenses_stale() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        use crate::lsp::state::{AnalysisSnapshot, HarnessFactsOnSnapshot, RefreshMetadata};
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        let snapshot_id = "snapshot:cancelled-guard-stale".to_string();
+        let snapshot = AnalysisSnapshot {
+            root: PathBuf::from("/workspace"),
+            rust_consumed_sources: Default::default(),
+            input_identity: None,
+            base: Some("main".to_string()),
+            mode: crate::app::Mode::Draft,
+            refresh: RefreshMetadata {
+                snapshot_id: Some(snapshot_id.clone()),
+                ..RefreshMetadata::default()
+            },
+            findings: Vec::new(),
+            analysis_outcome: None,
+            diagnostic_profile: LspAnalysisConfig::default().diagnostic_profile,
+            classified_seams: Vec::new(),
+            repair_card_candidate_seams: None,
+            gap_artifacts: Vec::new(),
+            gap_artifact_rejections: Vec::new(),
+            harness_facts: HarnessFactsOnSnapshot::NotRegistered,
+            diagnostics_by_uri: BTreeMap::new().into(),
+            diagnostic_uri_index: None,
+            delivery_selection: None,
+            seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
+            partial_scope: None,
+            component_outcomes: Vec::new(),
+            out_of_scope_test_file_findings: 0,
+            owner_opt_out_findings: 0,
+            unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
+            untracked_routed_paths: Vec::new(),
+            language_view: None,
+            rust_diagnostic_origins: Default::default(),
+            start_here: None,
+        };
+        *backend
+            .latest_analysis
+            .lock()
+            .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
+            Some(Arc::new(snapshot));
+        let decision = backend.refresh.scheduler.request(
+            PathBuf::from("/workspace"),
+            LspAnalysisConfig::default(),
+            1,
+            0,
+            RefreshScope::Interactive,
+            RefreshReason::DidSave,
+        );
+        let RefreshDecision::Start(request) = &decision else {
+            return Err(format!("expected Start decision, got {decision:?}"));
+        };
+        {
+            let _guard = RefreshCancellationGuard::new(backend, request.as_ref().clone());
+        }
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let marked = backend.retained_lens_stale_snapshot_id_for_test();
+        if marked.as_deref() != Some(snapshot_id.as_str()) {
+            return Err(format!(
+                "cancelled refresh must mark retained lenses stale: expected {snapshot_id:?}, got {marked:?}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Result<(), String> {
     // #1972: a test-armed token stands in for the physical deadline timer
     // (a real millisecond-overrun through the full loop needs a selected

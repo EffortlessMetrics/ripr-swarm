@@ -333,12 +333,12 @@ const MISS_CLOSURE_ALLOWLIST: &[(&str, &str)] = &[
         "output/human/no_path_note.rs",
         ".all(|test| test.miss == Some(RelatedTestMiss::NoCallPath))",
     ),
-    // #21624: the editor's "now exposed" note names a new test only when its
-    // row records no miss. It picks words for the note; reach and oracle
-    // credit are decided before it.
+    // #21624 / #22081: the editor's "now exposed" note names a new test only
+    // when its row records no miss and alone could read `exposed`. It picks
+    // words for the note; reach and oracle credit are decided before it.
     (
         "lsp/resolved_findings.rs",
-        "&& test.miss.is_none() && is_new(test)",
+        "&& is_new(test) && new_test_row_alone_would_read_exposed(test)",
     ),
     // Tracked RIPR-SPEC-0224 gap: the exact-oracle next step still excludes
     // `missing_exact_assertion` rows after the role check; eligibility itself

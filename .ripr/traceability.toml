@@ -8292,6 +8292,9 @@ tests = [
     "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::list_actionable_items_scope_disclosure_controls",
     "crates/ripr/src/lsp/backend/pull_disclosure_dedup_tests.rs::no_evidence_hover_names_an_empty_scope_instead_of_generic_advice",
     "crates/ripr/src/lsp/tests.rs::refresh_completion_log_message_names_the_analysis_outcome_kind",
+    "crates/ripr/src/lsp/resolved_findings_tests.rs::closing_test_name_ignores_new_weak_oracle_when_old_strengthens",
+    "crates/ripr/src/lsp/resolved_findings_tests.rs::closing_test_name_names_new_strong_exact_test",
+    "crates/ripr/src/lsp/resolved_findings_tests.rs::closing_test_name_picks_strong_new_test_not_weak_peer",
     "crates/ripr-contract/src/analysis_outcome/tests.rs::empty_scope_cause_sentences_and_mcp_routes_are_byte_stable",
 ]
 fixtures = []
@@ -8311,6 +8314,7 @@ code = [
     "crates/ripr/src/lsp/diagnostics.rs",
     "crates/ripr/src/lsp/hover.rs",
     "crates/ripr/src/lsp/actions.rs",
+  "crates/ripr/src/lsp/resolved_findings.rs",
   "crates/ripr/src/lsp/refresh_scheduler.rs",
   "crates/ripr/src/lsp/state.rs",
   "crates/ripr/src/lsp.rs",
@@ -10092,11 +10096,14 @@ tests = [
   "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_preview_finding_softens",
   "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_uncertain_class_does_not_claim_grip",
   "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_static_language_clean",
+  "crates/ripr/src/lsp/backend/work_done_progress_guard_tests.rs::dropped_refresh_guard_marks_retained_lenses_stale",
 ]
 code = [
   "crates/ripr/src/lsp/lens.rs",
   "crates/ripr/src/lsp/capabilities.rs",
   "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/backend/stale_reads.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
   "crates/ripr/src/lsp.rs",
 ]
 outputs = [
