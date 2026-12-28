@@ -598,6 +598,13 @@ Predicates without a comparable boundary (such as
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
+A `function` opened and closed on the changed line is read by its body
+(#11487, #17361). So is a class or object method whose one-line body is a single
+`return` of a `<`, `<=`, `>` or `>=` comparison of two simple operands (#21726).
+Every other one-line method keeps its parsed shape, and so does one with a
+comment after its closing brace, a return type written with braces, or an arrow
+type among its type parameters.
+
 A changed return names the missing check `return value == <expression>`. An
 expression whose top-level operator binds no tighter than `==` (comparison,
 equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,

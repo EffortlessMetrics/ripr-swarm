@@ -627,6 +627,7 @@ test = [
   { name = "typescript_node_test_member_registration", path = "tests/typescript_node_test_member_registration.rs", test = false },
   { name = "typescript_object_method_replacement", path = "tests/typescript_object_method_replacement.rs", test = false },
   { name = "typescript_offpath_mocks", path = "tests/typescript_offpath_mocks.rs", test = false },
+  { name = "typescript_one_line_method", path = "tests/typescript_one_line_method.rs", test = false },
   { name = "typescript_operand_comparison_far_input", path = "tests/typescript_operand_comparison_far_input.rs", test = false },
   { name = "typescript_owner_first_related_tests", path = "tests/typescript_owner_first_related_tests.rs", test = false },
   { name = "typescript_paths_case_variant", path = "tests/typescript_paths_case_variant.rs", test = false },
