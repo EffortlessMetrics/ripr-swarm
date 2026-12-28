@@ -250,11 +250,11 @@ enum Reach {
 }
 
 pub(super) struct ModuleGraph<'a> {
-    inputs: &'a ModuleGraphInputs<'a>,
+    pub(super) inputs: &'a ModuleGraphInputs<'a>,
     /// module path -> workspace file.
-    files: HashMap<String, &'a PathBuf>,
+    pub(super) files: HashMap<String, &'a PathBuf>,
     /// workspace file (normalized) -> source.
-    sources: HashMap<String, &'a String>,
+    pub(super) sources: HashMap<String, &'a String>,
 }
 
 impl<'a> ModuleGraph<'a> {
