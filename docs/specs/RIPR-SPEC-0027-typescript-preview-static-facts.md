@@ -779,8 +779,10 @@ assigned value or object property (`r = d == null ? 1 : 2`, also when the
 comparison stands on a line of its own). These earn no credit there, also when a
 test passes the input:
 
-- a value joined with `&&` or `||`, except in a returned value or an arrow
-  body that itself stands on one line;
+- a value joined with `&&` or `||`, except when the whole returned value or
+  arrow body is that condition and stands on one line; a group of clauses inside
+  it, a call or a template around it is not read;
+- a method of an object literal, whose parameters are not read;
 - a comparison after a `?.` in the same chain (`y?.f(d == null)`), or in the default of a destructured name;
 - the default of a parameter (for an inner function, its call can replace it);
 - a comparison in an inner function (`rows.filter((r) => r.v == null)`,

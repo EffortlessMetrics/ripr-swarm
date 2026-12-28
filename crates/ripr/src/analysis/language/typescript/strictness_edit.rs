@@ -65,9 +65,10 @@ impl StrictnessEdit {
         };
         let source = owner.source_text.as_deref();
         let place = value.and_then(|edit| edit.place);
-        // The clauses of a returned value, also when it stands below its `=>`.
+        // The clauses around the equality: those of a returned value, also when
+        // it stands below its `=>`, or none.
         let clauses = value
-            .and_then(|edit| edit.returned.as_deref())
+            .and_then(|edit| edit.deciding.as_deref())
             .map(|value| format!("return {value};"));
         let writes = parameter_writes(owner);
         let base = base_name(&subject);
@@ -288,8 +289,10 @@ pub(crate) struct ValueEdit {
     new: String,
     /// Where the changed operator stands in the owner's text.
     place: Option<usize>,
-    /// The whole returned value it stands in, when that is on one line.
-    returned: Option<String>,
+    /// What decides with the equality, when that can be read: the equality alone
+    /// when no `&&` or `||` joins it, else the whole returned value it stands in
+    /// when that is on one line.
+    deciding: Option<String>,
 }
 
 impl ValueEdit {
@@ -306,9 +309,9 @@ impl ValueEdit {
             old: String::new(),
             new: String::new(),
             place: None,
-            returned: None,
+            deciding: None,
         };
-        let Some((equalities, returned)) =
+        let Some((equalities, deciding)) =
             equalities_in_owner(owner, line, new_line.trim(), &places)
         else {
             return Some(withheld);
@@ -330,7 +333,7 @@ impl ValueEdit {
             old: format!("{before}{}{after}", change.old),
             new: new.clone(),
             place: Some(*place),
-            returned,
+            deciding,
         })
     }
 
@@ -426,8 +429,8 @@ fn ends_inside_line(source: &str, line_start: usize, line_text: &str) -> bool {
 }
 
 /// The equalities whose operators stand at `places` of the trimmed `line_text`,
-/// read from the parsed owner, and the returned value around them when it is on
-/// one line. `None` when the owner or the line in it cannot be read.
+/// read from the parsed owner, and what decides with them
+/// ([`ValueEdit::deciding`]). `None` when the owner or the line in it cannot be read.
 fn equalities_in_owner(
     owner: &TypeScriptOwner,
     line: usize,
@@ -440,21 +443,30 @@ fn equalities_in_owner(
         targets: Vec<usize>,
         found: Vec<OwnedEquality>,
         returned: Option<String>,
+        joined: bool,
     }
     impl Equalities<'_> {
+        fn holds_one(&self, span: Span) -> bool {
+            self.targets.iter().any(|at| holds(span, *at as u32))
+        }
+
         fn returned(&mut self, value: &Expression<'_>) {
             let mut value = value;
             while let Expression::ParenthesizedExpression(inner) = value {
                 value = &inner.expression;
             }
-            let holds_one = |at: &usize| holds(value.span(), *at as u32);
-            if self.targets.iter().any(holds_one) {
+            if self.holds_one(value.span()) {
                 let text = value.span().source_text(self.source);
                 self.returned = (!text.contains('\n')).then(|| text.to_string());
             }
         }
     }
     impl<'a> Visit<'a> for Equalities<'_> {
+        fn visit_logical_expression(&mut self, expression: &oxc_ast::ast::LogicalExpression<'a>) {
+            self.joined |= self.holds_one(expression.span);
+            oxc_ast_visit::walk::walk_logical_expression(self, expression);
+        }
+
         fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
             if let Some(value) = &statement.argument {
                 self.returned(value);
@@ -524,9 +536,15 @@ fn equalities_in_owner(
                     targets,
                     found: Vec::new(),
                     returned: None,
+                    joined: false,
                 };
                 equalities.visit_program(&parsed.program);
-                Some((equalities.found, equalities.returned))
+                let deciding = if equalities.joined {
+                    equalities.returned
+                } else {
+                    equalities.found.first().map(|(text, _, _)| text.clone())
+                };
+                Some((equalities.found, deciding))
             })
             .ok()
             .flatten()

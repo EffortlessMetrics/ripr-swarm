@@ -728,6 +728,17 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
             "  return Number((d == null ? 'a' : 'bc')?.length);\n",
             "}\n",
         ),
+        // The `||` decides about something else.
+        (
+            "",
+            "  return { a: o.x || 0, k: d == null ? 1 : 2 }.k;\n",
+            "}\n",
+        ),
+        (
+            "",
+            "  o.k = [o.x || 0, d == null ? 1 : 2];\n",
+            "  return o.k[1];\n}\n",
+        ),
     ] {
         let before = format!("{head}{before}");
         let edited = line.replace("==", "===");
