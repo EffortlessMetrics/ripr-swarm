@@ -3761,7 +3761,7 @@ pub(crate) fn sort_related_candidates(
 /// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
 /// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
 /// a Windows-shaped path ranks the same as its POSIX form.
-fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+pub(super) fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
     let owner = normalized_path(owner_file);
     let test = normalized_path(test_file);
     let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);

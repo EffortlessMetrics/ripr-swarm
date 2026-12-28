@@ -57,7 +57,7 @@ medium or weak although the test writes the expected value as a literal:
 |---|---|---|
 | `jest-notify-called-with` | `const send = jest.fn()` … `expect(send).toHaveBeenCalledWith("order 7 shipped")` | both mutants fail |
 | `jest-spec0234-ex30` | `const db = { write: jest.fn() }` … `toHaveBeenCalledWith(2)` | the edit fails |
-| `ts-vitest-checkout-notify` | `const send = vi.fn()` passed as `{ send }` to a parameter `notifier` … `toHaveBeenCalledWith("ann", "charged 360")` | every mutant fails; rule 1 refuses it (the names differ) |
+| `ts-vitest-checkout-notify` | `const send = vi.fn()` passed as `{ send }` to a parameter `notifier` … `toHaveBeenCalledWith("ann", "charged 360")` | every mutant fails; the names differ, so rule 1 asks for a shown difference (#21918) |
 | `vitest-orders-audit-logger-called-with` | `const log = vi.fn()` … `toHaveBeenCalledWith("shipped order 42")` | every mutant fails |
 | `nodetest-receipt-legacy-deepequal` | legacy `assert.deepEqual(receiptLine(3), { count: 3, label: "items: 3" })` | the mutant fails |
 | `ts-nodetest-silver-legacy-assert` | legacy `assert.equal(tierForPoints(1000), "silver")` | every mutant fails |
@@ -115,10 +115,37 @@ other way a call could reach the mock refuses: a second call in the
 owner, `p.call(...)`, `arguments[i]`, an alias, passing `p` on, an inner
 parameter of the same name, the test calling or passing the mock
 elsewhere, a second owner call, or the mock at another argument position
-or after a spread. A mock whose name differs
-from the parameter's (`const send = vi.fn()` passed in `{ send }` to a
-parameter `notifier`) earns nothing; that costs a false gap, never false
-credit. The owner body is the source the owner was parsed from, so a
+or after a spread.
+
+Amended 2026-12-26 (#21918): the position links the mock to the parameter, so
+the mock may have another name (`const send = vi.fn()` passed to a parameter
+`notify`), and the owner may also ask whether the parameter is there
+(`if (p)`, `if (p && ...)`, `if (p !== undefined)`, `typeof p`). Either form
+is credited only when the test is shown to tell the two calls apart:
+
+- the test calls the owner once, with literals or test-local `const` literals
+  for the parameters the changed argument reads; the old and the new owner have
+  the same parameters, call `p` once and do not write what the argument reads;
+  and the old and new argument have different values for those literals, or the
+  old call had no such argument; or
+- the old owner did nothing with that parameter, or the owner is new: the old
+  file does not name it, no function of the old file is gone (it could have
+  been renamed), no removed line of the diff names it and no other file has a
+  function of that name, in a class of the same name for a method (it could
+  have moved or been copied from another file). A file the diff deletes is not
+  read, so a function moved out of one counts as new.
+
+The old owner is read from the old file, not from the removed lines: git keeps
+a line that both versions have, so the old lines of a function can stand in
+another function of the new file. A changed line whose old counterpart is not a
+line of the old owner is not compared.
+
+Any other input (`f(Number("0"), send)`, an imported constant, a table row)
+earns nothing; that costs a false gap, never false credit. A mock under the
+parameter's own name keeps its credit without that proof, unless both versions
+are shown to hand it the same value (RIPR-SPEC-0243, #21921).
+
+The owner body is the source the owner was parsed from, so a
 committed-history diff reads the committed owner, not the worktree.
 Without that source, or for an owner whose parameters
 the adapter does not record (destructuring, rest), nothing is credited.
@@ -414,7 +441,8 @@ and the rejected alternative. Recorded on #6654.
 
 1. **Mock payloads (rule 1; amends RIPR-SPEC-0243 decision 11).**
    Adopted: strong only for a primitive-literal payload on a test-local
-   mock bound under the parameter's own name, passed at its position to
+   mock bound under the parameter's own name (or, since 2026-12-26, under
+   another name with a shown difference, #21918), passed at its position to
    the one owner call, with the changed call the owner's only use of the
    parameter. Independent review of the first draft found that a
    name-only match credited a mock passed to another parameter, a
@@ -424,7 +452,9 @@ and the rejected alternative. Recorded on #6654.
    with a repair packet asking for a test the user already wrote.
    Rejected: strong for every `toHaveBeenCalledWith` with literals, which
    credits module mocks and spies whose other callers can satisfy the
-   match.
+   match. Rejected for #21918: credit any name without a shown difference.
+   A review with 250 cases run on Vitest found 27 checks it would newly
+   credit although they pass on both versions.
 2. **Legacy loose equality (rule 2; amends the RIPR-SPEC-0243
    `node:assert` table).** Adopted: exact when the expected literal is
    outside coercion's reach. Rejected: keep every legacy `equal` /
