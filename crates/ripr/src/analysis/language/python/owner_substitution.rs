@@ -96,7 +96,7 @@ fn replaced_owner_limit(owner: &PythonOwner) -> PythonStaticLimit {
 }
 
 /// Whether `test`'s body replaces `owner` by one of the forms above.
-fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+pub(super) fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     let body = test.body_text.as_str();
     let name = owner.name.as_str();
     if name.is_empty() {
