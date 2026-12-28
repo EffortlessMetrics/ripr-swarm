@@ -1029,6 +1029,8 @@ pub(in crate::analysis) struct ArmSelector {
     /// The changed arm's result as it stands, when it is a literal or a
     /// constructor of literals (RIPR-SPEC-0229 "provably unequal").
     result: Option<ResultValue>,
+    /// Raw changed-arm body text when `result` is unreadable (#22314).
+    changed_body: Option<String>,
     /// The arms after the changed one, in source order: alternatives
     /// (`None` for a guarded arm) and result. `None` when the arms after the
     /// changed one cannot be delimited.
@@ -1163,6 +1165,7 @@ enum ResultValue {
 struct LaterArm {
     alternatives: Option<Vec<PatternHead>>,
     result: Option<ResultValue>,
+    body: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1237,13 +1240,98 @@ pub(in crate::analysis) struct ObservedArmInputs {
 /// unchanged. `None` when the owner's line is not one readable arm holding
 /// the changed expression, the enclosing `match` is not the owner's tail
 /// expression, or the probe has no paired old text.
+/// #22314: the selector probe for an `error_path` seam on a match arm,
+/// including a pattern-only edit that leaves the arm's `Err(..)` text alone.
+/// #22314: whether an `error_path` seam only extended a match pattern and
+/// still shares the fallback arm's error construction.
+pub(in crate::analysis) fn error_path_shares_fallback_error(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: Option<&crate::analysis::diff::ChangedFile>,
+) -> bool {
+    let removed = changed.and_then(|file| file.replaced_line_counterpart(probe.location.line));
+    error_path_selector_probe(probe, owner, removed)
+        .and_then(|selector_probe| ArmSelector::establish(&selector_probe, owner))
+        .is_some_and(|selector| selector.pattern_only_edit_shares_fallback_error())
+}
+
+pub(in crate::analysis) fn error_path_selector_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    removed_line: Option<&crate::analysis::diff::ChangedLine>,
+) -> Option<Probe> {
+    if probe
+        .before
+        .as_deref()
+        .is_some_and(|before| before.contains("=>"))
+    {
+        return pattern_only_error_path_arm_probe(probe, owner, removed_line);
+    }
+    error_path_arm_probe(probe, owner)
+        .and_then(|arm| (arm.before.as_deref() != Some(arm.expression.as_str())).then_some(arm))
+        .or_else(|| pattern_only_error_path_arm_probe(probe, owner, removed_line))
+}
+
+/// When the diff only changes a match arm's pattern and the `error_path`
+/// probe still names the unchanged `Err(..)` result, build the `MatchArm`
+/// selector from the diff's removed-line counterpart.
+pub(in crate::analysis) fn pattern_only_error_path_arm_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    removed_line: Option<&crate::analysis::diff::ChangedLine>,
+) -> Option<Probe> {
+    if probe.family != ProbeFamily::ErrorPath {
+        return None;
+    }
+    let expression = probe.expression.trim();
+    if !expression.starts_with("Err(") {
+        return None;
+    }
+    let whole_arm_before = probe
+        .before
+        .as_deref()
+        .is_some_and(|before| before.contains("=>"));
+    if !whole_arm_before {
+        let before = probe.before.as_deref()?.trim();
+        if before != expression {
+            return None;
+        }
+    }
+    let line = owner
+        .body
+        .lines()
+        .nth(probe.location.line.checked_sub(owner.start_line)?)?
+        .trim();
+    let pattern = arm_pattern_text(line)?;
+    if line.matches(expression).count() != 1 {
+        return None;
+    }
+    if !enclosing_match(owner, probe.location.line, true)?.match_is_tail {
+        return None;
+    }
+    let old_line = removed_line
+        .map(|line| line.text.as_str())
+        .or_else(|| probe.before.as_deref())
+        .map(str::trim)
+        .filter(|line| line.contains("=>"))?;
+    let old_pattern = arm_pattern_text(old_line)?;
+    if same_pattern(&pattern, &old_pattern) {
+        return None;
+    }
+    let mut arm = probe.clone();
+    arm.family = ProbeFamily::MatchArm;
+    arm.expression = format!("{pattern} =>");
+    arm.before = Some(format!("{old_pattern} =>"));
+    Some(arm)
+}
+
 pub(in crate::analysis) fn error_path_arm_probe(
     probe: &Probe,
     owner: &FunctionSummary,
 ) -> Option<Probe> {
     let before = probe.before.as_deref()?.trim();
     let expression = probe.expression.trim();
-    if before.is_empty() || expression.is_empty() {
+    if before.is_empty() || expression.is_empty() || before.contains("=>") {
         return None;
     }
     let line = owner
@@ -1378,23 +1466,25 @@ impl ArmSelector {
         };
         // The first arm from the changed line on is the changed arm itself;
         // the rest are the arms an input that misses it falls through to.
-        let (result, later) = match arms_from_changed.as_deref() {
+        let (result, changed_body, later) = match arms_from_changed.as_deref() {
             Some([(changed_pattern, changed_body), rest @ ..])
                 if same_pattern(changed_pattern, &pattern_text) =>
             {
                 (
                     result_value(changed_body),
+                    Some(changed_body.to_string()),
                     Some(
                         rest.iter()
                             .map(|(pattern, body)| LaterArm {
                                 alternatives: earlier_arm(pattern),
                                 result: result_value(body),
+                                body: (*body).to_string(),
                             })
                             .collect::<Vec<_>>(),
                     ),
                 )
             }
-            _ => (None, None),
+            _ => (None, None, None),
         };
         // Only a head cut says the old text is this arm with its body
         // unchanged and nothing else in the hunk: the diff keeps the whole
@@ -1610,6 +1700,7 @@ impl ArmSelector {
             reached,
             changed_from,
             result,
+            changed_body,
             later,
             original_same_body,
             match_is_tail,
@@ -2344,6 +2435,32 @@ impl ArmSelector {
     /// The arm pattern as written, without the `=>`.
     pub(in crate::analysis) fn pattern_text(&self) -> &str {
         &self.pattern_text
+    }
+
+    /// #22314: the diff only extended this arm's pattern, the body is
+    /// unchanged, and a later catch-all arm still returns the same error
+    /// value as this arm, so routing newly covered inputs through this arm
+    /// does not change the error result.
+    pub(in crate::analysis) fn pattern_only_edit_shares_fallback_error(&self) -> bool {
+        let Some(Some(_)) = self.changed_from.as_ref() else {
+            return false;
+        };
+        if !self.original_same_body || !self.match_is_tail {
+            return false;
+        }
+        let Some(later_arms) = self.later.as_ref() else {
+            return false;
+        };
+        let Some(changed_body) = self.changed_body.as_deref() else {
+            return false;
+        };
+        later_arms.iter().any(|arm| {
+            arm.alternatives.as_ref().is_some_and(|alternatives| {
+                alternatives
+                    .iter()
+                    .any(|head| *head == PatternHead::CatchAll)
+            }) && arm_bodies_share_error(changed_body, &arm.body)
+        })
     }
 
     /// Whether either compared operand of an `assert_eq!` is exactly a
@@ -3373,6 +3490,19 @@ fn result_value(body: &str) -> Option<ResultValue> {
 fn arm_body_text(body: &str) -> &str {
     let body = body.trim();
     body.strip_suffix(',').unwrap_or(body).trim_end()
+}
+
+/// Whether two arm bodies return the same error construction for #22314.
+fn arm_bodies_share_error(left: &str, right: &str) -> bool {
+    let left = arm_body_text(left);
+    let right = arm_body_text(right);
+    if left == right {
+        return true;
+    }
+    match (result_value(left), result_value(right)) {
+        (Some(left), Some(right)) => !provably_unequal(&left, &right),
+        _ => false,
+    }
 }
 
 /// Whether two results are different values: literals of one kind with

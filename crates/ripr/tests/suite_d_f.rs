@@ -86,6 +86,8 @@ mod empty_guard_table_infection;
 mod empty_macro_boundary_input;
 #[path = "equal_constant_respelling.rs"]
 mod equal_constant_respelling;
+#[path = "error_path_match_arm_alternative.rs"]
+mod error_path_match_arm_alternative;
 #[path = "error_path_sibling_variant.rs"]
 mod error_path_sibling_variant;
 #[path = "error_payload_type_name_18664.rs"]

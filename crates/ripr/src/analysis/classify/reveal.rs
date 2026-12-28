@@ -571,6 +571,7 @@ fn reveal_evidence_with_expression(
         cross_package_name_defeats,
         return_admission,
         arm_selector,
+        false,
         None,
         &|_| false,
         &|_, _| false,
@@ -630,6 +631,7 @@ pub(in crate::analysis) fn reveal_outcome(
     cross_package_name_defeats: &dyn Fn(&TestSummary, &str) -> bool,
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
+    error_path_shares_fallback_error: bool,
     diff_touched: Option<&super::DiffTouchedTests>,
     calls_owner_caller: &dyn Fn(&TestSummary) -> bool,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
@@ -666,6 +668,7 @@ pub(in crate::analysis) fn reveal_outcome(
         cross_package_name_defeats,
         return_admission,
         arm_selector,
+        error_path_shares_fallback_error,
         fresh_field_projection,
         collection_binding_reaches,
     );
@@ -4762,6 +4765,7 @@ fn analyze_related_assertions(
     cross_package_name_defeats: &dyn Fn(&TestSummary, &str) -> bool,
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
+    error_path_shares_fallback_error: bool,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
@@ -5039,9 +5043,12 @@ fn analyze_related_assertions(
             let name = symbol.0.rsplit("::").next()?;
             (!name.is_empty()).then_some(name)
         }),
-        arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
+        arm_selector: arm_selector
+            .filter(|_| matches!(probe.family, ProbeFamily::MatchArm | ProbeFamily::ErrorPath)),
+        error_path_shares_fallback_error: error_path_shares_fallback_error
+            && matches!(probe.family, ProbeFamily::ErrorPath),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
-            && matches!(probe.family, ProbeFamily::MatchArm),
+            && matches!(probe.family, ProbeFamily::MatchArm | ProbeFamily::ErrorPath),
         arm_float_change: return_admission.arm_float_change,
         arm_float_blind: false,
         arm_inputs_readable: false,
@@ -7192,6 +7199,10 @@ struct RevealMatchContext<'a> {
     /// selects this arm confirms observation of the arm; once established,
     /// selection is the only confirmation (selection outranks tokens).
     arm_selector: Option<&'a ArmSelector>,
+    /// #22314: the `error_path` shares the fallback arm's error under a
+    /// pattern-only extension, so exact-variant credit is withheld unless
+    /// arm selection or a pattern pin confirms the changed arm.
+    error_path_shares_fallback_error: bool,
     /// RIPR-SPEC-0229: whether the current test's every owner mention is a
     /// direct call the selector reads. A `let reason = |x| ..` closure or
     /// any other local use of the name may shadow the owner.
@@ -8591,6 +8602,7 @@ fn assertion_matches_probe_detail_with_literals(
         wrapper_seam,
         owner_callee,
         arm_selector,
+        error_path_shares_fallback_error,
         arm_inputs_readable,
         arm_pattern_pinned,
         arm_lent_selected,
@@ -8759,7 +8771,9 @@ fn assertion_matches_probe_detail_with_literals(
         // changed arm and passes on both when it takes another, so neither
         // a selection nor a token of this assertion observes the arm.
         false
-    } else if arm_result_remapped && matches!(family, ProbeFamily::MatchArm) {
+    } else if arm_result_remapped
+        && matches!(family, ProbeFamily::MatchArm | ProbeFamily::ErrorPath)
+    {
         // #12143: a consumer of the match value (`.map_err(..)`, a `let`
         // read later) can make the changed and original arm results equal, so
         // neither a selection nor a variant token observes this arm.
@@ -8775,6 +8789,20 @@ fn assertion_matches_probe_detail_with_literals(
             && !cross_package_defeats_owner
             && !owner_shadowed
             && (arm_selector.is_none() || arm_inputs_readable)
+    } else if error_path_shares_fallback_error && matches!(family, ProbeFamily::ErrorPath) {
+        false
+    } else if let Some(selector) = arm_selector
+        && matches!(family, ProbeFamily::ErrorPath)
+        && selector.pattern_only_edit_shares_fallback_error()
+    {
+        // #22314: withhold token credit when a pattern extension still
+        // routes through a catch-all arm with the same `Err(..)`; `.parse()`
+        // and other non-direct owner calls stay here because
+        // `assertion_selects` may be false even though the edit matters.
+        arm_inputs_readable
+            && !import_defeats_owner
+            && !cross_package_defeats_owner
+            && (selector.assertion_selects(&assertion.text) || arm_pattern_pinned)
     } else if let Some(selector) = arm_selector
         && matches!(family, ProbeFamily::MatchArm)
     {
@@ -8875,7 +8903,13 @@ fn assertion_matches_probe_detail_with_literals(
             contains_as_whole_word(&assertion.text, variant) || removed_variant_selected;
         let variant_confirms = variant_matches && required_pin_observed;
         if matches!(family, ProbeFamily::ErrorPath) {
-            return (variant_matches, variant_confirms);
+            let arm_selection_confirms = !error_path_shares_fallback_error
+                && arm_selector.is_none_or(|selector| {
+                    arm_pattern_pinned
+                        || selector.assertion_selects(&assertion.text)
+                        || !selector.pattern_only_edit_shares_fallback_error()
+                });
+            return (variant_matches, variant_confirms && arm_selection_confirms);
         }
         // #20036: a removed-variant pin at a swapped exit names no token of
         // the new construction, so it matches the same line's `return_value`
@@ -8974,6 +9008,7 @@ fn assertion_matches_probe_detail(
             wrapper_seam: false,
             owner_callee,
             arm_selector: None,
+            error_path_shares_fallback_error: false,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
             arm_lent_selected: false,
