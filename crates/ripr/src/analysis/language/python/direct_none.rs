@@ -4,6 +4,7 @@
 
 use super::PythonOwner;
 use super::boundary::{Binding, CallRow, literal_value};
+use super::fixtures::is_literal_argument;
 use super::guard_atoms::guard_condition_holds;
 use super::module_constants::ModuleBindingFacts;
 use super::module_value::{assertion_text_expression, keep_unshadowed, with_line_replaced};
@@ -19,6 +20,9 @@ use std::path::{Path, PathBuf};
 pub(super) struct Witnesses {
     observed: BTreeSet<(PathBuf, usize, String)>,
     pub(super) unresolved: bool,
+    /// A direct pin with bound inputs reaches a validator's first guard.
+    /// It can establish a missing input independently of the return value.
+    pub(super) validator_guard: bool,
     pub(super) same_result: Option<String>,
 }
 
@@ -67,6 +71,60 @@ pub(super) fn admits(
             pins.observed
                 .contains(&(file.to_path_buf(), line, text.to_owned()))
         })
+}
+
+// The boundary may supply a test input even when the return is computed.
+// Earlier statements could intercept that input. A skip or an unread raise
+// is not an ordinary validator failure (#21964).
+fn first_guard_raises(
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    line: usize,
+    raises: &Raisable,
+) -> bool {
+    let mut body = body.iter().skip_while(
+        |stmt| matches!(stmt, Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_))),
+    );
+    let Some(Stmt::If(guard)) = body.next() else {
+        return false;
+    };
+    source.line_for_offset(usize::from(guard.start())) == line
+        && matches!(guard.body.as_slice(), [Stmt::Raise(raise)] if raises.fails(raise))
+        && match guard.orelse.first().or_else(|| body.next()) {
+            None => true,
+            Some(Stmt::Return(ret)) => ret
+                .value
+                .as_deref()
+                .is_none_or(|value| completes_normally(value, &guard.test)),
+            _ => false,
+        }
+}
+
+// Evaluating a return expression can raise the very same exception as the
+// guard. A literal dictionary's get on the compared number always completes,
+// even when the result reader cannot tell whether the value will be None.
+fn completes_normally(value: &Expr, condition: &Expr) -> bool {
+    if is_literal_argument(value) {
+        return true;
+    }
+    let (Expr::Call(call), Expr::Compare(compare)) = (value, condition) else {
+        return false;
+    };
+    let (Expr::Attribute(method), [Expr::Name(key)]) = (&*call.func, call.args.as_slice()) else {
+        return false;
+    };
+    let Expr::Dict(dict) = &*method.value else {
+        return false;
+    };
+    let compared_key = |operand: &Expr| matches!(operand, Expr::Name(name) if name.id == key.id);
+    method.attr.as_str() == "get"
+        && call.keywords.is_empty()
+        && (compared_key(&compare.left) || compare.comparators.iter().any(compared_key))
+        && dict
+            .keys
+            .iter()
+            .all(|key| key.as_ref().is_some_and(is_literal_argument))
+        && dict.values.iter().all(is_literal_argument)
 }
 
 pub(super) fn witnesses(
@@ -221,6 +279,7 @@ pub(super) fn witnesses(
                 lengths: Default::default(),
                 call_start: None,
             };
+            pins.validator_guard |= first_guard_raises(&after.body, &new_source, line, &new_raises);
             let old_outcome = outcome(owner, &old_source, &old_raises, &row, &before.body, 0);
             let new_outcome = outcome(owner, &new_source, &new_raises, &row, &after.body, 0);
             let Some((old, new)) = old_outcome.zip(new_outcome) else {

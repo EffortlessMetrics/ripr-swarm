@@ -5579,6 +5579,29 @@ fn analyze_related_assertions(
             } else {
                 assertion
             };
+            // #20447: extraction reads `.unwrap(` or `.expect(` anywhere in the
+            // condition as a smoke check, so `assert!(T::parse("1").unwrap().f())`
+            // and `assert!(f("1".parse().unwrap()))` never reach the bool owner
+            // pin their `assert_eq!(.., true)` twins pass. The pin decides
+            // whether the unwrap only builds an input of the owner's call; where
+            // it does, the condition is the owner's bool result, a
+            // `relational_check` like any other `assert!(owner(..))`.
+            let bool_graded;
+            let assertion = if matches!(
+                probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::Predicate
+            ) && assertion.kind == OracleKind::SmokeOnly
+                && (return_admission.owner_return_pin)(test, assertion)
+            {
+                bool_graded = OracleFact {
+                    kind: OracleKind::RelationalCheck,
+                    strength: OracleStrength::Weak,
+                    ..assertion.clone()
+                };
+                &bool_graded
+            } else {
+                assertion
+            };
             let implicit_observer =
                 (return_admission.assertion_has_known_implicit_observer)(test, assertion);
             let effect_kind_confirms = !(is_effect_family(&probe.family)

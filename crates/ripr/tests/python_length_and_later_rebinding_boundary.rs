@@ -304,6 +304,258 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
     Ok(())
 }
 
+/// `if xs is None: xs = []` leaves the length of a list the call passes alone,
+/// and gives `None` a known one (#22304).
+#[test]
+fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), String> {
+    let is_none = &["if xs is None:", "    xs = []"][..];
+    for (name, setup) in [
+        ("is None", is_none),
+        (
+            "a plain default",
+            &["if xs is None:", "    xs = [1, 2]"][..],
+        ),
+        ("a call", &["if xs is None:", "    xs = list()"][..]),
+        ("falsy", &["if not xs:", "    xs = []"][..]),
+        ("or", &["xs = xs or []"][..]),
+    ] {
+        let on_the_bound = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(
+            class(&on_the_bound),
+            "exposed",
+            "{name}: {}",
+            missing(&on_the_bound)
+        );
+        let off_it = edited(setup, OLD, NEW, &asserts(&[("[1]", "small"), (SIX, "big")]))?;
+        assert_eq!(class(&off_it), "weakly_exposed", "{name}");
+        assert!(
+            missing(&off_it).contains("len(xs) == 5"),
+            "{name}: {}",
+            missing(&off_it)
+        );
+    }
+    // `None` has the length of the value filled in: 0 splits `> 0` and `>= 0`.
+    let filled = |argument: &str| {
+        edited(
+            is_none,
+            "if len(xs) > 0:",
+            "if len(xs) >= 0:",
+            &(asserts(&[(argument, "big")]) + UNREAD),
+        )
+    };
+    assert_eq!(class(&filled("None")?), "exposed");
+    for above in [
+        &["\"\"\"Pick. `xs` may be None.\"\"\""][..],
+        &["count = 0", "# Fill in xs."][..],
+    ] {
+        let documented = edited(
+            &[above, is_none].concat(),
+            "if len(xs) > 0:",
+            "if len(xs) >= 0:",
+            &(asserts(&[("None", "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&documented), "exposed", "{}", missing(&documented));
+    }
+    assert_eq!(class(&filled("[1]")?), "weakly_exposed");
+    // `None` raises in a statement above that reads it, and gets no further.
+    let none_raises =
+        "def test_none():\n    with pytest.raises(TypeError):\n        pick(None)\n\n\n";
+    for above in [
+        "ys = list(xs)",
+        "if len(xs) > 9:\n        return \"huge\"",
+        "ys = [x for x in xs]",
+        "size = len(xs)",
+        "first = xs[0]",
+    ] {
+        let source = format!(
+            "def pick(xs):\n    {above}\n    if xs is None:\n        xs = []\n    if len(xs) >= 1:\n        return \"big\"\n    return \"small\"\n"
+        );
+        let found = finding(
+            &source,
+            "",
+            "    if len(xs) >= 1:",
+            &(asserts(&[("[1]", "big")]) + none_raises),
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{above}");
+        // The length of a list the call passes is still read.
+        let found = finding(
+            &source,
+            "    if len(xs) > 1:",
+            "    if len(xs) >= 1:",
+            &(asserts(&[("[1]", "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), "exposed", "{above}: {}", missing(&found));
+    }
+    // An exception cannot come from the statement that fills the value in.
+    let raises = "def test_raises():\n    with pytest.raises(ValueError):\n        pick([1, 2, 3, 4, 5])\n\n\ndef test_five():\n    with check():\n        assert pick([1, 2, 3, 4, 5]) == \"big\"\n\n\n";
+    let found = edited(is_none, OLD, NEW, &(raises.to_string() + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(), String> {
+    let fill = "    if xs is None:\n        xs = []\n";
+    // `None` raises in `xs[0]`, above the condition, on both versions.
+    let line = "    if len(xs) >= 2:";
+    let source = format!(
+        "def pick(xs):\n{fill}    first = xs[0]\n{line}\n        return \"big\"\n    raise ValueError(first)\n"
+    );
+    let tests = asserts(&[("[1, 2]", "big")])
+        + "def test_none():\n    with pytest.raises(IndexError):\n        pick(None)\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("len(xs) == 1"),
+        "{}",
+        missing(&found)
+    );
+    // A step that does not read the filled-in value raises for a list as well.
+    let source = format!(
+        "def pick(xs):\n{fill}    base = int(\"1\")\n    if len(xs) >= 1:\n        return \"big\"\n    raise ValueError(base)\n"
+    );
+    let tests = asserts(&[("[1]", "big"), ("[1, 1]", "big")])
+        + "def test_none():\n    with pytest.raises(ValueError):\n        pick(None)\n\n\n";
+    let found = finding(&source, "", "    if len(xs) >= 1:", &tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+
+    // An added arm that returns the value the fill gave the old return.
+    let text = "    if xs is None:\n        xs = \"\"\n";
+    for (fill, arm, last, tests, expected) in [
+        (
+            text,
+            "return ''",
+            "xs",
+            &["pick('') == ''"][..],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return ''",
+            "xs",
+            &["pick(None) == ''"],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return 'b'",
+            "xs + 'b'",
+            &["pick('') == 'b'"],
+            "weakly_exposed",
+        ),
+        (
+            text,
+            "return 'none'",
+            "xs",
+            &["pick('') == 'none'"],
+            "exposed",
+        ),
+        (
+            fill,
+            "return []",
+            "xs",
+            &["pick(None) == []"][..],
+            "weakly_exposed",
+        ),
+        (fill, "return ()", "xs", &["pick(None) == ()"], "exposed"),
+        (
+            "    xs = xs or []\n",
+            "return []",
+            "xs",
+            &["pick([]) == []"],
+            "weakly_exposed",
+        ),
+        (
+            "    xs = xs or ()\n",
+            "return []",
+            "xs",
+            &["pick([]) == []"],
+            "exposed",
+        ),
+        (
+            "    xs = xs or []\n",
+            "return 'none'",
+            "xs",
+            &["pick([]) == 'none'"],
+            "exposed",
+        ),
+        (
+            fill,
+            "return -1",
+            "sum(xs)",
+            &["pick(None) == -1", "pick([1]) == 1"],
+            "exposed",
+        ),
+    ] {
+        let source =
+            format!("def pick(xs):\n{fill}    if len(xs) < 1:\n        {arm}\n    return {last}\n");
+        let line = fill.lines().count() + 2;
+        let diff = format!(
+            "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{},0 +{line},2 @@\n+    if len(xs) < 1:\n+        {arm}\n",
+            line - 1
+        );
+        let tests: String = tests
+            .iter()
+            .enumerate()
+            .map(|(at, test)| format!("def test_{at}():\n    assert {test}\n\n\n"))
+            .collect();
+        let found = findings_of(&source, &diff, &tests)?
+            .into_iter()
+            .find(|found| {
+                found["probe"]["expression"]
+                    .as_str()
+                    .is_some_and(|text| text.trim() == "if len(xs) < 1:")
+            })
+            .ok_or_else(|| "the condition must have a finding".to_string())?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{source}{tests}{}",
+            missing(&found)
+        );
+        assert!(
+            !missing(&found).contains("len(xs) == 0"),
+            "{}",
+            missing(&found)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), String> {
+    for (name, setup) in [
+        ("not None", &["if xs is not None:", "    xs = []"][..]),
+        (
+            "an empty list is replaced",
+            &["if not xs:", "    xs = [1]"][..],
+        ),
+        ("or with an item", &["xs = xs or [1]"][..]),
+        ("and", &["xs = xs and []"][..]),
+        ("another test", &["if ready is None:", "    xs = []"][..]),
+        (
+            "a second statement",
+            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
+        ),
+        (
+            "an else that cuts",
+            &["if xs is None:", "    xs = []", "else:", "    xs = xs[1:]"][..],
+        ),
+        (
+            "a later cut",
+            &["if xs is None:", "    xs = []", "xs = xs[1:]"][..],
+        ),
+        (
+            "an unread value",
+            &["if xs is None:", "    xs = defaults()"][..],
+        ),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
 /// Without an unread row beside them, these inputs are readable list displays
 /// the reader cannot place against the condition's own computation (#20275).
 #[test]
@@ -1665,5 +1917,310 @@ fn a_dotted_import_that_rebinds_a_parameter_places_no_call() -> Result<(), Strin
     );
     let found = finding(source, "    if value > 5:", "    if value >= 5:", &tests)?;
     assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
+    Ok(())
+}
+
+/// `value < 5` -> `value >= 5` as the whole header (#22123).
+#[test]
+fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> Result<(), String> {
+    let table = "@pytest.mark.parametrize(\"args, expected\", [((9,), \"big\"), ((3,), \"small\")])\ndef test_table(args, expected):\n    assert pick(*args) == expected\n\n\n";
+    let text = |second: &str| format!("def test_pick():\n    {second}\n\n");
+    let unittest = |body: &str| {
+        format!(
+            "import unittest\n\n\nclass PickTest(unittest.TestCase):\n    def test_pick(self):\n        {body}\n\n"
+        )
+    };
+    for guard in ["", "    if value is None:\n        return \"none\"\n"] {
+        let source = format!(
+            "def pick(value):\n{guard}    if value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+        );
+        let class_of = |tests: &str| {
+            finding(&source, "    if value < 5:", "    if value >= 5:", tests)
+                .map(|found| class(&found).to_string())
+        };
+        assert_eq!(class_of(table)?, "exposed", "{guard}");
+        for noticed in [
+            "assert pick(9) == \"big\"",
+            "assert pick(9) == \"big\"; assert pick(3) == \"small\"",
+            "assert pick(9) == pick(8) == \"big\"",
+            "other = 1; assert pick(9) == \"big\"\n    assert pick(3) == \"small\"",
+            "self.assertEqual(pick(9), \"big\"); self.assertEqual(pick(3), \"small\")",
+            "self.assertEqual(pick(9), \"big\", \"pick(9) is big\")\n        self.assertEqual(pick(3), \"small\")",
+            "self.assertEqual(pick(9), \"big\", msg=f\"{pick(9)}\")\n        self.assertEqual(pick(3), \"small\")",
+            "self.assertEqual((pick(9), pick(3)), (\"big\", \"small\"))",
+            "self.assertEqual(first=[pick(9), pick(3)], second=[\"big\", \"small\"])",
+        ] {
+            let tests = if noticed.starts_with("self.") {
+                unittest(noticed)
+            } else {
+                text(noticed)
+            };
+            assert_eq!(class_of(&tests)?, "exposed", "{guard}{noticed}");
+        }
+        if guard.is_empty() {
+            continue;
+        }
+        for message in [
+            "self.assertEqual(1, 1, pick(9)); self.assertEqual(pick(None), \"none\")",
+            "self.assertEqual(msg=pick(9), first=pick(None), second=\"none\")",
+            "got = pick(9)\n        total = 1\n        self.assertEqual(total, 1, (\n            got  # note\n        ))\n        self.assertEqual(pick(None), \"none\")",
+        ] {
+            assert_eq!(class_of(&unittest(message))?, "weakly_exposed", "{message}");
+        }
+        for unread in [
+            "pick(9)\n    assert pick(None) == \"none\"",
+            "assert pick(9); assert pick(None) == \"none\"",
+            "assert pick(None) == \"none\"; assert pick(9)",
+            "assert pick(9) == pick(8) == pick(7)\n    assert pick(None) == \"none\"",
+            "assert (pick(9) == pick(8)) == True == True\n    assert pick(None) == \"none\"",
+            "assert len([pick(9)]) == 1; assert pick(None) == \"none\"",
+            "assert (pick(None) if pick(9) else 0) == \"none\"",
+        ] {
+            assert_eq!(
+                class_of(&text(unread))?,
+                "weakly_exposed",
+                "{guard}{unread}"
+            );
+        }
+    }
+    // Two results that trade places keep their sum, and the test passes on both
+    // versions.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 5:\n        value = 0\n        return 4\n    return 1\n";
+    for (check, expected) in [
+        ("self.assertEqual(pick(9) + pick(3), 5)", "weakly_exposed"),
+        (
+            "self.assertCountEqual([pick(9), pick(3)], [4, 1])",
+            "weakly_exposed",
+        ),
+        (
+            "self.assertEqual((abs(pick(9)), pick(None)), (4, \"none\"))",
+            "weakly_exposed",
+        ),
+        (
+            "self.assertEqual({\"a\": pick(9), \"a\": pick(None)}, {\"a\": \"none\"})",
+            "weakly_exposed",
+        ),
+        ("self.assertEqual([pick(9), pick(3)], [4, 1])", "exposed"),
+        (
+            "self.assertEqual({\"a\": pick(9), \"b\": pick(3)}, {\"a\": 4, \"b\": 1})",
+            "exposed",
+        ),
+    ] {
+        let found = finding(
+            source,
+            "    if value < 5:",
+            "    if value >= 5:",
+            &unittest(check),
+        )?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    // The same when the bound moves as well, but not when only the bound moves:
+    // one of the two results changes then, and the sum with it.
+    let sum = "self.assertEqual(pick(9) + pick(3), 5)";
+    let near = "self.assertEqual(pick(6) + pick(3), 5)";
+    let list = "self.assertEqual([pick(9), pick(3)], [4, 1])";
+    for (old, new, check, expected) in [
+        ("if value < 5:", "if value >= 6:", sum, "weakly_exposed"),
+        ("if value < 5:", "if value >= 6:", list, "exposed"),
+        ("if (value < 5):", "if (value >= 6):", sum, "weakly_exposed"),
+        ("if value >= 7:", "if value >= 5:", near, "exposed"),
+    ] {
+        let source = source.replace("if value >= 5:", new);
+        let tests = unittest(&format!(
+            "{check}\n        self.assertEqual(pick(None), \"none\")"
+        ));
+        let found = finding(
+            &source,
+            &format!("    {old}"),
+            &format!("    {new}"),
+            &tests,
+        )?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{new} {check}: {}",
+            missing(&found)
+        );
+    }
+    // Beside a call no reader can place, a moved bound needs an assertion that
+    // reads the call between the bounds.
+    let moved = source.replace("if value >= 5:", "if value < 7:");
+    let hidden = "value = [None][0]\n    assert pick(value) == \"none\"";
+    for (check, expected) in [
+        ("got = pick(6)\n    assert got or True", "weakly_exposed"),
+        ("assert pick(6) == 4", "exposed"),
+    ] {
+        let tests = text(&format!("{check}\n    {hidden}"));
+        let found = finding(&moved, "    if value < 5:", "    if value < 7:", &tests)?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    // An expected value may spell the owner's name.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 5:\n        value = 0\n        return \"pick(big)\"\n    return \"pick(small)\"\n";
+    let tests = text(
+        "assert (pick(9), pick(3)) == (\"pick(big)\", \"pick(small)\")\n    assert pick(None) == \"none\"",
+    );
+    let found = finding(source, "    if value < 5:", "    if value >= 5:", &tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // A check of the error's message reads the call it wraps.
+    for guard in ["", "    if value is None:\n        return 0\n"] {
+        let source = format!(
+            "def pick(value):\n{guard}    if value >= 5:\n        raise ValueError(\"too big\")\n    value = value * 2\n    return value\n"
+        );
+        for tests in [
+            text(
+                "with pytest.raises(ValueError, match=\"too big\"):\n        pick(9)\n    with pytest.raises(ValueError, match=\"too big\"):\n        pick(7)",
+            ),
+            text("with pytest.raises(ValueError):\n        pick(9)\n    assert pick(3) == 6"),
+            unittest(
+                "with self.assertRaisesRegex(ValueError, \"too big\"):\n            pick(9)\n        self.assertEqual(pick(3), 6)",
+            ),
+        ] {
+            let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+            assert_eq!(
+                class(&found),
+                "exposed",
+                "{guard}{tests}: {}",
+                missing(&found)
+            );
+        }
+    }
+    // The check passes on both versions when the other side raises too, or when
+    // something beside the call raises.
+    let below = |arm: &str, rest: &str| {
+        format!(
+            "def pick(value):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n{arm}{rest}"
+        )
+    };
+    let big = "        raise ValueError(\"value too big\")\n";
+    let small = "    raise ValueError(\"value too small\")\n";
+    for (source, check, expected) in [
+        (below(big, small), "ValueError", "weakly_exposed"),
+        (
+            below(big, small),
+            "ValueError, match=\"value too\"",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return int(value)\n"),
+            "ValueError",
+            "weakly_exposed",
+        ),
+        (
+            below(
+                "        raise TypeError(\"big\")\n",
+                "    return \"v\" + value\n",
+            ),
+            "TypeError",
+            "weakly_exposed",
+        ),
+        (
+            below(
+                "        raise NameError(\"big\")\n",
+                "    return missing_name\n",
+            ),
+            "NameError",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return int(\"too big\")\n"),
+            "ValueError, match=\"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return max(value, 0)\n"),
+            "ValueError, match=\"too big\"",
+            "exposed",
+        ),
+        (
+            below(big, "    return check(value)\n"),
+            "ValueError, match=\"too big\"",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return 1 << value\n"),
+            "ValueError",
+            "weakly_exposed",
+        ),
+        (
+            below(big, "    return int(value)\n"),
+            "ValueError, match=\"too big\"",
+            "exposed",
+        ),
+        (
+            below(
+                "",
+                "    if value > 6:\n        raise ValueError(\"large\")\n    return value\n",
+            ),
+            "ValueError, match=\"large\"",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = text(&format!(
+            "with pytest.raises(\n        {check}\n    ):\n        pick(9)\n    assert pick(None) == 0"
+        ));
+        let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{check}{source}: {}",
+            missing(&found)
+        );
+    }
+    let source = below("        return \"big\"\n", "    return \"small\"\n");
+    let tests =
+        text("with pytest.raises(TypeError):\n        pick(9)[0] = 1\n    assert pick(None) == 0");
+    let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
+    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
+    // A digit separator does not hide the bound.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 1_000:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let found = finding(
+        source,
+        "    if value < 1_000:",
+        "    if value >= 1_000:",
+        &text("assert pick(5_000) == \"big\""),
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // Strings are ordered too.
+    let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= \"m\":\n        value = \"\"\n        return \"big\"\n    return \"small\"\n";
+    for (check, expected) in [
+        ("assert pick(\"z\") == \"big\"", "exposed"),
+        (
+            "pick(\"z\")\n    assert pick(None) == \"none\"",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = finding(
+            source,
+            "    if value < \"m\":",
+            "    if value >= \"m\":",
+            &text(check),
+        )?;
+        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+/// An inexact assertion on the boundary withholds the repair and is the one
+/// quoted, not one beside it that calls away from the boundary (#22123).
+#[test]
+fn the_withheld_repair_quotes_the_assertion_on_the_boundary() -> Result<(), String> {
+    for (before, after) in [
+        ("    if value < 5:", "    if value >= 5:"),
+        ("    if flag and value < 5:", "    if flag and value >= 5:"),
+    ] {
+        let source = format!(
+            "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n{after}\n        value = 0\n        return True\n    return False\n"
+        );
+        let tests = "def test_none():\n    assert pick(None) == \"none\"\n\n\ndef test_pick():\n    assert pick(9)\n    assert pick(5)\n\n";
+        let text = finding(&source, before, after, tests)?.to_string();
+        assert!(
+            text.contains("on the changed boundary in `assert pick(5)`"),
+            "{after}: {text}"
+        );
+        assert!(
+            !text.contains("missing_discriminator: value == 5"),
+            "{after}: {text}"
+        );
+    }
     Ok(())
 }
