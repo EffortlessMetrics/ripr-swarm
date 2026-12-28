@@ -13840,6 +13840,8 @@ fn classify_resolved_owner_once(
                 .first()
                 .map_or("see missing evidence.", String::as_str)
         )
+    } else if !boundary_witnessed && let Some(gap) = field_gap {
+        gap.reason.clone()
     } else if strongest_strength >= OracleStrength::Strong.rank() && observation_confirmed {
         format!(
             // #7752: the article follows the oracle-kind label ("an `exact_value`").
@@ -13852,7 +13854,6 @@ fn classify_resolved_owner_once(
         // changed predicate boundary. An unrecognised line shape has no
         // predicate to witness, so it must not claim one (#8672).
         match missing_discriminators.first() {
-            _ if let Some(gap) = field_gap => gap.reason.clone(),
             _ if let Some(limitation) = &spread_limitation => limitation.clone(),
             _ if !probe_shape.specific => {
                 untied_strong_oracle = Some("line_shape_unrecognised");
