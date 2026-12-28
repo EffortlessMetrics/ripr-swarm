@@ -46,16 +46,17 @@ body. All of this must be read:
    (`owner_result_reaches_only`): any other mention of the owner, in a hook, a
    helper, a local, another test or another source, keeps the reading, and so
    does a status compared inside a `.then((r) => { .. })` block. In a table
-   whose rows are read (`it.each([1, 2])`), the check must write the owner call
-   right inside `expect(`, with no callback after it on that line. One row that
-   meets this answers for the line, so a `headers.get(name)` table with an
+   whose rows are read (`it.each([1, 2])`, `describe.each([1, 2])`), the
+   check must write the owner call right inside `expect(`, with no callback
+   after it on that line (#22369). One row that meets this answers for the line, so a `headers.get(name)` table with an
    `etag` row beside an ordinary one is read too.
 
 Any other shape keeps its reading. Not covered: a test file that mocks a module
-(`vi.mock`), an `export default` owner, an owner whose name another file also
-spells (a second route's `GET`, a comment), a status held in a local before
-it is compared, methods, subclasses such as `NextResponse`, and a `Response`
-held in a local before it is returned. Owner:
+(`vi.mock`) or holds a template literal over several lines (#22369), which every
+tagged-template table is, an `export default` owner, an owner whose name
+another file also spells (a second route's `GET`, a comment), a status held in
+a local before it is compared, methods, subclasses such as `NextResponse`, and
+a `Response` held in a local before it is returned. Owner:
 `typescript/response_body_guard.rs`, applied after the ladder in
 `typescript/classifier.rs`.
 
