@@ -2569,6 +2569,23 @@ pub(super) struct CallRow {
     pub(super) call_start: Option<usize>,
 }
 
+impl CallRow {
+    /// Hold what the call gives the parameter `from` under the name `to`.
+    fn rename(&mut self, from: &str, to: &str) {
+        fn rename<V>(map: &mut BTreeMap<String, V>, from: &str, to: &str) {
+            if let Some(value) = map.remove(from) {
+                map.insert(to.to_string(), value);
+            }
+        }
+        if from != to {
+            rename(&mut self.bindings, from, to);
+            rename(&mut self.elements, from, to);
+            rename(&mut self.dict_keys, from, to);
+            rename(&mut self.lengths, from, to);
+        }
+    }
+}
+
 /// Owner calls from related tests whose strongest assertion is strong: the
 /// same tests that could credit `exposed`. Each analyzable call binds owner
 /// parameters to literal arguments (or literal defaults when omitted).
@@ -2785,6 +2802,13 @@ fn candidate_call_rows(
             }),
     );
     let mut candidate_rows = 0usize;
+    // A forwarder may name the parameters it hands on otherwise (`run(n)`
+    // returning `fee(n)`): its calls bind under its names, and the rows go
+    // back to the owner's (#21491).
+    let renamed = candidate
+        .forwarder
+        .and_then(|forwarder| super::forwarder_rows::owner_named_as(owner, forwarder.owner));
+    let called = renamed.as_ref().unwrap_or(owner);
     // A method call on a receiver bound to another class does not run the
     // owner, so its arguments are no owner inputs (#11044).
     let owner_class = owner
@@ -2794,10 +2818,8 @@ fn candidate_call_rows(
         .filter(|class| !class.is_empty() && *class != "<module>");
     let names = match candidate.forwarder {
         // A pure forwarder returns `owner(<its own parameters>)`, so its
-        // arguments bind the owner's parameters as they stand (#19203).
-        Some(forwarder) if !method_call => {
-            super::caller_rows::forwarder_call_names(forwarder, candidate.test)
-        }
+        // arguments bind the owner's parameters in order (#19203).
+        Some(forwarder) if !method_call => forwarder.call_names(candidate.test),
         Some(_) => Vec::new(),
         None => owner_call_names(owner, candidate.test, method_call),
     };
@@ -2835,7 +2857,7 @@ fn candidate_call_rows(
                         // local or argname gives it a value.
                         let bound = arguments.and_then(|arguments| {
                             bind_call_arguments(
-                                owner,
+                                called,
                                 constants,
                                 candidate.test,
                                 skip,
@@ -2879,7 +2901,7 @@ fn candidate_call_rows(
                     loop_arguments,
                     lengths,
                 )) = bind_call_arguments(
-                    owner,
+                    called,
                     constants,
                     candidate.test,
                     skip,
@@ -2963,6 +2985,13 @@ fn candidate_call_rows(
         }
     }
     gaps |= candidate_rows == 0;
+    if renamed.is_some() {
+        for row in &mut rows {
+            for (from, to) in called.parameters.iter().zip(&owner.parameters) {
+                row.rename(&from.name, &to.name);
+            }
+        }
+    }
     (rows, gaps, unbound)
 }
 

@@ -501,12 +501,12 @@ under an alias is read through the alias.
 
 Any other caller is not read and leaves the reading in place, as before this
 rule: a caller that replaces or transforms its input (`return to_int("y")`,
-`to_int(s.lower())`), one with its own guard, one in another module (ungraded
-reach), or one reached through further hops. Its test's input says nothing
-certain about the owner's input, and refusing the reading for it credited
-changed arms no observed input enters (review of #19443). The cost is advice
-that can ask for an input such a caller test already supplies, a missed
-advisory rather than a wrong credit.
+`to_int(s.lower())`), one with its own guard, one in another module that is
+not a forwarder (ungraded reach), or one reached through further hops. Its
+test's input says nothing certain about the owner's input, and refusing the
+reading for it credited changed arms no observed input enters (review of
+#19443). The cost is advice that can ask for an input such a caller test
+already supplies, a missed advisory rather than a wrong credit.
 
 Only a forwarder test that can run and whose strong assertion calls the
 forwarder itself counts. A test with a recognized execution control (a skip, a
@@ -522,6 +522,39 @@ rows alone place no input on the boundary, it is read again with the pure
 forwarder tests added: a forwarded call on the boundary (`check(10)` for a
 changed `x > 10` in `big`, where `check(x)` returns `big(x)`) withdraws the
 reading, and a forwarded call off the boundary leaves it in place.
+
+### Other forwarders and other tests of them (#21491)
+
+`forwarder_rows.rs` reads more shapes under a closed rule. The forwarder may
+stand in another project file that imports the owner by one exact
+`from core import big`. Its parameters may have names of their own, but not
+the name of another owner parameter. It may pass one under its own name
+(`big(x=x)`), hold the result in a local (`out = big(x)`, `return out`) and
+have a docstring. Both functions are the one definition of their name in their
+file, and nothing in that file rebinds it.
+
+A test supplies its inputs only when all of these hold:
+
+- It reaches the forwarder by imports of it or of its module (`check(10)`,
+  `app.check(10)`) whose names nothing else in the test or its file binds.
+- Its body holds only imports, assignments, calls, assertions, `with` blocks
+  and `for` loops, and itself does nothing that may leave it early: no `if`,
+  `try`, `return`, `raise` or `pytest.skip`. A helper that skips and a
+  decorator that swallows a failure are not seen, as for a direct call.
+- Every mention of the forwarder is a call whose result the test pins:
+  `assert check(10) == "big"` or `self.assertEqual` with a literal, a local
+  that holds the result and is only compared so in the same block, or a call
+  that is the whole body of `pytest.raises(..., match=...)`. A parametrize
+  argument counts as a literal when all its values are, and so does the target
+  of a loop over literals. The body binds none of these names another time and
+  changes no such literal in place.
+- It patches nothing, no fixture or setup hook read around it patches, and
+  nothing in its file stores into an attribute named like either function. A stand-in that an imported helper, a base
+  class or production code installs is not seen.
+
+Such calls withdraw a gap only when the tests above leave one, and not when
+each of them can be run and gets the same answer from the old line and the new
+one: the gap then reads as it does without them.
 
 ## Literal match alternative edits (#15691)
 
