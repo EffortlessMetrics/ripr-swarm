@@ -2515,6 +2515,13 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        // Another changed line of the owner may be the one a test notices.
+        let returned_parts = context
+            .owner_fn
+            .filter(|_| context.owner_sole_change.is_some())
+            .and_then(|owner| {
+                crate::analysis::classify::ReturnedParts::read(context.probe, owner, context.index)
+            });
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(
@@ -3003,6 +3010,18 @@ impl ClassifiedProbeEvidence {
                     context.owner_fn.and_then(|owner| {
                         assertion_out_parameter(owner, context.index, test, assertion, pin_syntax)
                     })
+                },
+                only_untouched_parts_read: &|test, assertion| {
+                    context.workspace_complete
+                        && returned_parts.as_ref().is_some_and(|parts| {
+                            parts.only_untouched_read_by(test, assertion, || {
+                                context
+                                    .related_tests
+                                    .iter()
+                                    .map(|(test, _)| *test)
+                                    .collect()
+                            })
+                        })
                 },
                 getter_reads_field: &|impl_type, getter, field| {
                     getter_plainly_reads(context.index, impl_type, getter, field)
