@@ -240,6 +240,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// assertion reads (`format(&mut s, ..); assert_eq!(s, ..)`), or `None`.
     pub(in crate::analysis) out_parameter_read:
         &'a dyn Fn(&TestSummary, &OracleFact) -> Option<String>,
+    /// #22068: whether the assertion compares the owner's result only through
+    /// parts the changed text does not feed ([`super::ReturnedParts`]). Names
+    /// it shares with the changed line then confirm nothing.
+    pub(in crate::analysis) only_untouched_parts_read:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0228 getter credit: whether the owner type's method
     /// `(type, getter, field)` returns that field path itself
     /// (`builder_override::getter_plainly_reads`). Only a verified getter
@@ -361,6 +366,7 @@ fn reveal_evidence_closed_constant(
             assigned_field_observed: &|_, _| false,
             written_field_missed: &|_, _| false,
             out_parameter_read: &|_, _| None,
+            only_untouched_parts_read: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
@@ -431,6 +437,7 @@ fn reveal_evidence_with_exit(
             assigned_field_observed: &|_, _| false,
             written_field_missed: &|_, _| false,
             out_parameter_read: &|_, _| None,
+            only_untouched_parts_read: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
@@ -519,6 +526,7 @@ fn reveal_evidence_proximity_reach_pinning(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            only_untouched_parts_read: &|_, _| false,
             written_field_missed: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
@@ -5781,7 +5789,11 @@ fn analyze_related_assertions(
                 && !changed_default
                     .as_ref()
                     .is_some_and(|default| default.is_not_taken_in(&assertion.text));
-            has_token_match &= matched;
+            // #22068: `Angle::new(5, 2).twice().label` names the changed
+            // `Angle::new(self.turns * 2, self.label)` in the test's own input
+            // and reads a part the change does not reach.
+            has_token_match &=
+                matched && !(return_admission.only_untouched_parts_read)(test, assertion);
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).

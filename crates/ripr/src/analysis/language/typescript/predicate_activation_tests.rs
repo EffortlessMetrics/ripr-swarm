@@ -261,6 +261,7 @@ fn evaluate_in(
         reexport_index: None,
         witness_literals: None,
         operator_differs: None,
+        strictness: None,
     };
     let activations: Vec<TypeScriptPredicateActivation> = candidates
         .iter()

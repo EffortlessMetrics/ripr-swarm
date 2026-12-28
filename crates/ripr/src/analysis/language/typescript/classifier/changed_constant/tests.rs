@@ -12,6 +12,7 @@ fn named(old: &str, new: &str) -> Option<(String, Vec<String>, Option<i64>)> {
             boundary_text,
             witness_literals,
             fact_value,
+            ..
         } => Some((boundary_text, witness_literals, fact_value)),
         TsChangedConstant::Underived => None,
     }
@@ -323,4 +324,137 @@ fn a_clause_of_a_larger_condition_is_named_without_witnesses() {
             "{new}"
         );
     }
+}
+
+#[test]
+fn a_strictness_edit_names_the_input_only_loose_equality_accepts() {
+    let edit = |old: &str, new: &str| {
+        named(&format!("  if ({old}) {{"), &format!("  if ({new}) {{"))
+            .map(|(boundary, witnesses, _)| (boundary, witnesses.join(" ")))
+    };
+    let expected = |boundary: &str, witnesses: &str| Some((boundary.into(), witnesses.into()));
+    for (old, new, want) in [
+        (
+            "x == null",
+            "x === null",
+            expected("x == undefined", "undefined"),
+        ),
+        (
+            "x === null",
+            "x == null",
+            expected("x == undefined", "undefined"),
+        ),
+        (
+            "x != undefined",
+            "x !== undefined",
+            expected("x == null", "null"),
+        ),
+        (
+            "null == x",
+            "null === x",
+            expected("x == undefined", "undefined"),
+        ),
+        (
+            "x == 0",
+            "x === 0",
+            expected("x == \"0\"", "\"0\" \"\" false"),
+        ),
+        ("x == 12", "x === 12", expected("x == \"12\"", "\"12\"")),
+        ("x == '12'", "x === '12'", expected("x == 12", "12")),
+        ("x == true", "x === true", expected("x == 1", "1 \"1\"")),
+        // Only the changed clause is read.
+        (
+            "x === '' || x == undefined",
+            "x === '' || x === undefined",
+            expected("x == null", "null"),
+        ),
+        // Only an object equals `"a"` loosely, a length is always a number,
+        // and two parameters name no single input.
+        ("x == 'a'", "x === 'a'", None),
+        ("x == 1.50", "x === 1.50", None),
+        ("x.length == 0", "x.length === 0", None),
+        ("x == y", "x === y", None),
+    ] {
+        assert_eq!(edit(old, new), want, "{old} to {new}");
+    }
+    // The branch changed too, so the input may no longer decide.
+    assert_eq!(
+        read("  if (x == null) return 1;", "  if (x === null) return 2;"),
+        Some(TsChangedConstant::Underived)
+    );
+    // Another operator is no strictness edit.
+    assert_eq!(read("  if (x == null) {", "  if (x !== null) {"), None);
+}
+
+#[test]
+fn a_strictness_input_must_be_able_to_decide() {
+    // The inputs left for `if (<old>)` becoming `if (<new>)` after `above`.
+    let left = |signature: &str, above: &str, old: &str, new: &str| {
+        let line = format!("  if ({new}) {{");
+        let source = format!(
+            "export function f({signature}): number {{\n{above}\n{line}\n    return 1;\n  }}\n  return 2;\n}}\n"
+        );
+        let owners = extract_owners(Path::new("src/a.ts"), &source);
+        let owner = owners.first()?;
+        let old = format!("  if ({old}) {{");
+        let text = typescript_changed_boundary_text(
+            Path::new("src/a.ts"),
+            &ProbeFamily::Predicate,
+            Some(&old),
+            &line,
+        );
+        let change = read(&old, &line)?;
+        let edit = super::super::super::strictness_edit::StrictnessEdit::read(
+            owner,
+            3,
+            &line,
+            &text,
+            change.strictness_inputs()?,
+        )?;
+        Some(edit.inputs().join(" "))
+    };
+    let some = |text: &str| Some(text.to_string());
+    let zero = |signature: &str| left(signature, "", "x == 0", "x === 0");
+    let nullish = |signature: &str, above: &str| left(signature, above, "x == null", "x === null");
+    // The declared type.
+    assert_eq!(zero("x: number"), some(""));
+    assert_eq!(zero("x: number | null"), some(""));
+    assert_eq!(zero("y: number, x: number | boolean"), some("false"));
+    for open in ["x", "x: unknown", "x?: Id", "x: number | string | boolean"] {
+        assert_eq!(zero(open), some("\"0\" \"\" false"), "{open}");
+    }
+    assert_eq!(nullish("x?: string", ""), some("undefined"));
+    // A default in place of `undefined`.
+    assert_eq!(nullish("x: unknown = 3", ""), some(""));
+    assert_eq!(nullish("x: unknown = undefined", ""), some("undefined"));
+    // The code above the line.
+    assert_eq!(nullish("x: unknown", "  if (!x) return 9;"), some(""));
+    assert_eq!(
+        nullish("x: unknown", "  if (x === 1) return 9;"),
+        some("undefined")
+    );
+    // The other clauses.
+    for (old, new) in [
+        ("!x || x == null", "!x || x === null"),
+        ("x != null && x", "x !== null && x"),
+        (
+            "x === undefined || x == null",
+            "x === undefined || x === null",
+        ),
+        (
+            "x == 0 && typeof x === 'number'",
+            "x === 0 && typeof x === 'number'",
+        ),
+    ] {
+        assert_eq!(left("x: unknown", "", old, new), some(""), "{new}");
+    }
+    assert_eq!(
+        left(
+            "x: unknown, y: string",
+            "",
+            "y === 'x == undefined' || x == null",
+            "y === 'x == undefined' || x === null"
+        ),
+        some("undefined")
+    );
 }
