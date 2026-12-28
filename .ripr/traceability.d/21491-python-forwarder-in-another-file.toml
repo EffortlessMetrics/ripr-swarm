@@ -19,6 +19,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::an_unread_direct_test_keeps_the_credit",
   "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::an_expected_name_bound_again_supplies_no_input",
   "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::an_expected_list_changed_in_place_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_fixture_that_stores_in_another_form_supplies_no_input",
   "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_plain_forwarder_keeps_its_own_verdict",
 ]
 code = [

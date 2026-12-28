@@ -484,6 +484,36 @@ fn an_expected_name_bound_again_supplies_no_input() -> Check {
     Ok(())
 }
 
+/// A fixture of a `conftest.py` that swaps the function in any form of store
+/// leaves the test's call to a stand-in. One that stores nothing does not.
+#[test]
+fn a_fixture_that_stores_in_another_form_supplies_no_input() -> Check {
+    let conftest = |body: &str| {
+        format!(
+            "import pytest\nimport app\n\n\ndef stand_in(size):\n    return \"few\"\n\n\n@pytest.fixture\ndef go():\n{body}    yield\n"
+        )
+    };
+    let read = |body: &str, test: &str| class(APP, test, &[("conftest.py", &conftest(body))]);
+    for call in [
+        "from app import run\n\n\ndef test_at(go):\n    assert run(5) == \"few\"\n",
+        "import app\n\n\ndef test_at(go):\n    assert app.run(5) == \"few\"\n",
+    ] {
+        assert_eq!(read("", call)?, ExposureClass::Exposed, "{call}");
+        for store in [
+            "    old, app.fee = app.fee, stand_in\n",
+            "    app.fee: object = stand_in\n",
+            "    for app.fee in [stand_in]:\n        pass\n",
+        ] {
+            assert_eq!(
+                read(store, call)?,
+                ExposureClass::WeaklyExposed,
+                "{store}{call}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The compared name holds the literal it was given only while the body stores
 /// nothing into it and calls no method of it.
 #[test]

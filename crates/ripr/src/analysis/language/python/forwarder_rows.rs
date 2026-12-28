@@ -175,6 +175,9 @@ fn runs_as_written(test: &PythonTest, owner: &PythonOwner, forwarder: &PythonOwn
         && activation_control(test).is_none()
         && !test_has_mocked_module(test)
         && !test.constant_rebinding.fixture_substitution
+        // `old, app.fee = app.fee, stand_in` in a fixture or setup hook: only
+        // the syntax read sees such a store.
+        && test.constant_rebinding.around_stores.indirect.is_empty()
         && !body_replaces_owner(test, owner)
         && !body_replaces_owner(test, forwarder)
 }
