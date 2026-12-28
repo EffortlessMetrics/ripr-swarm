@@ -2455,3 +2455,16 @@ fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
         assert!(text.contains(expected), "{checks:?}: {text}");
     }
 }
+
+/// #22023: the surfaces that send the reader to the existing tests first do so
+/// for a readable check on a computed local, and only because of it.
+#[test]
+fn a_readable_check_on_a_computed_local_counts_as_an_existing_check() {
+    use crate::output::gap_vocabulary::existing_check_unread;
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    assert!(!existing_check_unread(&finding));
+    finding
+        .evidence
+        .push("typescript_boundary_local_checks: 1 at a.ts:9".to_string());
+    assert!(existing_check_unread(&finding));
+}
