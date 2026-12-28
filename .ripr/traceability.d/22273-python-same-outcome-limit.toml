@@ -19,4 +19,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::patched_module_constant_does_not_falsely_downgrade",
   "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::mixed_direct_and_forwarder_separating_stays_exposed",
   "crates/ripr/src/analysis/language/python/version_run/tests.rs::raised_outcomes_include_literal_messages",
+  "crates/ripr/src/analysis/language/python/version_run/tests.rs::init_outcome_returns_self_state",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::constructor_self_state_is_not_same_outcome_downgraded",
 ]

@@ -416,9 +416,20 @@ impl<'m, 'a> Run<'m, 'a> {
             bound: body_bound_names(&function.body)?,
         };
         self.calls += 1;
-        let exit = self.block(&function.body, &mut names, &locals);
+        let exit = self.block(&function.body, &mut names, &locals)?;
         self.calls -= 1;
-        exit
+        if function.name.as_str() == "__init__" {
+            return match exit {
+                Exit::Raised(class) => Some(Exit::Raised(class)),
+                Exit::Returned(value) if !matches!(value, Value::None) => {
+                    Some(Exit::Returned(value))
+                }
+                Exit::Returned(_) | Exit::Through => {
+                    self.copy(names.get("self")?).map(Exit::Returned)
+                }
+            };
+        }
+        Some(exit)
     }
 
     fn block(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<Exit> {

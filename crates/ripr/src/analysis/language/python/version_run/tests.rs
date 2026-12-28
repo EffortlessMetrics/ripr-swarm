@@ -206,6 +206,54 @@ fn a_body_outside_the_model_returns_nothing() {
 }
 
 #[test]
+fn init_outcome_returns_self_state() -> Result<(), String> {
+    let source = "class Cap:\n    def __init__(self, ttl):\n        if ttl < 0:\n            self.flag = 1\n        else:\n            self.flag = 0\n";
+    let tree = parse_module_shared(Path::new("m.py"), source).map_err(|error| error.to_string())?;
+    let Mod::Module(tree) = tree.as_ref() else {
+        return Err("module".to_string());
+    };
+    let module = Module::read(source, &tree.body);
+    let mut run = Run::new(&module);
+    let outcome = run
+        .outcome_call("Cap", vec![Value::Int(0)], vec![])
+        .ok_or("Cap(0)")?;
+    let Outcome::Return(Value::Dict(entries)) = outcome else {
+        return Err("expected self dict".to_string());
+    };
+    let flag = entries
+        .iter()
+        .find(|(key, _)| matches!(key, Value::Str(text) if text == "flag"))
+        .map(|(_, value)| value.clone())
+        .ok_or("flag")?;
+    if flag != Value::Int(0) {
+        return Err(format!("flag {flag:?}"));
+    }
+    let new_source = source.replace("ttl < 0", "ttl <= 0");
+    let tree =
+        parse_module_shared(Path::new("m.py"), &new_source).map_err(|error| error.to_string())?;
+    let Mod::Module(tree) = tree.as_ref() else {
+        return Err("module".to_string());
+    };
+    let module = Module::read(&new_source, &tree.body);
+    let mut run = Run::new(&module);
+    let outcome = run
+        .outcome_call("Cap", vec![Value::Int(0)], vec![])
+        .ok_or("Cap(0) new")?;
+    let Outcome::Return(Value::Dict(entries)) = outcome else {
+        return Err("expected self dict on new".to_string());
+    };
+    let flag = entries
+        .iter()
+        .find(|(key, _)| matches!(key, Value::Str(text) if text == "flag"))
+        .map(|(_, value)| value.clone())
+        .ok_or("flag new")?;
+    if flag != Value::Int(1) {
+        return Err(format!("new flag {flag:?}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn raised_outcomes_include_literal_messages() -> Result<(), String> {
     let source = "def f(n):\n    if n < 0:\n        raise ValueError(\"negative\")\n    elif n < 1:\n        raise ValueError(\"zero\")\n    return n\n";
     let tree = parse_module_shared(Path::new("m.py"), source).map_err(|error| error.to_string())?;

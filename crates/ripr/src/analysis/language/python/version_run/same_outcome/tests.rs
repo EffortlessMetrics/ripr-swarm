@@ -68,6 +68,8 @@ const CAP_INIT_NESTED: &str = "class Cap:\n    def __init__(self, ttl, strict=Fa
 
 const CAP_INIT_LATER: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            raise ValueError(\"bad ttl\")\n        if ttl < 1:\n            raise ValueError(\"bad ttl\")\n        self.ttl = ttl\n";
 
+const CAP_INIT_SELF: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            self.flag = 1\n        else:\n            self.flag = 0\n";
+
 const CAP_MSG: &str =
     "def f(n):\n    if EDIT:\n        raise ValueError(\"negative\")\n    return n\n";
 
@@ -83,6 +85,30 @@ fn shape1_nested_guard_is_weakly_exposed_for_functions() -> Result<(), String> {
         finding_function(CAP_NESTED, "ttl < 0", "ttl <= 0", &test_of(RAISES_ZERO))?.class,
         ExposureClass::WeaklyExposed
     );
+    Ok(())
+}
+
+#[test]
+fn constructor_self_state_is_not_same_outcome_downgraded() -> Result<(), String> {
+    let finding = finding_init(
+        CAP_INIT_SELF,
+        "ttl < 0",
+        "ttl <= 0",
+        &test_cap("assert Cap(0).flag == 0"),
+    )?;
+    let narrative = finding
+        .evidence
+        .iter()
+        .chain(&finding.missing)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if narrative.contains("Every strong related call gets the same result") {
+        return Err(
+            "version_run must return constructor self state so same_outcome does not falsely withhold boundary credit (#22273)"
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
