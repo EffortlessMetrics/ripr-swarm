@@ -3,8 +3,9 @@
 //! (#21285), a call written inside a test macro (#21286), and a package the
 //! default mode does not index (#21287). What may name another function does.
 use ripr::domain::{Finding, RelationReason};
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
-use std::path::PathBuf;
+
+#[path = "support/edited_line.rs"]
+mod edited_line;
 
 const OLD: &str = "a.bytes().eq(b.bytes())";
 const NEW: &str = "a.bytes().ne(b.bytes())";
@@ -21,16 +22,14 @@ fn library(top: &str, tests: &str) -> String {
     format!("{top}{CHAIN}#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}}}\n")
 }
 
-/// Whether the changed tail of `inner` in `file` reads `exposed`.
-fn reads_exposed(name: &str, file: &str, files: &[(&str, String)]) -> Result<bool, String> {
-    Ok(classes(name, file, files)?
-        .iter()
-        .any(|class| class == "exposed"))
+/// Whether the changed tail of `inner` reads `exposed`.
+fn reads_exposed(name: &str, files: &[(&str, String)]) -> Result<bool, String> {
+    Ok(classes(name, files)?.iter().any(|class| class == "exposed"))
 }
 
-/// The class of each finding on the changed line of `file`.
-fn classes(name: &str, file: &str, files: &[(&str, String)]) -> Result<Vec<String>, String> {
-    Ok(findings(name, file, files)?
+/// The class of each finding on the changed line.
+fn classes(name: &str, files: &[(&str, String)]) -> Result<Vec<String>, String> {
+    Ok(findings(name, files)?
         .iter()
         .map(|finding| finding.class.as_str().to_string())
         .collect())
@@ -39,12 +38,8 @@ fn classes(name: &str, file: &str, files: &[(&str, String)]) -> Result<Vec<Strin
 /// Whether a test is seen reaching the changed line through the caller. Where
 /// other packages are left out of the index, names alone carry the chain, so
 /// the line may never read `exposed`.
-fn reached_without_credit(
-    name: &str,
-    file: &str,
-    files: &[(&str, String)],
-) -> Result<bool, String> {
-    let findings = findings(name, file, files)?;
+fn reached_without_credit(name: &str, files: &[(&str, String)]) -> Result<bool, String> {
+    let findings = findings(name, files)?;
     if let Some(credited) = findings.iter().find(|f| f.class.as_str() == "exposed") {
         return Err(format!(
             "{name}: credited, {:?}",
@@ -59,57 +54,12 @@ fn reached_without_credit(
     }))
 }
 
-fn findings(name: &str, file: &str, files: &[(&str, String)]) -> Result<Vec<Finding>, String> {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("chain_through_caller")
-        .join(name);
-    let write = |path: &str, text: &str| -> Result<(), String> {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| e.to_string())
-    };
-    let mut diff = String::new();
-    for (path, text) in files {
-        if *path == file {
-            let (at, line) = text
-                .lines()
-                .enumerate()
-                .find(|(_, line)| line.contains(OLD))
-                .ok_or("no changed line")?;
-            let at = at + 1;
-            diff = format!(
-                "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -{at},1 +{at},1 @@\n-{line}\n+{}\n",
-                line.replace(OLD, NEW)
-            );
-            write(path, &text.replace(OLD, NEW))?;
-        } else {
-            write(path, text)?;
-        }
-    }
-    write("diff.patch", &diff)?;
-    let report = check_workspace(CheckInput {
-        root: root.clone(),
-        diff_file: Some(root.join("diff.patch")),
-        mode: Mode::Draft,
-        format: OutputFormat::Json,
-        include_unchanged_tests: true,
-        ..CheckInput::default()
-    })?;
-    if report.findings.is_empty() {
-        return Err(format!("{name}: no finding on the changed line"));
-    }
-    Ok(report.findings)
+fn findings(name: &str, files: &[(&str, String)]) -> Result<Vec<Finding>, String> {
+    edited_line::findings("chain_through_caller", name, files, (OLD, NEW))
 }
 
 fn one_package(name: &str, lib: String) -> Result<bool, String> {
-    reads_exposed(
-        name,
-        "src/lib.rs",
-        &[
-            ("Cargo.toml", format!("{}[workspace]\n", package("subject"))),
-            ("src/lib.rs", lib),
-        ],
-    )
+    reads_exposed(name, &[("src/lib.rs", lib)])
 }
 
 #[test]
@@ -133,16 +83,12 @@ fn a_chain_whose_tests_assert_nothing_keeps_the_gap() -> Result<(), String> {
     let read = |name: &str, test: &str| {
         classes(
             name,
-            "src/lib.rs",
-            &[
-                ("Cargo.toml", format!("{}[workspace]\n", package("subject"))),
-                (
-                    "src/lib.rs",
-                    format!(
-                        "use crate::m::other;\n{ELSEWHERE}{chain}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn runs() {{\n        {test}\n    }}\n}}\n"
-                    ),
+            &[(
+                "src/lib.rs",
+                format!(
+                    "use crate::m::other;\n{ELSEWHERE}{chain}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn runs() {{\n        {test}\n    }}\n}}\n"
                 ),
-            ],
+            )],
         )
     };
     let gap = |class: &String| class == "weakly_exposed" || class == "reachable_unrevealed";
@@ -195,7 +141,6 @@ fn a_macro_written_test_reaches_through_the_caller() -> Result<(), String> {
 fn beside(name: &str, other: &str) -> Result<bool, String> {
     reached_without_credit(
         name,
-        "subject/src/lib.rs",
         &[
             (
                 "Cargo.toml",
@@ -217,9 +162,7 @@ fn a_package_left_out_of_the_index_keeps_the_chain() -> Result<(), String> {
     );
     let example = reached_without_credit(
         "example",
-        "src/lib.rs",
         &[
-            ("Cargo.toml", format!("{}[workspace]\n", package("subject"))),
             ("src/lib.rs", library("", CASES)),
             ("demo/a/src/main.rs", "fn main() {}\n".to_string()),
         ],

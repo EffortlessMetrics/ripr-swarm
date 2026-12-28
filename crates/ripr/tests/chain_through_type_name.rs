@@ -2,8 +2,9 @@
 //! function calls, however the test's file takes the type from the workspace.
 //! A type of the same name from anywhere else does not carry it.
 use ripr::domain::Finding;
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
-use std::path::PathBuf;
+
+#[path = "support/edited_line.rs"]
+mod edited_line;
 
 const OLD: &str = "x + 1";
 const NEW: &str = "x + 2";
@@ -127,45 +128,7 @@ fn reached(name: &str, files: &[(&str, String)]) -> Result<bool, String> {
 }
 
 fn findings(name: &str, files: &[(&str, String)]) -> Result<Vec<Finding>, String> {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("chain_through_type_name")
-        .join(name);
-    let write = |path: &str, text: &str| -> Result<(), String> {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| e.to_string())
-    };
-    write(
-        "Cargo.toml",
-        "[package]\nname = \"subject\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
-    )?;
-    let mut diff = String::new();
-    for (path, text) in files {
-        write(path, &text.replace(OLD, NEW))?;
-        if let Some((at, line)) = text
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.contains(OLD))
-        {
-            let (at, new) = (at + 1, line.replace(OLD, NEW));
-            diff = format!(
-                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{at},1 +{at},1 @@\n-{line}\n+{new}\n"
-            );
-        }
-    }
-    write("diff.patch", &diff)?;
-    let report = check_workspace(CheckInput {
-        root: root.clone(),
-        diff_file: Some(root.join("diff.patch")),
-        mode: Mode::Draft,
-        format: OutputFormat::Json,
-        include_unchanged_tests: true,
-        ..CheckInput::default()
-    })?;
-    if report.findings.is_empty() {
-        return Err(format!("{name}: no finding on the changed line"));
-    }
-    Ok(report.findings)
+    edited_line::findings("chain_through_type_name", name, files, (OLD, NEW))
 }
 
 fn one_file(name: &str, text: String) -> Result<bool, String> {

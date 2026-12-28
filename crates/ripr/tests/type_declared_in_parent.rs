@@ -3,8 +3,9 @@
 //! type the `impl` is written for, so the tests call the changed function. A
 //! same-named type from anywhere else still keeps them apart.
 use ripr::domain::{Finding, RelationReason};
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
-use std::path::PathBuf;
+
+#[path = "support/edited_line.rs"]
+mod edited_line;
 
 const OLD: &str = "x + 1";
 const NEW: &str = "x + 2";
@@ -30,61 +31,19 @@ fn lines_where(
     files: &[(&str, String)],
     keep: impl Fn(&Finding) -> bool,
 ) -> Result<usize, String> {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("type_declared_in_parent")
-        .join(name);
-    let write = |path: &str, text: &str| -> Result<(), String> {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| e.to_string())
+    let found = edited_line::findings("type_declared_in_parent", name, files, (OLD, NEW))?;
+    let lines = |keep: &dyn Fn(&Finding) -> bool| {
+        let kept = found.iter().filter(|finding| keep(finding));
+        kept.map(|finding| finding.probe.location.line)
+            .collect::<std::collections::BTreeSet<_>>()
     };
-    write(
-        "Cargo.toml",
-        "[package]\nname = \"subject\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
-    )?;
-    let mut diff = String::new();
-    for (path, text) in files {
-        write(path, &text.replace(OLD, NEW))?;
-        for (at, line) in text.lines().enumerate() {
-            if line.contains(OLD) {
-                if diff.is_empty() {
-                    diff = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
-                }
-                let (at, new) = (at + 1, line.replace(OLD, NEW));
-                diff.push_str(&format!("@@ -{at},1 +{at},1 @@\n-{line}\n+{new}\n"));
-            }
-        }
-    }
-    write("diff.patch", &diff)?;
-    let report = check_workspace(CheckInput {
-        root: root.clone(),
-        diff_file: Some(root.join("diff.patch")),
-        mode: Mode::Draft,
-        format: OutputFormat::Json,
-        include_unchanged_tests: true,
-        ..CheckInput::default()
-    })?;
-    let mut changed: Vec<usize> = report
-        .findings
-        .iter()
-        .map(|finding| finding.probe.location.line)
-        .collect();
-    changed.sort_unstable();
-    changed.dedup();
+    let changed = lines(&|_| true);
     if changed.len() != 2 {
         return Err(format!(
             "{name}: findings on lines {changed:?}, expected two"
         ));
     }
-    let mut lines: Vec<usize> = report
-        .findings
-        .iter()
-        .filter(|finding| keep(finding))
-        .map(|finding| finding.probe.location.line)
-        .collect();
-    lines.sort_unstable();
-    lines.dedup();
-    Ok(lines.len())
+    Ok(lines(&keep).len())
 }
 
 fn child(name: &str, library: &str, imports: &str, test_imports: &str) -> Result<usize, String> {
