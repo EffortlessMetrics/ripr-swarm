@@ -134,35 +134,22 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
-/// #21901: what one workspace `macro_rules!` definition can write.
-#[derive(Debug, Default)]
-pub(super) struct MacroDefinition {
-    /// It holds a `use`, an `extern crate`, or a macro call whose name is
-    /// not one bare identifier.
-    pub(super) writes_import: bool,
-    /// The macros it calls by a bare name.
-    pub(super) calls: Vec<String>,
-    /// It declares a type from a metavariable (`struct $n`).
-    pub(super) declares: bool,
-    /// It spells an item keyword, or `Option` (first) / `Result` (second),
-    /// which a macro it calls may then be handed.
-    pub(super) hands: [bool; 2],
-}
-
-/// #21901: the workspace's `macro_rules!` definitions, read once per index.
+/// #21901: what the workspace's macro text shows about where a standard
+/// type name can be spelled, read once per index. See
+/// `owner_pin::single_exit_unwrap::macro_made_name`.
 #[derive(Debug, Default)]
 pub(super) struct MacroDefinitions {
-    pub(super) by_name: BTreeMap<String, Vec<MacroDefinition>>,
-    /// Per name a `use .. as name` binds somewhere, the names it renames.
-    pub(super) renamed: BTreeMap<String, Vec<String>>,
-    /// Some macro may define macros `by_name` does not list.
+    /// Every name a `macro_rules!` defines.
+    pub(super) defined: BTreeSet<String>,
+    /// Every name a `use .. as name` binds.
+    pub(super) aliases: BTreeSet<String>,
+    /// `include` and every name it is renamed to.
+    pub(super) include_names: BTreeSet<String>,
+    /// Some macro text may define macros `defined` does not list.
     pub(super) defines_macros: bool,
-    /// The workspace's member crates and every name one is renamed to.
-    pub(super) members: BTreeSet<String>,
-    /// Names some `use` takes from a member crate, with their renames.
-    pub(super) from_members: BTreeSet<String>,
-    /// Some file holds `#[macro_use] extern crate <member>;`.
-    pub(super) macro_use_member: bool,
+    /// Per standard name (`Option`, `Result`): some macro text spells it
+    /// where an expansion could declare or import it.
+    pub(super) suspect: [bool; 2],
 }
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
@@ -302,9 +289,7 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
-    /// #21901: every workspace `macro_rules!` definition by name (what it
-    /// can write), and whether some macro may define others; read once per
-    /// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
+    /// #21901: see [`MacroDefinitions`].
     macro_definitions: std::sync::OnceLock<MacroDefinitions>,
     /// #11613: see [`super::owner_pin::names_after_type_or_as`].
     pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
