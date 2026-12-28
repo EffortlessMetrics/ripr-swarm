@@ -2482,6 +2482,8 @@ mod parametrize_splat_arity {
     const F_AFTER: &str = "    if a >= b:";
     const F_FLAG_BEFORE: &str = "    if a > b and flag:";
     const F_FLAG_AFTER: &str = "    if a >= b and flag:";
+    const F_ONE_ARG_FLAG_BEFORE: &str = "    if a > 3 and flag:";
+    const F_ONE_ARG_FLAG_AFTER: &str = "    if a >= 3 and flag:";
 
     fn f_finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value, String> {
         let line = owner
@@ -2593,6 +2595,26 @@ mod parametrize_splat_arity {
             "def f(a, b, *, flag):\n    if a >= b and flag:\n        return 1\n    return 0\n";
         let tests = "@pytest.mark.parametrize(\"args\", [(3, 3)])\ndef test_a(args):\n    assert f(*args, flag=True) == 1\n";
         let finding = f_finding(owner, F_FLAG_BEFORE, F_FLAG_AFTER, tests)?;
+        assert_eq!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn one_tuple_splat_with_keyword_suffix_rejects_missing_positional() -> Result<(), String> {
+        let owner =
+            "def f(a, b, *, flag):\n    if a >= b and flag:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3,)])\ndef test_a(args):\n    assert f(*args, flag=True) == 1\n";
+        let finding = f_finding(owner, F_FLAG_BEFORE, F_FLAG_AFTER, tests)?;
+        assert_ne!(class(&finding), "exposed");
+        Ok(())
+    }
+
+    #[test]
+    fn one_tuple_splat_with_keyword_suffix_on_matching_signature_still_earns_exposed()
+    -> Result<(), String> {
+        let owner = "def f(a, *, flag):\n    if a >= 3 and flag:\n        return 1\n    return 0\n";
+        let tests = "@pytest.mark.parametrize(\"args\", [(3,)])\ndef test_a(args):\n    assert f(*args, flag=True) == 1\n";
+        let finding = f_finding(owner, F_ONE_ARG_FLAG_BEFORE, F_ONE_ARG_FLAG_AFTER, tests)?;
         assert_eq!(class(&finding), "exposed");
         Ok(())
     }

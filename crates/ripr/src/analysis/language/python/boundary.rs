@@ -3181,15 +3181,8 @@ fn splat_case_arguments(test: &PythonTest, arglist: &str) -> Option<Vec<(String,
         let value = case.get(name)?.trim();
         let items = length_boundary::display_length(value)
             .and_then(|_| value.get(1..value.len().checked_sub(1)?));
-        let arguments = items.map(|items| match tail.as_deref() {
-            Some(tail) if !tail.is_empty() => {
-                let mut combined = String::with_capacity(items.len() + tail.len() + 1);
-                combined.push_str(items);
-                combined.push(',');
-                combined.push_str(tail);
-                combined
-            }
-            _ => items.to_string(),
+        let arguments = items.map(|items| {
+            splat_row_arguments_text(items, tail.as_deref().filter(|tail| !tail.is_empty()))
         });
         let shown = match tail.as_deref().filter(|tail| !tail.is_empty()) {
             Some(tail) => format!("{name}={value}, {tail}"),
@@ -3198,6 +3191,17 @@ fn splat_case_arguments(test: &PythonTest, arglist: &str) -> Option<Vec<(String,
         Some((shown, arguments))
     });
     Some(cases.collect())
+}
+
+/// The literal argument list for one expanded `f(*row, …)` case: the tuple or
+/// list interior plus any keywords written beside the splat.
+fn splat_row_arguments_text(items: &str, keyword_tail: Option<&str>) -> String {
+    let trimmed = items.trim().trim_end_matches(',');
+    match keyword_tail {
+        Some(tail) if trimmed.is_empty() => tail.to_string(),
+        Some(tail) => format!("{trimmed}, {tail}"),
+        None => trimmed.to_string(),
+    }
 }
 
 /// The parametrize argname of `*NAME` and any literal keyword suffix (`*args,
