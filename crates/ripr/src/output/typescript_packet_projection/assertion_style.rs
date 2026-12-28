@@ -171,6 +171,113 @@ pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
         .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"))
 }
 
+/// `shape` respelled for `style` when the value it asserts comes from an
+/// `async` function (#21887). `expect(load(50)).toBe(expected)` compares the
+/// promise and never holds, so the call is awaited inside the assertion,
+/// which every library here can spell: `expect(await load(50)).toBe(expected)`,
+/// `assert.strictEqual(await load(50), expected)`. `pending` says whether a
+/// value holds the promise; a local that holds the settled value (`result`)
+/// stays as written, and an undecided one yields `None`. A test that compares
+/// structures (`oracle`) keeps doing so. `None` when no awaited form is known
+/// to be right: chai has no rejection assertion of its own, and a call around or
+/// beside the owner's (`JSON.stringify(load(50))`) is not one promise.
+pub(super) fn respell_awaited(
+    shape: &str,
+    style: AssertionStyle,
+    oracle: Option<&str>,
+    pending: impl Fn(&str) -> Option<bool>,
+) -> Option<String> {
+    let (value, matcher, argument) = matcher_parts(shape)?;
+    let equal = |value: &str| {
+        structural_equality(value, argument, style, oracle)
+            .unwrap_or_else(|| respell(&format!("expect({value}).toBe({argument})"), style))
+    };
+    match matcher {
+        // `await load(50)` inside a throw check settles before the check.
+        Matcher::ToThrow => (style != AssertionStyle::Chai && !value.contains("await "))
+            .then(|| respell_rejection(shape, style)),
+        Matcher::ToBe => {
+            let value = value.trim();
+            // The related assertion already waits.
+            if let Some(call) = value.strip_prefix("await ") {
+                return (pending(call.trim_start())? && !call.contains("await "))
+                    .then(|| equal(value));
+            }
+            match pending(value)? {
+                true => Some(equal(&format!("await {value}"))),
+                false => value
+                    .chars()
+                    .all(|c| is_identifier_char(c) || c == '.')
+                    .then(|| equal(value)),
+            }
+        }
+    }
+}
+
+/// The equality check of `value` in the structural form that the related
+/// assertion `oracle` uses, or `None` when it compares by identity. `toBe` and
+/// `strictEqual` fail for every array or object literal. A check of one part
+/// (`toMatchObject`, `toHaveLength`) becomes the check of the whole.
+fn structural_equality(
+    value: &str,
+    argument: &str,
+    style: AssertionStyle,
+    oracle: Option<&str>,
+) -> Option<String> {
+    let oracle = oracle?;
+    let own = |names: &[&'static str]| {
+        names
+            .iter()
+            .copied()
+            .find(|name| oracle.contains(&format!(".{name}(")))
+    };
+    Some(match style {
+        AssertionStyle::Matcher => {
+            let matcher = match own(&["toStrictEqual"]) {
+                Some(strict) => strict,
+                None => {
+                    own(&[
+                        "toEqual",
+                        "toMatchObject",
+                        "toHaveProperty",
+                        "toHaveLength",
+                        "toContain",
+                        "toContainEqual",
+                    ])?;
+                    "toEqual"
+                }
+            };
+            format!("expect({value}).{matcher}({argument})")
+        }
+        AssertionStyle::NodeAssert => {
+            let check = own(&["deepStrictEqual", "deepEqual"])
+                .or_else(|| own(&["partialDeepStrictEqual"]).map(|_| "deepStrictEqual"))?;
+            format!("assert.{check}({value}, {argument})")
+        }
+        AssertionStyle::NodeTestContext => {
+            let check = own(&["deepStrictEqual", "deepEqual"])
+                .or_else(|| own(&["partialDeepStrictEqual"]).map(|_| "deepStrictEqual"))?;
+            format!("t.assert.{check}({value}, {argument})")
+        }
+        AssertionStyle::Ava => {
+            own(&["deepEqual", "like"])?;
+            format!("t.deepEqual({value}, {argument})")
+        }
+        AssertionStyle::Chai => {
+            if !oracle.contains(".deep.") {
+                own(&["eql", "eqls", "property", "include", "members", "lengthOf"])?;
+            }
+            format!("expect({value}).to.deep.equal({argument})")
+        }
+    })
+}
+
+/// Whether `shape`, before it is respelled, compares a value rather than
+/// checking a throw.
+pub(super) fn is_value_comparison(shape: &str) -> bool {
+    matches!(matcher_parts(shape), Some((_, Matcher::ToBe, _)))
+}
+
 /// The placeholder ripr writes where the reader fills in the expected value.
 const EXPECTED_PLACEHOLDER: &str = "expected";
 

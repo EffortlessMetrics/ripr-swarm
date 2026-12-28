@@ -39,6 +39,9 @@ mod artifact_mode_precedence;
 #[path = "cli_smoke/baseline_path_values.rs"]
 mod baseline_path_values;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/baseline_whole_check.rs"]
+mod baseline_whole_check;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/binary_alias_authority.rs"]
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
@@ -4891,6 +4894,86 @@ fn gate_evaluate_exception_policy_missing_ledger_is_config_error() -> Result<(),
         decision.contains("failed to read --exception-policy"),
         "decision: {decision}"
     );
+    Ok(())
+}
+
+/// #21197: `status = "final"` turns final enforcement on. A capitalized or
+/// misspelled value used to load as a ledger that is not final, so the run
+/// exited 0 with the exception still active. It is now a config error that
+/// names the value; `final` still blocks and `active` still passes.
+#[test]
+fn gate_evaluate_exception_policy_unsupported_status_is_config_error() -> Result<(), String> {
+    for (status, expected_exit) in [
+        ("final", Some(3)),
+        ("active", Some(0)),
+        ("Final", Some(2)),
+        ("finall", Some(2)),
+        ("final ", Some(2)),
+        ("", Some(2)),
+    ] {
+        let dir = unique_temp_workspace("gate-exception-status");
+        std::fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
+        let guidance = dir.join("comments.json");
+        std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)
+            .map_err(|err| format!("write guidance: {err}"))?;
+        let ledger = write_exception_ledger(&dir, "9999-01-01", "9999-12-31")?;
+        let text = std::fs::read_to_string(&ledger).map_err(|err| format!("read ledger: {err}"))?;
+        let header = "status = \"active\"";
+        if text.matches(header).count() != 1 {
+            return Err(format!("fixture ledger lost its status header: {text}"));
+        }
+        std::fs::write(
+            &ledger,
+            text.replace(header, &format!("status = \"{status}\"")),
+        )
+        .map_err(|err| format!("write ledger: {err}"))?;
+        let out = dir.join("gate-decision.json");
+
+        let output = run_ripr(&[
+            "gate",
+            "evaluate",
+            "--pr-guidance",
+            &guidance.display().to_string(),
+            "--exception-policy",
+            &ledger.display().to_string(),
+            "--out",
+            &out.display().to_string(),
+        ]);
+        assert_eq!(
+            output.status.code(),
+            expected_exit,
+            "status {status:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let decision = std::fs::read_to_string(&out).map_err(|err| format!("read out: {err}"))?;
+        let value: serde_json::Value = serde_json::from_str(&decision)
+            .map_err(|err| format!("gate decision should parse: {err}\n{decision}"))?;
+        match expected_exit {
+            Some(2) => {
+                assert_eq!(value["status"], "config_error", "status {status:?}");
+                assert!(
+                    decision.contains(&format!(
+                        "status = `{status}` is not supported (expected `active` or `final`)"
+                    )),
+                    "status {status:?}: {decision}"
+                );
+            }
+            Some(3) => {
+                assert_eq!(value["status"], "blocked", "status {status:?}");
+                assert_eq!(
+                    value["exception_policy"]["ledger_status"], "final",
+                    "{decision}"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    value["exception_policy"]["ledger_status"], "active",
+                    "{decision}"
+                );
+                assert_eq!(value["exception_policy"]["active_count"], 1, "{decision}");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -16911,6 +16994,84 @@ fn doctor_json_separates_detected_languages_from_enabled_languages() -> Result<(
             && entry["enabled"] == false),
         "a detected preview language must carry its tier and its disabled state: {report}"
     );
+    Ok(())
+}
+
+/// A nested package marker is enough for the doctor inventory, even when the
+/// web root owns detection and the user explicitly enabled only Rust.
+#[test]
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+fn doctor_lists_nested_python_without_enabling_or_probing_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    // Keep the checkout's ripr.toml out of the no-config control.
+    run_git(root, &["init"])?;
+    std::fs::write(root.join("tsconfig.json"), "{}")?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    let package = root.join("pyapp");
+    let vendor = root.join("node_modules").join("vendor_pkg");
+    std::fs::create_dir_all(&vendor)?;
+    std::fs::write(vendor.join("pyproject.toml"), "[project]\n")?;
+    let excluded = doctor_json_for(root)?;
+    if json_array(&excluded, "detected_languages")?
+        .iter()
+        .any(|row| row["language"] == "python")
+    {
+        return Err("a dependency's marker was counted as a Python project".into());
+    }
+
+    std::fs::create_dir_all(package.join("src"))?;
+    std::fs::write(package.join("pyproject.toml"), "[project]\n")?;
+    std::fs::write(package.join("src/calc.py"), "def calc(n): return n + 1\n")?;
+    let report = doctor_json_for(root)?;
+    let human = doctor_human_stdout(root)?;
+    let python = json_array(&report, "detected_languages")?
+        .iter()
+        .find(|row| row["language"] == "python");
+    let gap = json_array(&report, "preview_language_gaps")?
+        .iter()
+        .any(|row| row["config_entry"] == "python");
+    if python.and_then(|row| row["enabled"].as_bool()) != Some(false)
+        || !gap
+        || !human.lines().any(|line| {
+            line.starts_with("- Detected languages:")
+                && line.contains("python (preview) [not enabled]")
+        })
+        || !human
+            .lines()
+            .any(|line| line.starts_with("- Tip:") && line.contains("\"python\""))
+    {
+        return Err(format!(
+            "nested Python missing from the inventory or enable tip: {human}\n{report}"
+        )
+        .into());
+    }
+    if json_array(&report, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+        || json_array(&report, "runtime_probes")?
+            .iter()
+            .any(|row| row["language"] == "python")
+    {
+        return Err(format!(
+            "listing the package changed root enablement or runtime probes: {report}"
+        )
+        .into());
+    }
+    std::fs::remove_file(root.join("ripr.toml"))?;
+    let defaults = doctor_json_for(root)?;
+    if json_array(&defaults, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+    {
+        return Err(
+            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
+        );
+    }
     Ok(())
 }
 
@@ -39205,6 +39366,7 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
 /// A named device (`/dev/zero`) is refused before any read as not a regular
 /// file (#19227); a source that still streams hits the shared input limit.
 /// Either way the command ends with exit 2 instead of reading forever.
+#[cfg(unix)]
 fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -39219,6 +39381,7 @@ fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     );
 }
 
+#[cfg(unix)]
 const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
 
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`
