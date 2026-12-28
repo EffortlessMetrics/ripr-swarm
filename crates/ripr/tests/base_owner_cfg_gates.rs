@@ -393,8 +393,9 @@ fn the_bare_name_tail_sink_reads_the_same_gates() -> Result<(), String> {
 }
 
 /// #14952 controls (`pos_plain`, `pos_unrelated_mod`,
-/// `pos_unrelated_gated`) keep their credit on both paths: `exposed`
-/// through a direct import, `weakly_exposed` through an ungated re-export.
+/// `pos_unrelated_gated`) read `exposed` on both paths, through a
+/// direct import and through an ungated `pub use real::ready;` beside
+/// `mod real;`, which names the crate's own module (#21161).
 #[test]
 fn ungated_controls_keep_their_credit_on_both_tail_paths() -> Result<(), String> {
     let direct = |items: &'static str| lib("src/real.rs", items, DIRECT, none);
@@ -402,9 +403,9 @@ fn ungated_controls_keep_their_credit_on_both_tail_paths() -> Result<(), String>
         row("pos_plain", direct("mod real;\n"), [E, E]),
         row("pos_unrelated_mod", direct("mod real;\n#[cfg(test)]\nmod other;\n"), [E, E]),
         row("pos_unrelated_gated", direct("mod real;\nmod other;\n#[cfg(not(test))]\npub use other::g;\n"), [E, E]),
-        row("pos_plain re-export", real("mod real;\npub use real::ready;\n"), [W, W]),
-        row("pos_unrelated_mod re-export", real("mod real;\npub use real::ready;\n#[cfg(test)]\nmod other;\n"), [W, W]),
-        row("pos_unrelated_gated re-export", real("mod real;\npub use real::ready;\nmod other;\n#[cfg(not(test))]\npub use other::g;\n"), [W, W]),
+        row("pos_plain re-export", real("mod real;\npub use real::ready;\n"), [E, E]),
+        row("pos_unrelated_mod re-export", real("mod real;\npub use real::ready;\n#[cfg(test)]\nmod other;\n"), [E, E]),
+        row("pos_unrelated_gated re-export", real("mod real;\npub use real::ready;\nmod other;\n#[cfg(not(test))]\npub use other::g;\n"), [E, E]),
     })
 }
 
@@ -434,7 +435,7 @@ fn a_redundant_gated_test_import_is_not_a_gate() -> Result<(), String> {
     let test_import =
         |items: &'static str, import: &'static str| lib("src/real.rs", items, import, none);
     check(rows! {
-        row("gated super import in the test module", test_import("mod real;\npub use real::ready;\n", "use super::*;\n    #[cfg(unix)]\n    use super::ready;"), [W, W]),
+        row("gated super import in the test module", test_import("mod real;\npub use real::ready;\n", "use super::*;\n    #[cfg(unix)]\n    use super::ready;"), [E, E]),
         gap("gated rename in the test module", test_import(ITEMS, "use super::*;\n    #[cfg(unix)]\n    use super::fake::stub as ready;")),
         gap("gated super import beside another glob", lib("src/real.rs", ITEMS, "use crate::fake::*;\n    #[cfg(unix)]\n    use super::ready;", |path| vec![("src/fake.rs", path.stub() + "pub use self::stub as ready;\n")])),
         gap("private gated rename at file scope", real(format!("{ITEMS}#[cfg(test)]\nuse fake::stub as ready;\n"))),
@@ -545,15 +546,15 @@ fn only_aliasing_segments_of_a_gated_use_gate() -> Result<(), String> {
         |items: &'static str| lib("src/real.rs", items, GLOB, |path| with_helper(path, None));
     check(rows! {
         row("gated import of another item of the owner's module",
-            other(|path| with_helper(path, Some("#[cfg(test)]\nuse crate::real::Helper;\npub fn o() {}\n"))), [W, W]),
+            other(|path| with_helper(path, Some("#[cfg(test)]\nuse crate::real::Helper;\npub fn o() {}\n"))), [E, E]),
         gap("same import naming the owner",
             other(|path| with_helper(path, Some("#[cfg(test)]\npub use crate::real::ready;\npub fn o() {}\n")))),
         row("third-party path through a segment named like the owner's module",
-            other(|path| with_helper(path, Some("#[cfg(feature = \"serde\")]\nuse serde_like::real::Thing;\npub fn o() {}\n"))), [W, W]),
+            other(|path| with_helper(path, Some("#[cfg(feature = \"serde\")]\nuse serde_like::real::Thing;\npub fn o() {}\n"))), [E, E]),
         gap("same third-party path ending in the owner's module",
             other(|path| with_helper(path, Some("#[cfg(feature = \"serde\")]\nuse serde_like::real;\npub fn o() {}\n")))),
         row("gated re-export of another item of the owner's module",
-            helper("mod real;\npub use real::ready;\n#[cfg(feature = \"x\")]\npub use real::Helper;\n"), [W, W]),
+            helper("mod real;\npub use real::ready;\n#[cfg(feature = \"x\")]\npub use real::Helper;\n"), [E, E]),
         gap("same re-export naming the owner",
             helper("mod real;\n#[cfg(feature = \"x\")]\npub use real::ready;\npub use real::Helper;\n")),
     })
@@ -611,7 +612,7 @@ fn a_macro_call_in_the_test_module_keeps_the_gate() -> Result<(), String> {
     check(rows! {
         pair("gated super import beside a module-level macro call",
             lib("src/real.rs", ITEMS, "use super::*;\n    #[cfg(unix)]\n    use super::ready;\n    test_imports!();", none),
-            lib("src/real.rs", ITEMS.replace("as ready", "as other_ready"), "use super::*;\n    use super::ready;\n    test_imports!();", none), [W, W]),
+            lib("src/real.rs", ITEMS.replace("as ready", "as other_ready"), "use super::*;\n    use super::ready;\n    test_imports!();", none), [E, E]),
     })
 }
 
@@ -672,7 +673,7 @@ fn a_semicolon_in_a_cfg_string_does_not_hide_the_gate() -> Result<(), String> {
             private(|path| vec![("src/api.rs", private_api(path, "", None))]), [E, E]),
         pair("gated import after an attribute holding a brace, in a file with no `mod`",
             lib("src/real.rs", OWNER_AND_IMP, GLOB, |_| vec![("src/imp.rs", "#[cfg(not(test))]\n#[doc = stringify!({})]\nuse crate::real::ready;\n".to_string())]),
-            lib("src/real.rs", OWNER_AND_IMP, GLOB, |_| vec![("src/imp.rs", "#[doc = stringify!({})]\nuse crate::real::ready;\n".to_string())]), [W, W]),
+            lib("src/real.rs", OWNER_AND_IMP, GLOB, |_| vec![("src/imp.rs", "#[doc = stringify!({})]\nuse crate::real::ready;\n".to_string())]), [E, E]),
     })
 }
 
@@ -768,7 +769,7 @@ fn a_comment_inside_an_include_call_does_not_hide_it() -> Result<(), String> {
     check(rows! {
         pair("gated include of the owner file spelled with a comment",
             lib("src/real.rs", OWNER_AND_IMP, GLOB, |_| vec![("src/imp.rs", "#[cfg(not(test))]\ninclude /* real */ !(\"real.rs\");\n".to_string())]),
-            lib("src/real.rs", OWNER_AND_IMP, GLOB, |_| vec![("src/imp.rs", "#[cfg(not(test))]\ninclude /* other */ !(\"fake.rs\");\n".to_string())]), [W, PU]),
+            lib("src/real.rs", OWNER_AND_IMP, GLOB, |_| vec![("src/imp.rs", "#[cfg(not(test))]\ninclude /* other */ !(\"fake.rs\");\n".to_string())]), [E, PU]),
     })
 }
 
@@ -793,7 +794,7 @@ fn a_user_macro_include_path_is_opaque() -> Result<(), String> {
     check(rows! {
         pair("gated include through a user macro",
             lib("src/real.rs", SRC_FILE_MACRO, GLOB, |_| imp_and_unused("#[cfg(not(test))]\ninclude!(src_file!(\"unused.rs\"));\n".to_string())),
-            lib("src/real.rs", SRC_FILE_MACRO, GLOB, |_| imp_and_unused("#[cfg(not(test))]\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/unused.rs\"));\n".to_string())), [W, PU]),
+            lib("src/real.rs", SRC_FILE_MACRO, GLOB, |_| imp_and_unused("#[cfg(not(test))]\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/unused.rs\"));\n".to_string())), [E, PU]),
     })
 }
 
@@ -1004,15 +1005,15 @@ fn a_shadowed_concat_include_path_is_opaque() -> Result<(), String> {
     let core: Extra = |_| concat_include("", "core::concat");
     check(rows! {
         pair("bare concat shadowed by a user macro",
-            lib("src/real.rs", SHADOWING_CONCAT, GLOB, bare), lib("src/real.rs", OWNER_AND_IMP, GLOB, bare), [W, PU]),
+            lib("src/real.rs", SHADOWING_CONCAT, GLOB, bare), lib("src/real.rs", OWNER_AND_IMP, GLOB, bare), [E, PU]),
         pair("bare concat shadowed by an import renamed to concat",
             lib("src/real.rs", SRC_PATH_MACRO, GLOB, |_| concat_include("use crate::src_path as concat;\n", "concat")),
-            lib("src/real.rs", SRC_PATH_MACRO, GLOB, bare), [W, PU]),
+            lib("src/real.rs", SRC_PATH_MACRO, GLOB, bare), [E, PU]),
         pair("core concat under a crate renamed to core",
-            lib("src/real.rs", RENAMED_CORE, GLOB, core), lib("src/real.rs", OWNER_AND_IMP, GLOB, core), [W, PU]),
+            lib("src/real.rs", RENAMED_CORE, GLOB, core), lib("src/real.rs", OWNER_AND_IMP, GLOB, core), [E, PU]),
         pair("core concat under an import renamed to core",
             lib("src/real.rs", PATHS, GLOB, |_| concat_include("use crate::paths as core;\n", "core::concat")),
-            lib("src/real.rs", OWNER_AND_IMP, GLOB, core), [W, PU]),
+            lib("src/real.rs", OWNER_AND_IMP, GLOB, core), [E, PU]),
         gap("root concat shadow over an include under a nested src module", lib("src/real.rs", "macro_rules! concat {\n    ($($t:tt)*) => {\n        \"../../real.rs\"\n    };\n}\nmod real;\npub use real::ready;\npub mod a;\n", GLOB, |_| vec![
             ("src/a.rs", "pub mod src;\n".into()),
             ("src/a/src.rs", "pub mod imp;\n".into()),
@@ -1023,7 +1024,7 @@ fn a_shadowed_concat_include_path_is_opaque() -> Result<(), String> {
             let mut files = concat_include("", "core::concat");
             files.push(("src/other.rs", "type core = u8;\npub fn cast(x: u16) -> u8 {\n    x as core\n}\n".into()));
             files
-        }), [W, PU]),
+        }), [E, PU]),
     })
 }
 
@@ -1070,7 +1071,7 @@ fn an_unrelated_cfg_if_call_changes_no_other_item() -> Result<(), String> {
     const IN_A_BODY: &str = "pub fn pick() -> i32 {\n    cfg_if::cfg_if! {\n        if #[cfg(unix)] { 1 } else { 2 }\n    }\n}\n";
     check(rows! {
         // The unary reading refuses beside any module-level macro call.
-        row("ungated owner beside a cfg_if", swapped(&format!("{UNGATED}{UNRELATED}")), [W, PU]),
+        row("ungated owner beside a cfg_if", swapped(&format!("{UNGATED}{UNRELATED}")), [E, PU]),
         like("ungated owner beside a cfg_if expression", swapped(&format!("{UNGATED}{IN_A_BODY}")), swapped(UNGATED)),
         gap("gated swap beside a one-branch cfg_if", swapped(&format!("{PLAIN_SWAP}{ONE_BRANCH}"))),
         gap("gated swap beside a comment naming cfg_if", swapped(&format!("{PLAIN_SWAP}// cfg_if::cfg_if! is not used here\n"))),

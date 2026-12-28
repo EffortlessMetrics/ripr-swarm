@@ -195,6 +195,20 @@ Test discovery:
     A single empty row `[[]]` remains active even when the callback has no parameters. This decision
     applies to the ordinary single-argument `.each(table)` form; extra arguments
     and nonliteral tables keep their existing unresolved behavior (#7596).
+  - A tagged table (`` it.each`n | want ..` ``) of a global, `vitest` or
+    `@jest/globals` runner is read as the array of row objects the runner builds
+    from it (#21890): a first line of plain names, then rows that each hold one
+    `${..}` per name, separated by `|`. A table of another shape (a missing
+    cell, a comment line, a repeated name, a tab after a name) stays unindexed and disclosed.
+  - An inline `describe.each` table is read as the `it.each` table of each test
+    in the suite that names a row value (#21890) when its rows are plain literals, or arrays or objects
+    of them, and only plain tests (`it("..", () => ..)`, also inside a nested
+    `describe`) name a row value. Another statement of the suite may stay when
+    it names none or is a skipped test. When a hook, a `const`, a helper or a
+    test with its own parameter names one, when the suite writes a row value or
+    declares its name again, uses `arguments`, or hands a row object on, the rows are not
+    read: one test could then change what another reads, or a name could mean
+    something other than the row.
 - `test(...)`, `it(...)`, and `describe(...)` registered inside a `for`,
   `for...of`, or `for...in` loop body or a `.forEach(...)` callback, at file
   or `describe` level. The body is extracted once and relates to owners
@@ -218,7 +232,10 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). The native boundary fixture at
+  per row (#10760). A direct renamed Vitest import such as `test as spec`
+  also owns `spec.for(rows)` when its binding is intact and unshadowed.
+  The same inactive-option, empty-table and row-reading rules apply.
+  The native boundary fixture at
   `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
   changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
   saved edit through each surface. Vitest passes each row whole as the
@@ -227,11 +244,16 @@ Test discovery:
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it or writes to it. A named context is accepted
-  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  `expect` unless the body re-declares it or writes to it. A named context
+  can go unused, or it can supply one synchronous assertion of the form
+  `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
+  The direct `toEqual` and `toStrictEqual` forms also use the existing row and
+  equality readers. A skip, a reassignment, an escaped receiver or a nested
+  callback withholds the test. Spreading the context into a copy also
+  withholds the test because the copy can still call the runner's `skip()`.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
-  `.each`-style `(a, b)` parameter list, a used named context) is not
+  `.each`-style `(a, b)` parameter list, another use of a named context) is not
   indexed, and an active, non-empty, non-skipped one is disclosed as the
   `test.for registration` shape of `typescript_test_extraction_partial`
   instead of being silently lost; an empty table, a skip option and an
@@ -297,6 +319,19 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412) are not test files, and a
+  change in one gets no finding because nothing runs it. They are sources under
+  tsd's default directory `test-d/` and the common variants (`test-dts/`,
+  `dts-test/`, `type-tests/`, `typetests/`, `__typetests__/`), and an
+  `errors.ts` or `errors.tsx` that holds a line starting with `// THROWS `, the
+  comment `check-dts` reads. A `test()` or `expect()` in one earns no credit,
+  since no runner is known to collect it. A file that any workspace file
+  outside this group may import stays a production file. An import that cannot
+  be resolved counts when its last segment names the file (`@/errors`), or when
+  it has no path (`#errors`, `@err`) and is neither a declared dependency nor a
+  Node built-in; a computed load counts for every such file in its package. A
+  pathless name and a package name count only where the parsed file imports
+  them, and a computed load inside a comment does not count. A workspace that was not read completely keeps every finding.
 
 Assertions / oracles the adapter must recognise:
 
@@ -432,7 +467,10 @@ effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
 actionable gap; when the oracle is weak it stays `weakly_exposed`, because the
 missing stronger assertion is actionable on any reach. The missing-evidence line
-names the entries the related tests call (#9290).
+names the entries the related tests call (#9290). An entry exported as
+default is recorded under the name `default` only, so the line names it by the
+file that exports it ("the default export of `src/v3.ts`"), or as the module's default
+export when it is in the owner's own module (#18993).
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
@@ -497,7 +535,14 @@ declaration found in the parsed syntax tree (`declare function`,
 any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
-line, is still probed. An unrecognised line keeps the non-specific predicate
+line, is still probed. The added lines of a signature without a body in a
+TypeScript file produce no probe either (#21212): an overload, an abstract
+method or property, or a `declare` field. They are found in the syntax tree of
+the whole file. A member with a decorator or a computed key, a line that also
+holds other code, and a line whose removed counterpart is neither such a
+signature nor a function header keep their probe. A plain field without an
+initializer stays probed, since it is defined on the instance.
+An unrecognised line keeps the non-specific predicate
 fallback and is never classified `exposed`. The fallback is an analysis
 choice, not a claim that a condition changed: when the unrecognised line is a
 plain single-name `const`/`let`/`var` declaration (with at most a simple type
@@ -534,7 +579,11 @@ no removed counterpart, starting an owner whose span holds another added,
 probe-eligible line) produces no probe: its behavior is carried by the body
 lines. A default value, destructuring default, parameter property, computed
 key, decorator, constructor, one-line body, or changed signature keeps its
-probe.
+probe. The same holds for a signature wrapped over several added lines
+(#14097), read as a whole. There a comment line does not count, whatever it
+holds, and a line that is a whole parameter with a default value
+(`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
+default value that spans lines keeps every line of the signature probed.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
@@ -803,6 +852,14 @@ boundary without changing the guards (#4104 E):
   level, by a non-`declare` `const` with an integer literal initializer, whose
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
+- **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
+  `undefined`, `true` or `false` in the place of one keyword, integer or plain
+  string literal that `<param>` is compared with by `===` or `!==`,
+  and `<param>` meets the same rules, the adapter emits
+  `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
+  A module whose line is not the diff's new line emits nothing.
+  It says which argument the comparison reads. It does not say that a call with
+  either value reaches the comparison.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have
@@ -826,6 +883,16 @@ boundary without changing the guards (#4104 E):
   in the owner, the changed line compares them as whole sides, and it runs on
   every call. No value is claimed; the call's own arguments at `<i>` and
   `<j>` decide whether it hits the boundary.
+- **Boundary on a computed local** (#20482): when the discriminator's operand
+  starts with a name the owner declares with `const`, `let` or `var` and
+  computes itself (`word.length == 1` after a loop fills `word`), no call
+  argument can equal the boundary. The class stays `weakly_exposed`; the
+  missing line names the local, and the next step asks for an input that
+  leads to that value and says the finding may stay after a good test. An
+  edit that changes both the operator and the constant (`at !== -1` to
+  `at > 0`) names the local the same way, without a boundary. A
+  `const` that renames a parameter or holds a number, an owner whose
+  parameters were not recorded and a `typeof` test keep the boundary text.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two
@@ -943,6 +1010,21 @@ values defined in RIPR-SPEC-0026:
   observed)
 - `unsupported_syntax` (e.g., TypeScript syntax the parser flags as
   unsupported for this preview)
+
+For a single-line replacement inside an inline React hook argument, the
+import check excludes just the wrapper callee on that line (#21733).
+The adapter must identify a unique React binding and locate the edit in the
+callback body (`useCallback`, `useMemo`, lazy `useState`, reducer or initializer
+of `useReducer`) or initial value (`useState`, `useRef`, `useReducer`).
+Nested functions, dependency arrays and ambiguous bindings retain the ordinary
+analysis. Other imported calls on the line still count. The next step names
+the returned function, render or dispatch to exercise. An otherwise ambiguous
+edit to a call argument in a concise `useCallback` body displays as a side
+effect. An otherwise exposed edit in a supported block-bodied hook callback
+stays weak without a repair target. A render alone does not establish
+invocation of a returned function or reducer, and an assertion on unrelated
+state does not show that it observes a memo calculation or initializer.
+This gives no assertion credit for a React state update.
 
 ### Strong check that is not tied to the changed line
 

@@ -38,7 +38,6 @@ fn native_pytest_route(finding: &Finding, windows: bool) -> Option<NativePytestR
         (values.next().is_none() && !value.is_empty()).then_some(value)
     };
     let file = unique("suggested_test_file: ")?;
-    let node = unique("suggested_test_node_id: ")?;
     let raw = unique("suggested_verify_command: ")?;
     let selected = crate::domain::python_suggested_related_test(finding)?;
     let cwd = if finding.evidence.iter().any(|s| s.starts_with(VERIFY_CWD)) {
@@ -46,7 +45,47 @@ fn native_pytest_route(finding: &Finding, windows: bool) -> Option<NativePytestR
     } else {
         "."
     };
+    if let Some(beside) = python_new_test_beside(finding) {
+        return new_test_file_route(cwd, file, raw).filter(|_| beside == selected.name.as_str());
+    }
+    let node = unique("suggested_test_node_id: ")?;
     native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, windows, false)
+}
+
+/// The related test a repair that adds a new test puts it beside (#22006).
+pub(crate) fn python_new_test_beside(finding: &Finding) -> Option<&str> {
+    evidence_value(finding, crate::domain::PYTHON_NEW_TEST_BESIDE)
+}
+
+/// The route of a repair that adds a new test runs the whole test file: the
+/// new test has no node yet (#22006). The producer names only files that no
+/// shell needs quoted, so the command repeats the path as it is.
+fn new_test_file_route<'a>(
+    cwd: &'a str,
+    file: &'a str,
+    raw: &str,
+) -> Option<NativePytestRoute<'a>> {
+    let relative_file = if cwd == "." {
+        file
+    } else {
+        file.strip_prefix(cwd)?.strip_prefix('/')?
+    };
+    let plain = |path: &str| {
+        path.split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.starts_with('-'))
+            && path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    };
+    let program = crate::domain::pytest_verify_interpreter(raw)?;
+    ((cwd == "." || plain(cwd))
+        && plain(relative_file)
+        && raw == format!("{program} -m pytest {relative_file}"))
+    .then_some(NativePytestRoute {
+        program,
+        args: ["-m", "pytest", relative_file],
+        cwd,
+    })
 }
 
 #[cfg(test)]
@@ -256,7 +295,12 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
     } else {
         None
     };
-    if let Some(node) = unique("suggested_test_node_id: ") {
+    if let Some(beside) = python_new_test_beside(finding) {
+        new_test_file_route(cwd.unwrap_or("."), file, raw)?;
+        if beside != selected.name {
+            return None;
+        }
+    } else if let Some(node) = unique("suggested_test_node_id: ") {
         native_pytest_route_parts_in(
             cwd.unwrap_or("."),
             file,
@@ -486,7 +530,9 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &repair_family,
             &missing_discriminator,
             &verify_command,
-            if related_test.oracle_strength == OracleStrength::Unknown
+            if repair_action == ADD_NEW_TEST {
+                ADD_NEW_TEST
+            } else if related_test.oracle_strength == OracleStrength::Unknown
                 && related_test.oracle.is_some()
             {
                 ADD_ASSERTION
@@ -495,6 +541,12 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             },
         ),
     };
+    if let Some(beside) = python_new_test_beside(finding) {
+        recommended_test_shape = format!(
+            "{} Put it beside `{beside}` and call `{}` so that it raises; leave `{beside}` as it is.",
+            recommended_test_shape, gap.owner
+        );
+    }
     if let Some(exit) = early_exit {
         current_test_evidence.push_str(&format!(
             "; it always leaves early at {exit}, so its assertions after that line never run"
@@ -508,6 +560,24 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
                 "Let the existing assertion run: change the condition of the early exit at {exit} or remove that exit, or move the assertion before it, so the test checks `{missing_discriminator}`."
             );
         }
+    }
+
+    // #20225: the exception assertion builds the class, but other code in
+    // it runs first, so a stronger `match=` alone would still be met (or
+    // missed) by that code. Name it and leave only the build under the
+    // assertion.
+    if let Some(repair) =
+        evidence_value(finding, "suggested_test_raises_first: ").and_then(raises_first_repair)
+        && missing_input.is_none()
+    {
+        current_test_evidence.push_str(&format!(
+            "; {}, so its exception assertion is not shown to reach the constructor",
+            repair.0
+        ));
+        recommended_test_shape = format!(
+            "Leave only the class build under the exception assertion: {}, then assert `{missing_discriminator}` on that build.",
+            repair.1
+        );
     }
 
     Some(PythonRepairCard {
@@ -543,6 +613,27 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         receipt_guidance: receipt_guidance(),
         stop_conditions,
         limits: limits(),
+    })
+}
+
+/// What runs first in a class-building exception assertion and the edit
+/// that leaves only the build there, for the analysis fact
+/// `suggested_test_raises_first` (#20225).
+fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        "with_item" => (
+            "another item on its `with` line runs before the body",
+            "move the other item out of the `with` header, into its own `with` or before it",
+        ),
+        "other_statement" => (
+            "another statement in its exception assertion's body runs beside the class build",
+            "move the other statements out of the exception assertion's body",
+        ),
+        "argument" => (
+            "an argument of its class build is computed before the constructor runs",
+            "compute that argument before the exception assertion and pass it as a plain name",
+        ),
+        _ => return None,
     })
 }
 
@@ -588,6 +679,8 @@ pub(crate) struct PythonRepairRoute<'a> {
     pub(crate) test_file: &'a str,
     pub(crate) test_name: &'a str,
     pub(crate) test_node_id: Option<&'a str>,
+    /// The repair adds a test beside `test_name` instead of editing it.
+    pub(crate) new_test_beside: bool,
     /// Spelled relative to `verify_cwd`, or the selected root without one.
     pub(crate) verify_command: &'a str,
     pub(crate) verify_cwd: Option<&'a str>,
@@ -637,6 +730,7 @@ pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute
         test_file: required("suggested_test_file: ")?,
         test_name: required("suggested_test_name: ")?,
         test_node_id: fact("suggested_test_node_id: ").ok()?,
+        new_test_beside: fact(crate::domain::PYTHON_NEW_TEST_BESIDE).ok()?.is_some(),
         verify_command: required("suggested_verify_command: ")?,
         verify_cwd: fact(VERIFY_CWD).ok()?,
         verify_confidence: required("suggested_verify_command_confidence: ")?,
@@ -645,8 +739,11 @@ pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute
 
 impl PythonRepairRoute<'_> {
     /// The test to strengthen: the pytest node when the producer named one,
-    /// else `FILE NAME`.
+    /// else `FILE NAME`; or where a new test goes.
     pub(crate) fn test_display(&self) -> String {
+        if self.new_test_beside {
+            return format!("{} (a new test beside {})", self.test_file, self.test_name);
+        }
         self.test_node_id.map_or_else(
             || format!("{} {}", self.test_file, self.test_name),
             ToString::to_string,
@@ -771,6 +868,8 @@ fn current_test_evidence(test: &RelatedTest) -> String {
 /// The wording for a test whose shown assertion checks something else (its
 /// strength stays `unknown`): there is none of that kind to strengthen (#20254).
 const ADD_ASSERTION: &str = "add_assertion";
+/// The producer's action for a repair that adds a test (#22006).
+const ADD_NEW_TEST: &str = "add_new_test";
 
 fn recommended_test_shape(
     family: &ProbeFamily,
@@ -781,6 +880,8 @@ fn recommended_test_shape(
     let framework = framework_label(verify_command);
     let verb = if repair_action == ADD_ASSERTION {
         "Add a"
+    } else if repair_action == ADD_NEW_TEST {
+        "Add a new test with a"
     } else if repair_action == "strengthen_existing_test" {
         "Strengthen the existing"
     } else {
@@ -1001,7 +1102,7 @@ fn exception_type(missing_discriminator: &str) -> Option<&str> {
 fn parse_exception_discriminator(value: &str) -> Option<(&str, String)> {
     let rest = value.strip_prefix("raises ")?;
     let (exception, message) = rest.split_once(" matching ")?;
-    let message = message.trim().trim_matches('"').to_string();
+    let message = message.trim().trim_matches(['"', '\'']).to_string();
     if exception.trim().is_empty() || message.is_empty() {
         return None;
     }

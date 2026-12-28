@@ -44,6 +44,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    inserted_guard: Option<usize>,
 ) -> Option<(String, String)> {
     if owner.owner_kind != Some(OwnerKind::Function) {
         return None;
@@ -128,8 +129,13 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         owner_source,
         &candidates,
         focus,
+        inserted_guard,
     )?;
-    if evidence.activation != BoundaryActivation::Observed {
+    // A call that sees the edit away from the boundary leaves the boundary
+    // input a valid one to ask for.
+    if evidence.activation != BoundaryActivation::Observed
+        || evidence.observed_calls.only_off_boundary
+    {
         return None;
     }
     // The witness must be the asserted call itself, not another owner call in

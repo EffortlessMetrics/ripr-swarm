@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"return n > 10","line":2}
       ],
       "evidence": ["owner: limit", "owner_kind: function", "missing_discriminator: n == 10", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_core.py", "suggested_test_name: test_limit", "suggested_test_node_id: tests/test_core.py::test_limit", "suggested_verify_command: python -m pytest tests/test_core.py::test_limit", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_limit)", "test_verify_command: python -m pytest tests/test_core.py::test_limit (test_limit)", "related_test_relation: syntactic_call (test_limit)", "test_oracle: exact_value strong (test_limit)"],
-      "missing": ["A strong Python oracle reaches `limit`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `limit`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_limit` (tests/test_core.py:4); if it still passes, check that a test runs `limit`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
         "5": "assert limit(10) == False",
         "6": "assert limit(11) == True"

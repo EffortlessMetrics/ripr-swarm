@@ -174,6 +174,7 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
+<launch> vp test run <file>
 <launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
@@ -190,10 +191,53 @@ a registered test with the same runner evidence. A quoted pattern such as
 `'a|b'` remains an argument to a single runner; an unquoted pipeline or
 command separator prevents the package-script file fallback (#17146).
 
+For a private npm workspace with a package lock, an explicit member can use
+the root Vitest runner for its own changes (#17529). The root must declare
+Vitest and run `vitest` or `vitest run` directly, with no `pretest`, `posttest`
+or `jest` entry. The command is withheld in each of these cases:
+
+- The member depends on `jest`, `@types/jest`, `ts-jest`, `babel-jest`,
+  `vitest`, `mocha`, `@types/mocha` or `ava`, has a lockfile, `packageManager`
+  or `jest` entry, a `test` or `test:*` script, or any script that names a test
+  runner or `--test`. Typings such as `@types/node` are not a runner.
+- Another root script runs tests in a custom way: it names a runner other than
+  plain Vitest, or runs Vitest with anything besides `run`, `watch`, `--run`,
+  `--watch`, `--coverage`, `--ui` or `--reporter <name>`.
+- Another root script re-invokes a `test` or `test:*` script through `npm`,
+  `pnpm` or `yarn` with anything after the script name. Without arguments, the
+  target script is judged on its own.
+- A Vitest, Vite or Jest config file, `vitest.workspace` or `vitest.projects`
+  sits at the root, in the member, or in a directory above the root up to the
+  repository top.
+- The test file may hold a focused test or suite: an `only` member or option,
+  or an option value that cannot be read. Vitest then skips the related test.
+- The related test, or a `beforeEach` or `aroundEach` hook in its file, may skip
+  the test: its callback is not written in place or takes more than `expect`
+  from the test context. The options `skip`, `todo` and `fails` on the related
+  test count too, unless they are `false`.
+
+A runner is a whole script word, such as `jest` or `node_modules/.bin/jest`,
+or a word ending in `-runner`; a file name such as `tsconfig.vitest.json` is
+not one. A `-c` or `--config` flag on another tool does not count.
+The rule accepts literal members and single-level trailing `/*` patterns.
+The related test must be a call to an imported Vitest `it` or `test` at top
+level, outside `describe`, in a `.test` or `.spec` JavaScript or TypeScript
+file that is not under a `cypress` or `dist` directory. A name that Vitest
+excludes by default, such as `vite.config.test.js`, gets no command. The
+command uses the root as its working directory. A test in a sibling package
+keeps its existing route. Known limit: a script that runs tests through a
+wrapper file (`node scripts/unit.js`) is not recognized as a test run. Nor are
+other wrapper CLIs, such as `nx test` or `turbo test`, or runner packages
+outside the lists above.
+
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
-every test passes. That is the one runner option a producer emits, and the
-command validators accept it only directly after `jest`.
+every test passes. Jest also reads a positional argument as a regular
+expression, so a path holding any of `()[]{}+*?^$|`, such as
+`pages/[id]/x.test.ts`, is named with
+`<launch> jest --coverage=false --runTestsByPath <file>` (#20657). Those are the
+only runner options a producer emits, and the command validators accept them
+only directly after `jest`, in that order.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -241,12 +285,15 @@ method is replaced or its name is shadowed. Multiple registrations also need
 callbacks with bounded uses of their contexts. A subtest can use its parent
 to replace the runner before a later call. Another Tap import can expose
 the same runner. Jest-style registration chains are outside this profile.
-An inline callback may supply two-argument `equal` / `strictEqual` evidence
-only when its context is used solely for those calls and completion: a
-synchronous callback needs one final `t.end()`, while an async callback can
-return its lifetime without `end`. Rebinding, matcher replacement, context
-escape, opaque code, early completion, skipped assertion options and other
-methods (including `same`) withhold oracle credit. Existing registration
+An inline callback may use two-argument `equal` / `strictEqual`, two-argument
+`same`, and `throws` with one inline synchronous arrow or non-generator
+function. Tap's `same` compares recursively with coercion and supplies weak
+relational evidence. Bare `throws` checks only that an error occurred and
+supplies weak broad-error evidence. Its context is used solely for those calls
+and completion: a synchronous callback needs one final `t.end()`, while an
+async callback can return its lifetime without `end`. Rebinding, matcher
+replacement, context escape, opaque code, early completion, skipped assertion
+options and other methods withhold oracle credit. Existing registration
 skip/todo and detached-callback fences still apply. This profile does not
 establish general tap coverage, runtime adequacy, or a support-tier change.
 Tap callbacks without a modeled oracle keep unresolved assertion admission;

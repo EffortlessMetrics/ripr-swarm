@@ -68,8 +68,11 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
 /// owners carry rebound export slot names separately from
 /// `commonjs_whole_function` (#19408). `25`: module entries carry
-/// `object_property` (#18333).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "25";
+/// `object_property` (#18333). `26` is reserved by #18729.
+/// `27`: closure entries identify a factory that receives the
+/// changed owner as a bare argument (#18334). `28`: that entry also names
+/// the decorating wrapper and the source of a decorated matcher's symbol key.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "28";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -503,7 +506,7 @@ impl TypeScriptFileFactStore {
                 Err(current) => remaining = current,
             }
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create typescript file fact cache dir failed: {err}"))?;
         crate::atomic_file::write_cache(
             &self.dir.join(key.filename()),
