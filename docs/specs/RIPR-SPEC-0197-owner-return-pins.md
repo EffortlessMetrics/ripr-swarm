@@ -1071,22 +1071,30 @@ wrong credits.
      `Version::parse("1.0.0").unwrap().is_prerelease()` is typed as
      `let v = Version::parse("1.0.0").unwrap();` is, unless the receiver
      itself spells the method's name.
+     White space may stand before each `.` of an inline receiver, as rustfmt
+     writes a long chain; a comment there may not.
      `krate::Version::parse(..)`, inline or in a `let`, names the type through
      its library when `krate` is the library's name, its root shows the
-     workspace's one declaration of the type to everyone, and nothing nearer
-     can be `krate`. An expression, unlike an import, finds an item or glob of
-     its own module before the crates it links. So the test's body holds no
-     import of `krate`, glob, module or macro call that spells `use`, and the
-     test's module holds no item, import or macro call that may supply
-     `krate`, nor a glob import of a module that may, followed for at most
-     three steps. An `extern crate .. as krate` in any file of the workspace
-     refuses too, with or without a `cfg`, because at a crate's root it names
-     the crate for every module; `extern crate self as krate` in the
-     library's own root does not. `assert!(T::f(..).unwrap().name())` keeps the
-     earlier reading; the rule reads `assert_eq!` and a `let`-bound receiver.
-     A `mod util;` that several test files mount is read from
-     its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`
-     and documentation tests keep the earlier reading.
+     workspace's one declaration of the type to everyone, and nothing ripr can
+     read may give `krate` to something nearer. An expression, unlike an
+     import, finds an item or glob of its own module before the crates it
+     links. So these refuse: in the test's body, an import of `krate`, a glob,
+     a module or a macro call that spells `use`; in the test's module, an item,
+     import or macro call that may supply `krate`, or a glob import of a module
+     that may, followed for at most three steps; in either, an attribute or a
+     derive that is not known to be the compiler's or the standard library's,
+     since a macro can write an item beside the one it marks. An
+     `extern crate .. as krate` in any file ripr indexes refuses too, with or
+     without a `cfg`, because at a crate's root it names the crate for every
+     module; `extern crate self as krate` in the library's own root does not.
+     The file that roots the test's crate must be one ripr indexed and Cargo
+     builds, and the library one that Cargo links (not only a `cdylib` or
+     `staticlib`). A root that has the type from a glob alone must hold no
+     item macro call and no attribute or derive of another crate. A `mod util;` that several test files mount is read from its
+     default path; one with a `#[path]` is not. `::krate::Version::parse(..)`,
+     documentation tests and a nested module of edition 2015 keep the earlier
+     reading, and so does `assert!(T::f(..).unwrap().name())`: this rule reads
+     `assert_eq!` and a `let`-bound receiver.
      A bare call of a function that declares the type it returns types its
      receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
      `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");

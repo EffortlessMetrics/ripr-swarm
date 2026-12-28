@@ -13625,18 +13625,27 @@ fn constructed_receiver<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
             .is_some_and(|rest| rest.starts_with('('))
     };
     let extended = |end: usize| !contains_as_whole_word(&masked[..end], name);
-    if calls_owner(closing + 1) {
-        return (type_start == 0 || extended(closing + 1)).then_some(&operand[..=closing]);
+    // rustfmt puts each call of a long chain on its own line.
+    let dot = next_call_dot(operand, closing + 1);
+    if calls_owner(dot) {
+        return ((type_start == 0 && dot == closing + 1) || extended(dot))
+            .then_some(&operand[..dot]);
     }
-    let after = &masked[closing + 1..];
+    let after = &masked[dot..];
     let end = if after.starts_with(".unwrap()") {
-        closing + 1 + ".unwrap()".len()
+        dot + ".unwrap()".len()
     } else if after.starts_with(".expect(") {
-        matching_close(&masked, closing + ".expect(".len(), b'(', b')')? + 1
+        matching_close(&masked, dot + ".expect".len(), b'(', b')')? + 1
     } else {
         return None;
     };
+    let end = next_call_dot(operand, end);
     (calls_owner(end) && extended(end)).then_some(&operand[..end])
+}
+
+/// Where the text after the white space at `end` starts.
+fn next_call_dot(operand: &str, end: usize) -> usize {
+    operand.len() - operand[end..].trim_start().len()
 }
 
 /// The span of `head(..)` when `text` is exactly one `head(..)` call.

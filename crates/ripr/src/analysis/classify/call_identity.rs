@@ -3441,7 +3441,10 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
 /// holds no glob import of a foreign crate, and a `crate`/`self`/`super` glob
 /// in `source` cannot relay a foreign glob from another file. A file with no
 /// syntax tree refuses.
-fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
+pub(super) fn entry_prelude_macros_are_std(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+) -> bool {
     let (workspace_rebinds, workspace_external_glob) = *index
         .call_identity_memos
         .entry_prelude_macro_shape

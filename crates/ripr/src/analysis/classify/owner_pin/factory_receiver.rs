@@ -26,12 +26,12 @@
 //!   `Duration` from `use std::time::*`) types nothing.
 
 use super::type_binding::{
-    Declaration, call_names_function, crate_path_names_type, declaration_bound_in_scope,
-    workspace_type_declaration,
+    CrateAliases, Declaration, call_names_function, crate_aliases, crate_path_names_type,
+    declaration_bound_in_scope, workspace_type_declaration,
 };
 use super::{
     ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
-    free_call_reaches_definition, is_plain_identifier, matching_close,
+    free_call_reaches_definition, is_plain_identifier, matching_close, next_call_dot,
     same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
 };
 use crate::analysis::classify::related_tests::{
@@ -59,8 +59,12 @@ pub(super) struct FactoryMemo {
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// The workspace's one declaration of a type name.
     declarations: BTreeMap<String, Option<Arc<Declaration>>>,
-    /// By the test's file and first line: whether `krate::Type` is that type.
-    paths: BTreeMap<(PathBuf, usize, String), bool>,
+    /// By the test's file, first line and name: whether `krate::Type` is that
+    /// type.
+    paths: BTreeMap<(PathBuf, usize, String, String), bool>,
+    /// Each name an `extern crate .. as name` gives, with its file and whether
+    /// it renames `self`.
+    crate_aliases: Option<Arc<CrateAliases>>,
     /// Whether a type name means that declaration in a module of a file.
     bound: BTreeMap<(PathBuf, Vec<String>, String), bool>,
 }
@@ -190,9 +194,10 @@ fn body_declares_unset(body: &str, name: &str) -> bool {
 pub(super) fn called_receiver<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
     let masked = mask_comments_and_strings(operand);
     let close = matching_close(&masked, masked.find('(')?, b'(', b')')?;
-    let receiver = &operand[..=close];
+    let dot = next_call_dot(operand, close + 1);
+    let receiver = &operand[..dot];
     bare_call_name(receiver)?;
-    let method = operand[close + 1..].strip_prefix('.')?;
+    let method = operand[dot..].strip_prefix('.')?;
     (method.starts_with(name)
         && method[name.len()..].starts_with('(')
         && !contains_as_whole_word(receiver, name))
@@ -292,6 +297,7 @@ pub(in crate::analysis::classify) fn test_path_names_type(
     let key = (
         test.file.clone(),
         test.start_line,
+        test.name.clone(),
         format!("{krate}::{type_name}"),
     );
     if let Some(known) = memo.borrow().paths.get(&key) {
@@ -301,6 +307,16 @@ pub(in crate::analysis::classify) fn test_path_names_type(
         .is_some_and(|declaration| crate_path_names_type(&declaration, krate, test, index, syntax));
     memo.borrow_mut().paths.insert(key, named);
     named
+}
+
+pub(super) fn known_crate_aliases(index: &RustIndex) -> Arc<CrateAliases> {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = &memo.borrow().crate_aliases {
+        return known.clone();
+    }
+    let found = Arc::new(crate_aliases(index));
+    memo.borrow_mut().crate_aliases = Some(found.clone());
+    found
 }
 
 /// `(krate, rest)` of a constructor call spelled `krate::Type::..`.
