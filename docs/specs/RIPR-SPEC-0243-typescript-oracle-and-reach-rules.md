@@ -2536,7 +2536,16 @@ global or a body-local object (`console`, `Date`, a fixture) is not the
 owner's module. A whole-object stub `stub(x)` or a member name that is not a
 plain string literal replaces every member of `x`. A default-exported owner
 is also named by `"default"`. The finding carries
-`typescript_spy_fabricated_observer`. `spy(x, "owner")`, a two-argument
+`typescript_spy_fabricated_observer`. That note leaves out a
+`"default"` target that is a namespace import (`import * as ns`) of another
+module which writes its own default function or class (#21730): inline, or as
+a name bound once to one. It stays when the test file imports the owner or a
+caller of it, since credit through that file is still withheld and the note
+says why. It also stays for a barrel, a namespace passed on as a value, a
+member of `ns`, a second binding of the name, a test file that loads or mocks
+modules any other way, and a project whose configuration can remap imports.
+The note also withholds a repair packet, so a finding that loses it can
+become ready for one. `spy(x, "owner")`, a two-argument
 `mock.method` with no `mockImplementation` in the file, a `mock.method` whose
 third argument is an options object literal (`{ times: 1 }`), a
 `defineProperty` whose descriptor literal supplies no `value`, `get` or `set`,
