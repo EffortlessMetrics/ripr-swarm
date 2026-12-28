@@ -1014,6 +1014,12 @@ fn another_edit_of_an_assigned_value_keeps_its_reading() -> Result<(), String> {
             "  r = d === null ? 3 : 2;\n",
             "expect(isBlank(null)).toBe(3);",
         ),
+        // `typeof` gives a string: both versions answer alike.
+        (
+            "  r = typeof d == 'string' ? 1 : 2;\n",
+            "  r = typeof d === 'string' ? 1 : 2;\n",
+            "expect(isBlank('a')).toBe(1);",
+        ),
         (
             "  r = \"a == b\";\n",
             "  r = \"a === b\";\n",
@@ -1028,5 +1034,130 @@ fn another_edit_of_an_assigned_value_keeps_its_reading() -> Result<(), String> {
         let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
         assert!(reading.exposed, "{new}: {reading:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_test_may_read_the_property_the_value_is_returned_in() -> Result<(), String> {
+    let head = "export function isBlank(d?: any, e?: any): any {\n";
+    let read = |before: &str, after: &str, checks: &[&str]| {
+        read_edit(
+            &format!("{head}{before}"),
+            "    kind: d == null,\n",
+            "    kind: d === null,\n",
+            after,
+            checks,
+        )
+    };
+    let (literal, end) = ("  return {\n    other: 7,\n", "  };\n}\n");
+    let (local, local_end) = (
+        "  let r: any = {\n    other: 7,\n",
+        "  };\n  return r;\n}\n",
+    );
+    for (before, after, checks) in [
+        (
+            literal,
+            end,
+            &["expect(isBlank(undefined).kind).toBe(false);"][..],
+        ),
+        (
+            literal,
+            end,
+            &["expect(isBlank(undefined)?.kind).toBe(false);"],
+        ),
+        (
+            literal,
+            end,
+            &[
+                "const got = isBlank(undefined);",
+                "expect(got.kind).toBe(false);",
+            ],
+        ),
+        (
+            local,
+            local_end,
+            &["expect(isBlank(undefined).kind).toBe(false);"],
+        ),
+        (
+            local,
+            local_end,
+            &["expect(isBlank(undefined)).toEqual({ other: 7, kind: false });"],
+        ),
+        (
+            "  return { kind: 7, a: {\n",
+            "  } };\n}\n",
+            &["expect(isBlank(undefined).a.kind).toBe(false);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  return { kind: 7, r };\n}\n",
+            &["expect(isBlank(undefined).r.kind).toBe(false);"],
+        ),
+    ] {
+        let reading = read(before, after, checks)?;
+        assert!(reading.exposed, "{before}{checks:?}: {reading:?}");
+    }
+    for (before, after, checks) in [
+        (
+            literal,
+            end,
+            &["expect(isBlank(null).kind).toBe(true);"][..],
+        ),
+        // The input and the changed property are never in one assertion.
+        (
+            literal,
+            end,
+            &[
+                "expect(isBlank(undefined).other).toBe(7);",
+                "expect(isBlank(null).kind).toBe(true);",
+            ],
+        ),
+        (
+            literal,
+            end,
+            &[
+                "const got = isBlank(undefined);",
+                "expect(got.other).toBe(7);",
+                "expect(isBlank(null).kind).toBe(true);",
+            ],
+        ),
+        (
+            literal,
+            end,
+            &["expect(isBlank(null, isBlank(undefined)).kind).toBe(true);"],
+        ),
+        (
+            "  return { kind: 7, a: {\n",
+            "  } };\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  return { kind: 7, r };\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  if (!e) return { kind: 7, r };\n  return r;\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+    ] {
+        let reading = read(before, after, checks)?;
+        assert!(!reading.exposed, "{before}{checks:?}: {reading:?}");
+    }
+    let member = |line: &str, check: &str| {
+        read_edit(
+            &format!("{head}  const r: any = {{ other: 7 }};\n"),
+            line,
+            &line.replace("==", "==="),
+            "  return r;\n}\n",
+            &[check],
+        )
+    };
+    let line = "  r.kind = d == null;\n";
+    let reading = member(line, "expect(isBlank(undefined).kind).toBe(false);")?;
+    assert!(reading.exposed, "{reading:?}");
+    let reading = member(line, "expect(isBlank(undefined).other).toBe(7);")?;
+    assert!(!reading.exposed, "{reading:?}");
     Ok(())
 }

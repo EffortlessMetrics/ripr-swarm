@@ -5892,6 +5892,17 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         // outer-call selections below read that call, so a parenthesized
         // `(owner(90, owner(100)))` keeps only the outer arguments.
         let whole_call = whole_owner_call(observed, &call_spellings, &identity_helpers);
+        // #22229: `owner(undefined).kind` observes a value changed in `kind` as
+        // the whole call does. A sibling property is no such read.
+        let read_through = strictness
+            .filter(|_| whole_call.is_none())
+            .and_then(|edit| edit.read_through(observed));
+        let whole_call = whole_call
+            .or_else(|| whole_owner_call(read_through?, &call_spellings, &identity_helpers));
+        let read_local = read_through.map(|object| TypeScriptAssertion {
+            observed_expression: Some(object.to_string()),
+            ..assertion.clone()
+        });
         let observed = whole_call.unwrap_or(observed);
         let mut argument_lists = owner_call_arguments(observed, &owner.name, &owner_receivers);
         // #16458: when the asserted value is one whole owner call, only its
@@ -5950,7 +5961,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 call_spellings.iter().find_map(|(name, receivers)| {
                     ts_observed_local_owner_call_arguments(
                         candidate.test,
-                        assertion,
+                        read_local.as_ref().unwrap_or(assertion),
                         name,
                         receivers,
                     )
@@ -13130,7 +13141,8 @@ fn classify_resolved_owner_once(
     .and_then(|old| super::strictness_edit::ValueEdit::read(owner, line, old, line_text))
     // A returned `a == b` has its own reader: both versions are evaluated at
     // the tested inputs.
-    .filter(|edit| probe_shape.family != ProbeFamily::ReturnValue || !edit.has_no_constant());
+    .filter(|edit| probe_shape.family != ProbeFamily::ReturnValue || !edit.has_no_constant())
+    .filter(|edit| !edit.is_kind_check());
     let boundary_shape = if value_strictness.is_some() {
         TypeScriptProbeShape::new(ProbeFamily::Predicate, probe_shape.delta.clone())
     } else {

@@ -776,9 +776,16 @@ without this rule.
 The rule holds wherever the compared value goes (#22229): a condition, a
 returned value (`return d == null`, `` return `${d == null ? 1 : 2}` ``) and an
 assigned value or object property (`r = d == null ? 1 : 2`, also when the
-comparison stands on a line of its own). These earn no credit there, also when a
-test passes the input:
+comparison stands on a line of its own). A test may read the property the value is
+returned in (`expect(f(undefined).kind)`, or `r.kind` of `const r = f(undefined)`) in
+place of the whole result; a sibling property (`f(undefined).other`) earns nothing.
+The property is known for object literals and for `r.kind = d == null` with a
+later `return r`. These earn no credit there, also when a test passes the input:
 
+- a read of the property when the object is returned inside an array or a call
+  (`[{ kind: d == null }]`, `Object.freeze({ kind: d == null })`), when two
+  returns carry the value at different places, or as part of a larger asserted
+  expression (`f(undefined).kind + 1`);
 - a value joined with `&&` or `||`, except when the equality is itself a
   clause of the whole returned value or arrow body, on one line
   (`return e || d == null;`); a clause that wraps it (`e || (d == null ? 1 : 2)`),

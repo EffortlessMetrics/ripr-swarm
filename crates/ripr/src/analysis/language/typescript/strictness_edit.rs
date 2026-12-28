@@ -18,7 +18,9 @@ use super::guard_entry_guard::{
     implicit_throw_call, object_property_text, parameter_annotations, parameter_default_texts,
 };
 use super::*;
-use oxc_ast::ast::{Expression, SimpleAssignmentTarget, Statement, VariableDeclarationKind};
+use oxc_ast::ast::{
+    AssignmentTarget, Expression, ObjectPropertyKind, SimpleAssignmentTarget, Statement,
+};
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 
@@ -39,6 +41,8 @@ pub(crate) struct StrictnessEdit {
     path: Option<Vec<GuardCondition>>,
     /// Per parameter, the text of its default, when the signature is read.
     defaults: Option<Vec<Option<String>>>,
+    /// See [`ValueEdit::field`].
+    field: Vec<String>,
 }
 
 impl StrictnessEdit {
@@ -108,6 +112,7 @@ impl StrictnessEdit {
             left,
             right,
             line_text: clauses.clone().unwrap_or_else(|| line_text.to_string()),
+            field: value.map(|edit| edit.field.clone()).unwrap_or_default(),
             inputs: Vec::new(),
         };
         // `d = d ?? 5` above the line: no input of the call is known to decide.
@@ -125,6 +130,20 @@ impl StrictnessEdit {
 
     pub(crate) fn inputs(&self) -> &[String] {
         &self.inputs
+    }
+
+    /// `f(x)` of an asserted `f(x).kind`, when `kind` is the property that the
+    /// changed value is returned in or an object around it.
+    pub(crate) fn read_through<'t>(&self, observed: &'t str) -> Option<&'t str> {
+        (1..=self.field.len()).find_map(|depth| {
+            self.field[..depth]
+                .iter()
+                .rev()
+                .try_fold(observed.trim(), |rest, name| {
+                    let object = rest.strip_suffix(name.as_str())?.strip_suffix('.')?;
+                    Some(object.strip_suffix(['?', '!']).unwrap_or(object).trim_end())
+                })
+        })
     }
 
     /// Whether the call passes one of the inputs, reaches the comparison with
@@ -293,6 +312,9 @@ pub(crate) struct ValueEdit {
     /// when no `&&` or `||` joins it, else the whole returned value it stands in
     /// when that is on one line.
     deciding: Option<String>,
+    /// The properties that lead from the returned value to the changed one:
+    /// `a`, `k` for `return { a: { k: d == null } }`.
+    field: Vec<String>,
 }
 
 impl ValueEdit {
@@ -310,8 +332,9 @@ impl ValueEdit {
             new: String::new(),
             place: None,
             deciding: None,
+            field: Vec::new(),
         };
-        let Some((equalities, deciding)) =
+        let Some((equalities, deciding, field)) =
             equalities_in_owner(owner, line, new_line.trim(), &places)
         else {
             return Some(withheld);
@@ -334,6 +357,7 @@ impl ValueEdit {
             new: new.clone(),
             place: Some(*place),
             deciding,
+            field,
         })
     }
 
@@ -344,6 +368,15 @@ impl ValueEdit {
             typescript_boundary_comparison_parts(&self.new),
             Some(TsBoundaryComparison::Operands { left, right, .. })
                 if !is_boundary_literal(&left) && !is_boundary_literal(&right)
+        )
+    }
+
+    /// Whether the equality asks for a kind (`typeof d == 'string'`): both
+    /// operands are strings, so the edit changes nothing.
+    pub(crate) fn is_kind_check(&self) -> bool {
+        matches!(
+            typescript_boundary_comparison_parts(&self.new),
+            Some(TsBoundaryComparison::Kind { .. })
         )
     }
 
@@ -430,13 +463,14 @@ fn ends_inside_line(source: &str, line_start: usize, line_text: &str) -> bool {
 
 /// The equalities whose operators stand at `places` of the trimmed `line_text`,
 /// read from the parsed owner, and what decides with them
-/// ([`ValueEdit::deciding`]). `None` when the owner or the line in it cannot be read.
+/// ([`ValueEdit::deciding`]) and where the result carries them
+/// ([`ValueEdit::field`]). `None` when the owner or the line in it cannot be read.
 fn equalities_in_owner(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
     places: &[usize],
-) -> Option<(Vec<OwnedEquality>, Option<String>)> {
+) -> Option<(Vec<OwnedEquality>, Option<String>, Vec<String>)> {
     struct Equalities<'s> {
         source: &'s str,
         owner_start: usize,
@@ -444,10 +478,36 @@ fn equalities_in_owner(
         found: Vec<OwnedEquality>,
         returned: Option<String>,
         joined: bool,
+        /// A local that holds the changed value, and the properties that lead
+        /// to it.
+        local: Option<(String, Vec<String>)>,
+        /// The properties that lead to the changed value, per `return`.
+        fields: Vec<Vec<String>>,
     }
     impl Equalities<'_> {
         fn holds_one(&self, span: Span) -> bool {
             self.targets.iter().any(|at| holds(span, *at as u32))
+        }
+
+        /// The properties that lead from `value` to the changed one; `None`
+        /// when it does not hold it.
+        fn field(&self, value: &Expression<'_>) -> Option<Vec<String>> {
+            let value = value.get_inner_expression();
+            if let Expression::Identifier(name) = value {
+                let (local, field) = self.local.as_ref()?;
+                return (name.name == local.as_str()).then(|| field.clone());
+            }
+            if let Expression::ObjectExpression(object) = value {
+                return object.properties.iter().find_map(|property| {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        return None;
+                    };
+                    let mut field = self.field(&property.value)?;
+                    field.insert(0, property.key.static_name()?.to_string());
+                    Some(field)
+                });
+            }
+            self.holds_one(value.span()).then(Vec::new)
         }
 
         fn returned(&mut self, value: &Expression<'_>) {
@@ -455,6 +515,7 @@ fn equalities_in_owner(
             while let Expression::ParenthesizedExpression(inner) = value {
                 value = &inner.expression;
             }
+            self.fields.extend(self.field(value));
             if self.holds_one(value.span()) {
                 let text = value.span().source_text(self.source);
                 self.returned = (!text.contains('\n')).then(|| text.to_string());
@@ -467,6 +528,42 @@ fn equalities_in_owner(
             self.joined |= expression.operator != oxc_syntax::operator::LogicalOperator::Coalesce
                 && self.holds_one(expression.span);
             oxc_ast_visit::walk::walk_logical_expression(self, expression);
+        }
+
+        fn visit_variable_declarator(&mut self, declared: &oxc_ast::ast::VariableDeclarator<'a>) {
+            if let Some(init) = &declared.init
+                && self.holds_one(init.span())
+                && let Some(name) = declared.id.get_identifier_name()
+                && let Some(field) = self.field(init)
+            {
+                self.local = Some((name.to_string(), field));
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, declared);
+        }
+
+        fn visit_assignment_expression(
+            &mut self,
+            assignment: &oxc_ast::ast::AssignmentExpression<'a>,
+        ) {
+            if assignment.operator.is_assign()
+                && self.holds_one(assignment.right.span())
+                && let Some(mut field) = self.field(&assignment.right)
+            {
+                self.local = match &assignment.left {
+                    AssignmentTarget::AssignmentTargetIdentifier(name) => {
+                        Some((name.name.to_string(), field))
+                    }
+                    AssignmentTarget::StaticMemberExpression(member) => match &member.object {
+                        Expression::Identifier(name) => {
+                            field.insert(0, member.property.name.to_string());
+                            Some((name.name.to_string(), field))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+            }
+            oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
         }
 
         fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
@@ -539,6 +636,8 @@ fn equalities_in_owner(
                     found: Vec::new(),
                     returned: None,
                     joined: false,
+                    local: None,
+                    fields: Vec::new(),
                 };
                 equalities.visit_program(&parsed.program);
                 let deciding = if equalities.joined {
@@ -546,7 +645,14 @@ fn equalities_in_owner(
                 } else {
                     equalities.found.first().map(|(text, _, _)| text.clone())
                 };
-                Some((equalities.found, deciding))
+                // Two returns that carry it at different places name neither.
+                let mut fields = equalities.fields;
+                fields.dedup();
+                let field = match fields.as_slice() {
+                    [field] => field.clone(),
+                    _ => Vec::new(),
+                };
+                Some((equalities.found, deciding, field))
             })
             .ok()
             .flatten()
@@ -1144,12 +1250,8 @@ impl PathReader<'_> {
             }
             Statement::ReturnStatement(_)
             | Statement::ThrowStatement(_)
-            | Statement::ExpressionStatement(_) => Some(()),
-            Statement::VariableDeclaration(statement)
-                if statement.kind == VariableDeclarationKind::Const =>
-            {
-                Some(())
-            }
+            | Statement::ExpressionStatement(_)
+            | Statement::VariableDeclaration(_) => Some(()),
             // The test runs once before the body can write anything.
             Statement::WhileStatement(statement) if holds(statement.test.span(), self.at) => {
                 Some(())
