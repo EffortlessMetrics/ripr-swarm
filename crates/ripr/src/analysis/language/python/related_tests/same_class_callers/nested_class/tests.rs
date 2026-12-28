@@ -300,7 +300,6 @@ fn unrelated_tests(count: usize) -> String {
     source
 }
 
-
 #[test]
 fn unrelated_tests_are_not_parsed() -> Result<(), String> {
     let owners = extract_owners(Path::new("src/routes.py"), &cap_routes_source());
