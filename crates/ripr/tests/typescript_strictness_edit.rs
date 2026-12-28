@@ -799,6 +799,14 @@ fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String>
         "expect(isBlank(undefined)).toBe(false);",
     )?;
     assert!(reading.exposed, "{reading:?}");
+    let grouped = read_edit(
+        "export function isBlank(d: any): any {\n  return (\n",
+        "    d == null || d === ''\n",
+        "    d === null || d === ''\n",
+        "  );\n}\n",
+        &["expect(isBlank(undefined)).toBe(false);"],
+    )?;
+    assert!(grouped.exposed, "{grouped:?}");
     let reading = below(
         "e || d == null",
         "expect(isBlank(undefined, true)).toBe(true);",

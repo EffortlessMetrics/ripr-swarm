@@ -443,6 +443,10 @@ fn equalities_in_owner(
     }
     impl Equalities<'_> {
         fn returned(&mut self, value: &Expression<'_>) {
+            let mut value = value;
+            while let Expression::ParenthesizedExpression(inner) = value {
+                value = &inner.expression;
+            }
             let holds_one = |at: &usize| holds(value.span(), *at as u32);
             if self.targets.iter().any(holds_one) {
                 let text = value.span().source_text(self.source);
