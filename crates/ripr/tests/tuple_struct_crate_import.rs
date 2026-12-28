@@ -182,6 +182,8 @@ fn rival_meaning_keeps_tuple_constructor_receiver_untyped() -> Result<(), String
             "E(3).five()",
         ),
         ("", "use crate::other::X as E;", "E(3).five()"),
+        ("", "use external_dep::E;", "E(3).five()"),
+        ("", "use external_dep::*;", "E(3).five()"),
     ] {
         let lib = format!(
             "{extra}{}{}",

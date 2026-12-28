@@ -10,10 +10,11 @@
 //!   root, when that root declares the tuple struct `Name` (#18914). The
 //!   root's value namespace then holds the constructor, and Rust rejects a
 //!   second value `Name` there (E0428).
-//! - Any import that binds `Name` without renaming it to a foreign item when
-//!   the workspace holds exactly one tuple struct `Name` and nothing else may
-//!   give the name a different value meaning (`#21219`: `use crate::enc::E`,
-//!   `use crate::E`, `use crate::enc::*`, `use super::{E}`).
+//! - A crate-local `use` (`crate::`, `super::`, `self::`) that binds `Name`
+//!   without renaming it to a foreign item, when the workspace holds exactly
+//!   one tuple struct `Name` and nothing else may give the name a different
+//!   value meaning (`#21219`: `use crate::enc::E`, `use crate::E`,
+//!   `use crate::enc::*`, `use super::{E}`). External-crate paths stay refused.
 
 use crate::analysis::classify::owner_pin::whole_word_offsets;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -21,15 +22,10 @@ use crate::analysis::facts::FunctionContainer;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
 
-/// Whether `item` binds `name` only through `super::name`, written bare or as
-/// one entry of a `super::{..}` group, with no rename and no glob, inside an
-/// inline module that is a direct item of the file root, and that root
-/// declares a tuple struct `name`. Every other shape answers `false`, so the
-/// caller keeps its refusal.
 /// Whether `item` binds `name` only as the workspace's unique tuple-struct
-/// constructor: the `#18914` `super::name` shape, or any `use` (including
-/// `crate::..` paths and globs) that does not rename a foreign item to
-/// `name`, when [`workspace_tuple_constructor_name_is_unique`] holds.
+/// constructor: the `#18914` `super::name` shape, or a crate-local `use` that
+/// does not rename a foreign item to `name`, when
+/// [`workspace_tuple_constructor_name_is_unique`] holds.
 pub(super) fn import_may_bind_unique_tuple_constructor(
     item: &ast::Use,
     name: &str,
@@ -41,7 +37,10 @@ pub(super) fn import_may_bind_unique_tuple_constructor(
     let Some(index) = index else {
         return false;
     };
-    if !use_item_binds_name(item, name) || use_item_renames_foreign_to(item, name) {
+    if !use_item_binds_name(item, name)
+        || use_item_renames_foreign_to(item, name)
+        || !use_item_only_crate_local_roots(item)
+    {
         return false;
     }
     workspace_tuple_constructor_name_is_unique(name, index)
@@ -151,6 +150,21 @@ fn use_item_binds_name(item: &ast::Use, name: &str) -> bool {
             || ast::NameRef::cast(node.clone()).is_some_and(|bound| bare(bound.text().to_string()))
             || ast::Name::cast(node).is_some_and(|bound| bare(bound.text().to_string()))
     })
+}
+
+/// Whether every path in `item` is rooted at `crate`, `self`, or `super`.
+fn use_item_only_crate_local_roots(item: &ast::Use) -> bool {
+    let imports = super::super::reveal::flattened_use_paths(&item.syntax().text().to_string());
+    !imports.is_empty()
+        && imports.iter().all(|import| {
+            let path = import.path.split_whitespace().collect::<String>();
+            let first = path
+                .split("::")
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("r#");
+            matches!(first, "crate" | "self" | "super")
+        })
 }
 
 /// Whether `item` binds `name` through `as` from a path whose last segment is

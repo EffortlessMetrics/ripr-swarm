@@ -159,6 +159,13 @@ fn workspace_unique_tuple_struct_accepts_crate_path_imports() -> Result<(), Stri
             return Err(format!("expected `{import}` to be exempt"));
         }
     }
+    for import in ["use external_dep::E;", "use external_dep::*;"] {
+        let source = format!("mod tests {{\n    {import}\n}}\n");
+        if import_exempt(&source, "E", &index)? {
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(format!("expected external `{import}` to stay refused"));
+        }
+    }
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
