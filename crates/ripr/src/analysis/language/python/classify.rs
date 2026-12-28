@@ -2097,7 +2097,7 @@ fn classify_change_for_owner_inner<'a>(
                         forwarded,
                         read,
                         |evidence| evidence.as_ref().is_some_and(misses_the_boundary),
-                        &forwarded_tell_nothing,
+                        forwarded_tell_nothing,
                     )
                 }
                 (evidence, _) => evidence,
@@ -2479,7 +2479,7 @@ fn classify_change_for_owner_inner<'a>(
                 forwarded,
                 read_guarded_arm,
                 Option::is_some,
-                &forwarded_tell_nothing,
+                forwarded_tell_nothing,
             )
         }
         (gap, _) => gap,

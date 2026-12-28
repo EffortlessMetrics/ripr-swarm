@@ -547,14 +547,18 @@ A test supplies its inputs only when all of these hold:
   that is the whole body of `pytest.raises(..., match=...)`. A parametrize
   argument counts as a literal when all its values are, and so does the target
   of a loop over literals. The body binds none of these names another time and
-  changes no such literal in place.
+  changes no such literal in place through its name. A change through another
+  name or inside a called function is not seen, as for a direct call.
 - It patches nothing, no fixture or setup hook read around it patches, and
-  nothing in its file stores into an attribute named like either function. A stand-in that an imported helper, a base
-  class or production code installs is not seen.
+  nothing in its file stores into an attribute named like either function. A
+  stand-in that an imported helper, a base class or production code installs is
+  not seen.
 
 Such calls withdraw a gap only when the tests above leave one, and not when
 each of them can be run and gets the same answer from the old line and the new
-one: the gap then reads as it does without them.
+one: the gap then reads as it does without them. A call the evaluator cannot
+run or read (an unsupported builtin or format, an argument held in an imported
+constant or a fixture) withdraws the gap, as a direct call does.
 
 ## Literal match alternative edits (#15691)
 

@@ -484,6 +484,28 @@ fn an_expected_name_bound_again_supplies_no_input() -> Check {
     Ok(())
 }
 
+/// The compared name holds the literal it was given only while the body stores
+/// nothing into it and calls no method of it.
+#[test]
+fn an_expected_list_changed_in_place_supplies_no_input() -> Check {
+    let test = |change: &str| {
+        format!(
+            "from app import run\nfrom other import swap\n\n\ndef test_at():\n    for want in [[\"few\"]]:\n{change}        assert run(5) == want\n"
+        )
+    };
+    let other = [("other.py", "def swap():\n    return [\"many\"]\n")];
+    assert_eq!(class(APP, &test(""), &other)?, ExposureClass::Exposed);
+    for change in ["want[0] = swap()[0]", "want.extend(swap())"] {
+        let test = test(&format!("        {change}\n"));
+        assert_eq!(
+            class(APP, &test, &other)?,
+            ExposureClass::WeaklyExposed,
+            "{test}"
+        );
+    }
+    Ok(())
+}
+
 /// Of two tests of a plain forwarder, one tells nothing and the other, whose
 /// check is not strong, catches the edit. The older rule's verdict stands.
 #[test]
