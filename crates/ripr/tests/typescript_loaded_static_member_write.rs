@@ -1,0 +1,239 @@
+//! A static method that another module replaces before the test calls it
+//! relates to no test of the loading file (#22263).
+//!
+//! `Def.code(3, 3)` tells `data <= limit` from `data < limit`, so the plain
+//! test reads `exposed`. Once a loaded module, a runner setup file or
+//! `Reflect.set` has replaced `code`, the same test passes on both versions.
+//! Every case runs `ripr check`, the production path.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+const OWNER: &str = "export class Def {\n  static code(data: number, limit: number) {\n    return data < limit;\n  }\n  static other() {\n    return 1;\n  }\n}\n";
+const DIFF: &str = "diff --git a/src/def.ts b/src/def.ts\n--- a/src/def.ts\n+++ b/src/def.ts\n@@ -1,5 +1,5 @@\n export class Def {\n   static code(data: number, limit: number) {\n-    return data <= limit;\n+    return data < limit;\n   }\n   static other() {\n";
+
+/// A test whose exact assertion tells the two versions apart; `top` holds
+/// extra top-level lines and `in_body` runs before the assertion.
+fn test_file(top: &str, in_body: &str) -> String {
+    format!(
+        "import {{ beforeEach, expect, test, vi }} from 'vitest';\nimport {{ Def }} from '../src/def';\n{top}\ntest('at the limit', () => {{\n  {in_body}\n  expect(Def.code(3, 3)).toBe(false);\n}});\n"
+    )
+}
+
+/// The class and the related-test count of the finding for `code`.
+fn verdict(label: &str, test: &str, extra: &[(&str, &str)]) -> Result<(String, usize), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-loaded-static-write-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/def.ts", OWNER)?;
+    write_file(root, "tests/def.test.ts", test)?;
+    for (relative, contents) in extra {
+        write_file(root, relative, contents)?;
+    }
+    write_file(root, "change.diff", DIFF)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("{label}: run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label}: ripr check exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("{label}: check output is not JSON: {error}"))?;
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .ok_or_else(|| format!("{label}: no finding in {report}"))?;
+    Ok((
+        finding["classification"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        finding["related_tests"].as_array().map_or(0, Vec::len),
+    ))
+}
+
+const WRITER: &str = "import { Def } from '../src/def';\nDef.code = () => false;\n";
+const SETUP_CONFIG: &str = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { setupFiles: ['./tests/setup.ts'] } });\n";
+
+fn assert_withheld(label: &str, test: &str, extra: &[(&str, &str)]) -> Result<(), String> {
+    let (class, related) = verdict(label, test, extra)?;
+    assert_ne!(class, "exposed", "{label}");
+    assert_eq!(related, 0, "{label}");
+    Ok(())
+}
+
+#[test]
+fn a_static_method_a_loaded_module_replaces_is_not_credited() -> Result<(), String> {
+    for (label, writer) in [
+        ("assignment", WRITER),
+        (
+            "renamed import",
+            "import { Def as D } from '../src/def';\n(D as any)['code'] = () => false;\n",
+        ),
+        (
+            "namespace import in a hook",
+            "import * as lib from '../src/def';\nbeforeEach(() => {\n  Reflect.set(lib.Def, 'code', () => false);\n});\n",
+        ),
+        (
+            "Object.assign",
+            "import { Def } from '../src/def';\nObject.assign(Def, { code: () => false });\n",
+        ),
+        (
+            "Object.defineProperty",
+            "import { Def } from '../src/def';\nObject.defineProperty(Def, 'code', { value: () => false });\n",
+        ),
+        (
+            "spy",
+            "import { vi } from 'vitest';\nimport { Def } from '../src/def';\nvi.spyOn(Def, 'code').mockReturnValue(false);\n",
+        ),
+    ] {
+        assert_withheld(
+            label,
+            &test_file("import './writer';", ""),
+            &[("tests/writer.ts", writer)],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_static_method_a_setup_file_replaces_is_not_credited() -> Result<(), String> {
+    assert_withheld(
+        "setup file",
+        &test_file("", ""),
+        &[
+            ("vitest.config.ts", SETUP_CONFIG),
+            ("tests/setup.ts", WRITER),
+        ],
+    )?;
+    assert_withheld(
+        "module a setup file loads",
+        &test_file("", ""),
+        &[
+            ("vitest.config.ts", SETUP_CONFIG),
+            ("tests/setup.ts", "import './writer';\n"),
+            ("tests/writer.ts", WRITER),
+        ],
+    )
+}
+
+#[test]
+fn a_static_method_the_test_file_replaces_by_key_is_not_credited() -> Result<(), String> {
+    let set = "Reflect.set(Def, 'code', () => false);";
+    let define = "Object.defineProperty(Def, 'code', { value: () => false });";
+    for write in [set, define] {
+        assert_withheld(write, &test_file("", write), &[])?;
+        let hook = format!("beforeEach(() => {{\n  {write}\n}});");
+        assert_withheld(&hook, &test_file(&hook, ""), &[])?;
+    }
+    Ok(())
+}
+
+/// Each control writes something the asserted call never runs.
+#[test]
+fn a_write_that_cannot_reach_the_static_call_keeps_the_credit() -> Result<(), String> {
+    let load = test_file("import './writer';", "");
+    let plain = test_file("", "");
+    let elsewhere = "export const state = { code: 0 };\n";
+    let cases: [(&str, &str, Vec<(&str, &str)>); 7] = [
+        ("nothing replaced", &plain, vec![]),
+        (
+            "writer not loaded",
+            &plain,
+            vec![("tests/writer.ts", WRITER)],
+        ),
+        (
+            "another member",
+            &load,
+            vec![(
+                "tests/writer.ts",
+                "import { Def } from '../src/def';\nDef.other = () => 2;\n",
+            )],
+        ),
+        (
+            "the same member of another object",
+            &load,
+            vec![
+                ("src/state.ts", elsewhere),
+                (
+                    "tests/writer.ts",
+                    "import { state } from '../src/state';\nstate.code = 1;\n",
+                ),
+            ],
+        ),
+        (
+            "a member read",
+            &load,
+            vec![(
+                "tests/writer.ts",
+                "import { Def } from '../src/def';\nexport const code = Def.code;\n",
+            )],
+        ),
+        (
+            "setup file of another directory",
+            &plain,
+            vec![
+                (
+                    "other/vitest.config.ts",
+                    "export default { test: { setupFiles: ['./setup.ts'] } };\n",
+                ),
+                (
+                    "other/setup.ts",
+                    "import { Def } from '../src/def';\nDef.code = () => false;\n",
+                ),
+            ],
+        ),
+        (
+            "setup file that replaces nothing",
+            &plain,
+            vec![
+                ("vitest.config.ts", SETUP_CONFIG),
+                ("tests/setup.ts", "import '../src/def';\n"),
+            ],
+        ),
+    ];
+    for (label, test, extra) in cases {
+        assert_eq!(
+            verdict(label, test, &extra)?,
+            ("exposed".to_string(), 1),
+            "{label}"
+        );
+    }
+    Ok(())
+}

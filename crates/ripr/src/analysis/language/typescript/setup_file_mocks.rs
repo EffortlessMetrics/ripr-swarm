@@ -162,6 +162,28 @@ fn runner_setup_mocks(
         .iter()
         .map(|(path, source)| (normalized_path(path), source))
         .collect();
+    let mut out: BTreeMap<String, BTreeSet<SetupMock>> = BTreeMap::new();
+    for (config_dir, setup_files) in runner_setup_files(root, workspace_files, sources, tests) {
+        let mocks = setup_files_mocks(root, &by_normalized, setup_files);
+        if !mocks.is_empty() {
+            out.entry(config_dir).or_default().extend(mocks);
+        }
+    }
+    out
+}
+
+/// The setup files each runner config names, as workspace-relative paths, with
+/// the directory of the config (`""` for the root).
+pub(super) fn runner_setup_files(
+    root: &Path,
+    workspace_files: &[PathBuf],
+    sources: &HashMap<PathBuf, String>,
+    tests: &[TypeScriptTest],
+) -> Vec<(String, Vec<String>)> {
+    let by_normalized: HashMap<String, &String> = sources
+        .iter()
+        .map(|(path, source)| (normalized_path(path), source))
+        .collect();
     let mut entries: Vec<(String, ConfigEntries)> = Vec::new();
     for file in workspace_files {
         if !is_runner_config_source(file) {
@@ -184,7 +206,7 @@ fn runner_setup_mocks(
         entries.push((config_dir, found));
     }
 
-    let mut out: BTreeMap<String, BTreeSet<SetupMock>> = BTreeMap::new();
+    let mut out = Vec::new();
     for (config_dir, found) in entries {
         let mut bases = vec![config_dir.clone()];
         for literal in &found.roots {
@@ -220,10 +242,7 @@ fn runner_setup_mocks(
                 }
             }
         }
-        let mocks = setup_files_mocks(root, &by_normalized, setup_files);
-        if !mocks.is_empty() {
-            out.entry(config_dir).or_default().extend(mocks);
-        }
+        out.push((config_dir, setup_files));
     }
     out
 }

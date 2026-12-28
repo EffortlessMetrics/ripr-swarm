@@ -31,6 +31,7 @@
 use super::classifier::balanced_close_offset;
 use super::prototype_write_guard::PrototypeWrites;
 use super::related_tests::is_javascript_identifier_char;
+use super::tests_extract::second_argument_literal;
 
 const MAX_ARGUMENT_BYTES: usize = 8192;
 
@@ -106,6 +107,27 @@ pub(crate) fn instance_assign_writes(source: &str) -> PrototypeWrites {
         }
     }
     writes
+}
+
+/// The members `source` writes by a string-literal key through
+/// `defineProperty(target, 'm', ..)` or `Reflect.set(target, 'm', ..)`.
+pub(crate) fn literal_key_writes(source: &str) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for callee in ["defineProperty", "Reflect.set"] {
+        for (idx, _) in source.match_indices(callee) {
+            let Some(args) = source[idx + callee.len()..].trim_start().strip_prefix('(') else {
+                continue;
+            };
+            let arguments = &args[..balanced_close_offset(args).unwrap_or(args.len())];
+            if arguments.len() <= MAX_ARGUMENT_BYTES
+                && let Some(member) = second_argument_literal(arguments)
+                && !named.iter().any(|name| name == member)
+            {
+                named.push(member.to_string());
+            }
+        }
+    }
+    named
 }
 
 /// The identifier `before` (the text ahead of `assign`) qualifies it with,
