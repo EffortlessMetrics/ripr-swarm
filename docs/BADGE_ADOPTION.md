@@ -51,16 +51,17 @@ jq -e '
 ```
 
 In version 0.10.0, `ripr badge verify` exits 2 with `unknown command "badge"`.
-Use `jq` to check the endpoint against the
+Use `jq` to require exactly one JSON document matching the
 [released Shields schema](https://github.com/EffortlessMetrics/ripr/blob/c08d474a92d0edf97ad1e3d444ecb73fc5d439de/schemas/badges/shields-endpoint.schema.json).
 
 ```bash
-jq -e '
-  .schemaVersion == 1
-  and (.label == "ripr" or .label == "ripr+")
-  and (.message | type == "string" and length >= 1 and length <= 80)
-  and (.color | type == "string" and length >= 1 and length <= 40)
-  and ((keys | sort) == ["color", "label", "message", "schemaVersion"])
+jq -es '
+  length == 1 and (.[0] |
+    .schemaVersion == 1
+    and (.label == "ripr" or .label == "ripr+")
+    and (.message | type == "string" and length >= 1 and length <= 80)
+    and (.color | type == "string" and length >= 1 and length <= 40)
+    and (keys == ["color", "label", "message", "schemaVersion"]))
 ' badges/ripr.json
 ```
 
@@ -169,10 +170,12 @@ ripr check \
   > badges/ripr.json
 
 jq -es --slurpfile native target/ripr/reports/repo-ripr-badge.json '
+  def count: type == "number" and (tostring | test("^[0-9]+$"));
   length == 1 and ($native | length == 1) and
   ($native[0] | .kind == "ripr" and
     .scope == "repo" and .basis == "canonical_actionable_gap" and
-    .label == "ripr" and (.counts.unsuppressed_exposure_gaps | type == "number")) and
+    .label == "ripr" and (.counts.analyzed_seams | count and . > 0) and
+    (.counts.unsuppressed_exposure_gaps | count)) and
   (.[0] | keys == ["color","label","message","schemaVersion"] and
     .schemaVersion == 1 and .label == "ripr" and
     (.message | type == "string" and length >= 1 and length <= 80) and
@@ -180,6 +183,14 @@ jq -es --slurpfile native target/ripr/reports/repo-ripr-badge.json '
     .message == $native[0].message and .color == $native[0].color)
 ' badges/ripr.json
 ```
+
+Version 0.10.0 can produce identical green badges and native audits for a
+README-only project, Python or TypeScript alone, malformed Rust, and valid
+Rust with only constants. All report zero gaps and zero analyzed seams.
+If `counts.analyzed_seams` is zero, the check stops for manual review.
+Check the project root, source files and Rust syntax before publishing,
+even if the crate legitimately has no seams. Zero gaps still pass when
+RIPR analyzed at least one seam.
 
 ### Conditional `ripr+` badge
 
@@ -214,10 +225,12 @@ ripr check \
   --format repo-badge-plus-shields \
   > badges/ripr-plus.json
 
-jq -e '
-  .schemaVersion == 1
-  and .label == "ripr+"
-  and ((keys | sort) == ["color", "label", "message", "schemaVersion"])
+jq -es '
+  length == 1 and (.[0] |
+    .schemaVersion == 1 and .label == "ripr+"
+    and (.message | type == "string" and length >= 1 and length <= 80)
+    and (.color | type == "string" and length >= 1 and length <= 40)
+    and (keys == ["color", "label", "message", "schemaVersion"]))
 ' badges/ripr-plus.json
 ```
 
@@ -243,6 +256,9 @@ Save this as `.github/workflows/ripr-badge.yml`. Reserve
 It runs every Monday at 05:17 UTC or on manual dispatch. The read-only job
 checks the [Linux x64 release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.10.0)
 against a fixed SHA-256 before running it. That tag has no `ripr-check` Action.
+The job requires a positive integer for `counts.analyzed_seams`. In this
+release the plain badge message must show the exact nonnegative integer
+gap count.
 
 ```yaml
 name: ripr badge refresh
@@ -289,10 +305,13 @@ jobs:
           ripr check --root . --mode ready --format repo-badge-json > "$native"
           ripr check --root . --mode ready --format repo-badge-shields > badges/ripr.json
           jq -es --slurpfile native "$native" '
+            def count: type == "number" and (tostring | test("^[0-9]+$"));
             length == 1 and ($native | length == 1) and
             ($native[0] | .schema_version == "0.6" and .kind == "ripr" and
               .scope == "repo" and .basis == "canonical_actionable_gap" and
-              .label == "ripr" and (.counts.unsuppressed_exposure_gaps | type == "number")) and
+              .label == "ripr" and (.counts.analyzed_seams | count and . > 0) and
+              (.counts.unsuppressed_exposure_gaps | count) and
+              .message == (.counts.unsuppressed_exposure_gaps | tostring)) and
             (.[0] | keys == ["color","label","message","schemaVersion"] and
               .schemaVersion == 1 and .label == "ripr" and
               (.message | type == "string" and length >= 1 and length <= 80) and
@@ -381,8 +400,10 @@ jobs:
           fi
 ```
 
-The native audit stays in the run artifacts. If the badge already matches
-the default branch, the write job is skipped. Review any stale PR by hand.
+After validation, the native audit stays in the run artifacts. If validation
+fails, rerun the plain badge commands locally to inspect the audit. If the
+badge already matches the default branch, the write job is skipped. Review
+any stale PR by hand.
 
 Only a changed, validated `badges/ripr.json` reaches the write job. It opens
 a PR from the reserved branch or appends a commit to an existing one. An

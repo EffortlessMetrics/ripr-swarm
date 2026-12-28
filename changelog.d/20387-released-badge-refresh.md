@@ -1,4 +1,4 @@
 <!-- section: Fixed -->
-- The badge adoption workflow verifies the released Linux x64 `ripr` 0.10.0
-  archive and Shields output, then updates a badge PR without forcing a push,
-  closing the PR or deleting its branch (#20387).
+- The badge adoption workflow verifies the Linux x64 `ripr` 0.10.0 archive,
+  requires at least one analyzed seam and checks the displayed gap count
+  before updating a badge PR without a force push (#20387).
