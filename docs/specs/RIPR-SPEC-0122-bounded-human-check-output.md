@@ -138,14 +138,11 @@ line can be counted: a comment, a regular expression, a template, a prefixed
 or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
 leaves a bracket open keeps the first line as it is (#21212).
 
-When the action line says ripr cannot tell whether the test at one location
-covers the change, `Related test` shows the row holding that location, so both
-lines name one test (#21212).
-
 When ripr could not confirm that the related test's assertion observes the
-change (`observation_unconfirmed`), the next line gives the one run that can
-settle it: `To settle it: undo only this change and run that test; if its assertion
-fails, the test already covers the change`. No other miss prints it (#21212).
+change (`observation_unconfirmed`), the next line says how to settle it: `To
+settle it: run that test, undo only this change and run it again; if only the
+second run fails its assertion, the test already covers the change`. No other
+miss prints it (#21212).
 
 The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
 file, 2 changed lines`. It adds `, N candidate lines` when no behavior was

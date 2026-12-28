@@ -53,7 +53,7 @@ const LOOK_FIRST: [&str; 2] = [
 const TEST_HEADING: &str = "Write a test for it:";
 const LOOK_FIRST_HEADING: &str = "If no existing test covers it, start one:";
 const UNCONFIRMED: &str = " could not confirm that this assertion observes the changed behavior)";
-const SETTLE_STEP: &str = "  To settle it: undo only this change and run that test; if its assertion fails, the test already covers the change";
+const SETTLE_STEP: &str = "  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change";
 /// How the gate writes the line of a test-file citation.
 const MASKED_LINE: &str = ":<line>";
 const LOWER_PRIORITY: &str = ", lower-priority candidate)";

@@ -76,7 +76,7 @@ fn an_unconfirmed_related_test_gains_the_settling_step_once() {
         assert_eq!(
             new,
             format!(
-                "{row}\n  To settle it: undo only this change and run that test; if its assertion fails, the test already covers the change\n  Next step: look"
+                "{row}\n  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change\n  Next step: look"
             )
         );
         assert_eq!(compact(&new), new);

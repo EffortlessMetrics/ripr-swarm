@@ -98,9 +98,10 @@ fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
 }
 
 /// Printed under a related test whose assertion ripr could not tie to the
-/// change: neither a gap nor coverage is established, and one run decides.
-/// A pass decides nothing, so the line does not say what a pass means.
-const SETTLE_STEP: &str = "  To settle it: undo only this change and run that test; if its assertion fails, the test already covers the change\n";
+/// change: neither a gap nor coverage is established, and running that test on
+/// both versions decides. ripr does not run it, so the line cannot assume that
+/// it passes now, and it does not say what two equal runs mean.
+const SETTLE_STEP: &str = "  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change\n";
 
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
@@ -505,8 +506,7 @@ fn render_finding_digest_block(
             out.push('\n');
         }
     }
-    if let Some(test) = named_test::named_by_the_action(finding)
-        .or_else(|| crate::output::related_test_miss::headline_related_test_for_finding(finding))
+    if let Some(test) = crate::output::related_test_miss::headline_related_test_for_finding(finding)
     {
         // #4320: the digest shows only the first related-test row; carry the
         // total so the reader knows how much reaching-test evidence exists
@@ -2277,7 +2277,6 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
 }
 
 mod changed_statement;
-mod named_test;
 
 #[cfg(test)]
 mod classification_hint_tests;
