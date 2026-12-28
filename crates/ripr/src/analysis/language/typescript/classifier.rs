@@ -11232,15 +11232,21 @@ pub(crate) fn ts_push_raw_eligible(
     push_facts: &super::push_argument_guard::PushArgumentFacts,
     family: &ProbeFamily,
 ) -> bool {
-    candidates.iter().any(|candidate| {
-        candidate.relation.uses_oracle()
-            && candidate_observes_owner_call(candidate)
-            && candidate.test.assertions.iter().any(|assertion| {
-                push_facts.withhold(candidate.test, assertion)
-                    && (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                        || push_facts.withholds_payload(candidate.test, assertion))
-                    && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
-            })
+    let related = || {
+        candidates.iter().filter(|candidate| {
+            candidate.relation.uses_oracle() && candidate_observes_owner_call(candidate)
+        })
+    };
+    // Another test can see the change through a check that ripr does not read
+    // as exact. The sentence about the mock check would then be untrue.
+    let all_blind = related().all(|candidate| push_facts.is_blind(candidate.test));
+    related().any(|candidate| {
+        candidate.test.assertions.iter().any(|assertion| {
+            push_facts.withhold(candidate.test, assertion)
+                && (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    || all_blind && assertion.mock_payload.is_some())
+                && ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
+        })
     })
 }
 

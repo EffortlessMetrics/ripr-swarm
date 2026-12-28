@@ -412,13 +412,19 @@ fn a_mock_check_that_cannot_see_the_change_is_named_as_one() -> Result<(), Strin
             CALL,
             "const out = vi.fn(); f(0, out); expect(out).toHaveBeenCalledTimes(1);",
         ),
+        // A second test sees the change, by a check that is not read as exact.
+        row(
+            CALL,
+            "const out = vi.fn(); f(0, out); expect(out).toHaveBeenCalledWith(0, 'x'); }); test('other', () => { const out = vi.fn(); f(1, out); expect(out).toHaveBeenNthCalledWith(1, 3, 'x');",
+        ),
     ];
     let texts: Vec<String> = findings("words", &rows)?
         .iter()
         .map(Value::to_string)
         .collect();
-    if !texts[0].contains("add an input on which they differ") {
-        return Err(format!("the input is not named: {}", texts[0]));
+    let named = |text: &String| text.contains("add an input on which they differ");
+    if !named(&texts[0]) || named(&texts[2]) {
+        return Err(format!("wrong advice: {}\n{}", texts[0], texts[2]));
     }
     match texts.iter().find(|text| text.contains("exact_value")) {
         Some(text) => Err(format!("a mock check is called a value check: {text}")),

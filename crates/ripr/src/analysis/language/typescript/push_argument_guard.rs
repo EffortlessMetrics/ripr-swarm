@@ -332,17 +332,10 @@ impl PushArgumentFacts {
         }
     }
 
-    /// Whether `assertion` checks the arguments of a mock, in a test that cannot
-    /// see the changed argument of the callback.
-    pub(crate) fn withholds_payload(
-        &self,
-        test: &TypeScriptTest,
-        assertion: &TypeScriptAssertion,
-    ) -> bool {
-        assertion.mock_payload.is_some()
-            && self
-                .callback_blind
-                .contains_key(&(test as *const TypeScriptTest))
+    /// Whether `test` cannot see the changed argument of the callback.
+    pub(crate) fn is_blind(&self, test: &TypeScriptTest) -> bool {
+        self.callback_blind
+            .contains_key(&(test as *const TypeScriptTest))
     }
 
     /// Return true when this bounded witness cannot attribute the assertion to
@@ -352,10 +345,7 @@ impl PushArgumentFacts {
         let exact = assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
             || assertion.loose_number_expected
             || matches!(assertion.oracle_kind, OracleKind::MockExpectation);
-        if exact
-            && self
-                .callback_blind
-                .contains_key(&(test as *const TypeScriptTest))
+        if exact && self.is_blind(test)
             || self.unseen_write.missed_by(test, assertion).is_some()
             || self.single_value.missed_by(test, assertion).is_some()
         {
