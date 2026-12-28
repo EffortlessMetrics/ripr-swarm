@@ -12434,7 +12434,7 @@ fn classify_resolved_owner_once(
         .collect();
     let guard = context.added_guard.as_deref().filter(|g| g.contains(line));
     // An alternate spelling can retain a return observation only if
-    // the existing return classifier credits it. Preserve the proven
+    // the existing return classifier credits it. Keep the matching
     // row for display, without promoting the predicate or the result.
     let retained_observer = guard
         .filter(|g| g.return_only && !g.predicate(line))
