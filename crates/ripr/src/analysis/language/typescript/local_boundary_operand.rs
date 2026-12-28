@@ -5,10 +5,14 @@
 //! after a test ripr can never read. The advice then names the local and says
 //! what ripr does not follow. Wording only: no class or stage changes.
 
+use super::mock_payload_guard::owner_body_from_mask;
 use super::probe_shape::{
     TsBoundaryComparison, typescript_boundary_comparison_parts, typescript_boundary_discriminator,
 };
-use super::related_tests::is_javascript_identifier_char;
+use super::related_tests::{
+    BodyWalkEvent, declaration_line_declarators, declaration_scope_binds, has_call_boundary,
+    header_declares_identifier, is_javascript_identifier_char, walk_body_lexical,
+};
 use super::{TypeScriptOwner, ts_mask_literals_and_comments};
 
 /// A changed comparison that reads `local`, with the boundary value when the
@@ -28,16 +32,18 @@ impl LocalComparison {
         old_line: Option<&str>,
         line: &str,
         owner: &TypeScriptOwner,
+        comparison_line: usize,
     ) -> Option<Self> {
         if let Some(boundary) = typescript_boundary_discriminator(boundary_text) {
-            let local = boundary_local(&boundary, owner)?.to_string();
+            let local = boundary_local(&boundary, owner, comparison_line, line)?.to_string();
             return Some(Self {
                 local,
                 boundary: Some(boundary),
             });
         }
         let compared = sole_compared_operand(old_line?, line)?;
-        let local = boundary_local(&format!("{compared} == 0"), owner)?.to_string();
+        let local =
+            boundary_local(&format!("{compared} == 0"), owner, comparison_line, line)?.to_string();
         Some(Self {
             local,
             boundary: None,
@@ -159,7 +165,12 @@ fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
 /// cannot be read, a name the owner does not declare with `const`, `let`
 /// or `var`, and a `const` that only renames a parameter or holds a
 /// number, which the boundary witness may follow.
-fn boundary_local<'a>(boundary: &'a str, owner: &TypeScriptOwner) -> Option<&'a str> {
+pub(crate) fn boundary_local<'a>(
+    boundary: &'a str,
+    owner: &TypeScriptOwner,
+    comparison_line: usize,
+    comparison_line_text: &str,
+) -> Option<&'a str> {
     if boundary.starts_with("typeof ") {
         return None;
     }
@@ -175,7 +186,10 @@ fn boundary_local<'a>(boundary: &'a str, owner: &TypeScriptOwner) -> Option<&'a 
         .filter_map(leading_identifier)
         .find(|name| {
             !params.iter().any(|param| param == name)
-                && declared_as_computed_local(&code, name, &params)
+                && comparison_local_use_offset(owner, comparison_line, comparison_line_text, name)
+                    .is_some_and(|use_offset| {
+                        declared_as_computed_local(source, name, &params, use_offset)
+                    })
         })
 }
 
@@ -229,28 +243,228 @@ fn leading_identifier(operand: &str) -> Option<&str> {
     (!name.is_empty() && !name.starts_with(|ch: char| ch.is_ascii_digit())).then_some(name)
 }
 
-/// Whether masked `code` declares `name` with `const`, `let` or `var` and
-/// gives it a value other than a renamed parameter or a number.
-fn declared_as_computed_local(code: &str, name: &str, params: &[String]) -> bool {
-    ["const", "let", "var"].iter().any(|keyword| {
-        code.match_indices(keyword).any(|(at, _)| {
-            let bounded = code[..at]
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
-            let Some(rest) = code[at + keyword.len()..]
-                .trim_start()
-                .strip_prefix(name)
-                .filter(|_| bounded && code[at + keyword.len()..].starts_with(char::is_whitespace))
-            else {
-                return false;
-            };
-            if rest.starts_with(is_javascript_identifier_char) {
-                return false;
+/// Byte offset within the owner's body of a use of `identifier` on the changed
+/// comparison line.
+fn comparison_local_use_offset(
+    owner: &TypeScriptOwner,
+    comparison_line: usize,
+    comparison_line_text: &str,
+    identifier: &str,
+) -> Option<usize> {
+    let source = owner.source_text.as_deref()?;
+    let body = owner_body_from_mask(source)?;
+    let body_start = source.len().saturating_sub(body.len());
+    let line_index = comparison_line.checked_sub(owner.source_start_line())?;
+    let line_byte = source_line_byte_offset(source, line_index)?;
+    let line_text = source
+        .get(line_byte..)
+        .and_then(|tail| tail.split('\n').next())
+        .filter(|owner_line| {
+            owner_line.trim_end_matches('\r') == comparison_line_text.trim_end_matches('\r')
+        })?;
+    let mut from = 0usize;
+    while let Some(rel) = line_text[from..].find(identifier) {
+        let at = from + rel;
+        let global = line_byte + at;
+        if global >= body_start {
+            let in_body = global - body_start;
+            if has_call_boundary(line_text, at)
+                && line_text[at + identifier.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| !is_javascript_identifier_char(ch))
+            {
+                return Some(in_body);
             }
-            *keyword != "const" || !followed_initializer(rest, params)
-        })
-    })
+        }
+        from = rel + identifier.len();
+    }
+    None
+}
+
+fn source_line_byte_offset(source: &str, line_index_0based: usize) -> Option<usize> {
+    if line_index_0based == 0 {
+        return Some(0);
+    }
+    source
+        .match_indices('\n')
+        .nth(line_index_0based - 1)
+        .map(|(offset, _)| offset + 1)
+}
+
+/// Whether the owner body declares `name` with `const`, `let` or `var`, gives it
+/// a value other than a renamed parameter or a number, and that declaration is
+/// in lexical scope at `use_offset` in the masked body.
+fn declared_as_computed_local(
+    owner_source: &str,
+    name: &str,
+    params: &[String],
+    use_offset: usize,
+) -> bool {
+    let Some(body) = owner_body_from_mask(owner_source) else {
+        return false;
+    };
+    let mut binding_declarations = Vec::new();
+    let scopes = walk_body_lexical(&body, |event| {
+        let BodyWalkEvent::DeclarationLine {
+            line,
+            line_start,
+            scope,
+        } = event
+        else {
+            return;
+        };
+        let Some(keyword) = declaration_line_keyword(line) else {
+            return;
+        };
+        if !matches!(keyword, "const" | "let" | "var") {
+            return;
+        }
+        for (decl_name, name_offset) in declaration_line_declarators(line) {
+            if decl_name != name {
+                continue;
+            }
+            let rest = rest_after_declaration_name(line, keyword, decl_name);
+            if keyword == "const" && followed_initializer(rest, params) {
+                continue;
+            }
+            binding_declarations.push((keyword, scope, line_start + name_offset));
+        }
+    });
+    binding_declarations.iter().any(|(keyword, scope_idx, _)| {
+        let declaration_scope = match *keyword {
+            "var" => None,
+            _ => scope_idx.and_then(|frame| scopes.get(frame).copied()),
+        };
+        declaration_scope_binds(declaration_scope, use_offset)
+    }) || loop_header_computed_local_binds(&body, name, use_offset)
+}
+
+/// A `for (let|const name ...)` header binds `name` throughout its loop statement.
+fn loop_header_computed_local_binds(body: &str, name: &str, use_offset: usize) -> bool {
+    let masked = ts_mask_literals_and_comments(body);
+    let mut from = 0usize;
+    while let Some(rel) = masked[from..].find("for") {
+        let at = from + rel;
+        let before_ok = masked[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_javascript_identifier_char(ch));
+        let after_ok = masked[at + "for".len()..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !is_javascript_identifier_char(ch));
+        if !before_ok || !after_ok {
+            from = at + "for".len();
+            continue;
+        }
+        let mut rest = masked[at + "for".len()..].trim_start();
+        if rest.starts_with("await") {
+            let after_await = &rest["await".len()..];
+            if after_await
+                .chars()
+                .next()
+                .is_none_or(|ch| !is_javascript_identifier_char(ch))
+            {
+                rest = after_await.trim_start();
+            } else {
+                from = at + "for".len();
+                continue;
+            }
+        }
+        let Some(open) = rest.find('(') else {
+            from = at + "for".len();
+            continue;
+        };
+        let Some(header) = for_paren_content(&rest[open + 1..]) else {
+            from = at + "for".len();
+            continue;
+        };
+        if !(header.contains("let ") || header.contains("const "))
+            || !header_declares_identifier(header, name)
+        {
+            from = at + "for".len();
+            continue;
+        }
+        let after_paren = at + (masked[at..].len() - rest.len()) + open + 1 + header.len() + 1;
+        let statement_end = for_body_statement_end(&masked, after_paren).unwrap_or(masked.len());
+        if at <= use_offset && use_offset < statement_end {
+            return true;
+        }
+        from = statement_end;
+    }
+    false
+}
+
+fn for_paren_content(paren: &str) -> Option<&str> {
+    let mut depth = 1usize;
+    for (offset, ch) in paren.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&paren[..offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn for_body_statement_end(text: &str, after_paren: usize) -> Option<usize> {
+    let suffix = text.get(after_paren..)?;
+    let tail = suffix.trim_start();
+    let trim_bytes = suffix.len() - tail.len();
+    let brace = tail.find('{')?;
+    let open = after_paren + trim_bytes + brace;
+    closing_brace_offset(text, open).map(|close| close + 1)
+}
+
+fn closing_brace_offset(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, ch) in text[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn declaration_line_keyword(line: &str) -> Option<&'static str> {
+    let line = line.trim_start();
+    if line.starts_with("const ") {
+        Some("const")
+    } else if line.starts_with("let ") {
+        Some("let")
+    } else if line.starts_with("var ") {
+        Some("var")
+    } else if line.starts_with("function ") {
+        Some("function")
+    } else {
+        None
+    }
+}
+
+fn rest_after_declaration_name<'a>(line: &'a str, keyword: &str, name: &str) -> &'a str {
+    let prefix = match keyword {
+        "const" => "const ",
+        "let" => "let ",
+        "var" => "var ",
+        _ => return "",
+    };
+    line.trim_start()
+        .strip_prefix(prefix)
+        .and_then(|after| after.strip_prefix(name))
+        .unwrap_or("")
 }
 
 /// Whether the text after a `const` name initializes it with a parameter or a
