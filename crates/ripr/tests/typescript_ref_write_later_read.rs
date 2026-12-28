@@ -550,3 +550,86 @@ fn the_advice_names_a_member_that_holds_the_written_value() -> Result<(), String
     }
     Ok(())
 }
+
+/// #22351: a static method is read like a function.
+const STATIC_METHOD: (&str, &str) = ("export class def {\n  static code() {\n", "  }\n}\n");
+const METHOD_BODY: &str = "    const drawer = ref(false)\n    const n = ref(0)\n    function toggle() {\n      \
+     n.value++\n      drawer.value = false\n    }\n    return { drawer, n, toggle }\n";
+
+fn class_of_method(owner: (&str, &str), more: &str, body: &str) -> Result<String, String> {
+    let source = format!(
+        "import {{ ref }} from 'vue'\n{}{METHOD_BODY}{}{more}",
+        owner.0, owner.1
+    );
+    let test = format!(
+        "import {{ expect, test }} from 'vitest'\nimport {{ def }} from '../src/m'\n{body}\n"
+    );
+    let found = finding(
+        &source,
+        "      drawer.value = false\n",
+        "      drawer.value = !drawer.value\n",
+        &test,
+    )?;
+    found["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no class: {found}"))
+}
+
+#[test]
+fn a_write_in_a_static_method_needs_a_later_read() -> Result<(), String> {
+    let counts =
+        "test('t', () => { const s = def.code(); s.toggle(); expect(s.n.value).toBe(1) })\n";
+    let starts = "test('u', () => { expect(def.code().drawer.value).toBe(false) })\n";
+    let later = "test('v', () => { const s = def.code(); s.toggle(); expect(s.drawer.value).toBe(true) })\n";
+    let handed = "const later = (d: typeof def) => { const s = d.code(); s.toggle(); return s.drawer.value };\ntest('w', () => { expect(later(def)).toBe(true) })\n";
+    let twice = "test('x', () => { const s = def.code(); s.toggle(); s.toggle(); expect(s.n.value).toBe(2) })\n";
+    let both = format!("{counts}{starts}");
+    for (name, more, body, expected) in [
+        ("no later read", "", both.as_str(), "weakly_exposed"),
+        ("a later read", "", &format!("{both}{later}"), "exposed"),
+        (
+            "a second call that reads it",
+            "",
+            &format!("{both}{twice}"),
+            "exposed",
+        ),
+        (
+            "a helper takes the class",
+            "",
+            &format!("{both}{handed}"),
+            "exposed",
+        ),
+        (
+            "the file replaces the method",
+            "const code = def.code\ndef.code = () => code()\n",
+            &both,
+            "exposed",
+        ),
+    ] {
+        let found = class_of_method(STATIC_METHOD, more, body)?;
+        assert_eq!(found, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// The wrapper runs `toggle` before it returns, so the last test sees the edit.
+#[test]
+fn a_wrapper_with_the_same_method_is_not_the_class() -> Result<(), String> {
+    let source = format!(
+        "import {{ ref }} from 'vue'\n{}{METHOD_BODY}{}",
+        STATIC_METHOD.0, STATIC_METHOD.1
+    );
+    let wrapper = "import { def as real } from './m'\nexport const def = { code() { const s = real.code(); s.toggle(); return s } }\n";
+    let test = "import { expect, test } from 'vitest'\nimport { def } from '../src/wrap'\nimport { def as real } from '../src/m'\ntest('t', () => { const s = real.code(); s.toggle(); expect(s.n.value).toBe(1) })\ntest('u', () => { expect(real.code().drawer.value).toBe(false) })\ntest('x', () => { expect(def.code().drawer.value).toBe(false) })\n";
+    let found = findings(
+        &source,
+        "      drawer.value = false\n",
+        "      drawer.value = !drawer.value\n",
+        test,
+        &[("src/wrap.ts", wrapper)],
+    )?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["classification"], "exposed");
+    Ok(())
+}

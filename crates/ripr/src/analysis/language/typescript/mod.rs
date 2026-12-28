@@ -654,7 +654,11 @@ fn ref_write_facts<'a>(
         .map(|candidate| candidate.test.file.as_path())
         .collect();
     let owner_module = normalized_module_path(&owner.file);
-    let owner_name = owner.name.clone();
+    // A test loads a method with its class or object.
+    let owner_name = match owner.owner_kind {
+        OwnerKind::ClassMethod => owner.class_name.clone()?,
+        _ => owner.name.clone(),
+    };
     let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
         old_source: comment_whitespace_only::reconstruct_old_source(
