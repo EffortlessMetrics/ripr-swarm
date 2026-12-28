@@ -1283,16 +1283,15 @@ fn a_skipped_check_is_no_reason_to_keep_credit() -> Result<(), String> {
         ("(t) => { t.skip(\"later\"); @@ }", "weakly_exposed"),
         ("({ skip }) => { skip(); @@ }", "weakly_exposed"),
         ("function () { this.skip(); @@ }", "weakly_exposed"),
-        ("(t) => { t.skip(slow, \"later\"); @@ }", "exposed"),
+        ("(t) => { t.skip(slow); @@ }", "exposed"),
         ("(t) => { if (slow) t.skip(); @@ }", "exposed"),
+        ("(t) => { t.signal.aborted && t.skip(); @@ }", "exposed"),
+        ("function () { this.ready || this.skip(); @@ }", "exposed"),
         ("(t) => { @@ t.skip(); }", "exposed"),
-        (
-            "(t) => { db.skip(\"x\"); if (slow) t.skip(); @@ }",
-            "exposed",
-        ),
+        ("(t) => { db.skip(); if (slow) t.skip(); @@ }", "exposed"),
     ] {
         let test = test.replace("@@", "expect(f(3)).toBe(6);");
-        let found = class_of(&BLOCK, &file(&format!("{blind}it(\"b\", {test});\n")))?;
+        let found = class_of(&BLOCK, &file(&format!("{blind}it(\"db\", {test});\n")))?;
         if found != expected {
             return Err(format!("{test}: {found}"));
         }
