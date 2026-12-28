@@ -5897,6 +5897,24 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
         })
 }
 
+fn ufcs_module_path_names_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+    module: &[String],
+) -> bool {
+    if module.is_empty() {
+        return false;
+    }
+    let names_rival = rival_paths.iter().any(|path| path.as_slice() == module)
+        || anchored_rest(index, owner, test, module)
+            .is_some_and(|rest| rival_paths.iter().any(|path| path.as_slice() == rest));
+    names_rival
+        && !sibling_forward::sibling_method_forwards_to_owner(index, owner, module, self_type)
+}
+
 fn ufcs_call_sites_name_a_rival_impl(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -5915,18 +5933,14 @@ fn ufcs_call_sites_name_a_rival_impl(
                         return false;
                     };
                     last == self_type
-                        && !module.is_empty()
-                        && anchored_rest(index, owner, test, module).is_some_and(|rest| {
-                            rival_paths
-                                .iter()
-                                .any(|path| *path == *module || *path == *rest)
-                                && !sibling_forward::sibling_method_forwards_to_owner(
-                                    index,
-                                    owner,
-                                    if rest.is_empty() { module } else { rest },
-                                    self_type,
-                                )
-                        })
+                        && ufcs_module_path_names_rival_impl(
+                            index,
+                            owner,
+                            test,
+                            rival_paths,
+                            self_type,
+                            module,
+                        )
                 })
         })
 }
@@ -6019,6 +6033,93 @@ fn every_assertion_ufcs_path_calls_a_rival_impl(
     pinned
 }
 
+fn assertion_ufcs_path_calls_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    let mut line_pins = ufcs_call_sites_name_a_rival_impl(
+        index,
+        owner,
+        test,
+        rival_paths,
+        self_type,
+        read_as,
+        name,
+    );
+    for call in test
+        .calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == *name)
+    {
+        let text = call.text.as_ref();
+        if call_sites(text, name, true).is_empty() {
+            continue;
+        }
+        if ufcs_call_sites_name_a_rival_impl(index, owner, test, rival_paths, self_type, text, name)
+        {
+            line_pins = true;
+        } else {
+            return false;
+        }
+    }
+    line_pins
+}
+
+/// Whether `assertion` checks a rival inherent method spelling, not the owner
+/// (`let f = p::V::name; assert_eq!(f(..), ..)` or `assert_eq!(p::V::name(..), ..)`).
+pub(in crate::analysis) fn assertion_settles_on_rival_inherent_method(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+) -> bool {
+    if assertion_exercises_rival_function_item_binding(index, owner, test, assertion) {
+        return true;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(rival_paths) = rival_impl_module_paths(index, owner, self_type) else {
+        return false;
+    };
+    assertion_ufcs_path_calls_a_rival_impl(index, owner, test, assertion, &rival_paths, self_type)
+}
+
+/// Whether no assertion observes the owner but at least one assertion settles
+/// on a rival UFCS path or rival function-item binding (#22216).
+pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if super::related_tests::test_assertion_observes_inherent_owner(index, owner, test) {
+        return false;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(rival_paths) = rival_impl_module_paths(index, owner, self_type) else {
+        return test.assertions.iter().any(|assertion| {
+            assertion_exercises_rival_function_item_binding(index, owner, test, assertion)
+        });
+    };
+    test.assertions
+        .iter()
+        .any(|assertion| assertion_settles_on_rival_inherent_method(index, owner, test, assertion))
+}
+
 pub(in crate::analysis) fn simple_let_initializer_binding(line: &str) -> Option<(String, String)> {
     let rest = line.trim().strip_prefix("let ")?.trim();
     let rest = rest.strip_prefix("mut ").unwrap_or(rest);
@@ -6107,25 +6208,6 @@ fn function_item_init_names_non_owner_method(
     }
     if prefix.is_empty() {
         return false;
-    }
-    let owner_package = package_key_in(index, &owner.file);
-    let layout = CrateLayout::new(index, owner_package.as_deref());
-    let owner_crate = match layout.classify(index, &owner.file) {
-        CrateClass::Crate(owner_crate) => owner_crate,
-        _ => return false,
-    };
-    let crate_names = own_crate_names_of(
-        &owner.file,
-        owner_package.as_deref(),
-        Some(&owner_crate),
-        test,
-        index,
-    );
-    if prefix
-        .first()
-        .is_some_and(|segment| !crate_names.contains(segment))
-    {
-        return true;
     }
     !type_path_qualifier_names_owner(index, owner, test, &qualifier)
 }

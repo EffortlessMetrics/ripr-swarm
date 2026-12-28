@@ -8520,7 +8520,7 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
     };
     let impl_trait = owner_dispatch_trait(owner);
     test.assertions.iter().any(|assertion| {
-        if super::call_identity::assertion_exercises_rival_function_item_binding(
+        if super::call_identity::assertion_settles_on_rival_inherent_method(
             index, owner, test, assertion,
         ) {
             return false;
@@ -8542,6 +8542,12 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
             &impl_type,
             impl_trait.as_deref(),
         ) || assertion_reads_owner_method_result_binding(index, owner, test, assertion, &impl_type)
+            || super::literal_assertion::reads_owner_result(
+                &test.body,
+                assertion,
+                Some(&owner.name),
+                false,
+            )
     })
 }
 
@@ -12851,11 +12857,14 @@ fn owner_call_relation_reason_gated(
     let Some(owner) = owner_fn else {
         return RelationReason::DirectOwnerCall;
     };
-    if test.assertions.iter().any(|assertion| {
-        super::call_identity::assertion_exercises_rival_function_item_binding(
-            index, owner, test, assertion,
-        )
-    }) {
+    if impl_self_type_name(&owner.id.0).is_some()
+        && test.assertions.iter().any(|assertion| {
+            super::call_identity::assertion_exercises_rival_function_item_binding(
+                index, owner, test, assertion,
+            )
+        })
+        && !test_assertion_observes_inherent_owner(index, owner, test)
+    {
         return RelationReason::WeakTokenSubstring;
     }
     // A module-level `fn` is never reached through a receiver or a type
@@ -13008,16 +13017,7 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     if requires_inherent_receiver_identity(owner) {
-        if super::call_identity::every_assertion_type_path_call_names_a_rival_impl(
-            index, owner, test,
-        ) {
-            return RelationReason::WeakTokenSubstring;
-        }
-        if test.assertions.iter().any(|assertion| {
-            super::call_identity::assertion_exercises_rival_function_item_binding(
-                index, owner, test, assertion,
-            )
-        }) {
+        if super::call_identity::assertions_settle_only_on_rival_impl(index, owner, test) {
             return RelationReason::WeakTokenSubstring;
         }
         if test_assertion_observes_inherent_owner(index, owner, test) {
@@ -13048,11 +13048,11 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     if super::call_identity::every_assertion_type_path_call_names_a_rival_impl(index, owner, test)
-        || test.assertions.iter().any(|assertion| {
+        || (test.assertions.iter().any(|assertion| {
             super::call_identity::assertion_exercises_rival_function_item_binding(
                 index, owner, test, assertion,
             )
-        })
+        }) && !test_assertion_observes_inherent_owner(index, owner, test))
     {
         return RelationReason::WeakTokenSubstring;
     }
