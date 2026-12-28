@@ -327,8 +327,8 @@ pub(super) fn refuse_keyword_miss(
 }
 
 /// Why the `target` test has no room for one more assertion, as the analyzer
-/// states it. The repair of a changed `throw` names the class in the check
-/// that is there, so it needs no room.
+/// states it. For a changed `throw` the analyzer names no class to check when a
+/// second line would not fit, so that repair is not asked again here.
 pub(super) fn no_room_for_a_second_check(
     finding: &Finding,
     target: &RelatedTest,
