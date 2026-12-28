@@ -591,9 +591,12 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
             let before = code[..*at].trim_end();
             let after = code[at + name.len()..].trim_start();
             let writes = is_write(after) || before.ends_with("++") || before.ends_with("--");
-            let declares = ["const", "let", "var", "function", "class", "catch (", "catch("]
+            let declares = ["const", "let", "var", "function", "class"]
                 .iter()
                 .any(|keyword| before.ends_with(keyword))
+                || before
+                    .strip_suffix('(')
+                    .is_some_and(|head| trailing_identifier(head.trim_end()) == "catch")
                 || after.starts_with("=>")
                 // `const { name } = o`, `[a, name, b] = list`
                 || patterns

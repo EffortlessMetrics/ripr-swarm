@@ -608,6 +608,12 @@ fn a_literal_input_decides_only_where_its_place_and_the_reader_are_right() -> Re
             "weakly_exposed",
         ),
         (
+            "export function f(n: number, send: any) {\n  try { throw 0; } catch  (n) {\n",
+            ["  send(n * 2, 'x'); }\n", "  send(n * 3, 'x'); }\n"],
+            "const out = vi.fn(); f(2, out); expect(out).toHaveBeenCalledWith(0, 'x');",
+            "weakly_exposed",
+        ),
+        (
             built_in,
             floor,
             "const out = vi.fn(); f(2, out); expect(out).toHaveBeenCalledWith(6);",
