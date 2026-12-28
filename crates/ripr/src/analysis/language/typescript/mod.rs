@@ -91,6 +91,7 @@ mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
+mod callback_argument;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
@@ -254,6 +255,7 @@ mod nullish_chain_guard;
 mod object_member_replacement;
 mod object_rows;
 mod offpath_mocks;
+mod old_owner;
 mod omitted_default_flow;
 #[cfg(test)]
 #[path = "tests/omitted_default_flow_tests.rs"]
@@ -457,6 +459,7 @@ pub(crate) use mock_payload_guard::*;
 pub(crate) use module_entries::*;
 pub(crate) use nullish_chain_guard::*;
 pub(crate) use object_rows::*;
+pub(crate) use old_owner::OldOwner;
 pub(crate) use oracle::*;
 pub(crate) use owners::*;
 pub(crate) use package::*;
@@ -1775,6 +1778,8 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
+        let mut known_elsewhere = None;
+        let math_patched_somewhere = std::cell::OnceCell::new();
         // #21412: a file only a type checker reads asks for no test, and its
         // own `test()` calls earn no credit, so it is not a test file. A
         // workspace that was not read completely may hold an importer.
@@ -2100,6 +2105,7 @@ impl TypeScriptAdapter {
                 && executable_counterparts
                     .iter()
                     .all(|(line, removed)| *line == removed.line);
+            let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -2309,6 +2315,26 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.old_owner = old_file
+                                .get_or_insert_with(|| {
+                                    let source = source_by_normalized.get(&changed_norm)?;
+                                    let (_, facts) = ast_probe_facts.as_ref()?;
+                                    old_owner::OldFile::read(changed, source, &facts.owners, || {
+                                        *math_patched_somewhere.get_or_init(|| {
+                                            source_cache.values().any(|source| {
+                                                literal_eval::may_replace_math(source)
+                                            })
+                                        })
+                                    })
+                                })
+                                .as_ref()
+                                .map(|file| {
+                                    let elsewhere = known_elsewhere.get_or_insert_with(|| {
+                                        old_owner::known_elsewhere(changed_files, &all_owners)
+                                    });
+                                    file.owner(owner, elsewhere)
+                                })
+                                .unwrap_or_default();
                             context.removed_lines_keep_names =
                                 throw_reach::removed_lines_keep_names(
                                     &owner.name,

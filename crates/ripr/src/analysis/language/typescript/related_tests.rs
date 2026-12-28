@@ -3761,7 +3761,7 @@ pub(crate) fn sort_related_candidates(
 /// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
 /// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
 /// a Windows-shaped path ranks the same as its POSIX form.
-fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+pub(super) fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
     let owner = normalized_path(owner_file);
     let test = normalized_path(test_file);
     let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -10260,6 +10260,8 @@ struct RunResolverCache {
     /// Per-package alias maps (#12754), keyed by the root map digest and the
     /// owning config directory; `None` is the fail-closed verdict.
     nested_alias_maps: HashMap<((u64, u64), PathBuf), NestedAliasVerdict>,
+    /// What each text says to `owner_mentions/callers.rs`.
+    caller_texts: HashMap<CallerTextKey, std::rc::Rc<super::classifier::CallerText>>,
     /// Per-body shadow indexes (#10925), keyed by the body text itself so a
     /// hit can never answer for different source. Bounded by
     /// `MAX_RUN_SHADOW_INDEXES`; past it bodies fall back to the exact
@@ -10406,6 +10408,16 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// The alias map in force, the file, and a hash of its text.
+type CallerTextKey = (Option<(u64, u64)>, PathBuf, u64);
+
+pub(super) fn caller_text_memoized(
+    key: &CallerTextKey,
+    compute: impl FnOnce() -> std::rc::Rc<super::classifier::CallerText>,
+) -> std::rc::Rc<super::classifier::CallerText> {
+    run_memoized(key, |cache| &mut cache.caller_texts, compute)
 }
 
 /// Names with exactly one binding anywhere in a parsed test file. Counting
