@@ -529,6 +529,7 @@ fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), St
         "from src.score import eligible\ndef test_eligible():\n    assert eligible is not None\n";
     for (body, expected) in [
         ("assert eligible(10) == True", Some("tests/test_score.py")),
+        ("assert eligible(10) == True and eligible(20) == True", None),
         // A discarded boundary call reads weakly exposed (#18243), joined by
         // `;` or not; the nearest row stays the located test, not the namesake.
         (
