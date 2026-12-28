@@ -617,8 +617,6 @@ fn boundary_evidence_from_test_calls(
     let mut off_boundary: Vec<CallRow> = Vec::new();
     let mut boundary_is_reachable = true;
     let mut below_guards = false;
-    // The edit swaps the results of calls on the two sides of the bound.
-    let mut swaps_results = false;
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
@@ -679,7 +677,6 @@ fn boundary_evidence_from_test_calls(
                         });
                     }
                     below_guards = true;
-                    swaps_results |= split_off_boundary;
                     rows = reach.reaching;
                     off_boundary = reach.off_boundary;
                     gaps |= !reach.unknown.is_empty();
@@ -1026,6 +1023,7 @@ fn boundary_evidence_from_test_calls(
         let mut values = Vec::new();
         let mut unread = gaps;
         let mut observed = false;
+        let swaps_results = below_guards && moved.is_reversed();
         for row in &observed_rows {
             let found = candidates(&moved.variable, row);
             unread |= found.is_empty();

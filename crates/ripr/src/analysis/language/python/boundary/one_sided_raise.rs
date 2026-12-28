@@ -145,13 +145,13 @@ fn always_raises(block: &[Stmt]) -> Option<String> {
     (!returns).then_some(last)
 }
 
-/// Whether nothing in the block can raise an error with the checked message:
-/// it holds no `raise` or `assert`, and calls only builtins, on no written text
-/// (`int("too big")` quotes it).
+/// Whether the block's own text raises nothing with a message: it holds no
+/// `raise` or `assert`, and calls only builtins, by position and on no written
+/// text (`int("too big")` quotes it).
 fn holds_no_raise(block: &[Stmt]) -> bool {
-    const QUOTING_NO_MESSAGE: [&str; 14] = [
-        "abs", "bool", "float", "int", "len", "list", "max", "min", "repr", "round", "sorted",
-        "str", "sum", "tuple",
+    const QUOTING_NO_MESSAGE: [&str; 12] = [
+        "abs", "bool", "float", "int", "len", "list", "repr", "round", "sorted", "str", "sum",
+        "tuple",
     ];
     let mut raises = false;
     visit_statements(block, &mut |stmt| {

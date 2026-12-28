@@ -1292,8 +1292,12 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         if guard.is_empty() {
             continue;
         }
-        let message = "self.assertEqual(1, 1, pick(9)); self.assertEqual(pick(None), \"none\")";
-        assert_eq!(class_of(&unittest(message))?, "weakly_exposed", "{message}");
+        for message in [
+            "self.assertEqual(1, 1, pick(9)); self.assertEqual(pick(None), \"none\")",
+            "self.assertEqual(msg=pick(9), first=pick(None), second=\"none\")",
+        ] {
+            assert_eq!(class_of(&unittest(message))?, "weakly_exposed", "{message}");
+        }
         for unread in [
             "pick(9)\n    assert pick(None) == \"none\"",
             "assert pick(9); assert pick(None) == \"none\"",
@@ -1341,19 +1345,33 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         )?;
         assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
     }
-    // The same when the bound moves as well.
-    let source = source.replace("value >= 5", "value >= 6");
-    for (check, expected) in [
-        ("self.assertEqual(pick(9) + pick(3), 5)", "weakly_exposed"),
-        ("self.assertEqual([pick(9), pick(3)], [4, 1])", "exposed"),
+    // The same when the bound moves as well, but not when only the bound moves:
+    // one of the two results changes then, and the sum with it.
+    let sum = "self.assertEqual(pick(9) + pick(3), 5)";
+    let near = "self.assertEqual(pick(6) + pick(3), 5)";
+    let list = "self.assertEqual([pick(9), pick(3)], [4, 1])";
+    for (old, new, check, expected) in [
+        ("if value < 5:", "if value >= 6:", sum, "weakly_exposed"),
+        ("if value < 5:", "if value >= 6:", list, "exposed"),
+        ("if (value < 5):", "if (value >= 6):", sum, "weakly_exposed"),
+        ("if value >= 7:", "if value >= 5:", near, "exposed"),
     ] {
+        let source = source.replace("if value >= 5:", new);
+        let tests = unittest(&format!(
+            "{check}\n        self.assertEqual(pick(None), \"none\")"
+        ));
         let found = finding(
             &source,
-            "    if value < 5:",
-            "    if value >= 6:",
-            &unittest(check),
+            &format!("    {old}"),
+            &format!("    {new}"),
+            &tests,
         )?;
-        assert_eq!(class(&found), expected, "{check}: {}", missing(&found));
+        assert_eq!(
+            class(&found),
+            expected,
+            "{new} {check}: {}",
+            missing(&found)
+        );
     }
     // An expected value may spell the owner's name.
     let source = "def pick(value):\n    if value is None:\n        return \"none\"\n    if value >= 5:\n        value = 0\n        return \"pick(big)\"\n    return \"pick(small)\"\n";

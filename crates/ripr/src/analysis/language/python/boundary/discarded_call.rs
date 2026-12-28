@@ -28,6 +28,7 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{
     BoolOp, CmpOp, Constant, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
 };
+use std::ops::Range;
 use std::path::Path;
 
 pub(in crate::analysis::language::python) mod weak_read;
@@ -180,32 +181,38 @@ fn sole_assert(text: &str) -> Option<StmtAssert> {
     }
 }
 
-/// An assertion's text up to its failure message: that of an `assert`, or of a
-/// `self.assertEqual` and its siblings.
-fn without_message(text: &str) -> &str {
-    let text = text.trim();
+/// Where the assertion's text holds its failure message: that of an `assert`,
+/// or of a `self.assertEqual` and its siblings.
+fn message_range(text: &str) -> Option<Range<usize>> {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text) else {
-        return text;
+        return None;
     };
     let message = match module.body.as_slice() {
-        [Stmt::Assert(assertion)] => assertion.msg.as_deref().map(|message| message.range()),
+        [Stmt::Assert(assertion)] => assertion.msg.as_deref()?,
         [Stmt::Expr(expr)] => match expr.value.as_ref() {
-            Expr::Call(call) => equality_arguments(call).and_then(|(first, second)| {
-                let message = call
-                    .args
-                    .get(2)
-                    .or_else(|| keyword_argument(call, "msg"))?
-                    .range();
-                // `msg=` may be written before the values it goes with.
-                (first.range().end() <= message.start() && second.range().end() <= message.start())
-                    .then_some(message)
-            }),
-            _ => None,
+            Expr::Call(call) if equality_arguments(call).is_some() => {
+                call.args.get(2).or_else(|| keyword_argument(call, "msg"))?
+            }
+            _ => return None,
         },
-        _ => None,
+        _ => return None,
     };
-    message
-        .and_then(|range| text.get(..usize::from(range.start())))
+    let range = message.range();
+    Some(usize::from(range.start())..usize::from(range.end()))
+}
+
+/// The assertion's text up to a failure message that ends it. `msg=` may also
+/// stand before the values it goes with; then this is the whole text.
+fn without_message(text: &str) -> &str {
+    let text = text.trim();
+    message_range(text)
+        .filter(|message| {
+            text.get(message.end..).is_some_and(|rest| {
+                rest.chars()
+                    .all(|ch| ch.is_whitespace() || "),".contains(ch))
+            })
+        })
+        .and_then(|message| text.get(..message.start))
         .unwrap_or(text)
 }
 
@@ -252,7 +259,8 @@ fn in_a_failure_message(test: &PythonTest, row: &CallRow) -> bool {
                 && test
                     .body_text
                     .get(start..end)
-                    .is_some_and(|text| call - start >= without_message(text).len())
+                    .and_then(message_range)
+                    .is_some_and(|message| message.contains(&(call - start)))
         })
     })
 }
@@ -481,14 +489,18 @@ fn is_owner_call(expr: &Expr, owner_names: &[String]) -> bool {
     }
 }
 
-/// A value written in full: a constant, a negative number, or a tuple or list
-/// of them.
+/// A value written in full: a constant, a negative number, or a tuple, list or
+/// dict of them.
 fn is_written_value(expr: &Expr) -> bool {
     match expr {
         Expr::Constant(_) => true,
         Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
         Expr::Tuple(tuple) => tuple.elts.iter().all(is_written_value),
         Expr::List(list) => list.elts.iter().all(is_written_value),
+        Expr::Dict(dict) => {
+            dict.keys.iter().flatten().all(is_written_value)
+                && dict.values.iter().all(is_written_value)
+        }
         _ => false,
     }
 }
