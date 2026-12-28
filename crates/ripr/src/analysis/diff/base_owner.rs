@@ -17,6 +17,7 @@
 //! the owner's file, as are gates outside a `mod` declaration (#14952) and
 //! the function's own inner attributes (#15003).
 
+use super::rebound_names::ReboundNames;
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::consumed_source::ConsumedRustSources;
 use ra_ap_syntax::{
@@ -869,6 +870,8 @@ pub(crate) struct ModuleDeclarations {
     changed_binds_sysroot: bool,
     /// A declaring source or a changed Rust file could not be read.
     unreadable: bool,
+    /// Names the diff makes mean another item.
+    rebound: ReboundNames,
 }
 
 impl ModuleDeclarations {
@@ -878,6 +881,12 @@ impl ModuleDeclarations {
             unreadable: true,
             ..Self::default()
         }
+    }
+
+    /// Whether this diff may have changed which item `test_source` names where
+    /// it names the type `type_name` (#5334).
+    pub(crate) fn may_have_renamed(&self, type_name: &str, test_source: &str) -> bool {
+        self.unreadable || self.rebound.may_reach(type_name, test_source)
     }
 
     /// A cheap lexical superset of the files in which [`OutsideGates`] can
@@ -1062,6 +1071,8 @@ impl ModuleDeclarations {
             binds_sysroot,
             changed_binds_sysroot,
             unreadable,
+            // Only a changed file has a side to compare with.
+            rebound: _,
         } = part;
         self.gated.extend(gated);
         self.gated_names.extend(gated_names);
@@ -1173,6 +1184,7 @@ impl ModuleDeclarations {
             let removed: BTreeSet<usize> =
                 changed.removed_lines.iter().map(|line| line.line).collect();
             reading.note_touched(&changed.path, &old_source, &removed);
+            reading.rebound.note(&changed.path, &old_source, new_source);
         }
         // With a user macro named `concat` anywhere, a bare `concat!` in an
         // `include!` may expand to any path, so such an `include!` reaches

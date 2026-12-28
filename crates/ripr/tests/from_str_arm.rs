@@ -26,8 +26,8 @@ struct Row {
     arms: &'static [&'static str],
     /// What else `src/lib.rs` declares.
     extra: &'static str,
-    /// The lines that the diff removes from below the `impl`.
-    removed: &'static [&'static str],
+    /// The lines right below the `impl`, marked like `arms`.
+    below: &'static [&'static str],
     imports: &'static str,
     body: &'static str,
 }
@@ -42,7 +42,7 @@ const ROW: Row = Row {
         "+_ if s.eq_ignore_ascii_case(\"byte\") => Ok(Self::Byte),",
     ],
     extra: "",
-    removed: &[],
+    below: &[],
     imports: "use demo::Unit;",
     body: r#"assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
 };
@@ -74,9 +74,14 @@ fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
         }
     }
     lib.push_str(&tail);
-    lib.push_str(row.extra);
     hunk.extend(tail.lines().map(|line| format!(" {line}\n")));
-    hunk.extend(row.removed.iter().map(|line| format!("-{line}\n")));
+    for line in row.below {
+        hunk.push_str(&format!("{line}\n"));
+        if !line.starts_with('-') {
+            lib.push_str(&format!("{}\n", &line[1..]));
+        }
+    }
+    lib.push_str(row.extra);
     let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
     let patch = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}",
@@ -329,20 +334,85 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
                 name: "a constant that the diff makes a variant",
                 arms: &["-\"k\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Byte),"],
                 scrutinee: "s",
-                removed: &["impl Unit {", "    pub const Kilo: Unit = Unit::Byte;", "}"],
+                below: &[
+                    "-impl Unit {",
+                    "-    pub const Kilo: Unit = Unit::Byte;",
+                    "-}",
+                ],
                 body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Byte);"#,
                 ..ROW
             },
             Row {
                 name: "an old pattern that an import made a constant",
                 arms: &[
-                    "-other => Err(other.to_string()),",
-                    "-x if x == \"k\" => Ok(Self::Kilo),",
+                    "-other => Ok(Self::Byte),",
                     "+\"k\" => Ok(Self::Kilo),",
+                    " x if x == \"k\" => Ok(Self::Kilo),",
                 ],
                 scrutinee: "s",
-                removed: &["use units::other;"],
+                below: &["-use units::other;"],
                 body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a type name that meant another type",
+                below: &["-pub type Size = v1::Unit;", "+pub type Size = Unit;"],
+                extra: "pub mod v1 {\n    #[derive(Debug, PartialEq)]\n    pub enum Unit { Byte }\n    impl std::str::FromStr for Unit {\n        type Err = String;\n        fn from_str(_: &str) -> Result<Self, String> { Ok(Self::Byte) }\n    }\n}\n",
+                imports: "use demo::Size;",
+                body: r#"assert_eq!("byte".parse::<Size>().unwrap(), Size::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "a trait implemented over two lines",
+                arms: &[" \"kk\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s.to_lowercase().trim()",
+                extra: "trait Double { fn trim(&self) -> &str; }\nimpl Double\nfor String { fn trim(&self) -> &str { \"kk\" } }\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a trait that a macro writes",
+                arms: &[" \"kk\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s.to_lowercase().trim()",
+                extra: "macro_rules! double { () => {\n    trait Double { fn trim(&self) -> &str; }\n    impl Double for String { fn trim(&self) -> &str { \"kk\" } }\n} }\ndouble!();\n",
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a trait that the diff removes",
+                arms: &[" \"kk\" => Ok(Self::Kilo),", "+\"k\" => Ok(Self::Kilo),"],
+                scrutinee: "s.to_lowercase().trim()",
+                below: &[
+                    "-trait Double { fn trim(&self) -> &str; }",
+                    "-impl Double for String { fn trim(&self) -> &str { \"kk\" } }",
+                ],
+                body: r#"assert_eq!("k".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+                ..ROW
+            },
+            Row {
+                name: "a written equality that the diff replaces",
+                below: &["-impl PartialEq for Unit { fn eq(&self, _: &Self) -> bool { true } }"],
+                ..ROW
+            },
+            Row {
+                name: "an Ok of the crate",
+                extra: "#[allow(non_snake_case)]\npub fn Ok(_: Unit) -> Result<Unit, String> { Err(String::new()) }\n",
+                ..ROW
+            },
+            Row {
+                name: "a test that fails now",
+                body: r#"assert_eq!("b".parse::<Unit>().unwrap(), Unit::Kilo);
+    assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
+                ..ROW
+            },
+            Row {
+                name: "an assertion that may not run",
+                body: r#"if std::env::var("CI").is_ok() { assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte); }"#,
+                ..ROW
+            },
+            Row {
+                name: "an ignored test",
+                imports: "use demo::Unit;\n#[ignore]",
                 ..ROW
             },
             Row {

@@ -207,6 +207,9 @@ changed message read "No reachable tests were found". The pin is credited, as
   or derive macro whose name is not a well-known one. A name that ends in a gated item,
   a macro's item, a block's item or a crate outside the workspace is unknown, and
   so is a `Type` with parameters.
+  Nothing is credited when the diff makes the type's name, or a name the test
+  spells, stand for another item: a changed `use`, `type` or glob in any changed
+  file.
 - Build. In the first form a `cfg` on the way to the `impl` refuses the credit.
   In the others the walk from the crate root has shown that every module on the
   way, the `impl` and its `fmt` are built as written. `cfg_attr` counts as written

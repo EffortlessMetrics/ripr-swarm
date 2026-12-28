@@ -1250,26 +1250,31 @@ Closed form. Outside it the finding keeps its ordinary reading:
   `ascii` forms, `eq_ignore_ascii_case`, `starts_with`, `ends_with`, `contains`,
   `is_empty`, `as_str`, `as_ref`, `to_string`, `to_owned`, `clone` and `[..]`. A
   condition that needs anything else gives no answer, and neither does a trait of
-  the workspace that has a method of one of the names called, for text or for a
-  parameter, or a `const` or an `as` rename that
+  the workspace that has a method of one of the names called, whatever it is
+  implemented for, a macro or a removed line that may declare one, or a `const` or
+  an `as` rename that
   gives the name of a pattern's binding, or a macro that may declare one.
 - The value is `Ok(..)` or `Err(..)`. A payload that is not a variant or
   constructor of the type over literals is unread: it equals and differs from
-  nothing. An `Err` still differs from every `Ok`.
+  nothing. An `Err` still differs from every `Ok`. A payload that runs a macro
+  other than `format!`, such as `Err(anyhow!(..))`, gives no answer when it is reached.
 - Two values of the type are told apart only when it derives `PartialEq`, and the
   diff does not add that derive or remove a written `PartialEq` in the file.
 - The test parses with `"..".parse::<T>()`, `let v: T = "..".parse().unwrap()` or
   `T::from_str("..")`, on a string literal or the test's only binding of a name to
   one, and compares the `Result`, or the value behind `unwrap()`, `expect(..)` or
   `?`. `T` is followed to its declaration by the Names rule of
-  RIPR-SPEC-0297. `T::from_str` is not read when any other function of that name
+  RIPR-SPEC-0297. It is not read when the diff makes the type's name, or a name the
+  test spells, stand for another item: a changed `use`, `type` or glob in any
+  changed file. `T::from_str` is not read when any other function of that name
   belongs to a type or a trait, or may come from a macro or an `include!`.
 - The refusals of the section above for rebound `Some`, `Ok` and `Err`, for removed
   lines that may have bound the call, and for assertions that may not run hold
   here too. A test is not credited when another assertion that this rule reads fails now.
 
 Recorded limits, which keep the reading they had: `is_ok()` and `matches!`, a
-parse through a test helper or a table loop, an arm whose fall-through before the
+parse through a test helper or a table loop, `.ok()`, a `Result` bound to a name and
+unwrapped in the assertion, a test in another package, an arm whose fall-through before the
 change parses a number, the body of an `else`, an `else if` that the diff adds, `if let`,
 a changed scrutinee, a `from_str` that the diff adds, and an error value other
 than a literal (`Err(ParseError::Empty)`), and a parsed type that only the other side

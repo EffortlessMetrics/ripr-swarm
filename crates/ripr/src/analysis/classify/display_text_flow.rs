@@ -264,6 +264,10 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                 }
             };
             if !reaches
+                // The name of the type, or of the function that returns the
+                // error, may have meant another item before.
+                || find_file_facts(index, &test.file)
+                    .is_none_or(|facts| modules.may_have_renamed(&type_name, &facts.source))
                 || !syntax.admits_tier_return_assertion(test, oracle, index)
                 // Reads the whole test file, so it comes last.
                 || (by_format

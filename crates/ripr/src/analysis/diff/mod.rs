@@ -9,6 +9,7 @@ mod model;
 pub(crate) mod moved_declarations;
 mod parse;
 mod path;
+mod rebound_names;
 mod separator;
 mod side_prefix;
 mod source;

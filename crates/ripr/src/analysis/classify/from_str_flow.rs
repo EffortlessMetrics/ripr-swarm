@@ -168,6 +168,12 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
         }) else {
             continue;
         };
+        // The old name of the type may have meant another one.
+        if find_file_facts(index, &test.file)
+            .is_none_or(|facts| modules.may_have_renamed(&type_name, &facts.source))
+        {
+            continue;
+        }
         let mut noticing = None;
         let mut inputs = Vec::new();
         for pin in pins.iter() {
@@ -198,7 +204,7 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
             !syntax.std_names_rebound(|| std_names_are_rebound(index))
                 && !old_file_rebinds_std_names(changed, index)
                 && !patterns_may_name_constants(&base, changed, index)
-                && !a_trait_may_answer(&[&new, &olds[0], &olds[1]], index)
+                && !a_trait_may_answer(&[&new, &olds[0], &olds[1]], changed, index)
         }) {
             return None;
         }
@@ -1010,10 +1016,11 @@ fn text_method(text: &str, name: &str, arguments: &[Value]) -> Option<Value> {
     }
 }
 
-/// Whether a trait that the workspace declares has a method that one of `bodies`
-/// calls, and is implemented for text or for a parameter: it could answer in the
-/// place of the standard method.
-fn a_trait_may_answer(bodies: &[&Body], index: &RustIndex) -> bool {
+/// Whether a trait of the workspace may have a method that one of `bodies`
+/// calls, or had one before this diff: implemented for `String`, it answers in
+/// the place of the standard method. Which types a trait is implemented for is
+/// not asked, because an alias, a parameter or a macro can name them.
+fn a_trait_may_answer(bodies: &[&Body], changed: &ChangedFile, index: &RustIndex) -> bool {
     let called: BTreeSet<String> = bodies
         .iter()
         .flat_map(|body| {
@@ -1025,46 +1032,38 @@ fn a_trait_may_answer(bodies: &[&Body], index: &RustIndex) -> bool {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let traits: BTreeSet<&str> = index
-        .functions()
-        .iter()
-        .filter(|function| called.contains(&plain(&function.name)))
-        .filter_map(|function| match &function.item.container {
-            FunctionContainer::Trait { trait_name } => Some(trait_name.as_str()),
-            _ => None,
-        })
-        .collect();
-    let is_alias = |word: &str| {
-        index.files().values().any(|facts| {
-            whole_word_offsets(&facts.source, word)
-                .into_iter()
-                .any(|at| facts.source[..at].trim_end().ends_with("type"))
-        })
+    let mut declared: BTreeMap<String, usize> = BTreeMap::new();
+    for function in index.functions() {
+        let name = plain(&function.name);
+        if !called.contains(&name) {
+            continue;
+        }
+        if matches!(function.item.container, FunctionContainer::Trait { .. }) {
+            return true;
+        }
+        *declared.entry(name).or_default() += 1;
+    }
+    let functions_named = |text: &str, name: &str| {
+        whole_word_offsets(text, name)
+            .into_iter()
+            .filter(|at| {
+                let before = text[..*at].trim_end().trim_end_matches("r#").trim_end();
+                before.ends_with("fn")
+            })
+            .count()
     };
-    let answers = |source: &str, name: &str| {
-        whole_word_offsets(source, name).into_iter().any(|at| {
-            let header = source[at..].split('{').next().unwrap_or("");
-            let Some((_, implementor)) = header.split_once(" for ") else {
-                return false;
-            };
-            let parameters = source[..at]
-                .rsplit_once("impl")
-                .is_some_and(|(_, between)| between.trim_start().starts_with('<'));
-            // `$name` in a macro may be any type.
-            parameters
-                || implementor.contains('$')
-                || implementor
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .any(|word| {
-                        matches!(word, "str" | "String") || !word.is_empty() && is_alias(word)
-                    })
-        })
-    };
-    traits.iter().any(|name| {
-        index
-            .files()
-            .values()
-            .any(|facts| facts.source.contains(name) && answers(&facts.source, name))
+    called.iter().any(|name| {
+        changed
+            .removed_lines
+            .iter()
+            .any(|line| functions_named(&line.text, name) > 0)
+            // One that the index does not list may come from a macro.
+            || index
+                .files()
+                .values()
+                .map(|facts| functions_named(&facts.source, name))
+                .sum::<usize>()
+                > declared.get(name).copied().unwrap_or(0)
     })
 }
 

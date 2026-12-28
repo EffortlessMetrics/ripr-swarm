@@ -264,6 +264,17 @@ fn another_type_that_prints_the_text_says_nothing() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "a type name that meant another type",
+                shape: "use std::fmt;\npub enum Shape { Empty }\npub enum Lie { Empty }\nimpl fmt::Display for Lie {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(\"no shape\") }\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"OLD",
+                text: (
+                    "no shape\")\n    }\n}\npub type Text = Shape;",
+                    "nothing\")\n    }\n}\npub type Text = Lie;",
+                ),
+                imports: "use demo::Text;",
+                body: r#"assert_eq!(Text::Empty.to_string(), "no shape");"#,
+                ..ROW
+            },
+            Row {
                 name: "a type of the same name",
                 other: "pub enum Shape { Empty }\nimpl std::fmt::Display for Shape {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(\"no shape\") }\n}\n",
                 imports: "use demo::other::Shape;",
