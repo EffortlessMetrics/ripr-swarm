@@ -828,6 +828,35 @@ an oracle, not an input, so it must not produce `infection yes`; RIPR reports
 owner's inputs. A `mut`, shadowed, string, or computed binding is not an
 exact input value.
 
+A changed comparison with a character (`digit > b'9'` to `digit >= b'9'`) often
+reads one character of a text parameter. RIPR traces the compared operand back
+through the owner's body to a `&str`, `&[u8]`, `String` or `Vec<u8>` parameter.
+When a call that a real assertion checks passes that parameter a text literal
+that holds every changed character where the comparison can read it
+(`digits("192a")`), RIPR reports `infection unknown`, names the text, and says
+that it does not follow which characters reach the comparison (#5305). It then
+reports neither "no detected boundary input" nor a missing value for that
+comparison, because the test may already pass it, so a finding that read as a
+gap for that reason alone reads `infection_unknown`. The text never earns
+`infection yes`: the loop may stop before the character. The reading does not
+apply, and the finding stays as it was, when:
+
+- the operand reaches the comparison another way: from another parameter, a
+  field, a helper call, `len()`, `map`, or arithmetic;
+- the owner may change the text or the character in place on the way
+  (`b.reverse()`, `b[0] = x`, a macro that names it);
+- the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
+  holds something else there, or RIPR cannot tell which place it reads
+  (`b[k]`, `rest[0]` on a cursor, a slice such as `s[1..]`, `skip`, `take`).
+  A cursor that a loop moves on (`rest = &rest[1..]`) and `first()` or another
+  loop reads may stand at every place;
+- the call changes the text first (`"192a".replace('9', "8")`), or the text is
+  only a table cell, a comment, a message or an expected value;
+- no assertion checks that call, or the test is `#[ignore]`d, since that is
+  the clearer gap;
+- a condition was removed, or another changed condition compares with something
+  other than a character.
+
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by
 call facts is a location, not a limit of one input. A nested call's input is
