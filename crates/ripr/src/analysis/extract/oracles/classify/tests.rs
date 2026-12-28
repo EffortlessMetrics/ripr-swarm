@@ -363,6 +363,8 @@ fn spec_0231_rule_1_inequality_is_never_exact() -> Result<(), String> {
         ("assert_ne!(score(2), { 0 });", RelationalCheck, Weak),
         // Controls: equality and positive patterns keep their readings.
         ("assert_eq!(score(2), 4);", ExactValue, Strong),
+        ("assert_eq!(own(true), \"_a{}\");", ExactValue, Strong),
+        ("assert_eq!(v, r#\"{\"k\":1}\"#);", ExactValue, Strong),
         (
             "assert_eq!(build(3), Config { retries: 3 });",
             WholeObjectEquality,
