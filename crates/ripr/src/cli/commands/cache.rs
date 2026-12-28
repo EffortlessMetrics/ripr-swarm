@@ -521,6 +521,9 @@ fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
             Ok(_) => {
                 reject_symlinked_ancestor(&layer_path)?;
                 let status = inspect_cache_dir(&layer_path);
+                if status.state == "not_found" {
+                    continue;
+                }
                 let layer = layer_from_status(cache_dir, marker, layer_path, status)?;
                 plan.total_size_bytes =
                     plan.total_size_bytes.saturating_add(layer.total_size_bytes);
@@ -595,6 +598,7 @@ fn verify_layer_before_delete(cache_dir: &Path, layer: &CacheLayerPlan) -> Resul
             cache_dir.display(),
             layer.name
         )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "refusing to clear {}: cache layer `{}` changed after inspection ({error}); no further files were removed; rerun once nothing else is writing the cache",
             cache_dir.display(),
@@ -633,8 +637,13 @@ fn remove_owned_layers_for_host(
         verify_layer_before_delete(cache_dir, layer)?;
     }
     for layer in &plan.layers {
-        std::fs::remove_dir_all(&layer.path)
-            .map_err(|error| layer_removal_failure_message(&layer.path, &error, windows))?;
+        match std::fs::remove_dir_all(&layer.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(layer_removal_failure_message(&layer.path, &error, windows));
+            }
+        }
     }
     Ok(())
 }
@@ -651,6 +660,14 @@ fn clear_cache_dir(cache_dir: &Path, options: ClearOptions) -> Result<String, St
     let plan = build_clear_plan(cache_dir)?;
     if plan.layers.is_empty() {
         if root_has_entries(cache_dir)? {
+            // #20771: concurrent `--force` clears can all finish after the
+            // first pass removes every recognized layer; foreign siblings must
+            // stay, and late callers should exit 0 like an idempotent clear.
+            if options.force && !options.dry_run {
+                return Ok(format!(
+                    "Recognized cache layers at {display} hold no entries; removed nothing."
+                ));
+            }
             return Err(format!(
                 "refusing to clear {display}: it contains no independently recognized ripr cache layers; \
                  the cache root and all files were preserved. Check {CACHE_DIR_ENV}."

@@ -2,6 +2,8 @@
 use super::*;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -266,6 +268,17 @@ fn populated_cache_root(label: &str) -> Result<(PathBuf, PathBuf), String> {
     let cache_dir = base.join("target").join("ripr").join("cache");
     fs::create_dir_all(cache_dir.join("repo-seam-facts")).map_err(|error| error.to_string())?;
     fs::write(cache_dir.join("repo-seam-facts").join("entry.json"), b"{}")
+        .map_err(|error| error.to_string())?;
+    Ok((base, cache_dir))
+}
+
+/// Two owned layers plus a sibling file `cache clear` must preserve (#20771).
+fn populated_multi_layer_cache(label: &str) -> Result<(PathBuf, PathBuf), String> {
+    let (base, cache_dir) = populated_cache_root(label)?;
+    let file_facts = cache_dir.join("repo-file-facts");
+    fs::create_dir_all(&file_facts).map_err(|error| error.to_string())?;
+    fs::write(file_facts.join("entry.json"), b"abcd").map_err(|error| error.to_string())?;
+    fs::write(cache_dir.join("sibling-preserved.txt"), b"keep")
         .map_err(|error| error.to_string())?;
     Ok((base, cache_dir))
 }
@@ -1680,4 +1693,119 @@ fn help_is_positional_free_for_status_and_clear() -> Result<(), String> {
     run(&["--help".to_string(), "unknown".to_string()])?;
     run(&["-h".to_string(), "unknown".to_string()])?;
     Ok(())
+}
+
+/// #20771: parallel `cache clear --force` on one checkout must all succeed
+/// when another clear removes a layer first.
+#[test]
+fn concurrent_force_clear_succeeds_when_layers_race() -> Result<(), String> {
+    let (base, cache_dir) = populated_multi_layer_cache("concurrent-clear-20771")?;
+    let options = ClearOptions {
+        dry_run: false,
+        force: true,
+    };
+    let start = Arc::new(Barrier::new(4));
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let cache = cache_dir.clone();
+            let start = Arc::clone(&start);
+            handles.push(scope.spawn(move || {
+                start.wait();
+                clear_cache_dir(&cache, options)
+            }));
+        }
+        for handle in handles {
+            let outcome = handle
+                .join()
+                .map_err(|_| "cache clear thread panicked".to_string())?;
+            outcome?;
+        }
+        Ok::<(), String>(())
+    })?;
+    let sibling = cache_dir.join("sibling-preserved.txt");
+    if !sibling.is_file() {
+        remove_base(&base)?;
+        return Err("unrelated sibling was removed during concurrent clear".to_string());
+    }
+    remove_base(&base)?;
+    Ok(())
+}
+
+#[test]
+fn verify_layer_before_delete_treats_missing_layer_as_already_removed() -> Result<(), String> {
+    let (base, cache_dir) = populated_cache_root("verify-missing-layer")?;
+    let plan = build_clear_plan(&cache_dir)?;
+    let layer = plan
+        .layers
+        .first()
+        .ok_or_else(|| "expected a layer in the clear plan".to_string())?;
+    fs::remove_dir_all(&layer.path).map_err(|error| error.to_string())?;
+    verify_layer_before_delete(&cache_dir, layer)?;
+    remove_base(&base)?;
+    Ok(())
+}
+
+#[test]
+fn remove_owned_layers_treats_missing_directory_as_already_removed() -> Result<(), String> {
+    let (base, cache_dir) = populated_multi_layer_cache("remove-missing-layers")?;
+    let plan = build_clear_plan(&cache_dir)?;
+    for layer in &plan.layers {
+        fs::remove_dir_all(&layer.path).map_err(|error| error.to_string())?;
+    }
+    remove_owned_layers_for_host(&cache_dir, &plan, false)?;
+    remove_base(&base)?;
+    Ok(())
+}
+
+#[test]
+fn inspect_cache_dir_treats_vanished_entries_as_ok_not_partial() -> Result<(), String> {
+    let root = temp_dir("vanished-entry-inspection");
+    let layer = root.join("repo-seam-facts");
+    fs::create_dir_all(&layer).map_err(|error| error.to_string())?;
+    fs::write(layer.join("keep.json"), b"{}").map_err(|error| error.to_string())?;
+    let gone = layer.join("gone.json");
+    fs::write(&gone, b"{}").map_err(|error| error.to_string())?;
+    fs::remove_file(&gone).map_err(|error| error.to_string())?;
+    let status = inspect_cache_dir(&layer);
+    if status.state != "ok" {
+        remove_base(&root)?;
+        return Err(format!(
+            "vanished entry made layer inspection {status:?} instead of ok"
+        ));
+    }
+    let plan = build_clear_plan(&root)?;
+    if plan.layers.is_empty() {
+        remove_base(&root)?;
+        return Err("clear plan omitted a layer after a vanished entry".to_string());
+    }
+    remove_base(&root)?;
+    Ok(())
+}
+
+/// Safety control: `NotFound` tolerance must not admit symlinked layers.
+#[cfg(unix)]
+#[test]
+fn verify_layer_before_delete_still_refuses_symlink_layer() -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    let base = temp_dir("verify-symlink-layer");
+    let cache_dir = base.join("cache");
+    fs::create_dir_all(&cache_dir).map_err(|error| error.to_string())?;
+    let target = base.join("real-layer");
+    fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+    fs::write(target.join("entry.json"), b"{}").map_err(|error| error.to_string())?;
+    let layer_path = cache_dir.join("repo-seam-facts");
+    symlink(&target, &layer_path).map_err(|error| error.to_string())?;
+    let layer = CacheLayerPlan {
+        name: "repo-seam-facts",
+        path: layer_path,
+        total_size_bytes: 2,
+        entry_count: 1,
+    };
+    let refused = verify_layer_before_delete(&cache_dir, &layer);
+    remove_base(&base)?;
+    match refused {
+        Err(error) if error.contains("symlink") => Ok(()),
+        other => Err(format!("expected symlink refusal, got {other:?}")),
+    }
 }
