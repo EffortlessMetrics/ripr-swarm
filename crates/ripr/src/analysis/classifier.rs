@@ -699,7 +699,9 @@ fn classify_with_owner(
             index,
             candidate_index.owner_pin_syntax(),
             candidate_index.module_declarations(),
-            workspace_complete,
+            // A file of the diff that this run does not see may have given
+            // the test another type before.
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
         )?;
         put_first(&mut related_tests, tests, RelationReason::DirectOwnerCall);
         Some(flow)

@@ -28,6 +28,8 @@ struct Row {
     extra: &'static str,
     /// The lines right below the `impl`, marked like `arms`.
     below: &'static [&'static str],
+    /// The sections of the diff after the one for `src/lib.rs`.
+    beside: &'static str,
     imports: &'static str,
     body: &'static str,
 }
@@ -43,6 +45,7 @@ const ROW: Row = Row {
     ],
     extra: "",
     below: &[],
+    beside: "",
     imports: "use demo::Unit;",
     body: r#"assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
 };
@@ -84,9 +87,10 @@ fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
     lib.push_str(row.extra);
     let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
     let patch = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}{}",
         side('+'),
-        side('-')
+        side('-'),
+        row.beside
     );
     let test = format!(
         "{}\n#[test]\nfn parses() {{\n    {}\n}}\n",
@@ -155,6 +159,11 @@ fn a_pinned_parse_notices_the_changed_arm() -> Result<(), String> {
         &[
             Row {
                 name: "unwrapped",
+                ..ROW
+            },
+            Row {
+                name: "beside an edit of another file",
+                beside: "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n",
                 ..ROW
             },
             Row {
@@ -609,6 +618,16 @@ fn a_parse_that_reads_the_same_before_says_nothing() -> Result<(), String> {
 fn another_from_str_says_nothing() -> Result<(), String> {
     require(
         &[
+            Row {
+                name: "beside a file whose edit the diff does not show",
+                beside: "diff --git a/src/facade.rs b/src/facade.rs\nindex 1111111..2222222 100644\nBinary files a/src/facade.rs and b/src/facade.rs differ\n",
+                ..ROW
+            },
+            Row {
+                name: "beside a file that the diff deletes",
+                beside: "diff --git a/src/v1.rs b/src/v1.rs\ndeleted file mode 100644\n--- a/src/v1.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-pub struct Unit;\n",
+                ..ROW
+            },
             Row {
                 name: "another type",
                 extra: "#[derive(Debug, PartialEq)]\npub enum Other { Byte }\nimpl FromStr for Other {\n    type Err = ();\n    fn from_str(_: &str) -> Result<Self, ()> { Ok(Other::Byte) }\n}\n",

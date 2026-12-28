@@ -1284,7 +1284,8 @@ Recorded limits, which keep the reading they had: `is_ok()` and `matches!`, a
 parse through a test helper or a table loop, `.ok()`, a type whose module file the diff
 renames or whose `mod` line it changes, a variant that the diff renames while its text stays, a `Result` bound to a name and
 unwrapped in the assertion, a test in another package, a run that did not read every
-package of the workspace, an arm whose fall-through before the
+package of the workspace, a run that does not see the whole diff (`--path`, `--exclude`,
+a binary section, a deleted file), an arm whose fall-through before the
 change parses a number, the body of an `else`, an `else if` that the diff adds, `if let`,
 a changed scrutinee, a `from_str` that the diff adds, and an error value other
 than a literal (`Err(ParseError::Empty)`), and a parsed type that only the other side
@@ -1293,7 +1294,6 @@ function in another file that the diff turns into a variant, a constant named by
 pattern that the diff removes from another file, a type name that another library
 path in `Cargo.toml` gave to another type before, one that the diff gives to
 another type through an import in a test module that is neither `#[cfg(test)]` nor
-called `tests`, or through a re-export in an ungated module called `tests`, an edit in a
-file that `--path` or `--exclude` leaves out, a trait of a file that the diff deletes, a
+called `tests`, or through a re-export in an ungated module called `tests`, a
 trait of a dependency that answers for text, a lowercase constant that a glob import
 takes from a dependency, and an `==` that the diff changes in another file.
