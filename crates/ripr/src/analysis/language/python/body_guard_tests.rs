@@ -284,6 +284,14 @@ fn an_elif_exit_or_a_call_set_name_is_the_tests_own() -> Result<(), String> {
             "    mp.setattr(sys, \"platform\", \"plan9\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
         ),
         (
+            "monkeypatch",
+            "    monkeypatch.setattr(\"sys.platform\", \"plan9\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    class Config:\n        flag = False\n    config = Config()\n    monkeypatch.setattr(config, \"flag\", True)\n    if config.flag:\n        assert is_adult(18) is True",
+        ),
+        (
             "",
             "    os.environ.update(RUN_SLOW=\"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         ),
@@ -412,7 +420,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 51] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 53] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -745,6 +753,18 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 51] = [
     (
         "monkeypatch",
         "    name = \"OTHER_FLAG\"\n    monkeypatch.setitem(os.environ, name, \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    KEY = \"RUN_SLOW\"\n    KEY = os.environ.get(\"OTHER_FLAG\")\n    monkeypatch.setenv(KEY, \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    with monkeypatch.context() as outer:\n        with monkeypatch.context() as inner:\n            outer.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
         "not os.environ.get(\"RUN_SLOW\")",
     ),

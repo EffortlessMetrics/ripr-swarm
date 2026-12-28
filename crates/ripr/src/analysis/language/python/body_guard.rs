@@ -448,11 +448,12 @@ impl Scan<'_> {
                 written_names(target, self.imports, &mut self.set);
             }
         }
-        let saved_targets = std::mem::replace(&mut self.with_targets, targets);
+        let prev_targets = self.with_targets.len();
+        self.with_targets.extend(targets);
         self.swallowed += swallows;
         self.swallowed_failed += swallows_failed;
         self.statements(body, guarded, false);
-        self.with_targets = saved_targets;
+        self.with_targets.truncate(prev_targets);
         self.swallowed -= swallows;
         self.swallowed_failed -= swallows_failed;
         // The items' patches are undone when the block ends; what the body
@@ -828,6 +829,8 @@ fn record_const_assign(statement: &Stmt, consts: &mut std::collections::HashMap<
     };
     if let Some(text) = literal_text(&assign.value) {
         consts.insert(name.id.to_string(), text);
+    } else {
+        consts.remove(name.id.as_str());
     }
 }
 
@@ -1336,6 +1339,57 @@ const MONKEYPATCH_METHODS: [&str; 7] = [
 /// os.environ, "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only `K`
 /// (#19466). Reading calls such as `print(sys.platform)` set nothing, so a
 /// real guard stays a guard.
+fn record_setattr_write(call: &ast::ExprCall, out: &mut Vec<SetName>) {
+    let attr = |index: usize| call.args.get(index).and_then(literal_text);
+    if call.args.len() == 2 {
+        if let Some(target) = call.args.first().and_then(literal_text)
+            && let Some((root, name)) = target.split_once('.')
+        {
+            push_sys_or_root_attr(out, root, name);
+            return;
+        }
+        if let Some(root) = call.args.first().and_then(literal_text) {
+            out.push(SetName::Root(root.to_string()));
+        }
+        return;
+    }
+    let module = call.args.first();
+    let Some(attribute) = attr(1) else {
+        if let Some(first) = module {
+            root_name(first, out);
+        }
+        return;
+    };
+    if let Some(Expr::Name(name)) = module {
+        if name.id.as_str() == "sys" {
+            push_sys_or_root_attr(out, "sys", &attribute);
+        } else {
+            out.push(SetName::Root(name.id.to_string()));
+        }
+        return;
+    }
+    if let Some(module) = module.and_then(literal_text) {
+        push_sys_or_root_attr(out, &module, &attribute);
+    } else if let Some(first) = module {
+        root_name(first, out);
+    }
+}
+
+fn push_sys_or_root_attr(out: &mut Vec<SetName>, root: &str, attr: &str) {
+    if root == "sys" {
+        if attr == "platform" {
+            out.push(SetName::Root("sys".to_string()));
+        } else {
+            out.push(SetName::Attr {
+                root: "sys".to_string(),
+                attr: attr.to_string(),
+            });
+        }
+    } else {
+        out.push(SetName::Root(root.to_string()));
+    }
+}
+
 fn call_on_with_target(call: &ast::ExprCall, with_targets: &[String]) -> bool {
     let Expr::Attribute(attribute) = call.func.as_ref() else {
         return false;
@@ -1433,10 +1487,8 @@ fn call_set_names(
         return;
     }
     if monkeypatch && method == "setattr" {
-        let attr = call.args.get(1).and_then(literal_text);
-        if attr.as_deref() != Some("platform") {
-            return;
-        }
+        record_setattr_write(call, out);
+        return;
     }
     for arg in &call.args {
         match literal_text(arg) {
