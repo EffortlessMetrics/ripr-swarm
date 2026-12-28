@@ -170,6 +170,9 @@ pub(crate) struct CallIdentityMemos {
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
     /// outside those roots and the crate itself. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
+    /// #22068: what the reading of untouched parts asks of the workspace.
+    pub(super) part_read_workspace:
+        std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
     /// #19134: each indexed file's crate roots by the execution-context
     /// authority (`None` when its module ancestry is unresolved).
     crate_roots_by_file: std::sync::OnceLock<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
@@ -1332,6 +1335,39 @@ fn first_segment_rebound(scopes: &NameScopes, path: &[String]) -> bool {
     })
 }
 
+/// Whether every item of `file` is in its text, and no trait or `as _` import
+/// in it could redirect an inherent call: the refusals of
+/// [`OwnerCallIdentity::binds_entry_type`] that read the test's file alone.
+///
+/// Imported traits can beat the inherent method during receiver candidate
+/// lookup. In particular, `as _` imports are not recorded in NameScopes but
+/// still put a trait in scope. #19134: an import that cannot bind the type's
+/// name and cannot bring a trait carrying the entry method into scope is fine;
+/// `as _` stays refused because it hides which name is bound.
+fn file_may_name_entry_type(file: &Path, index: &RustIndex) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let files = index.files();
+    let Some(facts) = files.get(file) else {
+        return false;
+    };
+    if source_may_splice_items(&facts.source, true) {
+        return false;
+    }
+    let Some(snapshot) = index.source_syntax.get(index, file) else {
+        return false;
+    };
+    snapshot.tree().is_some_and(|tree| {
+        entry_attributes_preserve_items(index, tree.syntax())
+            && !tree.syntax().descendants().any(|node| {
+                ast::Trait::can_cast(node.kind())
+                    || ast::UseTree::cast(node).is_some_and(|item| {
+                        item.rename()
+                            .is_some_and(|rename| rename.underscore_token().is_some())
+                    })
+            })
+    })
+}
+
 impl OwnerCallIdentity {
     /// One source file's module/function namespace, using the same scope and
     /// path resolver as repository owner identity. This grants no crate/target
@@ -2193,7 +2229,6 @@ fn path_literals_stay_below(source: &str) -> bool {
 /// may export or rewrite it (`#[no_mangle]`, `#[wasm_bindgen]`), or it
 /// declares a foreign ABI.
 pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
     if !matches!(
         owner.item.container,
         FunctionContainer::Free | FunctionContainer::Inherent { .. }
@@ -2204,6 +2239,22 @@ pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionS
     {
         return false;
     }
+    // Asked for one chain hop beside every test of the workspace, and the
+    // declaration below is found by walking its whole file.
+    let key = format!(
+        "private_to_its_crate:{}:{}:{}",
+        owner.file.display(),
+        owner.start_line,
+        owner.id.0
+    );
+    index
+        .call_identity_memos
+        .memo_flag(key, || declaration_is_private_to_its_crate(index, owner))
+}
+
+/// The declaration half of [`owner_is_private_to_its_crate`].
+fn declaration_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
     let Some(declaration) = super::transitive_reach::indexed_declaration(index, owner) else {
         return false;
     };
@@ -3832,10 +3883,13 @@ impl OwnerCallIdentity {
         parent_glob_file: Option<&Path>,
     ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
-        let Some(facts) = index.files().get(&test.file) else {
-            return false;
-        };
-        if source_may_splice_items(&facts.source, true) {
+        // The file's own refusals read all of it, and every test of the file
+        // asks, so they are answered once per file.
+        let settles = index.call_identity_memos.memo_flag(
+            format!("entry_type_file_settles:{}", test.file.display()),
+            || file_may_name_entry_type(&test.file, index),
+        );
+        if !settles {
             return false;
         }
         let context = self.test_scope(test, index);
@@ -3850,31 +3904,6 @@ impl OwnerCallIdentity {
             && !index
                 .member_crates
                 .import_names_are_plain(&self.owner_file, &context.crate_names.names)
-        {
-            return false;
-        }
-        let Some(snapshot) = index.source_syntax.get(index, &test.file) else {
-            return false;
-        };
-        let Some(tree) = snapshot.tree() else {
-            return false;
-        };
-        // Imported traits can beat the inherent method during receiver
-        // candidate lookup. In particular, `as _` imports are not recorded
-        // in NameScopes but still put a trait in scope. Keep this new route
-        // to explicit, unrenamed imports of directly declared data types in
-        // the owner's module; unresolved trait/import dispatch grants no reach.
-        // #19134: an import that cannot bind the type's name and cannot bring a
-        // trait carrying the entry method into scope is also fine (below);
-        // `as _` stays refused because it hides which name is bound.
-        if !entry_attributes_preserve_items(index, tree.syntax())
-            || tree.syntax().descendants().any(|node| {
-                ast::Trait::can_cast(node.kind())
-                    || ast::UseTree::cast(node).is_some_and(|item| {
-                        item.rename()
-                            .is_some_and(|rename| rename.underscore_token().is_some())
-                    })
-            })
         {
             return false;
         }

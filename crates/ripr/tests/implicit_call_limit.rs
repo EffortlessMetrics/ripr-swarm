@@ -909,7 +909,7 @@ fn a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap() -> Result<(), St
 /// A guard `Pool::lock` returns; the changed line is in its `drop`.
 fn guard_findings(body: &str) -> Result<Vec<Finding>, String> {
     let lib = format!(
-        "use std::cell::Cell;\npub struct Held<'a> {{ count: &'a Cell<u32> }}\nimpl Drop for Held<'_> {{\n    fn drop(&mut self) {{\n        self.count.set(self.count.get() - 1);\n    }}\n}}\npub fn give_away(held: Held<'_>) {{ std::mem::forget(held) }}\nimpl Held<'_> {{ pub fn defuse(self) {{ std::mem::forget(self) }} pub fn after<F: Fn()>(self, run: F) {{ run(); std::mem::forget(self) }} }}\nimpl From<Held<'_>> for u32 {{ fn from(held: Held<'_>) -> u32 {{ give_away(held); 1 }} }}\npub struct Shelved<'a> {{ held: Held<'a> }}\nimpl Shelved<'_> {{ pub fn keep(self) {{ std::mem::forget(self.held) }} }}\npub struct Pool {{ pub count: Cell<u32> }}\nimpl Pool {{\n    pub fn new() -> Self {{ Pool {{ count: Cell::new(0) }} }}\n    pub fn lock(&self) -> Held<'_> {{ self.count.set(self.count.get() + 1); Held {{ count: &self.count }} }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn holds() {{\n        let pool = Pool::new();\n        {body}\n    }}\n}}\n"
+        "use std::cell::Cell;\npub struct Held<'a> {{ count: &'a Cell<u32> }}\nimpl Drop for Held<'_> {{\n    fn drop(&mut self) {{\n        self.count.set(self.count.get() - 1);\n    }}\n}}\npub fn give_away(held: Held<'_>) {{ std::mem::forget(held) }}\nimpl Held<'_> {{ pub fn defuse(self) {{ std::mem::forget(self) }} pub fn after<F: Fn()>(self, run: F) {{ run(); std::mem::forget(self) }} }}\nimpl From<Held<'_>> for u32 {{ fn from(held: Held<'_>) -> u32 {{ give_away(held); 1 }} }}\npub struct Shelved<'a> {{ held: Held<'a> }}\nimpl Shelved<'_> {{ pub fn keep(self) {{ std::mem::forget(self.held) }} }}\npub struct Pool {{ pub count: Cell<u32> }}\nimpl Pool {{\n    pub fn new() -> Self {{ Pool {{ count: Cell::new(0) }} }}\n    pub fn lock(&self) -> Held<'_> {{ self.count.set(self.count.get() + 1); Held {{ count: &self.count }} }}\n}}\npub fn close(held: Held<'_>) {{ drop(held) }}\npub struct Run;\nimpl Run {{ pub fn go(pool: &Pool) {{ close(pool.lock()) }} }}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn holds() {{\n        let pool = Pool::new();\n        {body}\n    }}\n}}\n"
     );
     findings_on(
         &lib,
@@ -930,6 +930,8 @@ fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> 
         "let _ = pool.lock();\n        assert_eq!(pool.count.get(), 0);",
         // The field is copied, and the guard ends with the statement.
         "let _count = pool.lock().count;\n        assert_eq!(pool.count.get(), 0);",
+        // A second test is seen reaching the prelude's `drop`, not this one.
+        "{ let _held = pool.lock(); }\n        assert_eq!(pool.count.get(), 0);\n    }\n    #[test]\n    fn runs() {\n        Run::go(&Pool::new());",
     ] {
         let findings = guard_findings(body)?;
         assert!(!findings.is_empty(), "{body}");
