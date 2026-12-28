@@ -1535,8 +1535,13 @@ pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
 const RUST_ONLY_RIPR_CLIPPY_SKIPPED: &str =
     "Rust-only ripr library Clippy (--no-default-features --features lang-rust) was not run";
 
+// The staged command also names integration targets. A name may contain
+// "--no-default-features", but it cannot start with a dash or contain spaces.
 fn is_rust_only_ripr_clippy(command: &str) -> bool {
-    command.contains("clippy") && command.contains("--no-default-features")
+    command.starts_with("cargo clippy ")
+        && command
+            .split_ascii_whitespace()
+            .any(|arg| arg == "--no-default-features")
 }
 
 /// The queue shard's exact Rust-only library Clippy command.
@@ -1633,7 +1638,10 @@ fn ripr_contract_tests_write_switch(
 }
 
 fn is_ripr_contract_tests(command: &str) -> bool {
-    command.contains("--test refusal_next_step")
+    command.starts_with("cargo test ")
+        && command
+            .split_ascii_whitespace()
+            .any(|arg| arg == "refusal_next_step")
 }
 
 /// One Cargo invocation for both tests, so the `ripr` build is shared.
@@ -2140,10 +2148,7 @@ mod tests {
         )
     }
 
-    /// RIPR-SPEC-0280 Rule 11. Cargo metadata drives both staged selection and its
-    /// whole-unit fallback. Capture the actual composition's Clippy arguments.
-    #[test]
-    fn staged_clippy_selects_suite_roots_and_falls_back_for_a_bench() -> Result<(), String> {
+    fn staged_clippy_fixture() -> Result<TestRepo, String> {
         let fixture = TestRepo::new()?;
         fixture.write(
             "Cargo.toml",
@@ -2179,6 +2184,14 @@ test = false
         )?;
         fixture.git(&["add", "."])?;
         fixture.git(&["commit", "-q", "-m", "base"])?;
+        Ok(fixture)
+    }
+
+    /// RIPR-SPEC-0280 Rule 11. Cargo metadata drives both staged selection and its
+    /// whole-unit fallback. Capture the actual composition's Clippy arguments.
+    #[test]
+    fn staged_clippy_selects_suite_roots_and_falls_back_for_a_bench() -> Result<(), String> {
+        let fixture = staged_clippy_fixture()?;
         fixture.write("crates/ripr/tests/ordinary.rs", "#[test] fn changed() {}\n")?;
         let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
         for bench in [false, true] {
@@ -2249,6 +2262,59 @@ test = false
                 assert_eq!(calls[4], rust_only);
             }
         }
+        Ok(())
+    }
+
+    /// A literal test name on the first staged call can resemble a later
+    /// step. Its failure still leaves both #19956 obligations unrun.
+    #[test]
+    fn staged_test_names_cannot_hide_skipped_checks() -> Result<(), String> {
+        let mut missing = Vec::new();
+        for name in ["refusal_next_step_regression", "case--no-default-features"] {
+            let fixture = staged_clippy_fixture()?;
+            fixture.write(
+                "crates/ripr/src/lib.rs",
+                "mod a; mod b;\npub fn changed() {}\n",
+            )?;
+            fixture.write(
+                &format!("crates/ripr/tests/{name}.rs"),
+                "#[test] fn extra() {}\n",
+            )?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut plan = crate::staged_clippy::tree_plan(&root)?;
+            plan.target_dir = root.join("target");
+            let mut calls = Vec::new();
+            let result = run_composition_with(
+                root.clone(),
+                false,
+                None,
+                Some(&plan),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" {
+                        calls.push(args.to_vec());
+                        return run_status("git", &["no-such-subcommand".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0][0], "clippy");
+            assert!(calls[0].windows(2).any(|args| args == ["--test", name]));
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(root.join(REPORT_JSON)).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            assert_eq!(report["status"], "source_or_policy_failure");
+            let skipped = report["skipped"].as_array().ok_or("missing skipped rows")?;
+            for check in [RUST_ONLY_RIPR_CLIPPY_SKIPPED, RIPR_CONTRACT_TESTS_NOT_RUN] {
+                if !skipped.iter().any(|row| row == check) {
+                    missing.push((name, check));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing skipped checks: {missing:?}");
         Ok(())
     }
 
