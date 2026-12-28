@@ -1205,8 +1205,20 @@ impl OwnerPinSyntax {
             return false;
         }
         let (Some(owner_scope), Some(test_scope)) = (
-            indexed_item_nesting(index, &owner.file, &owner.name, owner.start_line, true),
-            self.item_nesting(index, &test.file, &test.name, test.start_line),
+            self.item_nesting(
+                index,
+                &owner.file,
+                &owner.name,
+                owner.start_line,
+                Some(&test.file),
+            ),
+            self.item_nesting(
+                index,
+                &test.file,
+                &test.name,
+                test.start_line,
+                Some(&test.file),
+            ),
         ) else {
             return false;
         };
@@ -1239,34 +1251,46 @@ impl OwnerPinSyntax {
         file: &Path,
         name: &str,
         line: usize,
+        context_test: Option<&Path>,
     ) -> Option<ItemNesting> {
         let key = (file.to_path_buf(), name.to_string(), line);
-        if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
-            return known.clone();
-        }
-        let mut nesting = indexed_item_nesting(index, file, name, line, false);
-        // #17464: a gate every default `cargo test` build satisfies (the
-        // `cfg(not(feature = "x"))` twin when nothing may enable `x`, or
-        // `cfg(feature = "x")` when the package enables it by default, #20462)
+        let raw = if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
+            known.clone()
+        } else {
+            let nesting = indexed_item_nesting(index, file, name, line, false);
+            self.path_memo
+                .borrow_mut()
+                .nesting
+                .insert(key, nesting.clone());
+            nesting
+        };
+        let mut nesting = raw?;
+        // #17464 / #20462: a gate every default `cargo test` build satisfies
         // compiles the function in, so no complementary item replaces it.
-        if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
-            && index.files().get(file).is_some_and(|facts| {
-                crate::analysis::diff::function_gates_hold_by_default(
-                    &facts.source,
-                    name,
-                    line,
-                    index.member_crates.features_possibly_enabled(file).as_ref(),
-                    index.member_crates.default_test_features(file).as_ref(),
-                )
-            })
-        {
-            found.cfg_gated = false;
+        // #21894: read the provider's features from the test crate's dependency
+        // edge when they differ, not only the provider's own defaults.
+        if nesting.cfg_gated {
+            let defaults = match context_test {
+                Some(test_file) => index
+                    .member_crates
+                    .library_features_for_test_consumer(test_file, file),
+                None => index.member_crates.default_test_features(file),
+            };
+            if defaults.is_some_and(|defaults| {
+                index.files().get(file).is_some_and(|facts| {
+                    crate::analysis::diff::function_gates_hold_by_default(
+                        &facts.source,
+                        name,
+                        line,
+                        index.member_crates.features_possibly_enabled(file).as_ref(),
+                        Some(&defaults),
+                    )
+                })
+            }) {
+                nesting.cfg_gated = false;
+            }
         }
-        self.path_memo
-            .borrow_mut()
-            .nesting
-            .insert(key, nesting.clone());
-        nesting
+        Some(nesting)
     }
 
     /// #7082: whether a `cfg` may drop `file` as a whole, kept per file: a
@@ -11000,7 +11024,13 @@ impl OwnerReturnPin {
             // the bare name then reaches instead.
             (PinCall::Bare, CallShape::Bare) => {
                 !syntax
-                    .item_nesting(index, &self.owner_file, &self.name, self.owner_start_line)
+                    .item_nesting(
+                        index,
+                        &self.owner_file,
+                        &self.name,
+                        self.owner_start_line,
+                        Some(&test.file),
+                    )
                     .is_none_or(|owner| owner.cfg_gated)
                     && !syntax.file_cfg_gated(index, &self.owner_file)
                     // #6544: among same-named rivals, the asserted bare call
@@ -11143,14 +11173,15 @@ impl OwnerReturnPin {
             (PinCall::Associated { type_name }, CallShape::Associated(named)) => {
                 helper.is_none()
                     && named == type_name
-                    && indexed_item_nesting(
-                        index,
-                        &self.owner_file,
-                        &self.name,
-                        self.owner_start_line,
-                        true,
-                    )
-                    .is_some_and(|owner| !owner.cfg_gated)
+                    && syntax
+                        .item_nesting(
+                            index,
+                            &self.owner_file,
+                            &self.name,
+                            self.owner_start_line,
+                            Some(&test.file),
+                        )
+                        .is_some_and(|owner| !owner.cfg_gated)
                     && !syntax.file_cfg_gated(index, &self.owner_file)
                     && !bound_by_macro(&masked_body, type_name)
                     && !body_rebinds_type(&masked_body, type_name)
@@ -11222,7 +11253,13 @@ impl OwnerReturnPin {
         }
         // Only file-level imports reach a test at the file's top level.
         if syntax
-            .item_nesting(index, &test.file, &test.name, test.start_line)
+            .item_nesting(
+                index,
+                &test.file,
+                &test.name,
+                test.start_line,
+                Some(&test.file),
+            )
             .is_none_or(|nesting| !nesting.modules.is_empty())
         {
             return false;
@@ -11561,7 +11598,13 @@ impl FreeOwnerBinding<'_> {
                 let Some(ItemNesting {
                     modules: mut module,
                     ..
-                }) = syntax.item_nesting(index, &test.file, &test.name, test.start_line)
+                }) = syntax.item_nesting(
+                    index,
+                    &test.file,
+                    &test.name,
+                    test.start_line,
+                    Some(&test.file),
+                )
                 else {
                     return false;
                 };
@@ -11611,7 +11654,13 @@ impl FreeOwnerBinding<'_> {
             )
         });
         syntax
-            .item_nesting(index, self.owner_file, self.name, self.owner_start_line)
+            .item_nesting(
+                index,
+                self.owner_file,
+                self.name,
+                self.owner_start_line,
+                Some(&test.file),
+            )
             .is_some_and(|owner| !owner.cfg_gated && owner.modules == module)
             && !syntax.file_cfg_gated(index, self.owner_file)
             && !syntax.crate_may_hide_name(
@@ -11704,7 +11753,13 @@ impl FreeOwnerBinding<'_> {
         local_helper: bool,
     ) -> bool {
         let Some(owner_inline) = syntax
-            .item_nesting(index, self.owner_file, self.name, self.owner_start_line)
+            .item_nesting(
+                index,
+                self.owner_file,
+                self.name,
+                self.owner_start_line,
+                Some(&test.file),
+            )
             .map(|nesting| nesting.modules)
         else {
             return false;
@@ -12501,7 +12556,13 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
     }
     let syntax = OwnerPinSyntax::default();
     let Some(owner_inline) = syntax
-        .item_nesting(index, &entry.file, &entry.name, entry.start_line)
+        .item_nesting(
+            index,
+            &entry.file,
+            &entry.name,
+            entry.start_line,
+            Some(&test.file),
+        )
         .map(|nesting| nesting.modules)
     else {
         return false;
@@ -16464,8 +16525,20 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
         return false;
     };
     let (Some(owner_scope), Some(test_scope)) = (
-        syntax.item_nesting(index, &owner.file, &owner.name, owner.start_line),
-        syntax.item_nesting(index, &test.file, &test.name, test.start_line),
+        syntax.item_nesting(
+            index,
+            &owner.file,
+            &owner.name,
+            owner.start_line,
+            Some(&test.file),
+        ),
+        syntax.item_nesting(
+            index,
+            &test.file,
+            &test.name,
+            test.start_line,
+            Some(&test.file),
+        ),
     ) else {
         return false;
     };
@@ -18563,7 +18636,13 @@ fn free_call_reaches_definition(
     let masked_body = mask_comments_and_strings(&test.body);
     (test_build_helper
         || (!syntax
-            .item_nesting(index, &owner.file, &owner.name, owner.start_line)
+            .item_nesting(
+                index,
+                &owner.file,
+                &owner.name,
+                owner.start_line,
+                Some(&test.file),
+            )
             .is_none_or(|owner| owner.cfg_gated)
             && !syntax.file_cfg_gated(index, &owner.file)))
         && !test_body_shadows_owner(test, &owner.name)
@@ -18672,8 +18751,13 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
     {
         return false;
     }
-    let Some(nesting) = syntax.item_nesting(index, &helper.file, &helper.name, helper.start_line)
-    else {
+    let Some(nesting) = syntax.item_nesting(
+        index,
+        &helper.file,
+        &helper.name,
+        helper.start_line,
+        Some(&caller.file),
+    ) else {
         return false;
     };
     let binding = FreeOwnerBinding {
@@ -18728,7 +18812,7 @@ fn unique_same_file_integer_helper<'a>(
     // decides which `name` the call reaches.
     let nesting = |file: &std::path::Path, item: &str, line: usize| {
         syntax
-            .item_nesting(index, file, item, line)
+            .item_nesting(index, file, item, line, Some(&test.file))
             .map(|nesting| nesting.modules)
     };
     if nesting(&helper.file, name, helper.start_line)

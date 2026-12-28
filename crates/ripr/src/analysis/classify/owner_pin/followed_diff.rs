@@ -276,8 +276,13 @@ impl FreeOwnerBinding<'_> {
         let mut names = route.names.clone();
         names.insert(strip_raw(self.name).to_string());
         let mut modules = route.modules.clone();
-        let nesting =
-            syntax.item_nesting(index, self.owner_file, self.name, self.owner_start_line)?;
+        let nesting = syntax.item_nesting(
+            index,
+            self.owner_file,
+            self.name,
+            self.owner_start_line,
+            Some(&test.file),
+        )?;
         modules.insert((self.owner_file.clone(), nesting.modules));
         // A `#[test]` in a module that product code shares.
         if !integration_test_root(index, &test.file) {

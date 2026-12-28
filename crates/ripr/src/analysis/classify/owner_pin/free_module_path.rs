@@ -850,9 +850,13 @@ impl FreeOwnerBinding<'_> {
         if composed_root(self.owner_file, index) != owner_root {
             return false;
         }
-        let Some(nesting) =
-            syntax.item_nesting(index, self.owner_file, self.name, self.owner_start_line)
-        else {
+        let Some(nesting) = syntax.item_nesting(
+            index,
+            self.owner_file,
+            self.name,
+            self.owner_start_line,
+            Some(&test.file),
+        ) else {
             return false;
         };
         let own_invocation = index.files().get(self.owner_file).and_then(|facts| {

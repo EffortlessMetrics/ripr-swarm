@@ -152,6 +152,163 @@ fn the_twin_a_default_build_leaves_out_earns_no_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// #21894: a default-enabled function in a dependency is not credited through
+/// a consumer that lists `default-features = false`.
+fn cross_crate_class_with_provider(
+    app_dependencies: &str,
+    provider_lib: &str,
+    assertion: &str,
+) -> Result<ExposureClass, String> {
+    let findings = TempRepo::create(&[
+        (
+            "Cargo.toml",
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\n{app_dependencies}\n[workspace]\nmembers = [\"wscore\"]\n"
+            ),
+        ),
+        (
+            "wscore/Cargo.toml",
+            "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n"
+                .to_string(),
+        ),
+        ("wscore/src/lib.rs", provider_lib.to_string()),
+        (
+            "tests/t.rs",
+            format!(
+            "{use_line}#[test]\nfn t() {{\n    {assertion}\n}}\n",
+            use_line = if app_dependencies.contains("disc =") {
+                "use disc::f;\n\n"
+            } else {
+                "use wscore::f;\n\n"
+            }
+        ),
+        ),
+        (
+            "diff.patch",
+            "diff --git a/wscore/src/lib.rs b/wscore/src/lib.rs\n--- a/wscore/src/lib.rs\n+++ b/wscore/src/lib.rs\n@@ -1,4 +1,4 @@\n #[cfg(feature = \"on\")]\n pub fn f(a: u32) -> u32 {\n-    a + 2\n+    a * 2\n }\n"
+                .to_string(),
+        ),
+    ])?
+    .findings()?;
+    let mut matching = findings.iter().filter(|finding| {
+        finding.probe.location.file.ends_with("wscore/src/lib.rs")
+            && finding.probe.family == ProbeFamily::ReturnValue
+    });
+    match (matching.next(), matching.next()) {
+        (Some(finding), None) => Ok(finding.class.clone()),
+        other => Err(format!(
+            "premise: one return_value finding on wscore/src/lib.rs, got {other:?}"
+        )),
+    }
+}
+
+const PROVIDER_WITH_TWIN: &str = "#[cfg(feature = \"on\")]
+pub fn f(a: u32) -> u32 {
+    a * 2
+}
+#[cfg(not(feature = \"on\"))]
+mod alt {
+    pub fn g(a: u32) -> u32 { a + 5 }
+}
+#[cfg(not(feature = \"on\"))]
+pub use alt::g as f;
+";
+
+const PROVIDER_GATE_ONLY: &str = "#[cfg(feature = \"on\")]
+pub fn f(a: u32) -> u32 {
+    a * 2
+}
+";
+
+fn cross_crate_class(app_dependencies: &str, assertion: &str) -> Result<ExposureClass, String> {
+    cross_crate_class_with_provider(app_dependencies, PROVIDER_GATE_ONLY, assertion)
+}
+
+#[test]
+fn a_consumer_that_turns_default_features_off_withholds_cross_crate_credit() -> Result<(), String> {
+    let class = cross_crate_class_with_provider(
+        "wscore = { path = \"wscore\", default-features = false }",
+        PROVIDER_WITH_TWIN,
+        "assert_eq!(wscore::f(5), 10);",
+    )?;
+    assert_ne!(
+        class,
+        ExposureClass::Exposed,
+        "the integration test links wscore without `on`"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_test_inside_the_provider_keeps_default_feature_credit() -> Result<(), String> {
+    let findings = TempRepo::create(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[workspace]\nmembers = [\"wscore\"]\n"
+                .to_string(),
+        ),
+        (
+            "wscore/Cargo.toml",
+            "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n"
+                .to_string(),
+        ),
+        (
+            "wscore/src/lib.rs",
+            "#[cfg(feature = \"on\")]\npub fn f(a: u32) -> u32 {\n    a * 2\n}\n"
+                .to_string(),
+        ),
+        (
+            "wscore/tests/t.rs",
+            "use wscore::f;\n\n#[test]\nfn pins() {\n    assert_eq!(f(5), 10);\n}\n"
+                .to_string(),
+        ),
+        (
+            "diff.patch",
+            "diff --git a/wscore/src/lib.rs b/wscore/src/lib.rs\n--- a/wscore/src/lib.rs\n+++ b/wscore/src/lib.rs\n@@ -1,4 +1,4 @@\n #[cfg(feature = \"on\")]\n pub fn f(a: u32) -> u32 {\n-    a + 2\n+    a * 2\n }\n"
+                .to_string(),
+        ),
+    ])?
+    .findings()?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.probe.location.file.ends_with("wscore/src/lib.rs"))
+        .ok_or_else(|| format!("missing wscore finding: {findings:?}"))?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "wscore's own integration test uses its default features"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_consumer_that_keeps_or_enables_the_feature_keeps_cross_crate_credit() -> Result<(), String> {
+    for (dependencies, assertion) in [
+        ("wscore = { path = \"wscore\" }", "assert_eq!(f(5), 10);"),
+        (
+            "wscore = { path = \"wscore\", default-features = false, features = [\"on\"] }",
+            "assert_eq!(f(5), 10);",
+        ),
+        (
+            "disc = { path = \"wscore\", package = \"wscore\" }",
+            "assert_eq!(f(5), 10);",
+        ),
+        ("wscore = { workspace = true }", "assert_eq!(f(5), 10);"),
+    ] {
+        let app_dependencies = if dependencies.contains("workspace = true") {
+            format!("{dependencies}\n[workspace.dependencies]\nwscore = {{ path = \"wscore\" }}\n")
+        } else {
+            dependencies.to_string()
+        };
+        assert_eq!(
+            cross_crate_class(&app_dependencies, assertion)?,
+            ExposureClass::Exposed,
+            "{dependencies}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn an_input_both_versions_agree_on_earns_no_credit() -> Result<(), String> {
     assert_ne!(

@@ -1670,6 +1670,88 @@ impl MemberCrates {
         Some(features)
     }
 
+    /// Cargo features enabled on the library that owns `provider` when a plain
+    /// `cargo test` at the analysis root compiles the crate of `consumer`
+    /// (root-relative) and links that library. Both files must belong to a
+    /// readable package under the root. When they share a package, this is
+    /// [`Self::default_test_features`] of `provider`. Otherwise every
+    /// test-visible dependency edge from the consumer's package whose `path`
+    /// names the provider's directory is read (renames and workspace-inherited
+    /// entries included); an optional edge counts only when the consumer's own
+    /// default features activate it. The seeds from those edges expand through
+    /// the provider's `[features]` table. `None` without manifest authority,
+    /// when no such edge exists, or when a seed or feature entry cannot be
+    /// read.
+    pub(crate) fn library_features_for_test_consumer(
+        &self,
+        consumer: &Path,
+        provider: &Path,
+    ) -> Option<BTreeSet<String>> {
+        let root = lexical(self.root.as_ref()?);
+        let consumer = lexical(&root.join(consumer));
+        let provider = lexical(&root.join(provider));
+        let (consumer_pkg, consumer_chain) =
+            nearest_owning_package_snapshot(&root, consumer.parent()?, true)?;
+        let (provider_pkg, _) = nearest_owning_package_snapshot(&root, provider.parent()?, true)?;
+        if consumer_pkg.directory == provider_pkg.directory {
+            return self.default_test_features(&provider);
+        }
+        let manifests = ancestor_manifests_snapshot(&root, &consumer_chain, true)?;
+        if manifests
+            .iter()
+            .any(|(_, manifest)| manifest.contains_key("patch") || manifest.contains_key("replace"))
+        {
+            return None;
+        }
+        let workspace = nearest_workspace(&manifests);
+        let consumer_defaults = self.package_default_features(&consumer_pkg)?;
+        let mut seeds = Vec::new();
+        let mut saw_edge = false;
+        for table in test_dependency_tables(&consumer_pkg.manifest, false) {
+            for (key, spec) in table {
+                let Some(resolved) = resolved_path_dependency_spec(
+                    key,
+                    spec,
+                    &consumer_pkg.directory,
+                    workspace,
+                    &provider_pkg,
+                ) else {
+                    continue;
+                };
+                saw_edge = true;
+                if resolved.optional && !optional_dependency_active(key, &consumer_defaults) {
+                    continue;
+                }
+                if resolved.uses_default_features {
+                    seeds.push("default".to_string());
+                }
+                seeds.extend(resolved.features);
+                for entry in consumer_defaults.iter() {
+                    if let Some(feature) = consumer_pkg
+                        .manifest
+                        .get("features")
+                        .and_then(|features| features.as_table())
+                        .and_then(|table| table.get(entry))
+                        .and_then(|entry| entry.as_array())
+                    {
+                        for member in feature {
+                            let member = member.as_str()?;
+                            if let Some((dependency, feature)) = member.split_once('/')
+                                && dependency.trim_end_matches('?') == key
+                            {
+                                seeds.push(feature.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !saw_edge {
+            return None;
+        }
+        self.package_features_from_seeds(&provider_pkg, seeds)
+    }
+
     /// Every feature of the package owning `file` (root-relative) that a
     /// plain `cargo test` anywhere in the analyzed tree may enable (#17464):
     /// a superset, so a feature outside it is provably off in that build and
@@ -1865,6 +1947,14 @@ impl MemberCrates {
         &self,
         package: &Package,
     ) -> Option<std::collections::BTreeSet<String>> {
+        self.package_features_from_seeds(package, vec!["default".to_string()])
+    }
+
+    fn package_features_from_seeds(
+        &self,
+        package: &Package,
+        seeds: Vec<String>,
+    ) -> Option<std::collections::BTreeSet<String>> {
         // Read the feature table where the analyzed sources are read, so a dirty
         // manifest cannot add a default feature the analyzed commit lacks (#12368).
         let manifest = self.analyzed_manifest(package)?;
@@ -1878,7 +1968,7 @@ impl MemberCrates {
         let implicit = implicit_dependency_features(&manifest, table);
         let mut enabled = std::collections::BTreeSet::new();
         let mut visited = std::collections::BTreeSet::new();
-        let mut pending = vec!["default".to_string()];
+        let mut pending = seeds;
         while let Some(name) = pending.pop() {
             if !visited.insert(name.clone()) {
                 continue;
@@ -2879,6 +2969,74 @@ fn is_library_root(package: &Package, owner_root: &Path) -> bool {
         .components()
         .all(|part| matches!(part, std::path::Component::Normal(_)));
     stays_inside && owner_root == package.directory.join(relative)
+}
+
+struct ResolvedPathDependency {
+    uses_default_features: bool,
+    features: Vec<String>,
+    optional: bool,
+}
+
+fn resolved_path_dependency_spec(
+    key: &str,
+    spec: &toml::Value,
+    consumer_directory: &Path,
+    workspace: Option<(&Path, &toml::Table)>,
+    provider: &Package,
+) -> Option<ResolvedPathDependency> {
+    let spec = spec.as_table()?;
+    let owner_name = provider.name()?;
+    let (source, base) = if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+        if spec.contains_key("package") || spec.contains_key("path") {
+            return None;
+        }
+        let (directory, workspace) = workspace?;
+        let inherited = workspace
+            .get("dependencies")
+            .and_then(toml::Value::as_table)?
+            .get(key)?
+            .as_table()?;
+        (inherited, directory)
+    } else {
+        (spec, consumer_directory)
+    };
+    if source.contains_key("git") || source.contains_key("registry") {
+        return None;
+    }
+    let path = source.get("path")?.as_str()?;
+    if lexical(&base.join(path)) != provider.directory {
+        return None;
+    }
+    match source.get("package").map(toml::Value::as_str) {
+        Some(Some(package)) if normalized(package) == normalized(owner_name) => {}
+        Some(_) => return None,
+        None if normalized(key) == normalized(owner_name) => {}
+        None => return None,
+    }
+    let uses_default_features = !matches!(
+        source
+            .get("default-features")
+            .or_else(|| source.get("default_features")),
+        Some(toml::Value::Boolean(false))
+    );
+    let optional = source.get("optional").and_then(toml::Value::as_bool) == Some(true);
+    let features = match source.get("features") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    Some(ResolvedPathDependency {
+        uses_default_features,
+        features,
+        optional,
+    })
+}
+
+fn optional_dependency_active(key: &str, consumer_defaults: &BTreeSet<String>) -> bool {
+    consumer_defaults.contains(&normalized(key))
 }
 
 fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&toml::Table> {

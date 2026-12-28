@@ -1939,3 +1939,103 @@ fn a_root_with_a_literal_backslash_leaves_the_inventory_unknown() -> Result<(), 
     let _ = std::fs::remove_dir_all(&base);
     Ok(())
 }
+
+#[test]
+fn library_features_for_a_test_consumer_follows_the_dependency_edge() -> Result<(), String> {
+    let root = temp_workspace(
+        "consumer-provider-features",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected feature authority")?;
+    assert!(
+        !enabled.contains("on"),
+        "default-features = false must not enable `on`: {enabled:?}"
+    );
+    let root = temp_workspace(
+        "consumer-provider-features-default",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\" }\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected default-path dependency authority")?;
+    assert!(
+        enabled.contains("on"),
+        "a plain path dependency keeps default features: {enabled:?}"
+    );
+    let renamed_root = temp_workspace(
+        "consumer-provider-features-renamed",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\ndisc = { path = \"wscore\", package = \"wscore\" }\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&renamed_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected renamed dependency authority")?;
+    assert!(
+        enabled.contains("on"),
+        "a renamed path dependency keeps default features: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&renamed_root);
+    let same_package_root = temp_workspace(
+        "consumer-provider-features-same",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"wscore\"]\n"),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("wscore/tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&same_package_root);
+    let enabled = members
+        .library_features_for_test_consumer(
+            Path::new("wscore/tests/t.rs"),
+            Path::new("wscore/src/lib.rs"),
+        )
+        .ok_or("expected same-package features")?;
+    assert!(
+        enabled.contains("on"),
+        "wscore's own test uses its default closure: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&same_package_root);
+    Ok(())
+}
