@@ -3841,6 +3841,7 @@ pub(crate) fn ts_returned_expression_unexercised(
             // Only direct owner calls may make up the observed value: any
             // other call (`g(2)` that itself calls the owner) is opaque.
             let builtin_boolean = observed.contains("Boolean")
+                && names_only_owner_calls(observed, &owner.name, &receivers)
                 && workspace_root
                     .and_then(|root| super::read_source_text(&root.join(&candidate.test.file)))
                     .is_some_and(|source| {
@@ -5426,6 +5427,31 @@ fn nested_method_head(line: &str) -> bool {
         return false;
     }
     trimmed.trim_end().ends_with('{')
+}
+
+/// Whether the names in `observed` are the owner, a receiver of it, `Boolean`,
+/// constants and object keys. A local (`Boolean(r === 6) && next(1) === 2`)
+/// may hold an owner result that the written calls do not show.
+fn names_only_owner_calls(observed: &str, owner_name: &str, receivers: &[String]) -> bool {
+    let masked = ts_mask_literals_and_comments(observed);
+    let word = |c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$');
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(word) {
+        let before = rest[..start].trim_end();
+        let tail = &rest[start..];
+        let end = tail.find(|c| !word(c)).unwrap_or(tail.len());
+        let name = &tail[..end];
+        let key = before.ends_with(['{', ',']) && tail[end..].trim_start().starts_with(':');
+        let known = matches!(name, "Boolean" | "true" | "false" | "null" | "undefined")
+            || name == owner_name
+            || receivers.iter().any(|receiver| receiver == name)
+            || name.starts_with(|c: char| c.is_ascii_digit());
+        if !known && !key {
+            return false;
+        }
+        rest = &tail[end..];
+    }
+    true
 }
 
 /// Whether `observed` calls anything other than `owner_name` (an identifier

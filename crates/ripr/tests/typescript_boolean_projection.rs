@@ -974,6 +974,15 @@ fn a_blind_comparison_earns_nothing_under_a_wrapper() -> Result<(), String> {
         "const own = { Boolean: (v) => next(3) };\n  expect(own.Boolean(next(1) === 2)).toBe(6);";
     let seen = observe("own-method", owner, Style::Vitest, own)?;
     assert_eq!(seen.class, "exposed");
+    // A local can hold the call that tells the versions apart.
+    for observed in [
+        "Boolean(r === 6) && next(1) === 2",
+        "Boolean(r === 6) ? next(1) === 2 : false",
+    ] {
+        let assertion = format!("const r = next(3);\n  expect({observed}).toBe(true);");
+        let seen = observe("local", owner, Style::Vitest, &assertion)?;
+        assert_eq!(seen.class, "exposed", "{observed}");
+    }
     for observed in [
         "Boolean(next(3) === 6)",
         "Boolean(next(1) === 2 && next(3) === 6)",
