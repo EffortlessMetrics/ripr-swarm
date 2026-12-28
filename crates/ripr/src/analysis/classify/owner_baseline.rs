@@ -244,6 +244,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
     index: &RustIndex,
+    owner_file_changed: Option<&crate::analysis::diff::ChangedFile>,
 ) -> Option<StageEvidence> {
     let reason = match baseline {
         OwnerBaseline::EquivalentRangeCount if !owner_has_other_callers => {
@@ -252,6 +253,8 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         OwnerBaseline::EquivalentRangeCount => return None,
         OwnerBaseline::AgreeingInputs(baseline) => {
             let constructors = receiver_constructors(owner, index);
+            let constructors_baseline = owner_file_changed
+                .and_then(|changed| receiver_constructors_baseline(owner, index, changed));
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(
                     owner,
@@ -259,7 +262,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
                     tests,
                     owner_has_other_callers,
                     constructors.as_ref(),
-                    None,
+                    constructors_baseline.as_ref(),
                     Some(index),
                 )
             else {

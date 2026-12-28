@@ -189,6 +189,23 @@ fn a_co_changed_new_receiver_hides_the_changed_size_line() -> Result<(), String>
 }
 
 #[test]
+fn a_newly_ok_from_str_arm_with_co_changed_size_stays_exposed() -> Result<(), String> {
+    const LIB_WITH_X_ARM: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\npub mod demo {\n    pub use super::Size;\n}\n\nimpl Size {\n    pub fn new(n: u32) -> Self {\n        Self(n * 4)\n    }\n\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            \"x\" => Ok(Self(1)),\n            _ => Err(()),\n        }\n    }\n}\n";
+    let test = "use cochange::Size;\n\n#[test]\nfn pinned() {\n    assert_eq!(Size::parse(\"m\").unwrap().size(), 40);\n}\n";
+    let diff = whole_file_diff(
+        "src/lib.rs",
+        LIB_WITH_X_ARM,
+        &[
+            (19, "        self.0 * 20"),
+            (27, "            \"m\" => Err(()),"),
+        ],
+    );
+    let finding = size_finding(LIB_WITH_X_ARM, &diff, test)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn only_the_size_line_changes_the_constructor_stays_exposed() -> Result<(), String> {
     let test = "use cochange::Size;\n\n#[test]\nfn pinned() {\n    assert_eq!(Size::parse(\"m\").unwrap().size(), 40);\n}\n";
     let finding = size_finding(LIB, &size_only_diff(LIB), test)?;

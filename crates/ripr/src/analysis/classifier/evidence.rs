@@ -1184,6 +1184,7 @@ impl ClassifiedProbeEvidence {
                     &test_summaries,
                     owner_has_other_callers,
                     context.index,
+                    context.owner_file_diff,
                 )
                 .unwrap_or(infect)
             }

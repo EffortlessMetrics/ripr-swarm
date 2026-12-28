@@ -355,6 +355,47 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String> {
+    const LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            \"x\" => Ok(Self(1)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+    const BASELINE: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 20\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Err(()),\n            \"x\" => Ok(Self(1)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
+    let body = "        assert_eq!(Size::parse(\"m\").unwrap().size(), 40);";
+    let source = with_test(LIB, body);
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    let constructors = ReceiverConstructors::beside_owner(LIB, owner).ok_or("constructors")?;
+    let baseline_constructors =
+        ReceiverConstructors::beside_owner(BASELINE, owner).ok_or("baseline constructors")?;
+    assert_eq!(
+        change_is_invisible_at_receiver(
+            owner,
+            "self.0 * 20",
+            "self.0 * 10",
+            &tests,
+            ReceiverReadings {
+                discriminants: None,
+                constructors: Some(&constructors),
+                constructors_baseline: Some(&baseline_constructors),
+                helpers: None,
+            },
+            true,
+            None,
+        ),
+        None,
+        "{body}"
+    );
+    Ok(())
+}
+
 const SIZE_COCHANGE_LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
 
 const SIZE_COCHANGE_BASELINE: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 20\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(2)),\n            _ => Err(()),\n        }\n    }\n}\n";

@@ -1302,16 +1302,25 @@ fn change_is_invisible_given(
                 relational_seen |= collapsed;
                 return collapsed;
             };
-            let receiver_baseline = match (receiver.as_ref(), self_type, constructors_baseline) {
-                (Some(_), Some(self_type), Some(baseline)) => receiver_call(
-                    actual,
-                    self_type,
-                    &owner.name,
-                    Some(baseline),
-                )
-                .map(|(baseline_receiver, _)| baseline_receiver)
-                .or_else(|| receiver.clone()),
-                _ => receiver.clone(),
+            let receiver_baseline = match (
+                receiver.as_ref(),
+                self_type,
+                constructors_baseline,
+            ) {
+                (Some(_current), Some(self_type), Some(baseline_constructors)) => {
+                    let Some((baseline_receiver, _)) = receiver_call(
+                        actual,
+                        self_type,
+                        &owner.name,
+                        Some(baseline_constructors),
+                    ) else {
+                        return false;
+                    };
+                    Some(baseline_receiver)
+                }
+                (Some(current), _, None) => Some(current.clone()),
+                (None, _, Some(_)) | (Some(_), None, Some(_)) => return false,
+                (None, _, None) => None,
             };
             // #17956: `let n = 0; assert_eq!(owner(n), 0)` is the call
             // `owner(0)`.
@@ -2096,12 +2105,18 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                 },
             };
             let receiver_baseline = match (receiver.as_ref(), self_type, constructors_baseline) {
-                (Some(_), Some(self_type), Some(baseline_constructors)) => {
-                    receiver_call(called, self_type, &owner.name, Some(baseline_constructors))
-                        .map(|(baseline_receiver, _)| baseline_receiver)
-                        .or_else(|| receiver.clone())
-                }
-                _ => receiver.clone(),
+                (Some(_current), Some(self_type), Some(baseline_constructors)) => Some(
+                    receiver_call(
+                        called,
+                        self_type,
+                        &owner.name,
+                        Some(baseline_constructors),
+                    )?
+                    .0,
+                ),
+                (Some(current), _, None) => Some(current.clone()),
+                (None, _, Some(_)) | (Some(_), None, Some(_)) => return None,
+                (None, _, None) => None,
             };
             let changed =
                 current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
