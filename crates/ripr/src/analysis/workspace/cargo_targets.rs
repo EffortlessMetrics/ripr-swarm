@@ -1991,6 +1991,21 @@ fn strip_root(workspace_root: &Path, targets: &BTreeSet<PathBuf>) -> BTreeSet<Pa
         .collect()
 }
 
+/// One declared Cargo target path as a workspace-relative `/` key, or
+/// `None` when the target resolves outside the workspace root.
+pub(crate) fn workspace_relative_target_key(
+    workspace_root: &Path,
+    target: &Path,
+) -> Option<String> {
+    strip_root(workspace_root, &BTreeSet::from([target.to_path_buf()]))
+        .into_iter()
+        .next()
+        .and_then(|relative| {
+            let key = super::classify::normalize_path(relative.as_path());
+            (!key.is_empty()).then_some(key)
+        })
+}
+
 /// The nearest ancestor directory of `file` that holds a `Cargo.toml`,
 /// bounded by the workspace root so a manifest above the analyzed
 /// workspace is never consulted.

@@ -138,6 +138,39 @@ fn declared_test_target_in_gitignored_directory_still_discovered() -> Result<(),
 }
 
 #[test]
+fn declared_target_with_parent_segments_in_gitignored_directory_still_discovered()
+-> Result<(), String> {
+    let root = temp_root("ignored-parent-target");
+    let _ = fs::remove_dir_all(&root);
+    write(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/p\"]\nresolver = \"2\"\n",
+    )?;
+    write(
+        &root.join("crates/p/Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [[test]]\nname = \"secret\"\npath = \"../../ignored/harness.rs\"\nharness = false\n",
+    )?;
+    write(
+        &root.join("crates/p/src/lib.rs"),
+        "pub fn f() -> i32 { 1 }\n",
+    )?;
+    write(
+        &root.join("ignored/harness.rs"),
+        "#[test]\nfn secret() { assert_eq!(p::f(), 1); }\n",
+    )?;
+    write(&root.join(".gitignore"), "ignored/\n")?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let files = discover_rust_files(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        files.iter().any(|path| path == "ignored/harness.rs"),
+        "lexically resolved declare targets must admit gitignored trees: {files:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn tracked_workspace_member_rust_files_still_discovered() -> Result<(), String> {
     let root = temp_root("workspace-member");
     let _ = fs::remove_dir_all(&root);

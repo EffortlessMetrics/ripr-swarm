@@ -10,6 +10,20 @@ use crate::analysis::workspace::cargo_targets;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// Cap manifest enumeration separate from the main discovery budget.
+const MAX_MANIFEST_WALK_ENTRIES: usize = 50_000;
+
+const PYTHON_VENDOR_DIRS: &[&str] = &[
+    ".venv",
+    "venv",
+    ".tox",
+    ".nox",
+    "site-packages",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+];
+
 /// Prune rules loaded once per workspace walk.
 pub(crate) struct WalkPrune {
     workspace_root: PathBuf,
@@ -24,22 +38,17 @@ impl WalkPrune {
         let ignored_directories =
             crate::analysis::committed_source::git_ignored_directory_prefixes(&workspace_root)
                 .unwrap_or_default();
-        let manifest_dirs = discover_manifest_dirs(&workspace_root, &ignored_directories);
-        let admit_paths = explicit_admit_paths(&workspace_root, &manifest_dirs);
+        let admit_paths = if ignored_directories.is_empty() {
+            BTreeSet::new()
+        } else {
+            let manifest_dirs = discover_manifest_dirs(&workspace_root, &ignored_directories);
+            explicit_admit_paths(&workspace_root, &manifest_dirs)
+        };
         Self {
             workspace_root,
             ignored_directories,
             admit_paths,
         }
-    }
-
-    /// Like [`Self::skip_directory`] when `dir` is absolute beneath the workspace.
-    pub(crate) fn skip_absolute_directory(&self, dir: &Path) -> bool {
-        let relative = dir
-            .strip_prefix(&self.workspace_root)
-            .map(|path| path.to_path_buf())
-            .unwrap_or_else(|_| dir.to_path_buf());
-        self.skip_directory(&relative, dir)
     }
 
     /// Whether to skip descending into `dir` during discovery.
@@ -97,6 +106,10 @@ fn is_nested_git_repository(workspace_root: &Path, dir: &Path) -> bool {
     false
 }
 
+fn is_vendored_dir(path: &Path, name: &str) -> bool {
+    PYTHON_VENDOR_DIRS.contains(&name) || path.join("pyvenv.cfg").is_file()
+}
+
 /// Submodule checkouts use a `.git` file pointing at `.git/modules/...`.
 fn is_submodule_git_pointer(marker: &Path) -> bool {
     const POINTER_CAP: u64 = 4096;
@@ -118,6 +131,10 @@ fn is_submodule_git_pointer(marker: &Path) -> bool {
         .any(|component| component == "modules")
 }
 
+fn workspace_relative_key(workspace_root: &Path, path: &Path) -> Option<String> {
+    cargo_targets::workspace_relative_target_key(workspace_root, path)
+}
+
 fn explicit_admit_paths(workspace_root: &Path, manifest_dirs: &[PathBuf]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for manifest_dir in manifest_dirs {
@@ -134,11 +151,8 @@ fn explicit_admit_paths(workspace_root: &Path, manifest_dirs: &[PathBuf]) -> BTr
             paths.insert(build);
         }
         for path in paths {
-            if let Ok(relative) = path.strip_prefix(workspace_root) {
-                let key = crate::analysis::workspace::classify::normalize_path(relative);
-                if !key.is_empty() {
-                    out.insert(key);
-                }
+            if let Some(key) = workspace_relative_key(workspace_root, &path) {
+                out.insert(key);
             }
         }
     }
@@ -150,7 +164,11 @@ fn explicit_admit_paths(workspace_root: &Path, manifest_dirs: &[PathBuf]) -> BTr
 fn discover_manifest_dirs(workspace_root: &Path, ignored_directories: &[String]) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
     let mut stack = vec![workspace_root.to_path_buf()];
+    let mut visited_entries = 0usize;
     while let Some(dir) = stack.pop() {
+        if visited_entries > MAX_MANIFEST_WALK_ENTRIES {
+            break;
+        }
         if is_nested_git_repository(workspace_root, &dir) {
             continue;
         }
@@ -158,13 +176,20 @@ fn discover_manifest_dirs(workspace_root: &Path, ignored_directories: &[String])
             continue;
         };
         for entry in entries.flatten() {
+            visited_entries += 1;
+            if visited_entries > MAX_MANIFEST_WALK_ENTRIES {
+                break;
+            }
+            if crate::analysis::cancellation::checkpoint().is_err() {
+                return found.into_iter().collect();
+            }
             let path = entry.path();
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             if kind.is_dir() {
-                if DEFAULT_IGNORED_DIRS.contains(&name) {
+                if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
                     continue;
                 }
                 let relative = path
