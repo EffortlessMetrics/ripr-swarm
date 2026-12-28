@@ -113,6 +113,7 @@ fn with_candidates<'a>(
         computed_module_load: context.computed_module_load.clone(),
         untied_build_output: context.untied_build_output.clone(),
         changed_paths: context.changed_paths.clone(),
+        changed_module: context.changed_module.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
     }
