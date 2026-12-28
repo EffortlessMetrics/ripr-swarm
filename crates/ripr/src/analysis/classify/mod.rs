@@ -150,6 +150,7 @@ pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
+pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,

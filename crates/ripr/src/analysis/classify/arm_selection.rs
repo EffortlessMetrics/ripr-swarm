@@ -850,6 +850,7 @@ use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod workspace_names;
 pub(super) use workspace_names::WorkspaceNameMemos;
 mod literal_payload;
+pub(in crate::analysis) mod match_layout;
 mod shared_result;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -4821,6 +4822,19 @@ struct RawMatch {
 /// The innermost enclosing `match` head of the arm that starts on `arm_line`
 /// with its raw scrutinee text, whatever that text is.
 fn raw_enclosing_match(owner: &FunctionSummary, arm_line: usize) -> Option<RawMatch> {
+    if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
+        && let Some(arm) = layout.arms.iter().find(|arm| arm.line == arm_line)
+    {
+        return Some(RawMatch {
+            masked: layout.masked.as_ref().to_string(),
+            source: layout.source.as_ref().to_string(),
+            arm_offset: arm.pattern_start,
+            brace: layout.brace,
+            keyword: layout.keyword,
+            scrutinee: layout.scrutinee.clone(),
+            scrutinee_source: layout.scrutinee_source.clone(),
+        });
+    }
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
     let source = without_comments(&owner.body)?;
@@ -4901,6 +4915,48 @@ fn enclosing_match_reading(
     with_later_arms: bool,
     reading_references: bool,
 ) -> Option<EnclosingMatch> {
+    if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
+        && let Some(arm_index) = layout.arm_index_for_line(arm_line)
+        && is_readable_scrutinee_shape(&layout.scrutinee, reading_references)
+    {
+        let masked = layout.masked.as_ref();
+        let earlier_patterns = layout.arms[..arm_index]
+            .iter()
+            .map(|arm| arm.pattern.clone())
+            .collect();
+        let borrow_ignored = reading_references
+            && reference_scrutinee::patterns_ignore_borrow(
+                layout.arms.iter().map(|arm| arm.pattern.as_str()),
+            );
+        let arms_from_changed = with_later_arms.then(|| {
+            layout.arms[arm_index..]
+                .iter()
+                .map(|arm| (arm.pattern.clone(), arm.body.clone()))
+                .collect()
+        });
+        let rest = masked.get(layout.arms_close + 1..);
+        let match_is_tail = rest.is_some_and(|rest| rest.trim() == "}");
+        let result_remapped = rest.is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with(|c: char| ".?[%+-*/&|^<>=!".contains(c))
+                || rest
+                    .strip_prefix("as")
+                    .is_some_and(|after| after.starts_with(char::is_whitespace))
+                || let_binding_before(&masked[..layout.keyword]).is_some_and(|name| {
+                    !binding_returned_bare(rest, &name)
+                        && !tuple_return::binding_returned_in_tuple(rest, &name)
+                })
+        });
+        return Some(EnclosingMatch {
+            scrutinee: layout.scrutinee.clone(),
+            earlier_patterns,
+            reached: match_always_runs(&masked[..layout.keyword]),
+            arms_from_changed,
+            match_is_tail,
+            result_remapped,
+            borrow_ignored,
+        });
+    }
     let RawMatch {
         masked,
         source,
@@ -5760,5 +5816,7 @@ fn line_starts_of(text: &str, offsets: &[usize]) -> Vec<usize> {
     starts
 }
 
+#[cfg(test)]
+mod match_layout_tests;
 #[cfg(test)]
 mod tests;

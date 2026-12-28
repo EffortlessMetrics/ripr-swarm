@@ -8,7 +8,8 @@
 //! busy for minutes after its analysis had finished. The table holds the
 //! answer to "which earlier arm takes this input first" by value.
 
-use super::{FunctionSummary, is_plain_literal_pattern, whole_body_match_arms};
+use super::{FunctionSummary, is_plain_literal_pattern};
+use crate::analysis::classify::read_layout;
 use crate::analysis::syntax::run_memo::{self, Product};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -137,10 +138,10 @@ pub(super) fn owner_arm_table(owner: &FunctionSummary) -> Rc<Option<ArmTable>> {
         owner.start_line,
         owner.body.as_str(),
         || {
-            Rc::new(
-                whole_body_match_arms(owner)
-                    .map(|(scrutinee, arms)| ArmTable::new(scrutinee, arms)),
-            )
+            Rc::new(read_layout(owner).map(|layout| {
+                let (scrutinee, arms) = layout.grip_arms();
+                ArmTable::new(scrutinee, arms)
+            }))
         },
     )
 }

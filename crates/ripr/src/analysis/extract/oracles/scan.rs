@@ -2699,19 +2699,59 @@ fn collect_closure_parameters(masked: &str, out: &mut std::collections::BTreeSet
 }
 
 fn collect_match_arm_bindings(masked: &str, out: &mut std::collections::BTreeSet<String>) {
-    let mut search = 0;
-    while let Some(rel) = masked[search..].find("=>") {
-        let idx = search + rel;
-        search = idx + 2;
-        let before = &masked[..idx];
-        let start = before
-            .rfind([';', '{', '}', ','])
-            .map(|p| p + 1)
-            .unwrap_or(0);
-        let pattern = before[start..].trim();
-        let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-        out.extend(pattern_binding_names(pattern));
+    let bytes = masked.as_bytes();
+    let mut arm_start = 0usize;
+    let mut index = 0usize;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'=' if depth == 0 && bytes.get(index + 1) == Some(&b'>') => {
+                let pattern = masked[arm_start..index].trim();
+                let pattern = pattern.split(" if ").next().unwrap_or(pattern);
+                out.extend(pattern_binding_names(pattern));
+                index = arm_binding_pattern_end(masked, index + 2);
+                arm_start = index;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
     }
+}
+
+/// Offset past one arm expression that begins just after its `=>`.
+fn arm_binding_pattern_end(masked: &str, from: usize) -> usize {
+    let bytes = masked.as_bytes();
+    let mut index = from;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    let block = bytes.get(index) == Some(&b'{');
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if block && depth == 0 {
+                    index += 1;
+                    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+                        index += 1;
+                    }
+                    if bytes.get(index) == Some(&b',') {
+                        index += 1;
+                    }
+                    return index;
+                }
+            }
+            b',' if depth == 0 => return index + 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    masked.len()
 }
 
 fn collect_for_patterns(masked: &str, out: &mut std::collections::BTreeSet<String>) {

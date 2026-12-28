@@ -23437,7 +23437,7 @@ fn whole_body_match_reads_only_a_bare_identifier_scrutinee() -> Result<(), Strin
             .iter()
             .find(|function| function.name == "rate")
             .ok_or("fixture must hold `rate`")?;
-        let arms = whole_body_match_arms(owner);
+        let arms = crate::analysis::classify::read_layout(owner).map(|layout| layout.grip_arms());
         assert_eq!(arms.is_some(), read, "{scrutinee}: {arms:?}");
     }
     Ok(())
@@ -23658,7 +23658,9 @@ fn whole_body_match_reads_arms_past_quotes_in_comments() -> Result<(), String> {
         .iter()
         .find(|function| function.name == "rate")
         .ok_or("fixture must hold `rate`")?;
-    let (_, arms) = whole_body_match_arms(owner).ok_or("the match must be read")?;
+    let (_, arms) = crate::analysis::classify::read_layout(owner)
+        .map(|layout| layout.grip_arms())
+        .ok_or("the match must be read")?;
     let patterns: Vec<&str> = arms.iter().map(|(pattern, _)| pattern.trim()).collect();
     assert_eq!(
         patterns,
