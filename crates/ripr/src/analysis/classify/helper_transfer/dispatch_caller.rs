@@ -76,7 +76,7 @@ fn calls_through_typed_value(
                     &call.text,
                     &syntax,
                     true,
-                    false,
+                    true,
                 )
         })
 }
