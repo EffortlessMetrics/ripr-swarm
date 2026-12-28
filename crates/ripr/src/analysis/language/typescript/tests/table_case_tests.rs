@@ -6,6 +6,7 @@
 use super::*;
 
 const TIER: &str = "export function loyaltyTier(points: number): string {\n  if (1000 <= points) {\n    return \"gold\";\n  }\n  return \"silver\";\n}\n";
+const OLD_TIER_LINE: &str = "  if (1000 < points) {";
 const TIER_LINE: (usize, &str) = (2, "  if (1000 <= points) {");
 
 fn table_test(rows: &str) -> String {
@@ -36,7 +37,7 @@ fn tier_finding(label: &str, source: &str) -> Result<Finding, String> {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
@@ -299,7 +300,7 @@ describe.each([])(class EvaluatedTitle {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     let result = result?;
@@ -346,7 +347,7 @@ describe.each([])((test("evaluated live test", () => { expect(loyaltyTier(1000))
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     let result = result?;
@@ -387,7 +388,7 @@ describe.each([])((() => { test("dead title callback", () => { expect(loyaltyTie
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     let result = result?;
@@ -463,7 +464,7 @@ fn empty_tables_disclose_only_executed_inline_title_functions() -> Result<(), St
         let result = TypeScriptAdapter.analyze_diff(
             &ts_analysis_options(root.clone()),
             &OraclePolicy::default(),
-            &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+            &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
         );
         let _ = std::fs::remove_dir_all(&root);
         let result = result?;
