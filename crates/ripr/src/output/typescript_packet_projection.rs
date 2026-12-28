@@ -2138,6 +2138,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         }
         None => target_shape,
     };
+    let target_shape = refuse_boundary_on_local(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+    );
     let checked_exactly = |row: &RelatedTest| {
         row.oracle_strength == OracleStrength::Strong && row.oracle_kind == OracleKind::ExactValue
     };
@@ -2170,13 +2177,6 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         }
         _ => target_shape,
     };
-    let target_shape = refuse_boundary_on_local(
-        finding,
-        target_shape,
-        observed,
-        missing_discriminator.as_deref(),
-        callable,
-    );
     if unresolved_owner
         && !matches!(
             target_shape,
