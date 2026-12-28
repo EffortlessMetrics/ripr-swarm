@@ -219,7 +219,8 @@ struct LengthGuard {
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
-    /// The length `None` gets when the owner fills it in.
+    /// The length `None` gets when the owner fills it in. Unknown when a
+    /// statement above names the parameter too: `None` may raise there.
     length_of_none: Option<usize>,
     /// Some code below the condition and outside its body may raise, so a call
     /// that stays out may have no result to assert.
@@ -367,6 +368,14 @@ impl LengthGuard {
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
+        let above_the_fill = function.body.first().zip(fill.as_ref());
+        let length_of_none = above_the_fill.and_then(|(first, fill)| {
+            let above = source.get(usize::from(first.range().start())..fill.start)?;
+            let named = above
+                .split(|ch: char| !is_python_identifier_char(ch))
+                .any(|word| word == parameter);
+            (!named).then_some(fill.length)
+        });
         let may_raise_first =
             !only_plain_steps_before(&function.body, &names, fill.as_ref(), start)
                 || !builtin_ok("str");
@@ -396,7 +405,7 @@ impl LengthGuard {
             old,
             earlier,
             may_raise_first,
-            length_of_none: fill.map(|fill| fill.length),
+            length_of_none,
             out_may_raise,
             entering_is_enough: false,
             arm_is_new: false,
@@ -1043,6 +1052,12 @@ fn iterated(generators: &[ast::Comprehension], is_named: &impl Fn(&Expr) -> bool
         .count()
 }
 
+fn passes_none(row: &CallRow, parameter: &str) -> bool {
+    row.bindings
+        .get(parameter)
+        .is_some_and(|binding| binding.value == "None")
+}
+
 /// The length each call gives the parameter: a list or tuple display's item
 /// count, a plain string literal's character count, or for `None`, passed or
 /// the default, the length the owner fills in.
@@ -1050,11 +1065,10 @@ fn row_length(row: &CallRow, guard: &LengthGuard) -> Option<usize> {
     if let Some(length) = row.lengths.get(&guard.parameter) {
         return Some(*length);
     }
-    let value = &row.bindings.get(&guard.parameter)?.value;
-    if value == "None" {
+    if passes_none(row, &guard.parameter) {
         return guard.length_of_none;
     }
-    let text = python_string_literal_value(value)?;
+    let text = python_string_literal_value(&row.bindings.get(&guard.parameter)?.value)?;
     (!text.contains(['\\', '\r'])).then(|| text.chars().count())
 }
 
@@ -1118,7 +1132,10 @@ pub(super) fn evidence(
                     Some(length) if raises || empty.contains(&row.line) => {
                         guard.settled.push(length)
                     }
-                    None if raises => guard.settled_unread = true,
+                    // `len(None)` raises, so `None` never stays out.
+                    None if raises && !passes_none(row, &guard.parameter) => {
+                        guard.settled_unread = true;
+                    }
                     _ => {}
                 }
             }

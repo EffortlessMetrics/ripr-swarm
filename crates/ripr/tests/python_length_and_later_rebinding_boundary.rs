@@ -345,6 +345,35 @@ fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), Stri
     };
     assert_eq!(class(&filled("None")?), "exposed");
     assert_eq!(class(&filled("[1]")?), "weakly_exposed");
+    // `None` raises in a statement above that reads it, and gets no further.
+    let none_raises =
+        "def test_none():\n    with pytest.raises(TypeError):\n        pick(None)\n\n\n";
+    for above in [
+        "ys = list(xs)",
+        "if len(xs) > 9:\n        return \"huge\"",
+        "ys = [x for x in xs]",
+        "size = len(xs)",
+        "first = xs[0]",
+    ] {
+        let source = format!(
+            "def pick(xs):\n    {above}\n    if xs is None:\n        xs = []\n    if len(xs) >= 1:\n        return \"big\"\n    return \"small\"\n"
+        );
+        let found = finding(
+            &source,
+            "",
+            "    if len(xs) >= 1:",
+            &(asserts(&[("[1]", "big")]) + none_raises),
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{above}");
+        // The length of a list the call passes is still read.
+        let found = finding(
+            &source,
+            "    if len(xs) > 1:",
+            "    if len(xs) >= 1:",
+            &(asserts(&[("[1]", "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), "exposed", "{above}: {}", missing(&found));
+    }
     // An exception cannot come from the statement that fills the value in.
     let raises = "def test_raises():\n    with pytest.raises(ValueError):\n        pick([1, 2, 3, 4, 5])\n\n\ndef test_five():\n    with check():\n        assert pick([1, 2, 3, 4, 5]) == \"big\"\n\n\n";
     let found = edited(is_none, OLD, NEW, &(raises.to_string() + UNREAD))?;

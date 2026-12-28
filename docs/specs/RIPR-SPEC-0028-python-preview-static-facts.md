@@ -2555,8 +2555,9 @@ truth test, so nothing the owner does can change the length first. One statement
 of the owner body may fill in a missing value (#22304): `if p is None: p = []`,
 with a list or tuple of constants, a string, `list()` or `tuple()`, or, when
 the value is empty, `if not p: p = []` or `p = p or []`. A list the call passes
-keeps its length there, `None` gets the length of the value filled in, and the
-statement cannot raise. The name in a string or a
+keeps its length there, and the statement cannot raise. `None` gets the length
+of the value filled in, unless a statement above names the parameter, where
+`None` may raise. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
 `async def` owner is not read. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its
@@ -2579,7 +2580,7 @@ that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. When a step above the condition may raise, such
 a test does not count if the code below the condition and outside its body plainly
 cannot raise (it only returns, assigns or names literals and names, or tests a
-length). A call there whose length is not read counts
+length). A call there whose length is not read, other than `None`, counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering
