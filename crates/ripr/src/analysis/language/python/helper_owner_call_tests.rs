@@ -250,7 +250,7 @@ fn given_mutually_recursive_callers_then_each_is_followed_once() -> Result<(), S
         .iter()
         .find(|owner| owner.qualified_name == "leaf")
         .ok_or("fixture must parse owner `leaf`")?;
-    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners, None));
     Ok(())
 }
 
@@ -339,7 +339,7 @@ fn given_a_duplicate_helper_name_past_the_bound_then_no_limit_is_named() -> Resu
         .iter()
         .find(|owner| owner.qualified_name == "leaf")
         .ok_or("fixture must parse owner `leaf`")?;
-    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners, None));
     Ok(())
 }
 
@@ -1976,7 +1976,7 @@ fn given_six_stacked_diamonds_then_the_top_caller_is_related_and_the_walk_is_not
         .iter()
         .find(|owner| owner.qualified_name == "leaf")
         .ok_or("fixture must parse owner `leaf`")?;
-    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners, None));
     assert!(!related_tests::helper_caller_walk_incomplete(leaf, &owners));
     Ok(())
 }

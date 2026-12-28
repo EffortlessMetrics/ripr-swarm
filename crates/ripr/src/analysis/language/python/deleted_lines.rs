@@ -78,7 +78,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     counterparts: &BTreeMap<usize, &ChangedLine>,
     old_side: &OldSideRanges<'_>,
     new_source: NewSource<'_>,
-    owners: &[PythonOwner],
+    owners: &'a [PythonOwner],
     compound_loop_owners: &super::range_activation::CompoundLoopOwners,
     tests: &'a [PythonTest],
     findings: &[Finding],

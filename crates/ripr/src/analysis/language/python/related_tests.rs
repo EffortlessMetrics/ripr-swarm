@@ -33,9 +33,11 @@ mod repair_receiver_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
+mod caller_facts_index;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
+pub(super) use caller_facts_index::PythonCallerFactsIndex;
 mod keyword_binds;
 mod project_names;
 mod repair_receiver;
@@ -236,6 +238,7 @@ pub(super) struct RelatedCandidateMemo<'a> {
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
+    caller_facts: Option<Rc<PythonCallerFactsIndex<'a>>>,
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     caller_chain_cut: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
@@ -288,19 +291,33 @@ impl<'a> RelatedCandidateMemo<'a> {
     pub(super) fn helper_candidates(
         &mut self,
         owner: &PythonOwner,
-        owners: &[PythonOwner],
+        owners: &'a [PythonOwner],
         all_tests: &'a [PythonTest],
     ) -> Vec<HelperOwnerCallCandidate<'a>> {
         let by_class = Rc::clone(
             self.dunder_index
                 .get_or_insert_with(|| Rc::new(dunder_owner_index(owners))),
         );
+        let facts = self.caller_facts(owners);
         self.helpers
             .entry(owner_key(owner))
             .or_insert_with(|| {
-                helper_owner_call_candidates_indexed(owner, owners, all_tests, Some(&by_class))
+                helper_owner_call_candidates_indexed(
+                    owner,
+                    owners,
+                    all_tests,
+                    Some(&by_class),
+                    Some(&facts),
+                )
             })
             .clone()
+    }
+
+    fn caller_facts(&mut self, owners: &'a [PythonOwner]) -> Rc<PythonCallerFactsIndex<'a>> {
+        Rc::clone(
+            self.caller_facts
+                .get_or_insert_with(|| Rc::new(PythonCallerFactsIndex::build(owners))),
+        )
     }
 
     /// [`cross_module_callers_exceed_cap`] for the owner, once per run
@@ -309,20 +326,26 @@ impl<'a> RelatedCandidateMemo<'a> {
     pub(super) fn cross_module_over_cap(
         &mut self,
         owner: &PythonOwner,
-        owners: &[PythonOwner],
+        owners: &'a [PythonOwner],
     ) -> bool {
+        let facts = self.caller_facts(owners);
         *self
             .cross_module_over_cap
             .entry(owner_key(owner))
-            .or_insert_with(|| cross_module_callers_exceed_cap(owner, owners))
+            .or_insert_with(|| cross_module_callers_exceed_cap(owner, owners, Some(&facts)))
     }
 
     /// [`helper_caller_chain_cut`] for the owner, once per run (#18927).
-    pub(super) fn caller_chain_cut(&mut self, owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+    pub(super) fn caller_chain_cut(
+        &mut self,
+        owner: &PythonOwner,
+        owners: &'a [PythonOwner],
+    ) -> bool {
+        let facts = self.caller_facts(owners);
         *self
             .caller_chain_cut
             .entry(owner_key(owner))
-            .or_insert_with(|| helper_caller_chain_cut(owner, owners))
+            .or_insert_with(|| helper_caller_chain_cut(owner, owners, Some(&facts)))
     }
 
     /// The owner's sink-alignment prep, once per owner (#10914): the owner's
@@ -367,6 +390,12 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     pub(super) static PARALLEL_HELPER_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static HELPER_WALK_POSITION_CHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Below this many tests the relation scan stays on the calling thread.
@@ -643,7 +672,7 @@ pub(super) fn helper_owner_call_candidates<'a>(
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
-    helper_owner_call_candidates_indexed(owner, owners, all_tests, None)
+    helper_owner_call_candidates_indexed(owner, owners, all_tests, None, None)
 }
 
 /// Dunder methods of each (file, class), as positions in the run's owners.
@@ -714,8 +743,10 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
-    let mut found = class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    let mut found =
+        class_or_module_helper_candidates(owner, owners, all_tests, by_class, caller_facts);
     // A method of a class nested in a class, through the enclosing class's
     // methods that enter it (`self.Parser.parse(...)`, #20581).
     let nested =
@@ -855,7 +886,7 @@ fn receiver_attribute_caller_chain<'o>(
             chain.rebound_unfollowed = true;
             continue;
         }
-        let above = module_function_caller_chain(caller, owners, CallScope::Textual);
+        let above = module_function_caller_chain(caller, owners, CallScope::Textual, None);
         chain.cut |= above.cut;
         chain.rebound_unfollowed |= above.rebound_unfollowed;
         for (further, crossed, via) in above.callers {
@@ -899,6 +930,7 @@ fn class_or_module_helper_candidates<'a>(
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
     // A method owner relates through the same-class methods that call it
     // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
@@ -919,7 +951,10 @@ fn class_or_module_helper_candidates<'a>(
                     .collect(),
                 false,
             )
-        } else if !helper_owner_is_unique_top_level_function(owner, owners) {
+        } else if !caller_facts.map_or_else(
+            || helper_owner_is_unique_top_level_function(owner, owners),
+            |facts| facts.is_unique_top_level(owner),
+        ) {
             return Vec::new();
         } else {
             let callers = module_function_callers_with_dunder_entries(
@@ -927,6 +962,7 @@ fn class_or_module_helper_candidates<'a>(
                 owners,
                 by_class,
                 CallScope::Textual,
+                caller_facts,
             );
             (callers, true)
         };
@@ -1019,8 +1055,9 @@ fn module_function_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
     scope: CallScope,
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> Vec<HelperCaller<'o>> {
-    module_function_caller_chain(owner, owners, scope).callers
+    module_function_caller_chain(owner, owners, scope, caller_facts).callers
 }
 
 /// Which calls of a caller's body the walk follows in the caller's own file.
@@ -1044,11 +1081,15 @@ pub(super) fn module_function_callers_with_dunder_entries<'o>(
     owners: &'o [PythonOwner],
     by_class: Option<&DunderOwnerIndex>,
     scope: CallScope,
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> Vec<HelperCaller<'o>> {
-    if !helper_owner_is_unique_top_level_function(owner, owners) {
+    if !caller_facts.map_or_else(
+        || helper_owner_is_unique_top_level_function(owner, owners),
+        |facts| facts.is_unique_top_level(owner),
+    ) {
         return Vec::new();
     }
-    let mut callers = module_function_callers(owner, owners, scope);
+    let mut callers = module_function_callers(owner, owners, scope, caller_facts);
     let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
     for (caller, crossed, via) in &callers {
         for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
@@ -1094,9 +1135,13 @@ struct CallerChain<'o> {
 /// a method caller it does not follow ([`unfollowed_method_caller`]). A test
 /// may reach the owner through that caller, so an owner with no related test
 /// is not shown to have no test path.
-pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+pub(super) fn helper_caller_chain_cut(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
+) -> bool {
     (helper_owner_is_unique_top_level_function(owner, owners)
-        && module_function_caller_chain(owner, owners, CallScope::Textual).cut)
+        && module_function_caller_chain(owner, owners, CallScope::Textual, caller_facts).cut)
         || {
             let chain = receiver_attribute_caller_chain(owner, owners);
             chain.cut || chain.method_caller.is_some()
@@ -1120,11 +1165,20 @@ pub(super) fn unfollowed_method_caller<'o>(
 /// needs every path to the owner enumerated must not treat the walk as
 /// complete (review of #19080).
 pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
-    if !helper_owner_is_unique_top_level_function(owner, owners) {
+    let owned = PythonCallerFactsIndex::build(owners);
+    helper_caller_walk_incomplete_indexed(owner, owners, &owned)
+}
+
+fn helper_caller_walk_incomplete_indexed(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    caller_facts: &PythonCallerFactsIndex<'_>,
+) -> bool {
+    if !caller_facts.is_unique_top_level(owner) {
         let chain = receiver_attribute_caller_chain(owner, owners);
         return chain.cut || chain.rebound_unfollowed;
     }
-    let chain = module_function_caller_chain(owner, owners, CallScope::Textual);
+    let chain = module_function_caller_chain(owner, owners, CallScope::Textual, Some(caller_facts));
     chain.cut || chain.rebound_unfollowed
 }
 
@@ -1132,9 +1186,10 @@ fn module_function_caller_chain<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
     scope: CallScope,
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> CallerChain<'o> {
     let cross_module_entries: Vec<&PythonOwner> = {
-        let entries = cross_module_callers(owner, owners);
+        let entries = cross_module_callers(owner, owners, caller_facts);
         if entries.len() > MAX_CROSS_MODULE_CALLERS {
             Vec::new()
         } else {
@@ -1153,16 +1208,24 @@ fn module_function_caller_chain<'o>(
                 .push(position);
         }
     }
-    let cross_module_positions: HashSet<usize> = owners
-        .iter()
-        .enumerate()
-        .filter(|(_, candidate)| {
-            cross_module_entries
-                .iter()
-                .any(|entry| std::ptr::eq(*entry, *candidate))
-        })
-        .map(|(position, _)| position)
-        .collect();
+    let cross_module_positions: HashSet<usize> = if let Some(facts) = caller_facts {
+        facts
+            .cross_module_caller_positions(owner)
+            .iter()
+            .copied()
+            .collect()
+    } else {
+        owners
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| {
+                cross_module_entries
+                    .iter()
+                    .any(|entry| std::ptr::eq(*entry, *candidate))
+            })
+            .map(|(position, _)| position)
+            .collect()
+    };
     // (file the name is bound in, bare name, path crossed a module boundary,
     // the functions between that name and the owner in call order)
     let mut frontier: Vec<(&Path, &str, bool, Vec<String>)> =
@@ -1177,17 +1240,27 @@ fn module_function_caller_chain<'o>(
         let at_owner = frontier
             .iter()
             .any(|(file, name, _, _)| *file == owner.file.as_path() && *name == owner.name);
-        let mut positions: Vec<usize> = frontier
-            .iter()
-            .filter_map(|(file, _, _, _)| by_file.get(file))
-            .flatten()
-            .copied()
-            .collect();
+        let mut positions: Vec<usize> = if let Some(facts) = caller_facts {
+            frontier
+                .iter()
+                .flat_map(|(file, name, _, _)| facts.same_file_callers(file, name))
+                .copied()
+                .collect()
+        } else {
+            frontier
+                .iter()
+                .filter_map(|(file, _, _, _)| by_file.get(file))
+                .flatten()
+                .copied()
+                .collect()
+        };
         if at_owner {
             positions.extend(cross_module_positions.iter().copied());
         }
         positions.sort_unstable();
         positions.dedup();
+        #[cfg(test)]
+        HELPER_WALK_POSITION_CHECKS.with(|checks| checks.set(checks.get() + positions.len()));
         let mut same_module: Vec<(usize, HelperCaller<'o>)> = Vec::new();
         let mut crossing: Vec<(usize, HelperCaller<'o>)> = Vec::new();
         for position in positions {
@@ -1278,14 +1351,20 @@ fn module_function_caller_chain<'o>(
                 .module_rebound_names
                 .iter()
                 .any(|name| name == &caller.name)
-                && by_file
-                    .get(caller.file.as_path())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|position| owners.get(*position))
-                    .filter(|other| top_level_function(other) && other.name == caller.name)
-                    .count()
-                    == 1;
+                && caller_facts
+                    .map(|facts| {
+                        facts.top_level_binding_count(caller.file.as_path(), &caller.name) == 1
+                    })
+                    .unwrap_or_else(|| {
+                        by_file
+                            .get(caller.file.as_path())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|position| owners.get(*position))
+                            .filter(|other| top_level_function(other) && other.name == caller.name)
+                            .count()
+                            == 1
+                    });
             if top_level_function(caller) && !bound_once {
                 rebound_unfollowed = true;
             }
@@ -1635,22 +1714,41 @@ pub(super) fn helper_owner_is_unique_top_level_function(
     owner: &PythonOwner,
     owners: &[PythonOwner],
 ) -> bool {
-    top_level_function(owner)
-        // A later module-level binding (`is_adult = lambda ...`) replaces the
-        // definition, so a route that calls the name runs the replacement,
-        // not this function (#14150).
-        && !owner
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == &owner.name)
-        && owners
+    helper_owner_is_unique_top_level_function_cached(owner, owners, None)
+}
+
+pub(super) fn helper_owner_is_unique_top_level_function_cached(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    top_level_name_count: Option<&HashMap<(PathBuf, String), usize>>,
+) -> bool {
+    if !top_level_function(owner) {
+        return false;
+    }
+    // A later module-level binding (`is_adult = lambda ...`) replaces the
+    // definition, so a route that calls the name runs the replacement,
+    // not this function (#14150).
+    if owner
+        .class_facts
+        .module_rebound_names
+        .iter()
+        .any(|name| name == "*" || name == &owner.name)
+    {
+        return false;
+    }
+    let count = match top_level_name_count {
+        Some(counts) => counts
+            .get(&(owner.file.clone(), owner.name.clone()))
+            .copied()
+            .unwrap_or(0),
+        None => owners
             .iter()
             .filter(|other| {
                 other.file == owner.file && other.name == owner.name && top_level_function(other)
             })
-            .count()
-            == 1
+            .count(),
+    };
+    count == 1
 }
 
 /// The local name a function of another module binds the owner to, when that
@@ -1707,7 +1805,13 @@ pub(super) fn cross_module_owner_binding<'o>(
 pub(super) fn cross_module_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
+    caller_facts: Option<&'o PythonCallerFactsIndex<'o>>,
 ) -> Vec<&'o PythonOwner> {
+    if let Some(facts) = caller_facts {
+        #[cfg(test)]
+        facts.record_cross_module_probe_steps(owner);
+        return facts.cross_module_callers_for_owner(owner);
+    }
     if !helper_owner_is_unique_top_level_function(owner, owners) {
         return Vec::new();
     }
@@ -1794,8 +1898,17 @@ pub(super) fn cross_module_attribute_binding(
 
 /// More functions of other modules call the owner than
 /// [`helper_owner_call_candidates`] follows, so none of them were (#12955).
-pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
-    cross_module_callers(owner, owners).len() > MAX_CROSS_MODULE_CALLERS
+pub(super) fn cross_module_callers_exceed_cap(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
+) -> bool {
+    if let Some(facts) = caller_facts {
+        #[cfg(test)]
+        facts.record_cross_module_probe_steps(owner);
+        return facts.cross_module_callers_exceed_cap(owner, MAX_CROSS_MODULE_CALLERS);
+    }
+    cross_module_callers(owner, owners, None).len() > MAX_CROSS_MODULE_CALLERS
 }
 
 /// Whether a test in a file `is_read_file` does not name may reach the owner
@@ -7477,3 +7590,6 @@ mod route_template_tests;
 
 #[cfg(test)]
 mod mention_text_tests;
+
+#[cfg(test)]
+mod caller_facts_index_tests;

@@ -303,7 +303,7 @@ pub(super) fn classify_change_with_value_origins<'a>(
     line: usize,
     line_text: &str,
     old_line_text: Option<&str>,
-    owners: &[PythonOwner],
+    owners: &'a [PythonOwner],
     all_tests: &'a [PythonTest],
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
@@ -337,7 +337,7 @@ fn classify_change_full<'a>(
     line: usize,
     line_text: &str,
     old_line_text: Option<&str>,
-    owners: &[PythonOwner],
+    owners: &'a [PythonOwner],
     all_tests: &'a [PythonTest],
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
@@ -545,7 +545,7 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     site: ChangeSite<'_>,
     line_text: &str,
     old_line_text: Option<&str>,
-    owners: &[PythonOwner],
+    owners: &'a [PythonOwner],
     all_tests: &'a [PythonTest],
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
@@ -646,7 +646,7 @@ fn classify_with_mock_siblings<'a>(
     site: ChangeSite<'_>,
     line_text: &str,
     old_line_text: Option<&str>,
-    owners: &[PythonOwner],
+    owners: &'a [PythonOwner],
     all_tests: &'a [PythonTest],
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
@@ -706,7 +706,7 @@ fn classify_change_for_owner_inner<'a>(
     site: ChangeSite<'_>,
     line_text: &str,
     old_line_text: Option<&str>,
-    owners: &[PythonOwner],
+    owners: &'a [PythonOwner],
     all_tests: &'a [PythonTest],
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
@@ -830,7 +830,7 @@ fn classify_change_for_owner_inner<'a>(
         && helper_callers.is_empty()
         && match related.as_deref_mut() {
             Some(memo) => memo.cross_module_over_cap(owner, owners),
-            None => cross_module_callers_exceed_cap(owner, owners),
+            None => cross_module_callers_exceed_cap(owner, owners, None),
         };
     // #18927: likewise, whether the caller walk stopped at its bound with a
     // caller left unfollowed.
@@ -838,7 +838,7 @@ fn classify_change_for_owner_inner<'a>(
         && helper_callers.is_empty()
         && match related.as_deref_mut() {
             Some(memo) => memo.caller_chain_cut(owner, owners),
-            None => helper_caller_chain_cut(owner, owners),
+            None => helper_caller_chain_cut(owner, owners, None),
         };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
     // #16975: an edit inside a module-level data table is reached through the
