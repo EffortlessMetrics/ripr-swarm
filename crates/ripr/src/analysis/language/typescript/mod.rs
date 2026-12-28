@@ -575,7 +575,7 @@ fn changed_owner_line_context<'a>(
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
     reach_limits: OwnerReachLimits<'_>,
-    module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
+    module_graph: &'a offpath_mocks::ModuleGraphInputs<'a>,
 ) -> OwnerLineContext<'a> {
     let OwnerReachLimits {
         fan_in_limited,
@@ -625,18 +625,26 @@ fn changed_owner_line_context<'a>(
         &context.related_candidates,
         module_graph,
     );
+    let read_files = offpath_mocks::oracle_test_files(&context.related_candidates);
+    context.loaded_by_other_tests = Some(offpath_mocks::lazy_module_loaded_by_other_tests(
+        normalized_module_path(&owner.file),
+        owner.name.clone(),
+        all_tests,
+        read_files,
+        module_graph,
+    ));
     context
 }
 
 /// What the Vue ref reader needs beyond the owner's current source (#21299).
 /// `None` for a file whose diff touches no `.value`.
 fn ref_write_facts<'a>(
-    owner: &TypeScriptOwner,
-    all_tests: &'a [TypeScriptTest],
+    _owner: &TypeScriptOwner,
+    _all_tests: &'a [TypeScriptTest],
     context: &OwnerLineContext<'a>,
     source: Option<&str>,
     changed: &crate::analysis::diff::ChangedFile,
-    module_graph: &'a offpath_mocks::ModuleGraphInputs<'a>,
+    _module_graph: &'a offpath_mocks::ModuleGraphInputs<'a>,
 ) -> Option<classifier::RefWriteFacts<'a>> {
     changed
         .added_lines
@@ -644,15 +652,6 @@ fn ref_write_facts<'a>(
         .chain(&changed.removed_lines)
         .any(|line| line.text.contains(".value"))
         .then_some(())?;
-    let read_files: std::collections::HashSet<&'a Path> = context
-        .related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .map(|candidate| candidate.test.file.as_path())
-        .collect();
-    let owner_module = normalized_module_path(&owner.file);
-    let owner_name = owner.name.clone();
-    let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
         old_source: comment_whitespace_only::reconstruct_old_source(
             source?,
@@ -662,16 +661,7 @@ fn ref_write_facts<'a>(
         removed_lines: changed.removed_lines.clone(),
         // The import walk reads every test file, so it waits until the rule
         // would otherwise withdraw the credit.
-        loaded_by_other_tests: std::rc::Rc::new(move || {
-            *answer.get_or_init(|| {
-                offpath_mocks::module_loaded_by_other_tests(
-                    (&owner_module, &owner_name),
-                    all_tests,
-                    &read_files,
-                    module_graph,
-                )
-            })
-        }),
+        loaded_by_other_tests: context.loaded_by_other_tests.clone()?,
     })
 }
 

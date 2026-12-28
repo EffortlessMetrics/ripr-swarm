@@ -11743,6 +11743,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// #21299: the old side of the file and what else runs the owner, for an
     /// owner in a file whose diff touches a `.value`.
     pub(crate) ref_write: Option<RefWriteFacts<'a>>,
+    /// #21299 / #22201: a test file outside the related set may still run the
+    /// owner through a helper or component. The walk is deferred until rule 13
+    /// or 13b would lower credit.
+    pub(crate) loaded_by_other_tests: Option<std::rc::Rc<dyn Fn() -> bool + 'a>>,
 }
 
 /// What a claim about a Vue ref write needs beyond the owner's current source
@@ -11839,6 +11843,7 @@ pub(crate) fn owner_line_context<'a>(
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
         ref_write: None,
+        loaded_by_other_tests: None,
     }
 }
 
@@ -13932,6 +13937,7 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
         ref_write: context.ref_write.as_ref(),
+        loaded_by_other_tests: context.loaded_by_other_tests.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #18936: every related assertion already expects the returned literal. A
@@ -15623,6 +15629,7 @@ struct TsPostLadderContext<'a> {
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
+    loaded_by_other_tests: Option<&'a std::rc::Rc<dyn Fn() -> bool + 'a>>,
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -16453,13 +16460,13 @@ fn ts_unread_returned_member(
             && steady
             && !super::returned_member_effect::setup_hook_names(&test_source, &owner_names)
     };
-    scopes
-        .into_iter()
-        .find(|scope| {
-            witnesses
-                .iter()
-                .all(|candidate| unread_by(scope, candidate))
-        })
+    let unread_scope = scopes.into_iter().find(|scope| {
+        witnesses
+            .iter()
+            .all(|candidate| unread_by(scope, candidate))
+    });
+    unread_scope
+        .filter(|_| !context.loaded_by_other_tests.is_some_and(|loaded| loaded()))
         .or_else(|| ts_unread_ref_write(context, place, change))
 }
 

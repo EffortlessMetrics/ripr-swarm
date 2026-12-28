@@ -118,6 +118,7 @@ fn with_candidates<'a>(
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
         ref_write: context.ref_write.clone(),
+        loaded_by_other_tests: context.loaded_by_other_tests.clone(),
     }
 }
 
