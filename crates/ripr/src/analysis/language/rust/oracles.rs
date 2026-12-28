@@ -202,6 +202,7 @@ pub(in crate::analysis) struct PropertyMacroMentionIndex<'a> {
     >,
     /// #21323: read on the first finding that asks, then a lookup.
     program_runs: std::sync::OnceLock<super::program_tests::ProgramRuns>,
+    always_built: std::sync::OnceLock<super::program_tests::AlwaysBuilt>,
 }
 
 struct PropertyMacroLocation<'a> {
@@ -243,6 +244,7 @@ impl<'a> PropertyMacroMentionIndex<'a> {
                 .as_ref()
                 .map(|authority| &authority.files),
             program_runs: std::sync::OnceLock::new(),
+            always_built: std::sync::OnceLock::new(),
         }
     }
 
@@ -317,6 +319,12 @@ impl<'a> PropertyMacroMentionIndex<'a> {
             .ok()
             .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())?;
         self.known_package(relative)
+    }
+
+    /// The tests that start a built program and are in every test build.
+    pub(super) fn always_built(&self, index: &RustIndex) -> &super::program_tests::AlwaysBuilt {
+        self.always_built
+            .get_or_init(|| super::program_tests::always_built_program_tests(index))
     }
 
     /// Whether a property macro ripr can't read names the owner.

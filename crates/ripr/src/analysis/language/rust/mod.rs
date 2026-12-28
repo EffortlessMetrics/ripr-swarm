@@ -2654,6 +2654,7 @@ fn apply_rust_no_static_path_limit(
         index,
         &probe.location.file,
         property_macro_mentions.subprocess_package_filter(&probe.location.file),
+        || property_macro_mentions.always_built(index),
     ) {
         // A test that only another package or a `cfg` build has is no better
         // than the place where this package's own tests name the program.
@@ -3149,6 +3150,7 @@ fn find_subprocess_binary_test<'a>(
     index: &'a RustIndex,
     owner_file: &Path,
     eligible_package: impl Fn(&Path) -> bool,
+    always_built: impl FnOnce() -> &'a program_tests::AlwaysBuilt,
 ) -> Option<SubprocessBinaryLimitation<'a>> {
     if !is_binary_source_path(owner_file) {
         return None;
@@ -3162,10 +3164,12 @@ fn find_subprocess_binary_test<'a>(
         .map(|test| (!eligible_package(&test.file), test))
         .collect();
     tests.sort_by_key(|(foreign, test)| (*foreign, &test.file, test.start_line, &test.name));
+    let first = tests.first()?;
+    let built = always_built();
     let always_built = tests
         .iter()
-        .find(|(foreign, test)| !foreign && program_tests::is_always_built(index, test));
-    let (foreign, test) = always_built.or_else(|| tests.first())?;
+        .find(|(foreign, test)| !foreign && built.contains(&(test.file.clone(), test.start_line)));
+    let (foreign, test) = always_built.unwrap_or(first);
     Some(SubprocessBinaryLimitation {
         inspection_test: (!foreign).then_some(test),
         always_built: always_built.is_some(),

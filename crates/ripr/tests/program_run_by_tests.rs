@@ -287,6 +287,48 @@ fn only_a_built_test_that_names_the_packages_own_program_counts() -> Result<(), 
     Ok(())
 }
 
+/// clap and trycmd mount their test modules with a macro.
+#[test]
+fn a_test_module_mounted_in_a_way_ripr_cannot_read_counts() -> Result<(), String> {
+    for (name, root, module, mount) in [
+        (
+            "automod",
+            "tests/it/main.rs",
+            "tests/it/add.rs",
+            "automod::dir!(\"tests/it\");",
+        ),
+        (
+            "inline",
+            "tests/it.rs",
+            "tests/cli/add.rs",
+            "mod cli { mod add; }",
+        ),
+        (
+            "path",
+            "tests/it/main.rs",
+            "tests/it/a/x.rs",
+            "#[path = \"a/x.rs\"]\nmod y;",
+        ),
+        (
+            "deep_main",
+            "tests/it/main.rs",
+            "tests/it/b/main.rs",
+            "mod b { mod main; }",
+        ),
+    ] {
+        let found = check(
+            name,
+            &[
+                ("src/lib.rs", LIB.to_string()),
+                (module, format!("{HARNESS}mod main {{}}\n")),
+                (root, format!("{mount}\n{NAMED}")),
+            ],
+        )?;
+        assert!(limited(&found), "{name}: {found:?}");
+    }
+    Ok(())
+}
+
 /// Code in `src/main.rs` that a test starts from its own body gets the same step,
 /// but only from a test of this package that is always built.
 #[test]

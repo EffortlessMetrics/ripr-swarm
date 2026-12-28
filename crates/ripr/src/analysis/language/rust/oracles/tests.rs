@@ -155,6 +155,7 @@ fn property_scope_uses_only_valid_retained_package_authority() {
             )]),
             package_authority: Some(&authorities),
             program_runs: Default::default(),
+            always_built: Default::default(),
         };
         for owner_path in [&absolute_owner, &selected_owner] {
             let mut finding = no_static_path_finding();
@@ -184,6 +185,7 @@ fn property_scope_uses_only_valid_retained_package_authority() {
             )]),
             package_authority,
             program_runs: Default::default(),
+            always_built: Default::default(),
         };
         assert!(super::apply_unresolved_property_macro_limit(
             &mut no_static_path_finding(),

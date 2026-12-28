@@ -8,7 +8,6 @@
 //! (RIPR-SPEC-0166).
 
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::TestFact;
 use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
 use crate::analysis::rust_index::{self, RustIndex};
 use crate::domain::{Finding, RelationReason, StaticLimitKind};
@@ -74,59 +73,82 @@ fn package_directory(identity: &str) -> Option<&str> {
 }
 
 /// Whether every test build of the package in `directory` compiles `file` into
-/// an integration test: `tests/a.rs`, `tests/a/main.rs`, or a module that such
-/// a file declares where no `cfg` may remove it. A data file such as
-/// `tests/ui/input.rs` is not compiled.
+/// an integration test. `tests/a.rs` and `tests/a/main.rs` are tests of their
+/// own. Another file below `tests/a/` belongs to `tests/a/main.rs`, or to a
+/// test beside that directory that declares `mod a`; without either it is a
+/// data file such as `tests/ui/input.rs`. A module on the way that only a `cfg`
+/// build declares refuses the file. One whose declaration is not readable, such
+/// as `automod::dir!`, does not.
 fn is_built_with_the_tests(index: &RustIndex, directory: &str, file: &Path) -> bool {
-    let path = file.display().to_string().replace('\\', "/");
-    path.strip_prefix(directory)
-        .and_then(|path| path.strip_prefix("tests/")?.strip_suffix(".rs"))
-        .is_some_and(|module| is_mounted(index, &format!("{directory}tests/"), module))
-}
-
-/// `module` is a path below `tests`, without its `.rs`.
-fn is_mounted(index: &RustIndex, tests: &str, module: &str) -> bool {
-    let Some((folder, name)) = module.rsplit_once('/') else {
+    let tests = format!("{directory}tests/");
+    let below_tests = |file: &Path| {
+        let path = file.display().to_string().replace('\\', "/");
+        path.strip_prefix(&tests)
+            .and_then(|path| path.strip_suffix(".rs"))
+            .map(str::to_string)
+    };
+    let Some(module) = below_tests(file) else {
+        return false;
+    };
+    let Some((folder, inner)) = module.split_once('/') else {
         return true;
     };
-    let (parent, name) = match name {
-        "main" if !folder.contains('/') => return true,
-        "mod" => folder.rsplit_once('/').unwrap_or(("", folder)),
-        _ => (folder, name),
-    };
-    let declares = |declarer: &str| {
-        let declarer_file = PathBuf::from(format!("{tests}{declarer}.rs"));
-        let facts = index.files().get(&declarer_file);
-        facts.is_some_and(|facts| declares_module(&facts.source, name))
-            && is_mounted(index, tests, declarer)
-    };
-    if !parent.is_empty() {
-        let inside = ["main", "mod"].map(|file| format!("{parent}/{file}"));
-        return inside.iter().any(|file| declares(file)) || declares(parent);
+    let main = format!("{folder}/main");
+    if module == main {
+        return true;
     }
-    index.files().iter().any(|(file, _)| {
-        let file = file.display().to_string().replace('\\', "/");
-        file.strip_prefix(tests)
-            .and_then(|file| file.strip_suffix(".rs"))
-            .is_some_and(|file| !file.contains('/') && declares(file))
-    })
+    let beside: Vec<_> = index
+        .files()
+        .iter()
+        .filter_map(|(other, facts)| Some((below_tests(other)?, facts)))
+        .collect();
+    let main = beside.iter().find(|(path, _)| *path == main);
+    let is_root = |path: &str| match main {
+        Some((main, _)) => path == main,
+        None => !path.contains('/'),
+    };
+    // `None` when no file that may declare the module does so readably.
+    let declared = |name: &str, below: bool| {
+        beside
+            .iter()
+            .filter(|(path, _)| {
+                is_root(path)
+                    || (below && path.split_once('/').is_some_and(|(top, _)| top == folder))
+            })
+            .filter_map(|(_, facts)| declares_module(&facts.source, name))
+            .reduce(|one, other| one || other)
+    };
+    let mounted = match main {
+        Some((_, facts)) => {
+            let file = SourceFile::parse(&facts.source, Edition::CURRENT).tree();
+            is_built(file.syntax())
+        }
+        None => declared(folder, false) == Some(true),
+    };
+    mounted
+        && inner
+            .split('/')
+            .filter(|name| *name != "mod")
+            .all(|name| declared(name, true) != Some(false))
 }
 
-/// Whether `source` declares `mod name` where no `cfg` may remove it.
-fn declares_module(source: &str, name: &str) -> bool {
-    if !source.contains(name) || !source.contains("mod") {
-        return false;
+/// Whether `source` declares `mod name` where no `cfg` may remove it, or `None`
+/// when it declares no such module.
+fn declares_module(source: &str, name: &str) -> Option<bool> {
+    if !source.contains(&format!("mod {name}")) && !source.contains(&format!("mod r#{name}")) {
+        return None;
     }
     let file = SourceFile::parse(source, Edition::CURRENT).tree();
     file.syntax()
         .descendants()
         .filter_map(ast::Module::cast)
-        .any(|module| {
+        .filter(|module| {
             module
                 .name()
                 .is_some_and(|own| own.text().trim_start_matches("r#") == name)
-                && is_built(module.syntax())
         })
+        .map(|module| is_built(module.syntax()))
+        .reduce(|one, other| one || other)
 }
 
 /// The names of the programs a package builds: its own name when it has a
@@ -250,29 +272,52 @@ fn program_name_line(source: &str, own: &BTreeSet<String>) -> Option<usize> {
     Some(source.get(..at)?.matches('\n').count() + 1)
 }
 
-/// Whether `test` is in every build of its package's integration tests.
-pub(super) fn is_always_built(index: &RustIndex, test: &TestFact) -> bool {
-    let authority = index.workspace_authority.as_ref();
-    let directory = authority
-        .and_then(|authority| authority.files.get(&test.file))
-        .filter(|authority| authority.valid)
-        .and_then(|authority| package_directory(&authority.package_identity));
-    let (Some(directory), Some(facts)) = (directory, index.files().get(&test.file)) else {
-        return false;
-    };
-    let source: &str = &facts.source;
-    let before = source
-        .split_inclusive('\n')
-        .take(test.start_line.saturating_sub(1));
+/// The tests, by file and first line, that start a built program from their own
+/// body and are in every build of their package's integration tests. Built once
+/// for an index, like [`ProgramRuns`].
+pub(super) type AlwaysBuilt = BTreeSet<(PathBuf, usize)>;
+
+pub(super) fn always_built_program_tests(index: &RustIndex) -> AlwaysBuilt {
+    let mut by_file: BTreeMap<&PathBuf, Vec<usize>> = BTreeMap::new();
+    for test in index.tests() {
+        if rust_index::is_test_file(&test.file) && super::is_cargo_binary_invocation(&test.body) {
+            by_file.entry(&test.file).or_default().push(test.start_line);
+        }
+    }
+    let mut built = AlwaysBuilt::new();
+    for (file, lines) in by_file {
+        let directory = index
+            .workspace_authority
+            .as_ref()
+            .and_then(|authority| authority.files.get(file))
+            .filter(|authority| authority.valid)
+            .and_then(|authority| package_directory(&authority.package_identity));
+        let (Some(directory), Some(facts)) = (directory, index.files().get(file)) else {
+            continue;
+        };
+        if !is_built_with_the_tests(index, directory, file) {
+            continue;
+        }
+        let source: &str = &facts.source;
+        let tree = SourceFile::parse(source, Edition::CURRENT).tree();
+        built.extend(
+            lines
+                .into_iter()
+                .filter(|line| is_built_at(&tree, first_code_on(source, *line)))
+                .map(|line| (file.clone(), line)),
+        );
+    }
+    built
+}
+
+/// The offset of the first code on or after `line`.
+fn first_code_on(source: &str, line: usize) -> usize {
+    let before = source.split_inclusive('\n').take(line.saturating_sub(1));
     let start: usize = before.map(str::len).sum();
-    let indent = source
-        .get(start..)
-        .map_or(0, |rest| rest.len() - rest.trim_start().len());
-    is_built_with_the_tests(index, directory, &test.file)
-        && is_built_at(
-            &SourceFile::parse(source, Edition::CURRENT).tree(),
-            start + indent,
-        )
+    start
+        + source
+            .get(start..)
+            .map_or(0, |rest| rest.len() - rest.trim_start().len())
 }
 
 fn is_built_at(file: &SourceFile, at: usize) -> bool {
