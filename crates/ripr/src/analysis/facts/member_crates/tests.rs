@@ -2012,6 +2012,54 @@ fn library_features_for_a_test_consumer_follows_the_dependency_edge() -> Result<
         "a renamed path dependency keeps default features: {enabled:?}"
     );
     let _ = std::fs::remove_dir_all(&renamed_root);
+    let workspace_member_features_root = temp_workspace(
+        "consumer-provider-features-workspace-member",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { workspace = true, features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n[workspace.dependencies]\nwscore = { path = \"wscore\", default-features = false }\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&workspace_member_features_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected workspace-member feature authority")?;
+    assert!(
+        enabled.contains("on"),
+        "member features add to the inherited workspace dependency: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&workspace_member_features_root);
+    let workspace_optional_root = temp_workspace(
+        "consumer-provider-features-workspace-optional",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = []\n[dependencies]\nwscore = { workspace = true, optional = true }\n[workspace]\nmembers = [\"wscore\"]\n[workspace.dependencies]\nwscore = { path = \"wscore\" }\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&workspace_optional_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected workspace optional dependency authority")?;
+    assert!(
+        !enabled.contains("on"),
+        "an inactive optional workspace dependency must not enable provider defaults: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&workspace_optional_root);
     let same_package_root = temp_workspace(
         "consumer-provider-features-same",
         &[

@@ -1276,16 +1276,14 @@ impl OwnerPinSyntax {
                     .library_features_for_test_consumer(test_file, file),
                 None => index.member_crates.default_test_features(file),
             };
-            if defaults.is_some_and(|defaults| {
-                index.files().get(file).is_some_and(|facts| {
-                    crate::analysis::diff::function_gates_hold_by_default(
-                        &facts.source,
-                        name,
-                        line,
-                        index.member_crates.features_possibly_enabled(file).as_ref(),
-                        Some(&defaults),
-                    )
-                })
+            if index.files().get(file).is_some_and(|facts| {
+                crate::analysis::diff::function_gates_hold_by_default(
+                    &facts.source,
+                    name,
+                    line,
+                    index.member_crates.features_possibly_enabled(file).as_ref(),
+                    defaults.as_ref(),
+                )
             }) {
                 nesting.cfg_gated = false;
             }

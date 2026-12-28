@@ -2977,6 +2977,27 @@ struct ResolvedPathDependency {
     optional: bool,
 }
 
+fn dependency_default_features(table: &toml::Table) -> Option<bool> {
+    match table
+        .get("default-features")
+        .or_else(|| table.get("default_features"))?
+    {
+        toml::Value::Boolean(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn dependency_feature_list(value: Option<&toml::Value>) -> Option<Vec<String>> {
+    match value {
+        None => Some(Vec::new()),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<_>>(),
+        _ => None,
+    }
+}
+
 fn resolved_path_dependency_spec(
     key: &str,
     spec: &toml::Value,
@@ -2986,7 +3007,8 @@ fn resolved_path_dependency_spec(
 ) -> Option<ResolvedPathDependency> {
     let spec = spec.as_table()?;
     let owner_name = provider.name()?;
-    let (source, base) = if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+    let inherits_workspace = spec.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+    let (source, base) = if inherits_workspace {
         if spec.contains_key("package") || spec.contains_key("path") {
             return None;
         }
@@ -3013,21 +3035,25 @@ fn resolved_path_dependency_spec(
         None if normalized(key) == normalized(owner_name) => {}
         None => return None,
     }
-    let uses_default_features = !matches!(
-        source
-            .get("default-features")
-            .or_else(|| source.get("default_features")),
-        Some(toml::Value::Boolean(false))
-    );
-    let optional = source.get("optional").and_then(toml::Value::as_bool) == Some(true);
-    let features = match source.get("features") {
-        None => Vec::new(),
-        Some(toml::Value::Array(items)) => items
-            .iter()
-            .map(|item| item.as_str().map(str::to_string))
-            .collect::<Option<_>>()?,
-        _ => return None,
+    let uses_default_features = match (
+        dependency_default_features(spec),
+        inherits_workspace
+            .then(|| dependency_default_features(source))
+            .flatten(),
+    ) {
+        (Some(false), _) | (None, Some(false)) => false,
+        (Some(true), _) | (None, Some(true)) => true,
+        (None, None) => true,
     };
+    let optional = spec.get("optional").and_then(toml::Value::as_bool) == Some(true);
+    let mut features = dependency_feature_list(source.get("features"))?;
+    if inherits_workspace {
+        for feature in dependency_feature_list(spec.get("features"))? {
+            if !features.contains(&feature) {
+                features.push(feature);
+            }
+        }
+    }
     Some(ResolvedPathDependency {
         uses_default_features,
         features,

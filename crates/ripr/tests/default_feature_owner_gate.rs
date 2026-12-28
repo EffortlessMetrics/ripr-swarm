@@ -294,9 +294,18 @@ fn a_consumer_that_keeps_or_enables_the_feature_keeps_cross_crate_credit() -> Re
             "assert_eq!(f(5), 10);",
         ),
         ("wscore = { workspace = true }", "assert_eq!(f(5), 10);"),
+        (
+            "wscore = { workspace = true, features = [\"on\"] }",
+            "assert_eq!(f(5), 10);",
+        ),
     ] {
         let app_dependencies = if dependencies.contains("workspace = true") {
-            format!("{dependencies}\n[workspace.dependencies]\nwscore = {{ path = \"wscore\" }}\n")
+            let workspace_wscore = if dependencies.contains("features") {
+                "wscore = { path = \"wscore\", default-features = false }\n"
+            } else {
+                "wscore = { path = \"wscore\" }\n"
+            };
+            format!("{dependencies}\n[workspace.dependencies]\n{workspace_wscore}")
         } else {
             dependencies.to_string()
         };
