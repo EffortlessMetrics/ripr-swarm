@@ -3761,7 +3761,7 @@ pub(crate) fn sort_related_candidates(
 /// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
 /// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
 /// a Windows-shaped path ranks the same as its POSIX form.
-fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+pub(super) fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
     let owner = normalized_path(owner_file);
     let test = normalized_path(test_file);
     let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -5200,6 +5200,12 @@ pub(crate) fn method_call_receivers(
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
         || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
     {
         return None;
     }
@@ -6217,7 +6223,14 @@ pub(crate) fn class_method_owner_call_relation(
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name) {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::loaded_module_prototype_writes::static_member_replaced(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
+    {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -9395,7 +9408,7 @@ fn relative_owner_file(
 
 /// Probe the same committed view that supplied the owner. Cache a lookup
 /// only across the current analysis and never treat an I/O error as absence.
-fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
+pub(super) fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
     use crate::analysis::committed_source::{CommittedSourceRead, lookup};
     run_memoized(
         &(root.to_path_buf(), path.to_path_buf()),
