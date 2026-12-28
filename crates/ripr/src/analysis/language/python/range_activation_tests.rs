@@ -289,9 +289,81 @@ fn a_loop_in_an_added_function_limits_only_its_header() -> Result<(), String> {
             .map(|finding| finding.missing.join(" "))
             .unwrap_or_default();
         assert_eq!(
-            reason.contains("newly added function"),
+            reason.contains("newly added code"),
             name != "an old definition in an `if` block",
             "{name}: {reason}"
+        );
+    }
+    Ok(())
+}
+
+/// An owner's name drops its outer classes and functions, so a method of a
+/// nested class that the old file has is no new function (#21869).
+#[test]
+fn a_method_of_a_nested_class_is_not_taken_for_new() -> Result<(), String> {
+    let old = "def total(self, items):\n    acc = 0\n    for item in items[1:]:\n        acc += item + 1\n    return acc\n";
+    let new = "def total(self, items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n";
+    let nest = |body: &str, depth: usize| -> String {
+        body.lines()
+            .map(|line| format!("{}{line}\n", "    ".repeat(depth)))
+            .collect()
+    };
+    for (head, tail, depth, call) in [
+        (
+            "class Outer:\n    class Inner:\n",
+            "Inner = Outer.Inner\n",
+            2,
+            "Inner().total(list()) == 0",
+        ),
+        (
+            "def make():\n    class Box:\n",
+            "    return Box()\n",
+            2,
+            "make().total([0, 2]) == 2",
+        ),
+        (
+            "class Outer:\n    def build(self):\n        class Box:\n",
+            "        return Box()\n",
+            3,
+            "Outer().build().total([0, 2]) == 2",
+        ),
+        ("class Inner:\n", "", 1, "Inner().total(list()) == 0"),
+    ] {
+        let source = format!("{head}{}{tail}", nest(new, depth));
+        let before = format!("{head}{}{tail}", nest(old, depth));
+        let marked = |text: &str, sign: &str| -> String {
+            text.lines().map(|line| format!("{sign}{line}\n")).collect()
+        };
+        let patch = format!(
+            "@@ -1,{} +1,{} @@\n{}{}{}{}",
+            before.lines().count(),
+            source.lines().count(),
+            marked(head, " "),
+            marked(&nest(old, depth), "-"),
+            marked(&nest(new, depth), "+"),
+            marked(tail, " "),
+        );
+        let test = format!("from src.subject import *\n\ndef test_total():\n    assert {call}\n");
+        let findings = analyze(&source, &test, &patch)?;
+        let read: Vec<_> = findings
+            .iter()
+            .filter(|finding| {
+                finding
+                    .probe
+                    .expression
+                    .trim_start()
+                    .starts_with("acc += item")
+            })
+            .collect();
+        assert!(!read.is_empty(), "{head}");
+        for finding in read {
+            assert_eq!(finding.class, ExposureClass::StaticUnknown, "{head}");
+        }
+        assert!(
+            findings
+                .iter()
+                .all(|finding| !finding.missing.join(" ").contains("newly added")),
+            "{head}: {findings:?}"
         );
     }
     Ok(())

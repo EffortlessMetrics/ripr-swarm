@@ -4,4 +4,4 @@
   into `static_unknown`, even when no test calls it. Only the loop header itself
   still has no verdict, and it now says why (#21869).
 - Python: a wrapped comprehension line that begins with `for` no longer counts
-  as a changed loop header (#21869).
+  as a changed loop header of its function (#21869).

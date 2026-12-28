@@ -453,9 +453,8 @@ pub(super) fn loop_context_limit(
     if loop_edit == LoopEdit::NewOwner {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
-            evidence: "static_limit unsupported_syntax: loop header of a newly added function"
-                .to_string(),
-            missing: "Static limit `unsupported_syntax`: this loop header is in a newly added function. The preview adapter does not work out which items the loop visits, so it cannot tell whether a test would notice a wrong header. The other lines of the function are read as usual.".to_string(),
+            evidence: "static_limit unsupported_syntax: loop header in newly added code".to_string(),
+            missing: "Static limit `unsupported_syntax`: this loop header is in newly added code. The preview adapter does not work out which items the loop visits, so it cannot tell whether a test would notice a wrong header. The other new lines are read as usual.".to_string(),
         });
     }
     Some(PythonStaticLimit {
@@ -601,7 +600,7 @@ pub(super) fn compound_loop_owners(
 }
 
 /// Every function and class a file defines, in any block (`if`, `try`), by
-/// dotted name, and `<module>` when the file holds a statement. None when the
+/// dotted name and its dotted endings, and `<module>` when the file holds a statement. None when the
 /// file does not parse: that proves no name absent.
 fn defined_names(
     file: &std::path::Path,
@@ -649,7 +648,13 @@ impl rustpython_parser::ast::Fold<rustpython_parser::text_size::TextRange> for D
         let defines = name.is_some();
         if let Some(name) = name {
             self.scope.push(name);
-            self.found.insert(self.scope.join("."));
+            // An owner's name keeps only its innermost class (`Inner.total` for
+            // `Outer.Inner.total`), so every dotted ending counts as known.
+            for start in 0..self.scope.len() {
+                if start == 0 || start + 1 < self.scope.len() {
+                    self.found.insert(self.scope[start..].join("."));
+                }
+            }
         }
         let folded = rustpython_parser::ast::fold::fold_stmt(self, node);
         if defines {
