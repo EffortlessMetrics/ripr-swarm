@@ -28,6 +28,8 @@ fn a_bool_that_is_only_read_or_annotates_is_the_builtin() {
         "def f(v):\n    return v in (bool,)\n",
         "def f():\n    match x:\n        case bool():\n            pass\n",
         "def f():\n    return {\"type\": bool}\n",
+        "def f(xs):\n    return filter(lambda v: isinstance(v, bool), xs)\n",
+        "def f(xs):\n    return {\"k\": lambda v: isinstance(v, bool)}\n",
     ] {
         assert!(bool_is_builtin(source), "{source}");
     }
@@ -69,6 +71,15 @@ fn a_bool_that_may_be_rebound_is_not() {
         "[x for bool in xs]\n",
         "lambda bool: 1\n",
         "match x:\n    case Flag(bool):\n        pass\n",
+        "import a, bool\n",
+        "from m import a, bool\n",
+        "from m import (a, bool)\n",
+        "global a, bool\n",
+        "nonlocal a, bool\n",
+        "del bool\n",
+        "del a, bool\n",
+        "bool += 1\n",
+        "except Exception as bool:\n    pass\n",
     ] {
         assert!(!bool_is_builtin(source), "{source}");
     }

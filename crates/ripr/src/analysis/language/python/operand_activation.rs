@@ -286,6 +286,26 @@ fn bool_is_builtin(source: &str) -> bool {
         .all(statement_only_reads_bool)
 }
 
+/// Whether `tok` is an augmented assignment on the name to its left.
+fn aug_assigns_name(tok: &Tok) -> bool {
+    matches!(
+        tok,
+        Tok::PlusEqual
+            | Tok::MinusEqual
+            | Tok::StarEqual
+            | Tok::SlashEqual
+            | Tok::PercentEqual
+            | Tok::AmperEqual
+            | Tok::VbarEqual
+            | Tok::CircumflexEqual
+            | Tok::LeftShiftEqual
+            | Tok::RightShiftEqual
+            | Tok::DoubleStarEqual
+            | Tok::DoubleSlashEqual
+            | Tok::AtEqual
+    )
+}
+
 /// [`bool_is_builtin`] for the tokens of one statement.
 fn statement_only_reads_bool(statement: &[Tok]) -> bool {
     /// Where the current token sits.
@@ -307,6 +327,10 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
     if star_import {
         return false;
     }
+    let import_stmt = matches!(statement.first(), Some(Tok::Import | Tok::From));
+    let global_stmt = matches!(statement.first(), Some(Tok::Global));
+    let nonlocal_stmt = matches!(statement.first(), Some(Tok::Nonlocal));
+    let del_stmt = matches!(statement.first(), Some(Tok::Del));
     let is_bool = |tok: &Tok| matches!(tok, Tok::Name { name } if name == "bool");
     // A string on its own is documentation, and an f-string is code.
     let documents = statement
@@ -330,8 +354,8 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
     let mut open: Vec<bool> = Vec::new();
     // True while the next names sit in a `for` / comprehension target before `in`.
     let mut in_for_target = false;
-    // Open `lambda` parameter lists, innermost last.
-    let mut lambda_params: Vec<()> = Vec::new();
+    // Bracket depth where each open `lambda` header ends; innermost last.
+    let mut lambda_params: Vec<usize> = Vec::new();
     // `case PAT:` pattern, not the guarded body.
     let mut case_pattern = matches!(statement.first(), Some(Tok::Case));
     // `with STMT as TARGET:` binds every name in TARGET.
@@ -372,12 +396,17 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
                 } else if at == At::Annotation && open.is_empty() {
                     at = At::Body;
                 }
-                if open.is_empty() {
-                    if case_pattern {
-                        case_pattern = false;
-                    }
+                if case_pattern && open.is_empty() {
+                    case_pattern = false;
+                }
+                if with_as_target && open.is_empty() {
                     with_as_target = false;
-                    let _ = lambda_params.pop();
+                }
+                if lambda_params
+                    .last()
+                    .is_some_and(|depth| *depth == open.len())
+                {
+                    lambda_params.pop();
                 }
             }
             Tok::Comma | Tok::Equal if at == At::ParameterAnnotation && open.len() == 1 => {
@@ -385,19 +414,18 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
             }
             Tok::For => in_for_target = true,
             Tok::In if in_for_target => in_for_target = false,
-            Tok::Lambda => lambda_params.push(()),
+            Tok::Lambda => lambda_params.push(open.len()),
             Tok::Case => case_pattern = true,
             Tok::Name { .. } if is_bool(tok) => {
                 // `flag: bool = False` assigns to `flag`.
                 let walrus = matches!(after, Some(Tok::ColonEqual));
                 let assigns = matches!(after, Some(Tok::Equal)) && !annotates;
+                let aug_assigns = matches!(after, Some(tok) if aug_assigns_name(tok));
                 let defines = matches!(before, Some(Tok::Def | Tok::Class));
-                let imports = matches!(before, Some(Tok::Import | Tok::As))
-                    || matches!(
-                        (statement.first(), before),
-                        (Some(Tok::Import), None) if index == 1
-                    );
-                let scoped = matches!(before, Some(Tok::Global | Tok::Nonlocal));
+                let imports = import_stmt;
+                let alias = matches!(before, Some(Tok::As));
+                let scoped = global_stmt || nonlocal_stmt;
+                let deleted = del_stmt;
                 let parameter = matches!(at, At::Parameters | At::ParameterAnnotation)
                     && !annotates
                     && !matches!(
@@ -412,17 +440,21 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
                         (Some(Tok::Equal), Some(Tok::Comma | Tok::Rpar))
                     );
                 let case_capture = case_pattern && !matches!(after, Some(Tok::Lpar));
+                let lambda_binds = lambda_params.contains(&open.len());
                 if walrus
                     || assigns
+                    || aug_assigns
                     || defines
                     || imports
+                    || alias
                     || scoped
+                    || deleted
                     || parameter
                     || annotated_target
                     || assignment_target
                     || in_for_target
                     || with_as_target
-                    || !lambda_params.is_empty()
+                    || lambda_binds
                     || case_capture
                 {
                     return false;
