@@ -397,6 +397,30 @@ fn an_edit_no_input_tells_apart_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// One line wrapped onto several holds an unclosed bracket.
+#[test]
+fn a_wrapped_line_is_read_to_its_end() -> Result<(), String> {
+    let old = "def fee(size):\n    return max(size, 0)\n";
+    let tests = "from src.m import fee\n\n\ndef test_five():\n    assert fee(5) == 5\n";
+    for (new, line, class) in [
+        (
+            "max(\n        size, 0\n    )",
+            "return max(",
+            ExposureClass::Exposed,
+        ),
+        (
+            "max(\n        size, 1\n    )",
+            "return max(",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let new = old.replace("max(size, 0)", new);
+        let found = finding_on(line, (old, &new), tests)?;
+        assert_eq!(found.class, class, "{new}");
+    }
+    Ok(())
+}
+
 #[test]
 fn the_message_asks_for_the_missing_check() -> Result<(), String> {
     let found = finding(

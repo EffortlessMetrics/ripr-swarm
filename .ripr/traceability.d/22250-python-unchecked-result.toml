@@ -14,5 +14,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs::what_the_run_would_misread_keeps_the_credit",
   "crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs::two_edits_are_not_read_as_one",
   "crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs::an_edit_no_input_tells_apart_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs::a_wrapped_line_is_read_to_its_end",
   "crates/ripr/src/analysis/language/python/version_run/unnoticed/tests.rs::the_message_asks_for_the_missing_check",
 ]

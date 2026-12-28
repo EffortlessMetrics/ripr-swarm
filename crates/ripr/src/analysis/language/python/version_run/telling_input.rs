@@ -151,8 +151,8 @@ fn literals(lines: &[&str]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     for (token, _) in lines
         .iter()
-        .flat_map(|line| lex(line, Mode::Module))
-        .flatten()
+        // Inside an open bracket the lexer repeats its error for ever.
+        .flat_map(|line| lex(line, Mode::Module).map_while(Result::ok))
     {
         let value = match token {
             Tok::Int { value } => value.to_string().parse().ok().map(Value::Int),
