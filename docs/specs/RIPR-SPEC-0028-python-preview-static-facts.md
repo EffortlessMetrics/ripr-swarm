@@ -3365,15 +3365,18 @@ run the same code. All of these must hold; otherwise the call reads as before:
   file reads it from the module;
 - the file does not use `globals(`, `exec(`, `eval(`, a star import or
   `__getattr__`, or a `setattr` whose target name is not a string;
+- every call of the helper in the file is read, here or through another helper.
+  If one stays, the inputs it may pass are unknown, so only the simplest shape
+  is read: a function of asserts alone, none with `{` or `[`, that a
+  module-level test of calls and asserts gives positional literals;
 - neither the helper nor an argument spells a name that the module imports and
-  then binds again at its top level, such as `fee = Mock()`, unless the helper is
-  a function of asserts alone, none with `{` or `[`, that a module-level test of
-  calls and asserts gives positional literals;
+  then binds again at its top level, such as `fee = Mock()`, except in that
+  simplest shape;
 - the call is a whole statement of a `test*` function or method, nested blocks
-  included, but not one in a `raises` block. A call of several lines is alone on them but for a comment. Several
-  statements are not written after `if ready:` or on the first line of a longer
-  statement. The test holds no `match` and binds no name that the helper reads
-  from the module;
+  included, but not one in a `raises` block. A call of several lines is alone on
+  them but for a comment. Several statements are not written after `if ready:`
+  or on the first line of a longer statement. The test holds no `match` and
+  binds no name that the helper reads from the module;
 - each argument stands where it means the same. A literal can stand anywhere.
   Any other argument can raise, so the helper must read its parameter, and not
   only in an assert message: a plain name (that no function declares `global` or
@@ -3399,9 +3402,8 @@ A helper that calls nothing but builtins and assertions, such as `assert
 obj.writes == want`, takes literal arguments only: `helper_assertions` (#9419,
 #9711) reads its other calls and also asks whether the object still holds what
 the test ran. A helper that calls another is read through up to three calls, and
-a call whose statements would make its line longer than 4,000 bytes is left as
-written. A rewrite that does not parse is discarded and the original source is
-read.
+a call whose statements would make its line longer than 4,000 bytes stays. A
+rewrite that does not parse is discarded and the original source is read.
 
 Statements that `;` joins on one line, by this rewrite or by hand, are read one
 by one when the boundary and removed-term rules look for what observes a call: a
@@ -3411,15 +3413,16 @@ observes its own call only.
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
-(#22204). It still is when some code of the file calls it, when nothing in the
-file did, or when another test file may call it: an import statement of that
-file, at any depth, names this file or a folder of its path that has `test` in
-its name. A helper handed on another way, by a support module elsewhere, a
-`conftest.py` of a sibling folder or a module imported by a string, is not seen,
-and neither is a test file in which RIPR reads no test of its own (its only test
-stands under `if`, is made by a call, or is inherited). An input passed there is
-missed, so the change reads `weakly_exposed`: chosen over an `exposed` for every
-helper whose inputs cannot tell the versions apart.
+(#22204). It still is when nothing in the file called it, when a call of its
+simplest shape was read beside one that stayed, or when another test file may
+call it: an import statement of that file, at any depth, names this file or a
+folder of its path that has `test` in its name. A helper handed on another way,
+by a support module elsewhere, a `conftest.py` of a sibling folder or a module
+imported by a string, is not seen, and neither is a test file in which RIPR
+reads no test of its own (its only test stands under `if`, is made by a call, or
+is inherited). An input passed there is missed, so the change reads
+`weakly_exposed`: chosen over an `exposed` for every helper whose inputs cannot
+tell the versions apart.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.

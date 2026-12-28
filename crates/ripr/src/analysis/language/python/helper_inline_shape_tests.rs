@@ -56,11 +56,12 @@ fn check_rows(rows: &[&str]) -> Result<(), String> {
 }
 
 /// Rows of `the lines of test_total => what they then read`, for one helper; a
-/// row that starts with the class or a decorator of the test is the whole test.
+/// row that starts with the test's class, `def` or decorator is the whole test.
 fn check_calls(helper: &str, rows: &[&str]) -> Result<(), String> {
     for row in rows {
         let (lines, want) = row.split_once(" => ").ok_or("a row has two parts")?;
-        let test = if lines.starts_with("class ") || lines.starts_with('@') {
+        let whole = ["class ", "def test_total", "@"];
+        let test = if whole.iter().any(|start| lines.starts_with(start)) {
             format!("{lines}\n")
         } else {
             format!("def test_total():\n    {}\n", lines.replace('\n', "\n    "))
@@ -97,14 +98,19 @@ fn a_name_bound_for_the_next_statement_is_folded_into_it() -> Result<(), String>
         // Something runs between the binding and its read.
         "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n >> verify([], 0) => verify([], 0)",
         "def verify(box, want):\n    count = len(box)\n    total(box)\n    assert count == want\n >> box = []\nverify(box, 0) => box = []|count = len(box); total(box); assert count == 0",
+        // The call in the block may never reach the assert; its input counts.
+        "{LOCAL} >> verify(5, 0)\nwith raises(ValueError):\n    verify(-1, 0) => verify(5, 0)|with raises(ValueError):|verify(-1, 0)",
+        "{LOCAL} >> verify(0, False)\nverify(*ROW) => verify(0, False)|verify(*ROW)",
+        "{PLAIN} >> verify(0, False)\nverify(*ROW) => assert total(0) == False|verify(*ROW)",
         "{LOCAL} >> verify(0, False)\nverify(1, True) => assert total(0) == False|assert total(1) == True",
     ])?;
     check_calls(
         TWICE,
         &[
-            // Read twice: kept, once for the test.
+            // Read twice: kept, for one call in the test. One call that stays
+            // keeps the others.
             "verify(0) => out = total(0); assert out; assert out == 1",
-            "verify(0)\nverify(1) => out = total(0); assert out; assert out == 1|verify(1)",
+            "verify(0)\nverify(1) => verify(0)|verify(1)",
             // The test has its own `out`.
             "out = 1\nverify(0)\nassert out => out = 1|verify(0)|assert out",
         ],
@@ -188,7 +194,7 @@ fn a_kept_binding_does_not_capture_a_name_of_another_helper() -> Result<(), Stri
 fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
     let late = "def verify(size, item):\n    assert total(size) == False\n    assert item.n == 1\n";
     let unread = "def verify(size, item):\n    assert total(size) == False\n";
-    let raises = "with raises(ValueError):";
+    let raises = "with suppress(ValueError):";
     let item = format!("{raises}\n    verify(0, Item(-1)) => {raises}|verify(0, Item(-1))");
     let list = format!("{raises}\n    verify(0, [Item(-1)]) => {raises}|verify(0, [Item(-1)])");
     let read = "verify(0, Item(1)) => assert total(0) == False; assert Item(1).n == 1";
@@ -208,34 +214,16 @@ fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
 #[test]
 fn a_method_helper_needs_its_own_object() -> Result<(), String> {
     let class = "class TestTotal:\n    def verify(self, size, want):\n        assert total(size) == want\n\n";
-    let test = |lines: &str| format!("{class}{lines}");
-    let kept = "self.verify(0, False)";
-    check(&[
-        (
-            "",
-            &test(
-                "    def test_total(self):\n        self = Mock()\n        self.verify(0, False)\n",
-            ),
-            "self = Mock()|self.verify(0, False)",
-        ),
-        (
-            "",
-            &test("    @staticmethod\n    def test_total(self):\n        self.verify(0, False)\n"),
-            kept,
-        ),
-        (
-            &format!("{class}\n"),
-            "class TestTotal(Quiet):\n    def test_total(self):\n        self.verify(0, False)\n",
-            kept,
-        ),
-        (
-            "",
-            &test(
-                "    def setup_method(self):\n        object.__setattr__(self, NAME, print)\n\n    def test_total(self):\n        self.verify(0, False)\n",
-            ),
-            kept,
-        ),
-    ])
+    let rows = [
+        "{OWN}    def test_total(self):\n        self = Mock()\n        self.verify(0, False) => self = Mock()|self.verify(0, False)",
+        "{OWN}    @staticmethod\n    def test_total(self):\n        self.verify(0, False) => self.verify(0, False)",
+        "{OWN}\nclass TestTotal(Quiet):\n    def test_total(self):\n        self.verify(0, False) => self.verify(0, False)",
+        "{OWN}    def setup_method(self):\n        object.__setattr__(self, NAME, print)\n\n    def test_total(self):\n        self.verify(0, False) => self.verify(0, False)",
+    ];
+    for row in rows {
+        check_calls("", &[&row.replace("{OWN}", class)])?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -285,14 +273,9 @@ fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String
     let helper = "def verify(size, extra):\n    assert total(size) == False\n    assert extra\n";
     for value in ["{**None}", "{[]: 1}", "{key}", "nope", "[nope]"] {
         let line = format!("verify(0, {value})");
-        let test = format!(
-            "def test_total():\n    key = []\n    with raises(Exception):\n        {line}\n"
-        );
-        check(&[(
-            helper,
-            &test,
-            &format!("key = []|with raises(Exception):|{line}"),
-        )])?;
+        let block = "with suppress(Exception):";
+        let row = format!("key = []\n{block}\n    {line} => key = []|{block}|{line}");
+        check_calls(helper, &[&row])?;
     }
     check_rows(&[
         // The module's `self` is not the object of the test.
@@ -306,10 +289,11 @@ fn a_value_that_may_raise_in_a_with_block_keeps_its_place() -> Result<(), String
             "size = 0\nwith self.subTest():\n    verify(size, [size]) => size = 0|with self.subTest():|assert total(size) == False; assert [size]",
             // `enum` is the test's own name, unbound at the call; without the later
             // line it is the module's.
-            "with raises(Exception):\n    verify(0, enum)\nenum = 2 => with raises(Exception):|verify(0, enum)|enum = 2",
-            "with raises(Exception):\n    verify(0, enum) => with raises(Exception):|assert total(0) == False; assert enum",
+            "with suppress(Exception):\n    verify(0, enum)\nenum = 2 => with suppress(Exception):|verify(0, enum)|enum = 2",
+            "with raises(Exception):\n    verify(0, enum) => with raises(Exception):|verify(0, enum)",
+            "with self.subTest():\n    verify(0, enum) => with self.subTest():|assert total(0) == False; assert enum",
             // The first item may handle what `two()` raises.
-            "with one(), two() as key:\n    pass\nwith raises(Exception):\n    verify(0, key) => with one(), two() as key:|pass|with raises(Exception):|verify(0, key)",
+            "with one(), two() as key:\n    pass\nwith suppress(Exception):\n    verify(0, key) => with one(), two() as key:|pass|with suppress(Exception):|verify(0, key)",
             "with one(), two() as key:\n    verify(0, key) => with one(), two() as key:|assert total(0) == False; assert key",
         ],
     )
@@ -378,78 +362,63 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
     }
     // The rule follows the bases, not every class of the file.
     let fake = "class Fake:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n";
-    for (classes, wanted) in [
+    // pytest collects no class with its own `__init__`.
+    let quiet = fake.replace("__init__(self, **kw)", "fill(self, **kw)");
+    for (classes, read) in [
+        ("{fake}\n\nclass Base:\n    size = 0\n", true),
+        ("class Base(metaclass=Quiet):\n    size = 0\n", false),
+        ("{fake}\n\nBase = Fake\n", false),
         (
-            format!("{fake}\n\nclass Base:\n    size = 0\n"),
-            "assert total(0)",
+            "{fake}\n\ndef pick():\n    return Fake\n\n\nclass Base(pick()):\n    size = 0\n",
+            false,
         ),
         (
-            "class Base(metaclass=Quiet):\n    size = 0\n".to_string(),
-            "self.verify(0)",
-        ),
-        (format!("{fake}\n\nBase = Fake\n"), "self.verify(0)"),
-        (
-            format!(
-                "{fake}\n\ndef pick():\n    return Fake\n\n\nclass Base(pick()):\n    size = 0\n"
-            ),
-            "self.verify(0)",
+            "{fake}\n\nBase = object\n\n\ndef pick():\n    global Base\n    Base = Fake\n",
+            false,
         ),
         (
-            format!("{fake}\n\nBase = object\n\n\ndef pick():\n    global Base\n    Base = Fake\n"),
-            "self.verify(0)",
+            "{fake}\n\nmatch 1:\n    case _:\n        Base = Fake\n",
+            false,
         ),
-        (
-            format!("{fake}\n\nmatch 1:\n    case _:\n        Base = Fake\n"),
-            "self.verify(0)",
-        ),
-        (
-            // pytest collects no class with its own `__init__`.
-            format!(
-                "{}\n\nclass Base(Fake):\n    size = 0\n",
-                fake.replace("__init__(self, **kw)", "fill(self, **kw)")
-            ),
-            "self.verify(0)",
-        ),
+        ("{quiet}\n\nclass Base(Fake):\n    size = 0\n", false),
     ] {
+        let classes = classes.replace("{fake}", fake).replace("{quiet}", &quiet);
         let source = module(&classes, &format!("class TestTotal(Base):\n{method}"));
+        let wanted = if read {
+            "assert total(0)"
+        } else {
+            "self.verify(0)"
+        };
         assert_eq!(body_after(&source)?, wanted, "{source}");
     }
     let helper = "def verify(size, extra):\n    assert total(size) == False\n    assert extra\n";
-    check(&[
-        (
-            &format!("{helper}\n\ndef test_other():\n    key = 1\n    assert key\n"),
-            "def test_total():\n    with raises(NameError):\n        verify(0, key)\n",
-            "with raises(NameError):|verify(0, key)",
-        ),
-        (
-            helper,
-            "def test_total(key):\n    with raises(NameError):\n        verify(0, key)\n    del key\n",
-            "with raises(NameError):|verify(0, key)|del key",
-        ),
-        (
-            &format!("KEY = 1\n\n\n{helper}"),
-            "def test_total():\n    with self.subTest():\n        verify(0, KEY)\n",
-            "with self.subTest():|assert total(0) == False; assert KEY",
-        ),
-        (
-            helper,
-            "@pytest.mark.xfail(raises=ValueError)\ndef test_total():\n    verify(0, Item(-1))\n",
-            "verify(0, Item(-1))",
-        ),
-    ])?;
+    check_calls(
+        &format!("{helper}\n\ndef test_other():\n    key = 1\n    assert key\n"),
+        &[
+            "with suppress(NameError):\n    verify(0, key) => with suppress(NameError):|verify(0, key)",
+        ],
+    )?;
+    check_calls(
+        &format!("KEY = 1\n\n\n{helper}"),
+        &[
+            "with self.subTest():\n    verify(0, KEY) => with self.subTest():|assert total(0) == False; assert KEY",
+        ],
+    )?;
     check_rows(&[
         "def verify(step, size):\n    step()\n    assert total(size)\n >> size = 0\ndef step():\n    nonlocal size\n    size = 1\nverify(step, size) => size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
     ])?;
     check_calls(
         helper,
         &[
-            "if MORE:\n    key = 1\nwith raises(NameError):\n    verify(0, key) => if MORE:|key = 1|with raises(NameError):|verify(0, key)",
-            "key = 1\ndel key\nwith raises(NameError):\n    verify(0, key) => key = 1|del key|with raises(NameError):|verify(0, key)",
-            "key: int\nwith raises(NameError):\n    verify(0, key) => key: int|with raises(NameError):|verify(0, key)",
-            "ok = 0 and (key := 1)\nwith raises(NameError):\n    verify(0, key) => ok = 0 and (key := 1)|with raises(NameError):|verify(0, key)",
-            "key = 1\ntry:\n    run()\nexcept ValueError as key:\n    pass\nwith raises(NameError):\n    verify(0, key) => key = 1|try:|run()|except ValueError as key:|pass|with raises(NameError):|verify(0, key)",
+            "def test_total(key):\n    with suppress(NameError):\n        verify(0, key)\n    del key => with suppress(NameError):|verify(0, key)|del key",
+            "@pytest.mark.xfail(raises=ValueError)\ndef test_total():\n    verify(0, Item(-1)) => verify(0, Item(-1))",
+            "if MORE:\n    key = 1\nwith suppress(NameError):\n    verify(0, key) => if MORE:|key = 1|with suppress(NameError):|verify(0, key)",
+            "key = 1\ndel key\nwith suppress(NameError):\n    verify(0, key) => key = 1|del key|with suppress(NameError):|verify(0, key)",
+            "key: int\nwith suppress(NameError):\n    verify(0, key) => key: int|with suppress(NameError):|verify(0, key)",
+            "ok = 0 and (key := 1)\nwith suppress(NameError):\n    verify(0, key) => ok = 0 and (key := 1)|with suppress(NameError):|verify(0, key)",
+            "key = 1\ntry:\n    run()\nexcept ValueError as key:\n    pass\nwith suppress(NameError):\n    verify(0, key) => key = 1|try:|run()|except ValueError as key:|pass|with suppress(NameError):|verify(0, key)",
             "for key in ROWS:\n    with self.subTest():\n        verify(0, key) => for key in ROWS:|with self.subTest():|assert total(0) == False; assert key",
-            "with raises(NameError):\n    verify(0, late)\nlate = 1 => with raises(NameError):|verify(0, late)|late = 1",
+            "with suppress(NameError):\n    verify(0, late)\nlate = 1 => with suppress(NameError):|verify(0, late)|late = 1",
         ],
     )
 }
@@ -467,11 +436,8 @@ fn helpers_that_multiply_stop_at_the_line_limit() -> Result<(), String> {
     else {
         return Err("the file parses".to_string());
     };
-    let written =
-        inline_test_helpers(&source, &module.body).ok_or("the first call is still read")?;
-    let longest = written.lines().map(str::len).max().unwrap_or_default();
-    assert!(longest <= 4_000, "{longest}");
-    assert!(written.contains("one(); "), "{written}");
+    // The calls past the limit stay, so nothing is written in.
+    assert_eq!(inline_test_helpers(&source, &module.body), None);
     Ok(())
 }
 

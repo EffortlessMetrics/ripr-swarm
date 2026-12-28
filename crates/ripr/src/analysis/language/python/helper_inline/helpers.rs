@@ -37,7 +37,7 @@ type HelperScope = (Option<String>, String);
 pub(super) struct Helpers {
     by_scope: BTreeMap<HelperScope, Helper>,
     /// The helpers the file calls. A framework may run one it does not.
-    called: BTreeSet<String>,
+    pub(super) called: BTreeSet<String>,
     /// Names the module imports or defines as a class.
     fixed_roots: BTreeSet<String>,
     /// Names some function declares `global` or `nonlocal`: a call may bind
@@ -60,9 +60,9 @@ pub(super) struct Helper {
     runs: bool,
     /// Whether it calls something named like a helper of the file.
     pub(super) calls_helpers: bool,
-    /// Whether it reads a name of [`Helpers::replaced`], so that only its
-    /// simplest call is read.
-    replaced: bool,
+    /// Whether only its simplest call is read: it reads a name of
+    /// [`Helpers::replaced`], or some call of it stays in the file.
+    simple_only: bool,
 }
 
 /// Where in a test a helper call stands.
@@ -101,7 +101,8 @@ enum Piece {
     Local(String),
 }
 
-pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
+/// The helpers of a file; those of `partial` have a call that stays.
+pub(super) fn collect_helpers(source: &str, body: &[Stmt], partial: &BTreeSet<String>) -> Helpers {
     let mut fixed_roots = BTreeSet::new();
     let mut candidates: Vec<(HelperScope, &ast::StmtFunctionDef)> = Vec::new();
     let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
@@ -204,13 +205,13 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
         if let Some(mut helper) = read_helper(source, function, method, &defined, &known)
             && !replaced.contains(&scope.1)
         {
-            helper.replaced = !helper.reads.is_disjoint(&replaced);
+            helper.simple_only = partial.contains(&scope.1) || !helper.reads.is_disjoint(&replaced);
             let asserts = |stmt: &Stmt| {
                 let (start, end) = span(stmt);
                 is_docstring(stmt)
                     || matches!(stmt, Stmt::Assert(_)) && !source[start..end].contains(['{', '['])
             };
-            if helper.replaced && (method || !function.body.iter().all(asserts)) {
+            if helper.simple_only && (method || !function.body.iter().all(asserts)) {
                 continue;
             }
             by_scope.insert(scope.clone(), helper);
@@ -219,7 +220,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     // Nor is a call that another helper makes a line of the test.
     let simple: BTreeSet<String> = by_scope
         .iter()
-        .filter(|(_, helper)| helper.replaced)
+        .filter(|(_, helper)| helper.simple_only)
         .map(|((_, name), _)| name.clone())
         .collect();
     by_scope.retain(|_, helper| helper.reads.is_disjoint(&simple));
@@ -511,7 +512,7 @@ fn read_helper(
         runs: body.runs,
         introduces: body.introduces,
         calls_helpers: body.calls_helpers,
-        replaced: false,
+        simple_only: false,
         parameters,
     })
 }
@@ -986,7 +987,7 @@ impl Helpers {
                 && call.args.len() == helper.parameters.len()
                 && call.args.iter().all(is_fixed_literal)
         };
-        if helper.replaced && !simple() {
+        if helper.simple_only && !simple() {
             return None;
         }
         let arguments = self.arguments(helper, call, place)?;

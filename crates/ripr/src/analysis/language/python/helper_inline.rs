@@ -52,7 +52,35 @@ pub(super) fn inline_outside(
     body: &[Stmt],
     mixins: &BTreeSet<String>,
 ) -> Option<String> {
-    let mut pass = inline_once(source, body, mixins)?;
+    // Tests that a helper is read into rest on inputs that its other calls may
+    // widen, so a helper with a call that stays is read in its simplest call
+    // alone, everywhere.
+    const ROUNDS: usize = 4;
+    let mut partial = BTreeSet::new();
+    for round in 0..=ROUNDS {
+        let inlined = inline_with(source, body, mixins, &partial)?;
+        let Ok(Mod::Module(module)) = parse_module_result(Path::new("inlined.py"), &inlined) else {
+            return Some(inlined);
+        };
+        let helpers = collect_helpers(source, body, &partial);
+        let whole = helpers::no_longer_called(&helpers, &inlined, &module.body);
+        let before = partial.len();
+        let stays = |name: &&String| round == ROUNDS || !whole.contains(*name);
+        partial.extend(helpers.called.iter().filter(stays).cloned());
+        if partial.len() == before {
+            return Some(finish(source, inlined));
+        }
+    }
+    inline_with(source, body, mixins, &partial).map(|inlined| finish(source, inlined))
+}
+
+fn inline_with(
+    source: &str,
+    body: &[Stmt],
+    mixins: &BTreeSet<String>,
+    partial: &BTreeSet<String>,
+) -> Option<String> {
+    let mut pass = inline_once(source, body, mixins, partial)?;
     for _ in 1..PASSES {
         if !pass.calls_helpers {
             break;
@@ -61,12 +89,12 @@ pub(super) fn inline_outside(
         else {
             break;
         };
-        let Some(next) = inline_once(&pass.source, &module.body, mixins) else {
+        let Some(next) = inline_once(&pass.source, &module.body, mixins, partial) else {
             break;
         };
         pass = next;
     }
-    Some(finish(source, pass.source))
+    Some(pass.source)
 }
 
 /// The helpers of `written` that nothing in `inlined` calls any more: every call
@@ -77,7 +105,7 @@ pub(super) fn helpers_read_whole(
     (inlined, inlined_body): (&str, &[Stmt]),
 ) -> BTreeSet<String> {
     helpers::no_longer_called(
-        &collect_helpers(written, written_body),
+        &collect_helpers(written, written_body, &BTreeSet::new()),
         inlined,
         inlined_body,
     )
@@ -89,11 +117,16 @@ struct Pass {
     calls_helpers: bool,
 }
 
-fn inline_once(source: &str, body: &[Stmt], mixins: &BTreeSet<String>) -> Option<Pass> {
+fn inline_once(
+    source: &str,
+    body: &[Stmt],
+    mixins: &BTreeSet<String>,
+    partial: &BTreeSet<String>,
+) -> Option<Pass> {
     if file_rebinds_dynamically(source, body) {
         return None;
     }
-    let helpers = collect_helpers(source, body);
+    let helpers = collect_helpers(source, body, partial);
     if helpers.is_empty() {
         return None;
     }
