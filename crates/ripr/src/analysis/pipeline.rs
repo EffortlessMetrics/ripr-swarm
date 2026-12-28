@@ -1894,6 +1894,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 &analysis_changed_files,
                 single_file_patch,
                 diff_is_whole,
+                &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
                 language_config,
