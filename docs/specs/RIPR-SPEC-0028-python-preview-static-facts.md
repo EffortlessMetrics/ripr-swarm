@@ -682,6 +682,20 @@ mock expectations, and custom `assert_*` helpers.
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
   exception above; the unittest forms never do).
   `assertIs(x, True|False)` is recorded as a weak assertion otherwise.
+- Independent evidence of a missing strong boundary check takes precedence
+  over the static limit for an unreadable `is None` predicate path (#21964).
+  A validator's first guard must move a numeric bound on a parameter,
+  raise an ordinary builtin exception on one arm and complete normally on
+  the other. The latter may fall through, return a literal or use a literal
+  dictionary's `get` with the compared number as its only argument. Other
+  expressions can raise the same exception as the guard. The boundary
+  reader must supply a separating input. Every related call must take
+  the same branch on both versions, even if its return goes unused. This
+  requires direct literal arguments with no unaccounted paths through
+  helpers or imports. The `weakly_exposed` finding retains the boundary
+  reason, the input and the return evidence. An unresolved return
+  keeps `unknown` alignment with reason `unresolved_none_result` and cannot
+  authorize agent delegation. Unplaced inputs keep their existing limit.
 - `mock.assert_called*` family (`assert_called_once_with`,
   `assert_called_with`, `assert_called`, `assert_not_called`) â†’
   side-effect/call oracle
@@ -2553,19 +2567,40 @@ When a guard that does not leave holds for a call (`if n is None: n = LIMIT`),
 when no call is known to get there and one may, or when the edit's two comparisons agree
 where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
 A call that gets there and gives the two comparisons different results with
-unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)
-is a witness too when a strong assertion reads it: the call is the only owner
-call of that assertion or of the test, the assertion is an `assert` whose every
-`and` operand is one `==` or `is` comparison of two different texts, or the call's result is bound to a
-name the assertion mentions. When the assertion also calls the owner, that name
-must be compared with a constant by `==`, be bound to exactly the call and
-appear nowhere else in the test. A call inside an `assert` statement's failure message is not read. When the
-edit rewrites an operand, a call with the new operands equal is no witness if
-the old comparison, read with the module constants as they are now, gives it the
-same result. A header that is one comparison and keeps its operands
-keeps the limitation for such a call.
-Beside a call the reader cannot see, a call on the boundary counts only when a
-strong assertion reads it in that sense.
+unequal numbers or strings (`n < 5` to `n >= 5`, also as the whole header
+(#22123) or when the edit rewrites an operand) is a witness too when a strong
+assertion reads it: the call is the only owner call of that assertion or of the
+test, the assertion is an `assert` whose every `and` operand is one `==` or `is`
+comparison of two different texts or an `==` chain of owner calls and at least
+one literal, the assertion is `self.assertEqual` or a typed sibling on two
+different texts, or the call's result is bound to a name the assertion mentions.
+An equality that holds several owner calls must make them all on one side and
+keep their results apart: each is a whole item of a tuple or list, or a whole
+value of a dict whose keys are different string literals. `f(9) + f(3) == 5`
+still holds when the two results trade places, so it reads neither. A check of
+the raised error (`pytest.raises`, `self.assertRaises`,
+`self.assertRaisesRegex`) whose whole body is the call reads it too when one
+side of the changed `if`, at the top of the function's body, always ends in a
+`raise`, the test names that class, `Exception` or `BaseException`, and the
+other side holds no `raise` or `assert`. When the check reads the message, the
+other side may call only builtins such as `int` and `len` (`max` and `min` only
+of two or more arguments, since they have a message for one empty argument),
+with no keyword argument and no string literal. Otherwise the other side must
+hold nothing but `return`, `pass`, assignments to names and `if`, over names,
+literals, comparisons and their sums, differences and products, and the test
+must name the raised class and none of `TypeError`, `NameError`,
+`UnboundLocalError`, `Exception` and `BaseException`, which a name or an unlike
+pair there may still raise. When the assertion also calls the owner, that name
+must be compared with a constant by `==` or `is`, be bound to exactly the call
+and appear nowhere else in the test. When several statements share the call's
+line, each one that calls the owner must be a strong assertion that compares one
+owner call directly. A call inside the failure message of an `assert` or of such
+a `self.assert*` call is not read. When the edit rewrites an operand, a call
+with the new operands equal is no witness if the old comparison, read with the
+module constants as they are now, gives it the same result. A withheld repair
+quotes an assertion that calls the owner on the boundary, or where a moved bound
+gives the two versions different results. Beside a call the reader cannot see, a
+call on the boundary counts only when a strong assertion reads it in that sense.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
@@ -3754,6 +3789,39 @@ is neutral. Operands are read as the connective-swap rule reads
 them, plus `<parameter>.startswith("lit")` and `<parameter>.endswith("lit")`
 on a plain string argument. Under `return`, equal truth counts as an equal
 result only when every operand is a comparison, a `not` or such an affix test.
+The chain is read the same inside `bool(...)`, `not (...)` or plain parentheses
+that hold the whole expression on both sides of the edit (#21863), as in
+`return bool(a or b == 2)`. Under `bool` and `not` only the chain's truth leaves
+the owner, so equal truth is an equal result whatever the operands are. An edit
+that adds, drops or changes the wrapper is not read, nor is any chain in
+`bool(...)` when the module may rebind `bool`: each `bool` it spells must be an
+annotation, a call, or a read inside a call or on the right of an assignment.
+Because a plain `assert` pins a bool, a related call beside a weaker assertion
+counts for a wrapped chain too, even one whose result nothing checks, and a path
+to the owner whose inputs are not shown (a helper, an alias, `map`, a mention
+without a call) leaves the reading alone. So does a related test file that
+imports anything besides the owner's module, the standard library and pytest,
+or that a fixture serves, since that code may pass an input too. So does a test
+in another file that imports the owner's module as a whole or with `*`, or any
+module whose imports lead to it, since a method or a table there may call the owner. A path
+that no plain import shows (an import under a module-level `try`,
+`pytest.importorskip`, a subprocess) is not seen (#22016). Nor is
+an alias of the owner inside a test-support file (#22149). A module's own
+`__getattr__` that leads back to the owner keeps the reading. A class of the module
+hides nothing when it is only defined and no test names it (#22099): it has no
+base but `object` or a plain exception, and no decorator but `dataclass`. Where
+nothing in the module but the owner leads to the owner, its classes and
+functions may also be named outside functions, as in `MAIN = Conf(4)` or a
+`conf: Conf` annotation. Otherwise such a mention keeps the existing reading,
+since a decorator may keep a function that calls the owner, and so does a test
+that names a definition which leads back to the owner.
+So does an owner that names a class which leads back to it: a property or an
+operator may run the owner again. A test may build an object of a class that
+does not lead to the owner and call its methods. A method owner keeps the
+existing reading, since a test may hand its object to code of another module.
+Where only
+truth matters and an operand is not a bool, the advice asks for inputs where
+exactly one of the two operands is true.
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
@@ -3768,6 +3836,9 @@ this rule words the finding, because it names the operand and the input that
 reaches it; the class is the same under both.
 
 Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
+`crates/ripr/tests/python_operand_activation.rs::an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one`,
+`crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_asks_for_a_different_truth`,
+`crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_reached_through_another_module_keeps_credit`,
 `crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`
 and
 `crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal`.

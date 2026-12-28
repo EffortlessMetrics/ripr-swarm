@@ -803,6 +803,77 @@ second edit in the owner receives no additional credit. Only the proven
 assertion loses its unresolved dynamic argument limitation.
 `crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
 
+A JavaScript test can also observe the boundary through a callback argument
+(#21728). The supported CommonJS module declares and exports one synchronous
+function. The relative `require` must load that file. A directory request,
+a bare module shadow on disk or at HEAD, or an ambiguous package
+manifest earns no credit. An import without an extension in a Git checkout
+requires a successful lookup of the exact name at HEAD. An empty
+`.git` directory without HEAD does not establish a checkout. The lookup
+still applies if a parent directory is a checkout.
+
+The nearest package manifest sets the format of each `.js` file. Node can
+inherit a format from outside the analysis root. If even one `.js` file
+lacks a manifest in the snapshot along its path, the preview withholds
+credit and the repair packet. The same applies when a `.js` file uses
+CommonJS under a `"type":"module"` manifest. Node stops at `require` or
+`module.exports` before the assertion runs. A `.cjs` file declares its
+own format. Each manifest up to the analysis root must be a readable
+JSON object with unique string `name` and `type` fields when present.
+The check also excludes reserved bindings, possible numeric escapes and
+hashbangs. A byte order mark before the hashbang can prevent startup.
+
+Each declared `scripts.test` on the test's path
+must select that file from its own package directory. A shared ancestor's
+script counts. A script in a sibling source package has no bearing on
+which integration test runs. A test without a package of its own has a
+workspace-relative path. RIPR withholds the verification command when
+the proposed working directory does not contain that test, regardless of
+which runner it detected.
+With no script or a plain `node --test`, Node's default file patterns
+apply. Discovery skips names beginning with a dot, including directory
+names. An explicit literal path can select such a file and must name the
+file itself.
+Node can treat a package-relative path beginning with a hyphen as an
+option in the test subprocess. RIPR withholds callback credit and the
+bare Node verification command. A directory argument or a quoted
+reference in another file cannot establish selection. A preload
+can replace the assertion before any tests run and also precludes credit.
+
+When a capture matches but CommonJS loading or test selection cannot
+be confirmed, the preview reports `static_unknown` and withholds the
+repair packet. This includes a package manifest on either path that is
+unreadable or a symlink. The preview leaves symlinks unresolved and
+keeps the matched assertion out of the missing checks. It directs the
+reader to check how the test runs. The card and assertion reference
+still identify that check. A neighboring check of another input cannot
+supply the verification target. The unconfirmed test earns no observer
+credit.
+
+The function's only statement changes the upper bound in
+`if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
+allow the original branch to send `n` to a method on the first parameter.
+The new branch must call that same method on the same receiver with a
+different integer. Only a single line replacement and safe integer literals
+qualify. The preview checks this shape for up to 16 related tests, with
+each source file at most 64 KiB.
+
+After the three plain imports, the test file may contain up to 16 top-level
+`node:test` registrations. Each must be a synchronous arrow function with
+an empty body, a strict equality check on equal integers or the same
+capture pattern with an expectation matching the original result.
+
+In the matching registration a fresh `let` local receives the method's sole
+parameter by direct assignment. The call takes the method on an inline
+object and the exact upper bound.
+The next statement must be `assert.strictEqual(local, high)` from
+`node:assert`. An extra write, a deferred method, a different receiver,
+a mismatch in the checked value or a check before the call earns no
+callback credit. A matching check reads `exposed` with no repair packet.
+When equally strong tests check other inputs, the preview card, verification
+command and assertion reference point to the test at the changed bound.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks these cases.
+
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
 
@@ -957,7 +1028,21 @@ boundary without changing the guards (#4104 E):
   edit that changes both the operator and the constant (`at !== -1` to
   `at > 0`) names the local the same way, without a boundary. A
   `const` that renames a parameter or holds a number, an owner whose
-  parameters were not recorded and a `typeof` test keep the boundary text.
+  signature cannot be read and a `typeof` test keep the boundary text. An
+  owner with a rest, optional, default or destructured parameter is read from
+  its signature text (#22023), so its computed local is named too and offers
+  no repair packet, unless that text also spells the local's name (as a type
+  property may).
+  When related exact assertions spell both the arguments of their owner call
+  and their expected value, the finding lists
+  `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
+  with the number of lines that hold one and up to three of them, closest
+  test file first and its last lines first. The safe next action then speaks
+  of the related tests as a whole and lists these, instead of singling out a
+  test whose input or expected value ripr cannot read (a spread, a variable).
+  It asks to run the related tests on both versions before adding one. A
+  boundary on a parameter keeps the unreadable test, which may be the one
+  that passes the boundary value.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

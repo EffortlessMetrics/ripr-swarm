@@ -77,6 +77,64 @@ impl LocalComparison {
     }
 }
 
+/// Whether an argument is written out: no spread, and no name that ripr would
+/// have to follow. A word inside a string is no name, and neither is the key
+/// of an object literal (`{ size: 2 }`).
+pub(crate) fn spells_its_value(argument: &str) -> bool {
+    let code = ts_mask_literals_and_comments(argument);
+    if code.contains("...") || code.contains("=>") || code.contains('?') || code.contains('`') {
+        return false;
+    }
+    let mut rest = code.as_str();
+    while let Some(start) = rest.find(is_javascript_identifier_char) {
+        let from = &rest[start..];
+        let end = from
+            .find(|ch| !is_javascript_identifier_char(ch))
+            .unwrap_or(from.len());
+        let (word, after) = from.split_at(end);
+        let written = word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "true" | "false" | "null" | "undefined")
+            || after.trim_start().starts_with(':');
+        if !written {
+            return false;
+        }
+        rest = after;
+    }
+    true
+}
+
+/// How many readable checks the fact spells out.
+const NAMED_CHECKS: usize = 3;
+
+/// The fact that counts the lines `sites` holding readable checks and gives the
+/// first few: `sites` comes closest test file first, and a file's last lines go
+/// first, since a follow-up test is usually added at the end. Any of them may
+/// be the one that notices the change.
+pub(crate) fn readable_checks_line(sites: &[String]) -> Option<String> {
+    if sites.is_empty() {
+        return None;
+    }
+    let file = |site: &str| site.rsplit_once(':').map(|(file, _)| file.to_string());
+    let mut files = Vec::new();
+    for site in sites {
+        let file = file(site);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let named: Vec<&str> = files
+        .iter()
+        .flat_map(|named| sites.iter().rev().filter(move |site| file(site) == *named))
+        .take(NAMED_CHECKS)
+        .map(String::as_str)
+        .collect();
+    Some(format!(
+        "typescript_boundary_local_checks: {} at {}",
+        sites.len(),
+        named.join(", ")
+    ))
+}
+
 /// The left operand both lines compare, when each holds one comparison and no
 /// other condition, and nothing before that operand changed.
 fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
@@ -97,24 +155,68 @@ fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
 }
 
 /// The local of `owner` that an operand of `boundary` (`word.length == 1`)
-/// reads. `None` for a `typeof` test, a parameter, an owner whose parameters
-/// were not recorded, a name the owner does not declare with `const`, `let`
+/// reads. `None` for a `typeof` test, a parameter, an owner whose signature
+/// cannot be read, a name the owner does not declare with `const`, `let`
 /// or `var`, and a `const` that only renames a parameter or holds a
 /// number, which the boundary witness may follow.
 fn boundary_local<'a>(boundary: &'a str, owner: &TypeScriptOwner) -> Option<&'a str> {
-    if boundary.starts_with("typeof ") || owner.arity.is_none() {
+    if boundary.starts_with("typeof ") {
         return None;
     }
     let source = owner.source_text.as_deref()?;
     let (left, right) = boundary.split_once(" == ")?;
     let code = ts_mask_literals_and_comments(source);
+    let params = match owner.arity {
+        Some(_) => owner.params.clone(),
+        None => signature_names(&code)?,
+    };
     [left, right]
         .into_iter()
         .filter_map(leading_identifier)
         .find(|name| {
-            !owner.params.iter().any(|param| param == name)
-                && declared_as_computed_local(&code, name, &owner.params)
+            !params.iter().any(|param| param == name)
+                && declared_as_computed_local(&code, name, &params)
         })
+}
+
+/// Every name in the parameter list of masked `code`, for an owner whose
+/// parameters are not a plain list: `(...parts: string[])`, `({ a, b = 1 })`
+/// (#22023). Type names come along, which only keeps the old reading. `None`
+/// when the first parenthesis may not open the list: a computed key, a
+/// decorator or an unclosed type parameter list stands before it.
+fn signature_names(code: &str) -> Option<Vec<String>> {
+    let (before, after) = code.split_once('(')?;
+    let name = match before.split_once('<') {
+        Some((name, types)) => {
+            let open = 1 + types.matches('<').count();
+            if !types.trim_end().ends_with('>') || types.matches('>').count() != open {
+                return None;
+            }
+            name
+        }
+        None => before,
+    };
+    if !name.chars().all(|ch| {
+        is_javascript_identifier_char(ch) || ch.is_whitespace() || matches!(ch, '*' | '#')
+    }) {
+        return None;
+    }
+    let mut depth = 1usize;
+    let end = after.find(|ch: char| {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    Some(
+        after[..end]
+            .split(|ch: char| !is_javascript_identifier_char(ch))
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// The identifier `operand` starts with: `word` in `word.length`.
