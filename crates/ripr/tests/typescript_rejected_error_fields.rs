@@ -511,7 +511,7 @@ fn guarded(old: &'static str, new: &'static str) -> Edit {
     Edit {
         source: r#"export class HttpError extends Error {
   code = "E_BAD";
-  constructor(message: string) {
+  constructor(message: string, public detail?: unknown) {
     super(message);
   }
 }
@@ -729,6 +729,11 @@ fn a_message_that_drops_a_guard_about_something_else_earns_no_exact_credit() -> 
             r#"new HttpError(user && user.name || TEAM.name)"#,
             r#"new HttpError(TEAM && TEAM.name || user.name)"#,
         ),
+        // The value was read under a longer name before.
+        (
+            r#"new HttpError("no " + REQUEST.user.id)"#,
+            r#"new HttpError("no " + user.id)"#,
+        ),
         // Another argument always reads `user`.
         (
             r#"new HttpError(user ? user.name : "?", user.id)"#,
@@ -786,6 +791,10 @@ fn a_message_that_weakens_its_null_guard_keeps_its_credit() -> Result<(), String
         (
             r#"new HttpError("no " + LIMITS.low)"#,
             r#"new HttpError("no " + ("code" in user ? LIMITS.low + LIMITS.high : LIMITS.low))"#,
+        ),
+        (
+            r#"new HttpError("no user")"#,
+            r#"new HttpError(user !== null && (user?.age ?? 0) < 18 ? user.name : "no user")"#,
         ),
         // `null !== undefined` holds, and so does `undefined !== null`.
         (
@@ -937,6 +946,10 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         r#"new HttpError("no " + user.name)"#,
     );
     let plain = r#"new HttpError("no user")"#;
+    let (two, two_more) = (
+        r#"new HttpError(user ? user.name : "?", this.low)"#,
+        r#"new HttpError(user.name, this.high)"#,
+    );
     let more = r#"new HttpError("no " + user.name + user?.id)"#;
     let needless = [
         under("!user.ok", guard, bare),
@@ -977,6 +990,7 @@ fn the_test_around_the_throw_can_make_a_null_guard_needless() -> Result<(), Stri
         // A default says nothing about `user`, and the edit reads more.
         under("!(\"id\" in (user ?? {}))", guard, more),
         under("(user?.age ?? 0) < 18", guard, more),
+        under("(user?.age ?? 0) < 18", two, two_more),
         under("!user", plain, bare),
         under("user) {\n    return 0;\n  } else if (true", guard, bare),
         // The value the test read is gone at the throw.

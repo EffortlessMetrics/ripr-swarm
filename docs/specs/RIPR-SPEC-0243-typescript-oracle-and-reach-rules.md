@@ -1280,8 +1280,8 @@ member the new argument reads is safe: with `?.`, of `this`, or of a value that
 the arguments show to be neither `null` nor `undefined`, by a guard or because
 the old call always read a member of it. A new `"name" in user` in the
 arguments makes a new read unsafe unless `user` is known to be an object,
-because `in` throws for anything else. An edit that reads only members the old
-argument read too also loses exact credit when nothing shows that it dropped a
+because `in` throws for anything else. An edit in which each new argument reads only
+members that its old one names also loses exact credit when nothing shows that it dropped a
 needed guard: the dropped guard was about something else
 (`debug ? user.name : "?"`), the new one still asks for the value in another
 way, or the test of an `if` around the throw read a member of the value or

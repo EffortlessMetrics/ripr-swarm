@@ -20,6 +20,8 @@ pub(super) struct Known {
     not_undefined: bool,
     /// It has a type that `in` accepts, unless it is `null`.
     object: bool,
+    /// The code asks whether it is there, in a way that is no proof.
+    asked: bool,
 }
 
 impl Known {
@@ -27,30 +29,51 @@ impl Known {
         not_null: true,
         not_undefined: true,
         object: false,
+        asked: false,
     };
     const OBJECT: Self = Self {
         not_null: true,
         not_undefined: true,
         object: true,
+        asked: false,
     };
     const NOT_NULL: Self = Self {
         not_null: true,
         not_undefined: false,
         object: false,
+        asked: false,
     };
     const NOT_UNDEFINED: Self = Self {
         not_null: false,
         not_undefined: true,
         object: false,
+        asked: false,
     };
     const NULL_OR_OBJECT: Self = Self {
         not_null: false,
         not_undefined: true,
         object: true,
+        asked: false,
+    };
+
+    const ASKED: Self = Self {
+        not_null: false,
+        not_undefined: false,
+        object: false,
+        asked: true,
     };
 
     fn is_present(self) -> bool {
         self.not_null && self.not_undefined
+    }
+
+    fn asks(self) -> bool {
+        self.asked || self.not_undefined
+    }
+
+    /// Whether both say something about the value that they have in common.
+    fn overlaps(self, other: Self) -> bool {
+        (self.not_null && other.not_null) || (self.asks() && other.asks())
     }
 
     fn is_nothing(self) -> bool {
@@ -62,6 +85,7 @@ impl Known {
             not_null: self.not_null || other.not_null,
             not_undefined: self.not_undefined || other.not_undefined,
             object: self.object || other.object,
+            asked: self.asked || other.asked,
         }
     }
 }
@@ -74,6 +98,7 @@ impl BitAnd for Known {
             not_null: self.not_null && other.not_null,
             not_undefined: self.not_undefined && other.not_undefined,
             object: self.object && other.object,
+            asked: self.asks() && other.asks(),
         }
     }
 }
@@ -115,12 +140,18 @@ impl Condition {
     }
 }
 
-/// What the code around an edited argument says about the values it reads.
+/// What the rest of an edited call and the code around it say about the values
+/// that one argument reads.
 pub(super) struct Proof {
     /// From the other arguments of the old call.
     pub(super) beside: Vec<Condition>,
     /// From the tests of the `if` statements around the throw.
     pub(super) around: Vec<Condition>,
+    /// Whether a new argument of the edit has a member read or a call that its
+    /// old one did not have.
+    pub(super) new_reads: bool,
+    /// Whether one has a new `in` that can throw.
+    pub(super) new_in: bool,
 }
 
 fn about(conditions: &[Condition], value: &str) -> Known {
@@ -208,25 +239,9 @@ impl<'t> Reads<'t> {
         members.chain(operands)
     }
 
-    /// Whether this argument calls nothing, and no member it reads is one of a
-    /// value that may be missing where the `old` argument did not throw.
-    pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
-        let new_in = self.asks_new_in(old);
-        let only_old_reads = self.members.iter().all(|read| old.reads(read));
-        !self.calls
-            && self.members.iter().all(|read| {
-                (old.shows_there(read, &proof.beside) && (old.reads(read) || !new_in))
-                    || (only_old_reads && old.gives_no_sign(read, proof))
-            })
-    }
-
-    fn reads(&self, read: &MemberRead<'_>) -> bool {
-        self.members.iter().any(|known| known.text == read.text)
-    }
-
     /// Whether this argument has a `"name" in value` that can throw and that
     /// the `old` one did not have.
-    fn asks_new_in(&self, old: &Self) -> bool {
+    pub(super) fn asks_new_in(&self, old: &Self) -> bool {
         self.in_operands
             .iter()
             .filter(|operand| !(operand.known.is_present() && operand.known.object))
@@ -242,6 +257,24 @@ impl<'t> Reads<'t> {
         self.guards.is_empty() && self.functions == 0 && self.skippable == 0
     }
 
+    /// Whether this argument calls nothing and has no member read whose text
+    /// is new. The `old` argument is searched as text, so that `user.id` for
+    /// `req.user.id` is not new.
+    pub(super) fn reads_only_from(&self, old: &str) -> bool {
+        !self.calls && self.members.iter().all(|read| old.contains(read.text))
+    }
+
+    /// Whether this argument calls nothing, and no member it reads is one of a
+    /// value that may be missing where the `old` argument did not throw.
+    pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
+        !self.calls
+            && self.members.iter().all(|read| {
+                let new = !old.members.iter().any(|known| known.text == read.text);
+                (old.shows_there(read, &proof.beside) && !(new && proof.new_in))
+                    || (!proof.new_reads && old.gives_no_sign(read, proof))
+            })
+    }
+
     /// Whether the value of `read` is known to be there.
     fn shows_there(&self, read: &MemberRead<'_>, beside: &[Condition]) -> bool {
         read.safe
@@ -254,7 +287,7 @@ impl<'t> Reads<'t> {
 
     /// Whether nothing shows that the edit dropped a guard which `read` needs.
     /// That is no proof that it is safe, so it counts only for an edit that
-    /// reads no new member at all.
+    /// reads no new member in any argument.
     fn gives_no_sign(&self, read: &MemberRead<'_>, proof: &Proof) -> bool {
         // The tests around the throw count only here, because `user.session` can
         // be cleared between `if (user.session.expired)` and the throw.
@@ -287,7 +320,7 @@ impl<'t> Reads<'t> {
                 asked & known.known
             }
         });
-        asked.is_nothing() || !(asked & known).is_nothing()
+        asked.is_nothing() || asked.overlaps(known)
     }
 
     fn written(&self, span: oxc_span::Span) -> &'t str {
@@ -339,11 +372,11 @@ impl<'t> Reads<'t> {
         };
         let mut parts = Vec::new();
         if has_default {
-            parts.push(self.value(member, Known::NOT_UNDEFINED));
+            parts.push(self.value(member, Known::ASKED));
         }
         while let Some(read) = member_of(member) {
             if read.optional() {
-                parts.push(self.value(read.object(), Known::NOT_UNDEFINED));
+                parts.push(self.value(read.object(), Known::ASKED));
             }
             member = unwrapped(read.object());
         }

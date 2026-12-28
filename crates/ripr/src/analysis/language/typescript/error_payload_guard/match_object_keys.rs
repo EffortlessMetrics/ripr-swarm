@@ -281,25 +281,34 @@ fn argument_edit(
     if old_class.name != new_class.name || old.arguments.len() != new.arguments.len() {
         return None;
     }
-    // What the old arguments always read is there for each new one.
-    let mut beside = Vec::new();
-    for argument in &old.arguments {
-        beside.extend(Reads::of(argument.as_expression()?, text).values_read());
-    }
-    let proof = Proof { beside, around };
     let written = |span: oxc_span::Span| text.get(span.start as usize..span.end as usize);
+    let mut proof = Proof {
+        beside: Vec::new(),
+        around,
+        new_reads: false,
+        new_in: false,
+    };
     let mut positions = Vec::new();
+    let mut edited = Vec::new();
     for (position, (old, new)) in old.arguments.iter().zip(&new.arguments).enumerate() {
         let (old, new) = (old.as_expression()?, new.as_expression()?);
         let (old_text, new_text) = (written(old.span())?, written(new.span())?);
+        // What the old arguments always read is there for each new one.
+        proof.beside.extend(Reads::of(old, text).values_read());
         if old_text == new_text {
             continue;
         }
         let (before, after) = (Reads::of(old, text), Reads::of(new, text));
-        if !after.throws_only_as(&before, &proof) {
-            return None;
-        }
+        proof.new_reads |= !after.reads_only_from(old_text);
+        proof.new_in |= after.asks_new_in(&before);
         positions.push(position);
+        edited.push((before, after));
+    }
+    if !edited
+        .iter()
+        .all(|(before, after)| after.throws_only_as(before, &proof))
+    {
+        return None;
     }
     (!positions.is_empty()).then(|| ArgumentEdit {
         class: new_class.name.to_string(),
