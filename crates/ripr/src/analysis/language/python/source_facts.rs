@@ -735,6 +735,20 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     let imports = collect_imports_from_statements(file, &module.body);
     snapshot.module_attribute_writes =
         super::module_constants::module_attribute_writes(&module.body, &imports);
+    if super::source_utils::is_test_support_bridge_file(file) {
+        let source_text = SourceText::new(source);
+        let module_constants = module_constants_with_arithmetic(&source_text, &module.body);
+        collect_owners_from_statements(
+            file,
+            &source_text,
+            &module.body,
+            None,
+            None,
+            &imports,
+            &module_constants,
+            &mut snapshot.owners,
+        );
+    }
     // A plain test's calls to a same-file assertion helper read as the
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
@@ -767,6 +781,9 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             );
             rewritten.derived_bindings =
                 Some(super::derived_expectation::FileBindings::read(&module.body));
+        }
+        if super::source_utils::is_test_support_bridge_file(file) {
+            rewritten.owners = std::mem::take(&mut snapshot.owners);
         }
         return rewritten;
     }

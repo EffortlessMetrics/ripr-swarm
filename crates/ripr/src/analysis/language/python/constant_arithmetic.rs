@@ -391,6 +391,7 @@ pub(super) fn owner_calls_all_read(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
+    workspace_sources: Option<&std::collections::HashMap<std::path::PathBuf, String>>,
 ) -> bool {
     let Some(reach) = owner_source.and_then(|source| {
         ModuleReach::of(source, owner, |module| {
@@ -415,6 +416,7 @@ pub(super) fn owner_calls_all_read(
                     .iter()
                     .any(|candidate| candidate.test.file == file)
             },
+            workspace_sources,
         )
 }
 

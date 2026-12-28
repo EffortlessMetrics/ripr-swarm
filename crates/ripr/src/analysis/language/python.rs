@@ -2140,6 +2140,9 @@ impl PythonAdapter {
                             .insert(relative.clone(), facts.generated_machines);
                     }
                     all_tests.extend(facts.tests);
+                    if source_utils::is_test_support_bridge_file(relative) {
+                        all_owners.extend(facts.owners);
+                    }
                     if !facts.exported_mixin_tests.is_empty() {
                         exported_mixin_tests.insert(
                             relative.clone(),
@@ -3219,6 +3222,7 @@ impl PythonAdapter {
                         .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
                         .unwrap_or_default(),
                     removed_decorator: false,
+                    workspace_sources: Some(&workspace_read.sources),
                 };
                 if let Some(finding) = classify_change_with_value_origins(
                     &changed.path,

@@ -207,6 +207,18 @@ pub(super) fn normalized_path(path: &Path) -> String {
     normalized
 }
 
+/// Pytest-adjacent helper modules under `tests/` whose functions are kept as
+/// owners for cross-module reach (#22149).
+pub(in crate::analysis::language::python) fn is_test_support_bridge_file(path: &Path) -> bool {
+    if !is_test_file(path) {
+        return false;
+    }
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("helpers.py") | Some("test_utils.py")
+    )
+}
+
 pub(in crate::analysis::language) fn is_test_file(path: &Path) -> bool {
     let file_name = path
         .file_name()

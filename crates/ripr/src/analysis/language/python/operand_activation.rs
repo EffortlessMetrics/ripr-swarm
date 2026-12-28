@@ -199,9 +199,10 @@ pub(super) fn python_operand_evidence(
     if rows.is_empty() {
         return None;
     }
-    if edit.wrapped {
+    if edit.wrapped || edit.new.returns {
         // `assert not check(0, 5)` pins a `bool(...)` as well as an exact
-        // check does, so a call beside a weaker assertion counts too.
+        // check does, so a call beside a weaker assertion counts too. A plain
+        // `return a or b == 2` chain needs the same weaker rows (#22149).
         rows.extend(other_owner_call_values(owner, related_candidates, focus)?);
     }
     let constants = unrebound_constants(owner, related_candidates);
