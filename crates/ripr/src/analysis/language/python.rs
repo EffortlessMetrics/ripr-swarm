@@ -42,6 +42,7 @@ pub(crate) use fact_store::PythonFileFactStore;
 mod teardown;
 mod workspace_reach;
 mod wrapped_statement;
+use crate::analysis::committed_source::exists_at;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -2157,10 +2158,7 @@ impl PythonAdapter {
             &exported_mixin_tests,
             // A module that exists but was not read still makes the name
             // ambiguous.
-            |path| {
-                workspace_read.sources.contains_key(path)
-                    || crate::analysis::committed_source::exists_at(&options.root.join(path))
-            },
+            |path| workspace_read.sources.contains_key(path) || exists_at(&options.root.join(path)),
         );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).
@@ -2180,7 +2178,7 @@ impl PythonAdapter {
         package_aliases::apply_package_import_aliases(
             &mut all_tests,
             &workspace_read.sources,
-            |path| crate::analysis::committed_source::exists_at(&options.root.join(path)),
+            |path| exists_at(&options.root.join(path)),
         );
         // A chain conftest that exists but was never read (capped, excluded or
         // unreadable) cannot be ruled out.
@@ -2237,7 +2235,7 @@ impl PythonAdapter {
                 .map_or(&workspace_files, |admission| &admission.discovered)
                 .iter()
                 .filter(|file| !is_test_file(file)),
-            |path| crate::analysis::committed_source::exists_at(&options.root.join(path)),
+            |path| exists_at(&options.root.join(path)),
         );
         // An absolute project-relative name is followed only when no other
         // file yields it, which a capped inventory cannot show: without the
@@ -2276,7 +2274,7 @@ impl PythonAdapter {
         related_tests::apply_project_module_names_with(
             &mut all_owners,
             &mut project_names,
-            |path| crate::analysis::committed_source::exists_at(&options.root.join(path)),
+            |path| exists_at(&options.root.join(path)),
         );
         // Test-local helper modules are found by path as well (#13706); every
         // discovered file counts, test files included.

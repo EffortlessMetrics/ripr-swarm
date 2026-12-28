@@ -1563,10 +1563,10 @@ fn ignored_file_records_leave_out_tool_output_and_unrouted_files() -> Result<(),
 }
 
 #[test]
-fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_root()
--> Result<(), String> {
+fn an_ignored_authority_file_is_absent_from_the_commit_of_the_served_root() -> Result<(), String> {
     let repo = fixture_root("ignored-authority")?;
     let config = Path::new(".cargo/config.toml");
+    let ignored_authority_file_is_absent = |root: &Path, at: &Path| absent_at_head(&root.join(at));
     let absent = |root: &Path, overlay: CommittedSourceOverlay, path: &Path| {
         with_overlay(Some(Arc::new(overlay)), || {
             ignored_authority_file_is_absent(root, path)
@@ -1585,12 +1585,12 @@ fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_ro
         "a path that is not ignored says nothing about the file"
     );
     assert!(
-        !absent(
+        absent(
             &repo.0,
             ignoring(vec![(".cargo/config.toml", None)]),
             config
         ),
-        "an explicit entry records a change, not an unrelated ignored directory"
+        "an explicit entry records a file the commit does not hold"
     );
     assert!(
         !absent(&repo.0.join("src"), ignoring(Vec::new()), config),
@@ -1598,8 +1598,8 @@ fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_ro
     );
     write(&repo.0, ".cargo/config.toml", "[build]\n")?;
     assert!(
-        !absent(&repo.0, ignoring(Vec::new()), config),
-        "a config file on disk is not absent"
+        absent(&repo.0, ignoring(Vec::new()), config),
+        "an ignored config file on disk is not in the commit"
     );
     Ok(())
 }

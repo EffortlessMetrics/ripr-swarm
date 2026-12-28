@@ -723,9 +723,7 @@ fn platform_metadata_probe(
     root: &Path,
     platform: Option<&str>,
 ) -> Result<Vec<u8>, MetadataProbeFailure> {
-    cargo_probe(root, |root, output| {
-        metadata_command(root, platform, output)
-    })
+    cargo_probe(root, |at, out| metadata_command(at, platform, out))
 }
 
 /// The workspace members alone: their manifests, read by Cargo, with no
@@ -791,6 +789,7 @@ fn cargo_probe(
     root: &Path,
     command: impl FnOnce(&Path, std::fs::File) -> std::process::Command,
 ) -> Result<Vec<u8>, MetadataProbeFailure> {
+    use std::io::ErrorKind::Unsupported;
     let head = match cargo_metadata_root(root) {
         CargoMetadataRoot::Worktree
             if crate::config::repository_toolchain_path_pin(root).is_some() =>
@@ -799,11 +798,7 @@ fn cargo_probe(
         }
         CargoMetadataRoot::Worktree => None,
         CargoMetadataRoot::Head(head) => Some(head),
-        CargoMetadataRoot::Unknown => {
-            return Err(MetadataProbeFailure::Launch(
-                std::io::ErrorKind::Unsupported,
-            ));
-        }
+        CargoMetadataRoot::Unknown => return Err(MetadataProbeFailure::Launch(Unsupported)),
     };
     let probed = head.as_ref().map_or(root, |head| head.path());
     let path = std::env::temp_dir().join(format!(

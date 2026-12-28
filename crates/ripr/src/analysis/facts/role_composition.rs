@@ -37,6 +37,7 @@ use super::model::{
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
+use crate::analysis::committed_source::is_file_at;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -2142,9 +2143,7 @@ impl CrateRoots {
                 if let Some(found) = self.manifest_dirs.get(&cursor) {
                     break 'walk found.clone();
                 }
-                if crate::analysis::committed_source::is_file_at(
-                    &workspace_root.join(&cursor).join("Cargo.toml"),
-                ) {
+                if is_file_at(&workspace_root.join(&cursor).join("Cargo.toml")) {
                     self.manifest_dirs
                         .insert(cursor.clone(), Some(cursor.clone()));
                     break 'walk Some(cursor);

@@ -92,6 +92,7 @@ use super::reveal::{
     use_statement_first_segment,
 };
 use super::tolerance_macro::ToleranceReading;
+use crate::analysis::committed_source::{current_overlay, with_overlay};
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -6230,12 +6231,10 @@ fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));
         // A scan may ask whether a file or a dependency is audited, and that
         // answer is kept for the run: it must come from the run's snapshot.
-        let overlay = crate::analysis::committed_source::current_overlay();
+        let overlay = current_overlay();
         items
             .par_iter()
-            .map(|item| {
-                crate::analysis::committed_source::with_overlay(overlay.clone(), || scan(item))
-            })
+            .map(|item| with_overlay(overlay.clone(), || scan(item)))
             .collect()
     } else {
         #[cfg(test)]
