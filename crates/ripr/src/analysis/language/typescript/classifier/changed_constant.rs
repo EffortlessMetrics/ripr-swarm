@@ -21,7 +21,8 @@ pub(crate) enum TsChangedConstant {
         boundary_text: String,
         /// Every literal an owner-call argument may carry to witness the
         /// change: one end of the range for an ordering comparison, the old
-        /// and the new value for an equality.
+        /// and the new value for an equality. `> 10` and `< 10` stand for
+        /// every number on that side (#22276).
         witness_literals: Vec<String>,
         /// The single integer input that discriminates, when the range
         /// holds exactly one, for the module boundary-input fact. `None`
@@ -120,6 +121,114 @@ pub(crate) fn typescript_changed_constant(
     } else {
         Some(TsChangedConstant::Underived)
     }
+}
+
+/// An edit of only the operator of one comparison, where both versions agree
+/// at the compared value (`x === 10` to `x >= 10`, #22276). The inputs that
+/// tell them apart lie beside it: above for this edit, below for `<=`, on both
+/// sides for `<` to `>`. `None` when the two disagree at the value itself, which
+/// is then the input to name, or when anything else on the line changed.
+pub(crate) fn typescript_changed_operator(
+    family: &ProbeFamily,
+    old_line: Option<&str>,
+    new_line: &str,
+    new_text: &str,
+) -> Option<TsChangedConstant> {
+    if *family != ProbeFamily::Predicate {
+        return None;
+    }
+    let old_line = old_line?;
+    let (left, new_operator, right) = comparison_operands(new_text)?;
+    let old_operator = ["===", "!==", "==", "!=", "<=", ">=", "<", ">"]
+        .into_iter()
+        .find(|old| only_constant_differs(old_line, new_line, old, new_operator))?;
+    let (old, new) = (answers(old_operator)?, answers(new_operator)?);
+    // `==` and `===` differ by coercion, not by side.
+    if old == new || old[1] != new[1] {
+        return None;
+    }
+    let (subject, constant, constant_on_left) =
+        match (is_constant_literal(&left), is_constant_literal(&right)) {
+            (false, true) => (left, right, false),
+            (true, false) => (right, left, true),
+            _ => return Some(TsChangedConstant::Underived),
+        };
+    let Some(value) = plain_integer(&constant).filter(|value| is_safe_number_integer(*value))
+    else {
+        return Some(TsChangedConstant::Underived);
+    };
+    // `10 < x` answers at 9 what `x < 10` answers at 11.
+    let (below, above) = if constant_on_left { (2, 0) } else { (0, 2) };
+    let mut inputs = Vec::new();
+    let mut witness_literals = Vec::new();
+    if old[above] != new[above] && is_safe_number_integer(value + 1) {
+        inputs.push(value + 1);
+        witness_literals.push(format!("> {value}"));
+    }
+    // The call reader takes no negative number, and no length is below zero.
+    if old[below] != new[below] && value > 0 {
+        inputs.push(value - 1);
+        witness_literals.push(format!("< {value}"));
+    }
+    let Some(first) = inputs.first().copied() else {
+        return Some(TsChangedConstant::Underived);
+    };
+    witness_literals.splice(0..0, inputs.iter().map(i64::to_string));
+    Some(without_clause_witnesses(
+        TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {first}"),
+            witness_literals,
+            fact_value: Some(first),
+        },
+        new_line,
+    ))
+}
+
+/// What `x <operator> c` answers for `x` below, at and above `c`.
+fn answers(operator: &str) -> Option<[bool; 3]> {
+    Some(match operator {
+        "===" | "==" => [false, true, false],
+        "!==" | "!=" => [true, false, true],
+        "<" => [true, false, false],
+        "<=" => [true, true, false],
+        ">" => [false, false, true],
+        ">=" => [false, true, true],
+        _ => return None,
+    })
+}
+
+/// The literals to look for in one call: each one named, and every plain
+/// integer argument on a named side (`> 10`). A side is read only when the
+/// comparison reads a whole parameter, so that its argument is known.
+pub(super) fn witness_literals_in_call<'a>(
+    witness: &'a [String],
+    arguments: &'a [String],
+    reads_parameter: bool,
+) -> Vec<&'a str> {
+    let mut literals = Vec::new();
+    for literal in witness {
+        let (above, value) = match (literal.strip_prefix("> "), literal.strip_prefix("< ")) {
+            (Some(value), _) => (true, value),
+            (_, Some(value)) => (false, value),
+            _ => {
+                literals.push(literal.as_str());
+                continue;
+            }
+        };
+        let Some(value) = plain_integer(value).filter(|_| reads_parameter) else {
+            continue;
+        };
+        literals.extend(
+            arguments
+                .iter()
+                .map(|argument| argument.trim())
+                .filter(|argument| {
+                    plain_integer(argument)
+                        .is_some_and(|input| if above { input > value } else { input < value })
+                }),
+        );
+    }
+    literals
 }
 
 /// In a larger condition (`x > 4 && enabled`) another clause can keep both

@@ -15,6 +15,7 @@ use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
+    typescript_changed_operator, witness_literals_in_call,
 };
 
 mod nullish_param_guard;
@@ -5972,7 +5973,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &owner.params,
                 )
             } else {
-                literals.iter().any(|literal| {
+                let sided =
+                    witness_literals.map(|witness| witness_literals_in_call(witness, &arguments));
+                sided.as_ref().unwrap_or(&literals).iter().any(|literal| {
                     boundary_literal_reaches_read_argument(
                         &arguments,
                         literal,
@@ -12957,6 +12960,20 @@ fn classify_resolved_owner_once(
         } else {
             TsChangedConstant::Underived
         }
+    })
+    // #22276: `x === 10` and `x >= 10` agree at 10 too.
+    .or_else(|| {
+        context
+            .single_line_replacement
+            .then(|| {
+                typescript_changed_operator(
+                    &probe_shape.family,
+                    old_line_text,
+                    line_text,
+                    boundary_text,
+                )
+            })
+            .flatten()
     });
     let label_text = changed_constant
         .as_ref()

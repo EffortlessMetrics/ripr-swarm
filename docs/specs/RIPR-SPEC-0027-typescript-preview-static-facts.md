@@ -706,6 +706,19 @@ the other constant, when another line of the file was also edited
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
 
+An operator-only edit (#22276) replaces the operator of the selected comparison
+and nothing else on the line, with no other edit in the file. Where both versions
+agree at the compared value (`x === 10` to `x >= 10`, `<` to `>`), the inputs that
+tell them apart lie beside it. The next integer on that side is the named boundary
+(`x == 11`), the upper one when both sides differ, and the module boundary-input
+fact points at it. An unsigned decimal argument anywhere on such a side witnesses
+when the comparison reads a whole parameter; otherwise only the next integer does.
+A compared value that is not an unsigned decimal integer, and a side that would
+need a negative input, name no boundary. In a line with a logical operator the
+boundary is named but nothing witnesses it, as above. Where the versions disagree
+at the value itself, that value stays the boundary, and an edit between `==` and
+`===` is not read here.
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
