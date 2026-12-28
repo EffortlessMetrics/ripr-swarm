@@ -2963,10 +2963,13 @@ does not otherwise lead to the owner's file, is judged by the name alone.
 `Object.defineProperties`, `Reflect.set`, `Reflect.defineProperty`, a spy or stub call that names the
 member as a string, and a binding from `await import('...')` are read for
 prototypes and static members alike. A prototype write is still kept by member
-name alone, so it also withholds a static method of the same name.
+name alone, so it also withholds a static method of the same name. What a
+module leads to is every file it loads, not the binding it exports: a class of
+the same name in a module that loads the owner's file withholds too.
 
 A runner setup file counts as loaded by every test file under its config, by
-the same configs, bounds and hops as the setup-file mocks (#22263). As there,
+the same configs as the setup-file mocks (#22263). It is the first of the four
+hops above, and only files this analysis read are followed. As for the mocks,
 a path is looked up beside the config and under every root the config names,
 because one config file can hold several projects.
 

@@ -8,6 +8,10 @@
 
 #![cfg(feature = "lang-typescript")]
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok as git;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -354,6 +358,10 @@ fn a_default_import_replaces_the_class_its_module_leads_to() -> Result<(), Strin
             "another module as a whole",
             "const store = require('../src/store');\nstore.code = 1;\n",
         ),
+        (
+            "the namespace of the class's module",
+            "import * as lib from '../src/def';\nReflect.set(lib, 'code', 1);\n",
+        ),
         ("a package", "import axios from 'axios';\naxios.code = 1;\n"),
     ] {
         assert_eq!(
@@ -416,5 +424,54 @@ fn a_changed_class_of_the_same_name_keeps_its_credit() -> Result<(), String> {
         )?,
         ("exposed".to_string(), 1)
     );
+    Ok(())
+}
+
+/// The config names `./tests/setup.js`, which the committed `setup.ts`
+/// answers. An untracked `setup.js` beside it is not part of the committed
+/// snapshot, so the replacement in `setup.ts` still counts.
+#[test]
+fn an_untracked_setup_file_does_not_hide_a_committed_one() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-loaded-static-untracked-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    git(root, &["init", "-q", "--initial-branch=main"])?;
+    git(root, &["config", "user.email", "loaded-static@t.st"])?;
+    git(root, &["config", "user.name", "loaded-static"])?;
+    git(root, &["config", "commit.gpgsign", "false"])?;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "src/def.ts",
+        &OWNER.replace("data < limit", "data <= limit"),
+    )?;
+    write_file(root, "tests/def.test.ts", &test_file("", ""))?;
+    write_file(
+        root,
+        "vitest.config.ts",
+        &SETUP_CONFIG.replace("setup.ts", "setup.js"),
+    )?;
+    write_file(root, "tests/setup.ts", WRITER)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "base"])?;
+    write_file(root, "src/def.ts", OWNER)?;
+    git(root, &["commit", "-q", "-a", "-m", "change"])?;
+    write_file(root, "tests/setup.js", "export {};\n")?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--base", "HEAD~1"])
+        .args(["--committed", "--root"])
+        .arg(root)
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("check output is not JSON: {error}"))?;
+    let finding = &report["findings"][0];
+    assert!(finding["classification"].is_string(), "{report}");
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }

@@ -615,6 +615,7 @@ test = [
   { name = "typescript_jsx_owner_render", path = "tests/typescript_jsx_owner_render.rs", test = false },
   { name = "typescript_literal_inputs_agree", path = "tests/typescript_literal_inputs_agree.rs", test = false },
   { name = "typescript_loaded_module_prototype_write", path = "tests/typescript_loaded_module_prototype_write.rs", test = false },
+  { name = "typescript_loaded_static_member_write", path = "tests/typescript_loaded_static_member_write.rs", test = false },
   { name = "typescript_mocha_verify_command", path = "tests/typescript_mocha_verify_command.rs", test = false },
   { name = "typescript_mock_file_scope", path = "tests/typescript_mock_file_scope.rs", test = false },
   { name = "typescript_module_siblings_witnesses", path = "tests/typescript_module_siblings_witnesses.rs", test = false },

@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_class_forwarded_through_a_dynamic_load_is_replaced",
   "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_replaced_class_is_not_taken_for_an_alias_of_the_test_file",
   "crates/ripr/tests/typescript_loaded_static_member_write.rs::a_changed_class_of_the_same_name_keeps_its_credit",
+  "crates/ripr/tests/typescript_loaded_static_member_write.rs::an_untracked_setup_file_does_not_hide_a_committed_one",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/loaded_module_prototype_writes.rs::static_member_replaced",

@@ -232,7 +232,10 @@ pub(crate) fn apply_loaded_module_prototype_writes(
     if !writers {
         return;
     }
-    let setup_files = runner_setup_files(root, workspace_files, sources, tests);
+    let setup_files =
+        runner_setup_files(root, workspace_files, sources, tests, |_, sources, path| {
+            resolve_in_snapshot(sources, path)
+        });
     let mut entries: HashMap<String, Vec<String>> = HashMap::new();
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
@@ -488,12 +491,14 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
     .unwrap_or_default()
 }
 
-/// The exported name `import` binds, when the statement shows one.
+/// The exported name `import` binds, when the statement shows one. A
+/// namespace (`import * as lib`) is not the default export: it holds a class
+/// only when it carries the class's name.
 fn exported_name(import: &TypeScriptImport) -> Option<String> {
-    import
-        .imported
-        .clone()
-        .filter(|name| !import.namespace && name != "default")
+    if import.namespace {
+        return Some(import.local.clone());
+    }
+    import.imported.clone().filter(|name| name != "default")
 }
 
 /// First pass: every local name bound from `require('<literal>')` or

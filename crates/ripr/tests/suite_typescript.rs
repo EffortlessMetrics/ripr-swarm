@@ -100,6 +100,8 @@ mod typescript_jsx_owner_render;
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
 mod typescript_loaded_module_prototype_write;
+#[path = "typescript_loaded_static_member_write.rs"]
+mod typescript_loaded_static_member_write;
 #[path = "typescript_mocha_verify_command.rs"]
 mod typescript_mocha_verify_command;
 #[path = "typescript_mock_file_scope.rs"]
